@@ -70,6 +70,17 @@
 //! output): exit zero is a `succeeded` run with the output as its result and no thread; non-zero, a hang or
 //! a spawn failure is a `failed` run with the output kept.
 //!
+//! **Unattended permission blocks** (#460). A run that fired on its timer (not Run now) is unattended: a
+//! permission request in its turn, or in a thread it delegated to, waits at most
+//! [`PERMISSION_WAIT`] for an answer, and not at all when no client is connected to answer it. The first
+//! unanswered request is refused with guidance to stop retrying, later requests in the same run are
+//! refused at once, and the run is stopped and recorded failed with the block as its reason, surfaced to
+//! clients as an attention notification even when the schedule is otherwise quiet. Two blocked runs in a
+//! row pause the schedule with the reason on it (`paused_reason`); a successful run or a manual resume
+//! clears the count. Pausing never deletes the schedule or its history. Run now is attended and waits as
+//! an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
+//! `schedules.permission_block.v1`, and its block comes home in the reported failure.
+//!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
 //! member's own checkout of the repository; for a group project, its copy of the group (`group`: the group sync
 //! lineage, else the same repositories; `schedules.group.v1`), where the run starts as a local group chat does.
@@ -77,7 +88,7 @@
 //! machine when it has the project, then the online members in name order, the first that has a checkout. A
 //! kept thread lives on the machine of the run that made it, so later runs go there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -119,6 +130,14 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(600);
 const OUTPUT_MAX_BYTES: usize = 16 * 1024;
 /// The most repositories a group in `peer.schedules.start` names (as a group transfer).
 const MAX_GROUP_REPOS: usize = 64;
+/// How long a timer-fired run's permission request waits for an answer before the run is failed (#460).
+/// No wait at all when no client is connected to answer it.
+const PERMISSION_WAIT: Duration = Duration::from_secs(300);
+/// After refusing the first unanswered request, how long the agent gets to wrap up (and to have any
+/// further request refused at once) before the run is stopped (#460).
+const PERMISSION_STOP_GRACE: Duration = Duration::from_secs(2);
+/// Blocked runs in a row that pause the schedule (#460).
+const PERMISSION_BLOCK_PAUSE_AFTER: u32 = 2;
 
 #[derive(Default)]
 pub(super) struct ScheduleState {
@@ -142,6 +161,13 @@ pub(super) struct ScheduleState {
     slot_reserved: Mutex<usize>,
     /// The shared-schedule files the last read could not use.
     repo_problems: Mutex<Vec<RepoScheduleProblem>>,
+    /// Timer-fired runs in progress (#460): the run's thread to its turn, so a permission request in
+    /// that turn (or in a thread it delegated to) is known to be unattended.
+    unattended_threads: Mutex<HashMap<ThreadId, TurnId>>,
+    /// Unattended turns already refused for an unanswered permission request (#460), with the run's
+    /// failure reason: later requests in the turn are refused at once, and the run records this reason
+    /// however its turn ends.
+    permission_blocked_turns: Mutex<HashMap<TurnId, String>>,
 }
 
 impl ScheduleState {
@@ -208,15 +234,45 @@ impl Orchestrator {
     }
 
     fn publish_schedule(&self, id: ScheduleId) {
+        self.publish_schedule_attention(id, None);
+    }
+
+    /// Publish a schedule change, with `attention` when a person must see it at once (#460).
+    fn publish_schedule_attention(&self, id: ScheduleId, attention: Option<String>) {
         let schedule = self.inner.store.schedule_get(id).ok().flatten().map(|schedule| self.stamp(schedule));
         let notification = match schedule {
-            Some(schedule) => SchedulesChangedNotification { schedule: Some(schedule), deleted_id: None },
-            None => SchedulesChangedNotification { schedule: None, deleted_id: Some(id) },
+            Some(schedule) => SchedulesChangedNotification { schedule: Some(schedule), deleted_id: None, attention },
+            None => SchedulesChangedNotification { schedule: None, deleted_id: Some(id), attention },
         };
         if let Some(sender) = &self.inner.schedules.changed {
             let _ = sender.send(notification);
         }
         self.inner.schedules.kick.notify_one();
+    }
+
+    /// Blocked runs in a row for this schedule (#460), kept across restarts in `meta`.
+    fn permission_blocks(&self, id: ScheduleId) -> u32 {
+        self.inner
+            .store
+            .meta_get(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"))
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One more blocked run in a row (#460); returns the new count.
+    fn record_permission_block(&self, id: ScheduleId) -> u32 {
+        let count = self.permission_blocks(id).saturating_add(1);
+        if let Err(error) = self.inner.store.meta_set(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"), &count.to_string()) {
+            tracing::warn!(schedule = %id, %error, "could not record a schedule's permission block");
+        }
+        count
+    }
+
+    /// A successful run or a manual resume clears the blocked-run count (#460).
+    pub(super) fn clear_permission_blocks(&self, id: ScheduleId) {
+        let _ = self.inner.store.meta_delete_prefix(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"));
     }
 
     fn validate_draft(&self, draft: &mut ScheduleDraft) -> Result<jiff::tz::TimeZone> {
@@ -674,6 +730,7 @@ impl Orchestrator {
             || schedule.project_id != draft.project_id
             || schedule.machine != draft.machine;
         let next = if timing_changed { Self::first_due(&draft, &zone, now)? } else { schedule.next_run_at };
+        let resumed = draft.enabled && !schedule.enabled;
         schedule = Schedule {
             name: draft.name,
             prompt: draft.prompt,
@@ -707,6 +764,10 @@ impl Orchestrator {
         }
         if !self.inner.store.schedule_save(&schedule)? {
             return Err(ScheduleError::NotFound.into());
+        }
+        if resumed {
+            // A manual resume starts the permission-block count over (#460).
+            self.clear_permission_blocks(schedule.id);
         }
         self.publish_schedule(schedule.id);
         self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
@@ -1131,7 +1192,7 @@ impl Orchestrator {
                     run.outcome = ScheduleRunOutcome::Started;
                     run.thread_id = Some(thread_id);
                     run.reason = None;
-                    self.track_schedule_message(message_id, run.id);
+                    self.track_schedule_message(message_id, run.id, run.trigger != ScheduleRunTrigger::Manual);
                     if let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
                         && schedule.thread_policy.keeps_thread()
                         && schedule.thread_id != Some(thread_id)
@@ -1439,6 +1500,8 @@ impl Orchestrator {
         self.publish_schedule(schedule.id);
         // A completed script run spends a one-time schedule, as a completed turn does.
         if outcome == ScheduleRunOutcome::Succeeded {
+            // A successful run clears the permission-block count (#460).
+            self.clear_permission_blocks(schedule.id);
             self.schedule_spend_once(&run);
         }
         run
@@ -1469,6 +1532,9 @@ impl Orchestrator {
             continue_thread: kept,
             fresh_session: schedule.thread_policy == ScheduleThreadPolicy::FreshSession,
             run_id: None,
+            // Timer-fired runs are unattended (#460); Run now is attended. A peer only hears it when it
+            // lists the feature (set per placement below).
+            unattended: run.trigger != ScheduleRunTrigger::Manual,
         };
         let candidates = if !run.machine_id.is_empty() {
             // A run a restart cut off goes back where it was sent, where its ids dedupe.
@@ -1490,8 +1556,18 @@ impl Orchestrator {
             // Saved before the start, so a restart sends a cut-off run to the same machine.
             self.inner.store.schedule_run_update(run)?;
             // Followed from before the send: the turn starts inside it.
+            // An older machine never sees the flag and keeps waiting as before (#460); a later
+            // candidate that does list it, or this machine, still gets it.
+            launch.unattended = run.trigger != ScheduleRunTrigger::Manual
+                && match &placement {
+                    Placement::Here => true,
+                    Placement::Peer { id, .. } => self
+                        .remote_hub()
+                        .and_then(|hub| hub.target(id))
+                        .is_some_and(|target| has_feature(&target, features::SCHEDULES_PERMISSION_BLOCK_V1)),
+                };
             if placement == Placement::Here {
-                self.track_schedule_message(message_id, run.id);
+                self.track_schedule_message(message_id, run.id, launch.unattended);
             }
             let result = match &placement {
                 Placement::Here => self.schedule_launch_here(&project, &launch, true).await.map_err(LaunchFailure::Error),
@@ -1890,7 +1966,9 @@ impl Orchestrator {
         let follow = launch.run_id.filter(|_| self.inner.store.turn_started_receipt_any(launch.message_id).ok().flatten().is_none());
         if let Some(run_id) = follow {
             let home = RemoteRun { run_id, schedule_id: launch.schedule_id, home: from.to_string() };
-            self.follow_run_message(launch.message_id, &home.encode());
+            self.follow_run_message(launch.message_id, &home.encode(), launch.unattended);
+        } else if launch.unattended {
+            self.mark_unattended_message(launch.message_id);
         }
         // A moved or moving kept thread is reported only to a home machine that pauses for it; an older
         // home would fail to read the answer, so it keeps the replacement behavior it knows.
@@ -1901,6 +1979,7 @@ impl Orchestrator {
         let result = self.schedule_launch_here(&project, launch, report_moved).await;
         if follow.is_some() && !matches!(result, Ok(ScheduleLaunchResult::Started { .. })) {
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{}", launch.message_id));
+            let _ = self.inner.store.meta_delete_prefix(&format!("{UNATTENDED_MESSAGE_PREFIX}{}", launch.message_id));
         }
         result.map_err(super::remote_delegation::thread_error)
     }
@@ -1959,14 +2038,139 @@ impl Orchestrator {
     }
 
     /// Follow the turn `message_id` starts, so the run records how it ended.
-    fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId) {
-        self.follow_run_message(message_id, &run_id.to_string());
+    fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId, unattended: bool) {
+        self.follow_run_message(message_id, &run_id.to_string(), unattended);
     }
 
     /// `run` is a run id here, or an encoded [`RemoteRun`] for another machine's run.
-    fn follow_run_message(&self, message_id: Uuid, run: &str) {
+    fn follow_run_message(&self, message_id: Uuid, run: &str, unattended: bool) {
         if let Err(error) = self.inner.store.meta_set(&format!("{RUN_MESSAGE_PREFIX}{message_id}"), run) {
             tracing::warn!(%error, "could not follow a schedule run's turn");
+        }
+        if unattended {
+            self.mark_unattended_message(message_id);
+        }
+    }
+
+    /// This message's turn is a timer-fired run (#460): its permission requests do not wait forever.
+    fn mark_unattended_message(&self, message_id: Uuid) {
+        if let Err(error) = self.inner.store.meta_set(&format!("{UNATTENDED_MESSAGE_PREFIX}{message_id}"), "1") {
+            tracing::warn!(%error, "could not mark a schedule run unattended");
+        }
+    }
+
+    /// From `emit`: a permission request was raised. In a timer-fired run's turn (or a thread it
+    /// delegated to) it waits only [`PERMISSION_WAIT`] for an answer, and not at all with no client
+    /// connected; then it is refused and the run is stopped (#460). Attended runs wait as usual.
+    pub(super) fn schedule_permission_requested(&self, event: &ThreadEvent) {
+        let EventPayload::ApprovalRequested { approval } = &event.payload else { return };
+        let Some((root_thread, root_turn)) = self.unattended_root(approval) else { return };
+        let already_blocked =
+            self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&root_turn);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(thread_id = %root_thread, "no runtime to fail an unattended permission request fast");
+            return;
+        };
+        let this = self.clone();
+        let approval = approval.clone();
+        handle.spawn(async move {
+            this.refuse_unattended_permission(approval, root_thread, root_turn, already_blocked).await;
+        });
+    }
+
+    /// The timer-fired run this approval belongs to: its own turn, or the run whose thread delegated
+    /// (directly or through helpers) to the approval's thread. `None` for an attended turn.
+    fn unattended_root(&self, approval: &ApprovalRequest) -> Option<(ThreadId, TurnId)> {
+        {
+            let threads = self.inner.schedules.unattended_threads.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(turn) = threads.get(&approval.thread_id) {
+                return Some((approval.thread_id, *turn));
+            }
+            let mut current = approval.thread_id;
+            let mut seen = HashSet::new();
+            while seen.insert(current) && seen.len() <= 16 {
+                let Some(parent) = self.inner.store.thread_get(current).ok().flatten().and_then(|thread| thread.parent_thread_id) else {
+                    break;
+                };
+                if let Some(turn) = threads.get(&parent) {
+                    return Some((parent, *turn));
+                }
+                current = parent;
+            }
+        }
+        // The marker was missed (a run a restart recovered): the run row itself says how it fired.
+        let value = self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{}", approval.turn_id)).ok().flatten()?;
+        let run_id: ScheduleRunId = value.parse().ok()?;
+        let run = self.inner.store.schedule_run_get(run_id).ok().flatten()?;
+        if run.trigger == ScheduleRunTrigger::Manual {
+            return None;
+        }
+        self.inner
+            .schedules
+            .unattended_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(approval.thread_id, approval.turn_id);
+        Some((approval.thread_id, approval.turn_id))
+    }
+
+    /// Wait for an answer, then refuse this request and stop the run (#460). A request raised after the
+    /// run was already refused is refused at once, with the same guidance.
+    async fn refuse_unattended_permission(
+        &self,
+        approval: ApprovalRequest,
+        root_thread: ThreadId,
+        root_turn: TurnId,
+        already_blocked: bool,
+    ) {
+        if !already_blocked {
+            let deadline = tokio::time::Instant::now() + PERMISSION_WAIT;
+            loop {
+                match self.inner.store.approval_get(approval.id) {
+                    Ok(Some((_, true))) | Ok(None) => return, // Answered, or gone: the run goes on.
+                    Ok(Some((_, false))) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read a pending permission request");
+                        return;
+                    }
+                }
+                // No client connected can answer it; a connected one gets the full wait.
+                if self.inner.preview_requests.receiver_count() == 0 || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(5).min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
+            }
+        }
+        let reason = {
+            let mut blocked = self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            blocked.entry(root_turn).or_insert_with(|| permission_block_reason(&approval.tool_name)).clone()
+        };
+        let decision = ApprovalDecision::Deny { reason: Some(PERMISSION_DENIED_GUIDANCE.into()) };
+        if let Err(error) = self.respond_approval(approval.id, decision).await {
+            // A person answered in the same moment: their answer stands and the run is not blocked.
+            if matches!(self.inner.store.approval_get(approval.id), Ok(Some((_, true)))) && !already_blocked {
+                self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&root_turn);
+                return;
+            }
+            tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+        }
+        if already_blocked {
+            return; // The first refusal stops the run; this one only had to not wait.
+        }
+        tracing::info!(thread_id = %root_thread, %reason, "an unattended schedule run needed permission nobody answered");
+        tokio::time::sleep(PERMISSION_STOP_GRACE).await;
+        // Stop only that turn: if it wrapped up on its own, or a person has since started another turn
+        // in the thread, nothing here is ours to stop. The run still records the block as its failure.
+        if !self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&root_turn) {
+            return;
+        }
+        let live = self.inner.sessions.lock().await.get(&root_thread).cloned();
+        let still_that_turn = match &live {
+            Some(live) => live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == root_turn),
+            None => false,
+        };
+        if still_that_turn && let Err(error) = self.stop_thread(root_thread, "the scheduled run needed permission nobody answered").await {
+            tracing::warn!(thread_id = %root_thread, %error, "could not stop a permission-blocked schedule run");
         }
     }
 
@@ -1983,9 +2187,29 @@ impl Orchestrator {
         let Some(turn_id) = event.turn_id else { return Ok(()) };
         if let EventPayload::TurnStarted { message_id, .. } = &event.payload {
             let key = format!("{RUN_MESSAGE_PREFIX}{message_id}");
-            if let Some(run_id) = store.meta_get(&key)?.filter(|value| !value.is_empty()) {
-                store.meta_set(&format!("{RUN_TURN_PREFIX}{turn_id}"), &run_id)?;
+            let run_value = store.meta_get(&key)?.filter(|value| !value.is_empty());
+            if let Some(run_id) = &run_value {
+                store.meta_set(&format!("{RUN_TURN_PREFIX}{turn_id}"), run_id)?;
                 store.meta_delete_prefix(&key)?;
+            }
+            // A timer-fired run is unattended (#460), by its marker or by the run row itself.
+            let unattended_key = format!("{UNATTENDED_MESSAGE_PREFIX}{message_id}");
+            let marked = store.meta_get(&unattended_key)?.is_some_and(|value| !value.is_empty());
+            if marked {
+                store.meta_delete_prefix(&unattended_key)?;
+            }
+            let by_trigger = run_value
+                .as_deref()
+                .and_then(|value| value.parse::<ScheduleRunId>().ok())
+                .and_then(|run_id| store.schedule_run_get(run_id).ok().flatten())
+                .is_some_and(|run| run.trigger != ScheduleRunTrigger::Manual);
+            if marked || by_trigger {
+                self.inner
+                    .schedules
+                    .unattended_threads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(event.thread_id, turn_id);
             }
             return Ok(());
         }
@@ -1996,6 +2220,17 @@ impl Orchestrator {
             EventPayload::TurnFailed { problem, .. } => Some(turn_failure(problem.as_ref())),
             _ => return Ok(()),
         };
+        // A permission-blocked run records the block however its turn ended (#460), even if the agent
+        // wrapped up cleanly after the refusal.
+        let blocked =
+            self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&turn_id);
+        {
+            let mut threads = self.inner.schedules.unattended_threads.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if threads.get(&event.thread_id) == Some(&turn_id) {
+                threads.remove(&event.thread_id);
+            }
+        }
+        let failure = blocked.map(Some).unwrap_or(failure);
         let key = format!("{RUN_TURN_PREFIX}{turn_id}");
         let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
         store.meta_delete_prefix(&key)?;
@@ -2060,9 +2295,27 @@ impl Orchestrator {
         }
         let ended = run.ended_at.expect("set above");
         store.schedule_run_update(&run)?;
-        // Completed, failed or stopped: a finish-relative interval counts from this end (#299).
+        // Permission blocks (#460): a success clears the count; a block counts toward pausing the
+        // schedule and is surfaced at once, even when the schedule is otherwise quiet. A manual run is
+        // attended, so it never counts as a block (its failure cannot carry the block reason).
+        let mut attention = None;
+        if !failed {
+            self.clear_permission_blocks(run.schedule_id);
+        } else if run.trigger != ScheduleRunTrigger::Manual
+            && let Some(reason) = &run.reason
+            && is_permission_block_reason(reason)
+        {
+            let blocks = self.record_permission_block(run.schedule_id);
+            attention = Some(reason.clone());
+            if blocks >= PERMISSION_BLOCK_PAUSE_AFTER && store.schedule_pause(run.schedule_id, PERMISSION_PAUSED_REASON, Utc::now())? {
+                tracing::info!(schedule = %run.schedule_id, "paused after repeated unattended permission blocks");
+                attention = Some(PERMISSION_PAUSED_REASON.to_string());
+            }
+        }
+        // Completed, failed or stopped: a finish-relative interval counts from this end (#299). A
+        // schedule just paused above stays paused: the store guard requires it enabled.
         self.schedule_after_finish_next(run.schedule_id, &run, ended);
-        self.publish_schedule(run.schedule_id);
+        self.publish_schedule_attention(run.schedule_id, attention);
         if !failed {
             self.schedule_spend_once(&run);
         }
@@ -2094,6 +2347,28 @@ const FRESH_SUFFIX: &str = ":fresh";
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
 const RESTART_REASON: &str = "Koko stopped before this run started. The next run is on schedule.";
+/// `meta` key of a timer-fired run's message (#460), until its turn starts.
+const UNATTENDED_MESSAGE_PREFIX: &str = "schedule_unattended_message:";
+/// `meta` key of a schedule's blocked runs in a row (#460).
+const PERMISSION_BLOCKS_PREFIX: &str = "schedule_permission_blocks:";
+/// Every blocked run's reason starts this way (#460), so the home machine recognizes a block reported
+/// from the machine that ran it.
+const PERMISSION_BLOCK_PREFIX: &str = "This scheduled run needed permission";
+/// Why the schedule paused itself after repeated blocks (#460), worded for a person with the way out.
+const PERMISSION_PAUSED_REASON: &str = "Paused after two scheduled runs in a row needed permission nobody answered. Change its permission mode, or run it manually when you can answer, then resume it.";
+/// What the agent is told when its request is refused (#460): stop, do not retry.
+const PERMISSION_DENIED_GUIDANCE: &str = "Nobody is available to grant permission in this unattended scheduled run. Do not retry this, ask again, or work around it; stop and report that permission is needed.";
+
+/// A blocked run's failure reason (#460), with the way out.
+fn permission_block_reason(tool_name: &str) -> String {
+    format!(
+        "{PERMISSION_BLOCK_PREFIX} for {tool_name} and nobody answered, so it was stopped. Change the schedule's permission mode, or run it manually when you can answer, then resume it."
+    )
+}
+
+fn is_permission_block_reason(reason: &str) -> bool {
+    reason.starts_with(PERMISSION_BLOCK_PREFIX)
+}
 
 /// The failure's headline when Koko could word it; the thread shows the rest.
 fn turn_failure(problem: Option<&koko_protocol::rpc::Problem>) -> String {

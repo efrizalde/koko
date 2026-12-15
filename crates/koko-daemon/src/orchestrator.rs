@@ -2167,6 +2167,10 @@ impl Orchestrator {
         ) {
             self.track_child_question(&ev);
         }
+        if matches!(ev.payload, EventPayload::ApprovalRequested { .. }) {
+            // A timer-fired schedule run does not wait forever for permission (#460).
+            self.schedule_permission_requested(&ev);
+        }
         if task_order.is_some() {
             self.track_task_run(&ev);
         }

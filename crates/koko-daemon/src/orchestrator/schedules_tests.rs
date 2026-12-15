@@ -107,6 +107,69 @@ mod schedule_tests {
             agent.tx.send(DriverEvent::SessionBound { session_id: session.into(), model: None }).await.unwrap();
         }
 
+        /// The `index`th agent, once it has the schedule's prompt.
+        async fn agent(&self, index: usize) -> ScriptedChild {
+            let agent = eventually(|| async { self.drivers.lock().unwrap().get(index).cloned() }).await;
+            eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+            agent
+        }
+
+        async fn ask_permission(&self, agent: &ScriptedChild, request_id: &str) {
+            agent
+                .tx
+                .send(DriverEvent::PermissionRequest {
+                    request_id: request_id.into(),
+                    tool_call_id: None,
+                    tool_name: "Bash".into(),
+                    input: json!({ "command": "make release" }),
+                    summary: "Run the release".into(),
+                    suggestions: vec![],
+                })
+                .await
+                .unwrap();
+        }
+
+        /// Fire the schedule at `due` as its timer would.
+        async fn fire_at(&self, id: ScheduleId, due: DateTime<Utc>) {
+            let mut schedule = self.fixture.store.schedule_get(id).unwrap().unwrap();
+            schedule.next_run_at = Some(due);
+            self.fixture.store.schedule_save(&schedule).unwrap();
+            self.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        }
+
+        /// One timer-fired run that needs permission with nobody connected to answer (#460): refused,
+        /// stopped, and recorded failed with the block as its reason. With `again`, a second request in
+        /// the same run is refused at once with the same guidance instead of waiting.
+        async fn blocked_run(&self, id: ScheduleId, due: DateTime<Utc>, index: usize, again: bool) -> ScheduleRun {
+            self.fire_at(id, due).await;
+            let agent = self.agent(index).await;
+            self.ask_permission(&agent, &format!("p{index}")).await;
+            if again {
+                let thread_id = eventually(|| async { self.runs(id).first().and_then(|run| run.thread_id) }).await;
+                let guidance = |t: &Scheduled| {
+                    t.fixture
+                        .store
+                        .events_for_thread(thread_id)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|event| {
+                            matches!(&event.payload, EventPayload::ApprovalResolved { decision: ApprovalDecision::Deny { reason: Some(reason) }, .. } if reason.contains("Do not retry"))
+                        })
+                        .count()
+                };
+                eventually(|| async { (guidance(self) == 1).then_some(()) }).await;
+                self.ask_permission(&agent, &format!("p{index}-again")).await;
+                eventually(|| async { (guidance(self) == 2).then_some(()) }).await;
+            }
+            eventually(|| async {
+                self.runs(id)
+                    .into_iter()
+                    .next()
+                    .filter(|run| run.outcome == ScheduleRunOutcome::Failed && run.ended_at.is_some())
+            })
+            .await
+        }
+
         /// End the running turn, once its agent has the prompt.
         async fn finish_turn(&self) {
             let agent = eventually(|| async { self.drivers.lock().unwrap().last().cloned() }).await;
@@ -206,6 +269,7 @@ mod schedule_tests {
             continue_thread: None,
             fresh_session: false,
             run_id: None,
+            unattended: false,
         };
         t.fixture.orchestrator.schedule_launch_here(&t.fixture.project, &launch, true).await.unwrap();
         t.restarted().schedules_recover().await;
@@ -1134,6 +1198,88 @@ mod schedule_tests {
         assert!(run.reason.as_deref().unwrap().contains("code 2"), "{run:?}");
         assert_eq!(run.output.as_deref(), Some("broke"));
         assert!(t.threads().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unattended_permission_blocks_fail_fast_and_pause_after_two_in_a_row() {
+        let t = Scheduled::new();
+        let mut changes = t.fixture.orchestrator.subscribe_schedules();
+        let schedule = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            utc("2026-11-29T09:00:00Z"),
+        );
+        let attentions = |changes: &mut tokio::sync::broadcast::Receiver<SchedulesChangedNotification>| {
+            let mut out = Vec::new();
+            while let Ok(change) = changes.try_recv() {
+                if let Some(attention) = change.attention {
+                    out.push(attention);
+                }
+            }
+            out
+        };
+        let stored = |t: &Scheduled| t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+
+        // No client is connected, so the first request is refused at once; a second in the same run is
+        // refused at once too, and the run fails with the block surfaced as attention.
+        let run = t.blocked_run(schedule.id, utc("2026-11-29T09:00:00Z"), 0, true).await;
+        assert!(run.reason.as_deref().unwrap().contains("needed permission for Bash"), "{run:?}");
+        assert!(stored(&t).enabled, "one block does not pause it");
+        assert!(attentions(&mut changes).iter().any(|attention| attention.contains("needed permission")), "the block is surfaced");
+
+        // A successful run clears the count.
+        t.fire_at(schedule.id, utc("2026-11-30T09:00:00Z")).await;
+        t.agent(1).await;
+        t.finish_turn().await;
+        eventually(|| async { t.runs(schedule.id).first().filter(|run| run.ended_at.is_some()).cloned() }).await;
+
+        // The next block is the first in a row again; the one after pauses the schedule, keeping it and
+        // its history, with the reason and the way out on it.
+        t.blocked_run(schedule.id, utc("2026-12-01T09:00:00Z"), 2, false).await;
+        assert!(stored(&t).enabled, "the success reset the count");
+        t.blocked_run(schedule.id, utc("2026-12-02T09:00:00Z"), 3, false).await;
+        let paused = stored(&t);
+        assert!(!paused.enabled && paused.next_run_at.is_none(), "{paused:?}");
+        assert!(paused.paused_reason.as_deref().unwrap().contains("Paused after two"), "{paused:?}");
+        assert_eq!(t.runs(schedule.id).len(), 4, "pausing keeps the run history");
+        assert!(attentions(&mut changes).iter().any(|attention| attention.contains("Paused after two")), "the pause is surfaced");
+
+        // A manual resume clears the count too: one more block does not pause it again.
+        t.fixture
+            .orchestrator
+            .schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true })
+            .await
+            .unwrap();
+        assert!(stored(&t).enabled && stored(&t).paused_reason.is_none());
+        t.blocked_run(schedule.id, utc("2026-12-03T09:00:00Z"), 4, false).await;
+        assert!(stored(&t).enabled, "the resume reset the count");
+    }
+
+    #[tokio::test]
+    async fn a_manual_run_waits_for_permission_as_an_ordinary_chat_does() {
+        let t = Scheduled::new();
+        let schedule = t
+            .fixture
+            .orchestrator
+            .schedule_create(t.draft(
+                ScheduleTiming::Daily { time: "09:00".into() },
+                ScheduleThreadPolicy::NewEach,
+                ScheduleMissed::RunOnce,
+            ))
+            .unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let agent = t.agent(0).await;
+        t.ask_permission(&agent, "manual").await;
+        let card = eventually(|| async {
+            t.fixture.store.approvals_pending(run.thread_id).unwrap().into_iter().next()
+        })
+        .await;
+        // Attended: nobody connected still does not refuse it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(t.fixture.store.approvals_pending(run.thread_id).unwrap().len(), 1, "the request still waits");
+        t.fixture.orchestrator.respond_approval(card.id, ApprovalDecision::AllowOnce).await.unwrap();
+        t.finish_turn().await;
+        let ended = eventually(|| async { t.runs(schedule.id).first().filter(|run| run.ended_at.is_some()).cloned() }).await;
+        assert_eq!(ended.outcome, ScheduleRunOutcome::Started, "{ended:?}");
     }
 
     #[tokio::test]

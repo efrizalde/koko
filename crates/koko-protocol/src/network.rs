@@ -165,6 +165,10 @@ pub mod features {
     /// `CheckSkipped`, `ScriptSucceeded` or `ScriptFailed`. A schedule with either runs only on machines
     /// that list it, so an older machine never runs the prompt past its gate.
     pub const SCHEDULES_SCRIPT_V1: &str = "schedules.script.v1";
+    /// `peer.schedules.start` takes `ScheduleLaunch.unattended` (#460): a timer-fired run whose permission
+    /// request nobody answers is refused and stopped there, and the block is reported home in the run's
+    /// failure. A machine without it never receives the flag and keeps waiting as before.
+    pub const SCHEDULES_PERMISSION_BLOCK_V1: &str = "schedules.permission_block.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [
