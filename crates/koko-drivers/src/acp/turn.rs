@@ -133,8 +133,8 @@ pub(crate) struct Watch<'a> {
     pub(crate) holds: bool,
     /// Fail a prompt whose agent says nothing (and runs no tool, and asks nothing) for this long.
     pub(crate) inactivity: Option<Duration>,
-    /// The turn's end when the agent went silent.
-    pub(crate) silent: &'a (dyn Fn() -> DriverEvent + Sync),
+    /// The turn's end when the agent went silent, told how long it was silent.
+    pub(crate) silent: &'a (dyn Fn(Duration) -> DriverEvent + Sync),
     /// The turn starts held: a reply the agent started by itself, ended by this event once it closes.
     pub(crate) held: Option<DriverEvent>,
 }
@@ -157,6 +157,9 @@ fn with_usage(mut event: DriverEvent, extra: &Usage) -> DriverEvent {
 pub(crate) enum SessionCommand {
     Prompt {
         blocks: Vec<ContentBlock>,
+        /// The idle-progress bound resolved for this turn when it was sent; a later
+        /// setting change applies to the next turn, never this one.
+        idle_limit: Option<Duration>,
     },
     /// Carry the running turn on with these blocks, sent as the next prompt (agents that steer that way).
     Steer {
@@ -222,8 +225,9 @@ pub(crate) struct Settled {
     pub(crate) event: DriverEvent,
     /// Koko closed the session (or dropped its handle) meanwhile: stop once this turn has ended.
     pub(crate) close: bool,
-    /// A prompt sent while the agent was replying by itself: it ends that reply and is sent next.
-    pub(crate) next: Option<Vec<ContentBlock>>,
+    /// A prompt sent while the agent was replying by itself: it ends that reply and is sent
+    /// next, with the idle bound resolved when it was sent.
+    pub(crate) next: Option<(Vec<ContentBlock>, Option<Duration>)>,
 }
 
 /// Wait for one prompt to end. `answer` is its `session/prompt` response, already as the turn's end.
@@ -329,9 +333,10 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                 } else if let Some(limit) = watch.inactivity
                     && now.saturating_duration_since(activity.last_progress) >= limit
                 {
+                    let silent_for = now.saturating_duration_since(activity.last_progress);
                     drop(activity);
                     control.cancel();
-                    return Settled { event: (watch.silent)(), close, next: None };
+                    return Settled { event: (watch.silent)(silent_for), close, next: None };
                 }
             }
             () = &mut deadline, if cancelled => {
@@ -357,9 +362,9 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                         close = true;
                     }
                     // The agent's own reply ends here; the prompt goes next as a turn of its own.
-                    Some(SessionCommand::Prompt { blocks }) if background && held.is_some() && !cancelled => {
+                    Some(SessionCommand::Prompt { blocks, idle_limit }) if background && held.is_some() && !cancelled => {
                         let event = held.take().map(|event| with_usage(event, &extra)).expect("held");
-                        return Settled { event, close, next: Some(blocks) };
+                        return Settled { event, close, next: Some((blocks, idle_limit)) };
                     }
                     Some(SessionCommand::Prompt { .. }) => continue,
                     Some(SessionCommand::Steer { blocks, reply }) => {
@@ -541,7 +546,7 @@ mod tests {
         }
     }
 
-    fn silent() -> DriverEvent {
+    fn silent(_silent_for: Duration) -> DriverEvent {
         DriverEvent::turn_failed(koko_protocol::ProviderKind::Antigravity, "silent")
     }
 
@@ -655,7 +660,7 @@ mod tests {
         assert_eq!(cancels.get(), 1);
 
         // A prompt sent during a reply agy started ends that reply and goes next.
-        commands_tx.send(SessionCommand::Prompt { blocks: vec![] }).await.unwrap();
+        commands_tx.send(SessionCommand::Prompt { blocks: vec![], idle_limit: None }).await.unwrap();
         let settled = settle_watched(
             std::future::pending(),
             "",
@@ -710,5 +715,35 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(&settled.event, DriverEvent::TurnFailed { error, .. } if error == "silent"));
         assert_eq!(cancels.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steady_progress_keeps_a_long_turn_alive_past_the_bound() {
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
+        let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
+        let activity = std::sync::Mutex::new(Activity::new());
+        let started = std::time::Instant::now();
+        // Progress every 30 seconds against a 60 second bound, for ten minutes:
+        // the bound is on silence, never a wall-clock cap on the turn.
+        let wait = settle_watched(
+            async {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                completed(3)
+            },
+            "p",
+            started,
+            &mut completions,
+            &mut commands,
+            CANCEL_GRACE,
+            || {},
+            watch(&activity, Some(Duration::from_secs(60)), None),
+        );
+        let mut wait = std::pin::pin!(wait);
+        for _ in 0..19 {
+            assert!(tokio::time::timeout(Duration::from_secs(30), &mut wait).await.is_err(), "progressing, not silent");
+            activity.lock().unwrap().last_progress = tokio::time::Instant::now();
+        }
+        let settled = wait.await;
+        assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }), "{:?}", settled.event);
     }
 }

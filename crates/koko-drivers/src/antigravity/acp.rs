@@ -433,8 +433,8 @@ impl AcpFlavor for AgyAcp {
         outlives_prompt(call)
     }
 
-    fn silent_failure(&self) -> DriverEvent {
-        let detail = format!("agy acp sent nothing for {} minutes while a prompt was open", INACTIVITY.as_secs() / 60);
+    fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
+        let detail = format!("agy acp sent nothing for {} minutes while a prompt was open", silent_for.as_secs() / 60);
         let problem = Problem::new(ProblemKind::Internal, detail)
             .with_subject("antigravity")
             .with_copy("Antigravity stopped responding", "Send your message again to continue.")

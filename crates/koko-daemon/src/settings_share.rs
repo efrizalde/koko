@@ -91,6 +91,7 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     network => PerMachine,
     compaction => Shared,
     older_after => Shared,
+    acp_idle_limit => Shared,
     // The same on every machine, but kept in step by its own exchange (`network::accounts_sync`), never by a patch.
     accounts_shared => PerMachine,
     // Keyed by this machine's project ids.
@@ -617,6 +618,7 @@ mod tests {
             "ask_deadlines",
             "compaction",
             "older_after",
+            "acp_idle_limit",
             "source_control",
         ] {
             assert_eq!(class(shared), Sharing::Shared, "{shared}");

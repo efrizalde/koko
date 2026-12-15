@@ -25,6 +25,8 @@
 mod code_span;
 mod content;
 pub(crate) mod diff;
+#[cfg(all(test, unix))]
+mod idle_tests;
 mod ingress;
 #[cfg(all(test, unix))]
 mod mcp_skip_tests;
@@ -164,8 +166,12 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// the agent's reply to it closes, and a reply it starts with no prompt open is a turn of its own
     /// (`ResponseStarted`), ended the same way. Every reply of such an agent ends with `usage_update`.
     const BACKGROUND_REPLIES: bool = false;
-    /// Fail a prompt whose agent says nothing, runs no tool and asks nothing for this long.
-    const INACTIVITY_LIMIT: Option<Duration> = None;
+    /// Fail a prompt whose agent makes no turn progress, runs no tool and asks nothing for
+    /// this long: a wedged-but-alive agent must not hold its turn (and the messages queued
+    /// behind it) forever. Generous by default, a backstop for hangs rather than a cap on
+    /// long turns; a flavor with different progress semantics overrides it. The user's
+    /// `acp_idle_limit` setting can replace it with a fixed bound or turn it off.
+    const INACTIVITY_LIMIT: Option<Duration> = Some(Duration::from_secs(30 * 60));
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
     /// a new one for the next message instead of sending it to a dead connection.
     const ENDS_WITH_PROCESS: bool = false;
@@ -229,9 +235,22 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn tool_outlives_prompt(&self, _call: &AcpToolCall) -> bool {
         false
     }
-    /// The turn's end for a prompt whose agent went silent (see `INACTIVITY_LIMIT`).
-    fn silent_failure(&self) -> DriverEvent {
-        DriverEvent::turn_failed(Self::KIND, format!("{} stopped responding. Send your message again.", self.name()))
+    /// The turn's end for a prompt whose agent went silent for `silent_for`
+    /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
+    /// the agent was silent. The prompt is cancelled first, so the next message
+    /// goes to the same session.
+    fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
+        let minutes = silent_for.as_secs() / 60;
+        let silent = if minutes >= 1 { format!("{minutes} minutes") } else { format!("{} seconds", silent_for.as_secs()) };
+        let problem =
+            Problem::new(ProblemKind::Internal, format!("{} sent no turn progress for {silent} while a prompt was open", self.name()))
+                .with_subject(Self::KIND.as_str())
+                .with_copy(
+                    format!("{} stopped responding", self.name()),
+                    format!("No progress for {silent}. Send your message again to continue."),
+                )
+                .with_action(ProblemAction::retry("Try again"));
+        DriverEvent::TurnFailed { error: format!("{} stopped responding. Send your message again.", self.name()), problem: Some(problem) }
     }
     /// Where the agent's own record of the session stands before a prompt, for [`AcpFlavor::prompt_outcome`].
     fn prompt_mark(&self, _session_id: &str) -> Option<i64> {
@@ -356,6 +375,22 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     }
 }
 
+/// Whether a session update is real turn progress for the idle watchdog: content
+/// deltas, tool-call starts and updates, and plan updates. Mode, config, usage,
+/// available-commands and session-info updates are state the agent can emit while
+/// wedged (or after finishing without settling), so they never reset the clock;
+/// neither does the user's own message chunk coming back.
+fn is_progress(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::AgentMessageChunk(_)
+            | SessionUpdate::AgentThoughtChunk(_)
+            | SessionUpdate::ToolCall(_)
+            | SessionUpdate::ToolCallUpdate(_)
+            | SessionUpdate::Plan(_)
+    )
+}
+
 /// Start a session of `flavor`.
 pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Result<SpawnedSession> {
     let bin = flavor.binary(&config)?;
@@ -462,6 +497,8 @@ struct Shared {
     activity: std::sync::Mutex<turn::Activity>,
     /// Rings when the agent starts a reply by itself.
     woke: tokio::sync::Notify,
+    /// The user's idle-progress bound for turns sent from now on.
+    idle_limit: std::sync::Mutex<AcpIdleLimit>,
     /// The agent's process while it runs (0: not started, or gone).
     pid: std::sync::atomic::AtomicU32,
 }
@@ -476,6 +513,7 @@ impl Shared {
             config: std::sync::Mutex::new(Config::default()),
             activity: std::sync::Mutex::new(turn::Activity::new()),
             woke: tokio::sync::Notify::new(),
+            idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
         }
     }
@@ -486,6 +524,11 @@ impl Shared {
 
     fn lock_config(&self) -> std::sync::MutexGuard<'_, Config> {
         self.config.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The idle bound for a turn sent now, resolved against this flavor's default.
+    fn idle_limit<F: AcpFlavor>(&self) -> Option<Duration> {
+        self.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).resolve(F::INACTIVITY_LIMIT)
     }
 
     fn lock_activity(&self) -> std::sync::MutexGuard<'_, turn::Activity> {
@@ -959,8 +1002,13 @@ impl<F: AcpFlavor> Connection<F> {
                 );
                 {
                     let mut activity = shared.lock_activity();
-                    activity.last_progress = tokio::time::Instant::now();
-                    activity.last_heard = activity.last_progress;
+                    // Only real turn progress resets the idle clock: mode, config, usage,
+                    // command and session-info updates are heartbeat-style state, and a
+                    // finished-but-unsettled prompt must not be kept alive by them.
+                    if is_progress(&n.update) {
+                        activity.last_progress = tokio::time::Instant::now();
+                    }
+                    activity.last_heard = tokio::time::Instant::now();
                     match &n.update {
                         SessionUpdate::ToolCall(call) if !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
                             activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
@@ -1276,12 +1324,12 @@ impl<F: AcpFlavor> Connection<F> {
                     shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
 
-                let silent = || flavor.silent_failure();
-                let watch = |held: Option<DriverEvent>| {
-                    (F::BACKGROUND_REPLIES || F::INACTIVITY_LIMIT.is_some()).then(|| turn::Watch {
+                let silent = |silent_for: Duration| flavor.silent_failure(silent_for);
+                let watch = |held: Option<DriverEvent>, idle_limit: Option<Duration>| {
+                    (F::BACKGROUND_REPLIES || idle_limit.is_some()).then(|| turn::Watch {
                         activity: &shared.activity,
                         holds: F::BACKGROUND_REPLIES,
-                        inactivity: F::INACTIVITY_LIMIT,
+                        inactivity: idle_limit,
                         silent: &silent,
                         held,
                     })
@@ -1338,20 +1386,20 @@ impl<F: AcpFlavor> Connection<F> {
                                     &mut commands,
                                     timings.cancel_grace,
                                     control,
-                                    watch(Some(held)),
+                                    watch(Some(held), shared.idle_limit::<F>()),
                                 )
                                 .await;
                                 turn_ended(settled.event).await;
                                 if settled.close {
                                     break;
                                 }
-                                next_command = settled.next.map(|blocks| SessionCommand::Prompt { blocks });
+                                next_command = settled.next.map(|(blocks, idle_limit)| SessionCommand::Prompt { blocks, idle_limit });
                                 continue;
                             }
                         },
                     };
                     match cmd {
-                        SessionCommand::Prompt { blocks } => {
+                        SessionCommand::Prompt { blocks, idle_limit } => {
                             // Whatever a resume still replays after this is this prompt's output.
                             loading.store(false, std::sync::atomic::Ordering::Relaxed);
                             // A model or effort picked since the last prompt applies to this one.
@@ -1390,7 +1438,7 @@ impl<F: AcpFlavor> Connection<F> {
                                 &mut commands,
                                 timings.cancel_grace,
                                 control,
-                                watch(None),
+                                watch(None, idle_limit),
                             )
                             .await;
                             let event = flavor.prompt_outcome(&session_id.0, mark, settled.event);
@@ -1512,11 +1560,17 @@ impl<F: AcpFlavor> Handle<F> {
 impl<F: AcpFlavor> AgentSession for Handle<F> {
     async fn send_message(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
         let (blocks, guide) = self.blocks(message).await;
-        if self.commands.send(SessionCommand::Prompt { blocks }).await.is_err() {
+        // Resolved as the turn is sent: a setting change after this applies to the next turn.
+        let idle_limit = self.shared.idle_limit::<F>();
+        if self.commands.send(SessionCommand::Prompt { blocks, idle_limit }).await.is_err() {
             self.restore_guide(guide).await;
             return Err(Self::closed_error());
         }
         Ok(())
+    }
+
+    fn set_acp_idle_limit(&self, limit: AcpIdleLimit) {
+        *self.shared.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = limit;
     }
 
     async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
@@ -1608,6 +1662,39 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
             let _ = closed.changed().await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::is_progress;
+    use agent_client_protocol::schema::v1::SessionUpdate;
+
+    fn update(json: serde_json::Value) -> SessionUpdate {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn only_real_turn_progress_resets_the_idle_clock() {
+        for json in [
+            serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            serde_json::json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "status": "in_progress"}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+            serde_json::json!({"sessionUpdate": "plan", "entries": []}),
+        ] {
+            assert!(is_progress(&update(json.clone())), "{json}");
+        }
+        for json in [
+            serde_json::json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+            serde_json::json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+            serde_json::json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+            serde_json::json!({"sessionUpdate": "session_info_update", "title": "x"}),
+            serde_json::json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+        ] {
+            assert!(!is_progress(&update(json.clone())), "{json}");
+        }
     }
 }
 
