@@ -3,7 +3,7 @@
 // fixture from `session_clear_tests.rs`.
 
 fn fork_params(thread_id: ThreadId, turn_id: Option<TurnId>, environment: ForkEnvironment) -> ThreadsForkParams {
-    ThreadsForkParams { thread_id, turn_id, environment, title: None, operation_id: None }
+    ThreadsForkParams { thread_id, turn_id, environment, title: None, permission_mode: None, operation_id: None }
 }
 
 fn user_texts(fixture: &Fixture, thread_id: ThreadId) -> Vec<String> {
@@ -331,4 +331,35 @@ async fn a_repeated_operation_id_returns_the_same_fork() {
     let second = fixture.orchestrator.fork_thread(params).await.unwrap();
     assert_eq!(first.thread.id, second.thread.id);
     assert_eq!(forked_events(&fixture, first.thread.id).len(), 1, "the fork was created once");
+}
+
+#[tokio::test]
+async fn a_named_permission_mode_starts_the_fork_read_only_without_touching_the_source() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.permission_mode = PermissionMode::FullAccess;
+    fixture.store.thread_upsert(&thread).unwrap();
+    let _t1 = settled_turn(&fixture, &thread, "first prompt").await;
+
+    // A side chat names supervised: its turns ask before mutating anything,
+    // even though the parent runs with full access.
+    let mut params = fork_params(thread.id, None, ForkEnvironment::Local);
+    params.permission_mode = Some(PermissionMode::Supervised);
+    let side = fixture.orchestrator.fork_thread(params).await.unwrap();
+    assert_eq!(side.thread.permission_mode, PermissionMode::Supervised);
+    assert_eq!(
+        fixture.store.thread_get(side.thread.id).unwrap().unwrap().permission_mode,
+        PermissionMode::Supervised,
+        "stored, not only in the result"
+    );
+    assert_eq!(
+        fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode,
+        PermissionMode::FullAccess,
+        "the source keeps its own mode"
+    );
+
+    // An unnamed mode still inherits the source's.
+    let plain = fixture.orchestrator.fork_thread(fork_params(thread.id, None, ForkEnvironment::Local)).await.unwrap();
+    assert_eq!(plain.thread.permission_mode, PermissionMode::FullAccess);
 }

@@ -190,10 +190,13 @@ impl Orchestrator {
             }
         };
 
-        // The fork carries the source's current provider, model, effort and
-        // permission mode.
+        // The fork carries the source's current provider, model and effort.
+        // Its permission mode is the caller's when named (a side chat asks
+        // for supervised, so nothing mutates without approval until the
+        // person promotes it) and the source's otherwise.
         let target = self.thread_target(source.id)?.target;
-        self.validate_mode(&target.provider, None, source.permission_mode)?;
+        let permission_mode = params.permission_mode.unwrap_or(source.permission_mode);
+        self.validate_mode(&target.provider, None, permission_mode)?;
         let title = params.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{} (fork)", source.title));
 
         // Native fork eligibility: driver support, boundary anchors, the
@@ -228,7 +231,7 @@ impl Orchestrator {
             title,
             model: target.model.clone(),
             effort: target.effort.clone(),
-            permission_mode: source.permission_mode,
+            permission_mode,
             provider: target.provider.clone(),
             status: ThreadStatus::Idle,
             worktree,

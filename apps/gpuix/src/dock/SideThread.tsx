@@ -18,7 +18,7 @@ import { useTheme } from '../ui.tsx'
 import { LoadingLines } from './loading.tsx'
 import { ErrorLine } from './parts.tsx'
 import { addSideContext, canShareSideContext } from './shareContext.ts'
-import { chooseTab, finishSideChat } from './store.ts'
+import { chooseTab, closeTab, finishSideChat } from './store.ts'
 
 export function StartSideChat({ thread }: { thread: Thread }) {
   const pending = useSideSelection()
@@ -48,6 +48,10 @@ export function useSideChatLauncher(thread: Thread, machine?: string, onStarted?
     try {
       const result = await callThread(thread.id, 'threads.fork', {
         thread_id: thread.id, environment: 'local', title: `Side chat · ${thread.title}`,
+        // Read-only by default (#51): a side chat asks before editing or
+        // running anything, whatever mode the parent runs in. Promoting it
+        // (or raising the mode in its composer) is the explicit opt-in.
+        permission_mode: 'supervised',
         operation_id: operation.current ??= request?.quote.id ?? crypto.randomUUID(),
       }, ownerMachine)
       if (request) finishSelectedSideChat(request, result.thread)
@@ -77,7 +81,7 @@ function SideChatLauncher({ thread, request }: { thread: Thread; request: SideSe
       <EmptyMedia variant="icon" icon={T.chatBubble} />
       <EmptyTitle>{request ? 'Side chat from selection' : 'New side chat'}</EmptyTitle>
       {request && <EmptyDescription>{`Unsent quote: ${quotePreview(request.quote.text)}`}</EmptyDescription>}
-      <EmptyDescription>{reason ?? 'Start with the conversation through the last finished turn. Both chats can edit the same files. New messages stay separate unless you share them.'}</EmptyDescription>
+      <EmptyDescription>{reason ?? 'Start with the conversation through the last finished turn. It asks before editing or running anything until you promote it. New messages stay separate unless you share them.'}</EmptyDescription>
     </EmptyHeader>
     <EmptyContent>
       <Button testId="dock-start-side" variant="primary" busy={busy} disabled={!!reason} onClick={() => void start()}>{request && error ? 'Try again' : 'Start side chat'}</Button>
@@ -130,6 +134,25 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   const side = snapshot.thread
   const available = useMemo(() => canShareSideContext(ownerId, snapshot), [ownerId, snapshot])
   const [sharing, setSharing] = useState(false)
+  const [promoting, setPromoting] = useState(false)
+  const parentMode = useApp(s => s.threads.find(thread => thread.id === ownerId && (thread.machineId ?? undefined) === machine)?.permission_mode)
+  // Promotion (#51): the side conversation becomes a normal thread in the
+  // main pane, carrying the parent's permission mode instead of the
+  // read-only supervised default it started with.
+  async function promote() {
+    if (promoting) return
+    setPromoting(true)
+    try {
+      if (parentMode && side && parentMode !== side.permission_mode) {
+        await callThread(targetId, 'threads.update', { thread_id: targetId, permission_mode: parentMode }, machine)
+      }
+      openThread(targetId, machine)
+      closeTab(ownerId, `side:${targetId}`, machine)
+    } catch {
+      toast.error('Could not promote this side chat.')
+      setPromoting(false)
+    }
+  }
   const pending = useSideSelection()
   const request = pending?.host === host && pending.ownerId === ownerId && pending.targetId === targetId && pending.machineId === machine ? pending : null
   const [missed, setMissed] = useState('')
@@ -157,6 +180,7 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
         setSharing(true)
       }}>Add to main</Button>}
       <Button size="sm" variant="ghost" testId="dock-side-main" onClick={() => openThread(targetId, machine)}>Open in main</Button>
+      {side?.forked_from?.thread_id === ownerId && <Button size="sm" variant="ghost" testId="dock-side-promote" busy={promoting} onClick={() => void promote()}>Promote</Button>}
     </div>
     {request && missed === request.quote.id && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: 6 }}>
       <Button size="sm" testId="dock-retry-side-quote" onClick={() => attachSideSelection(request, pane)}>Retry adding quote</Button>
