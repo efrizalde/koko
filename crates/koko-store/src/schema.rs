@@ -1023,6 +1023,26 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN interaction_mode TEXT;
     COMMIT;
     ",
+    // The MCP gateway's tool calls (#201): one row per call, written before the call is sent and
+    // finished after it, so a restart can tell which calls it interrupted. No arguments or results.
+    "
+    BEGIN;
+    CREATE TABLE mcp_gateway_operations (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        server TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        state TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        problem TEXT,
+        UNIQUE(session_id, call_id)
+    );
+    CREATE INDEX mcp_gateway_operations_started ON mcp_gateway_operations(started_at);
+    COMMIT;
+    ",
     // Agent-proposed schedules (#106): `proposal` is the `ScheduleProposal` as JSON; such a schedule's `runnable` is 0
     // until a person approves its current content. `seen_at` is when a person last opened the schedule, so failed runs
     // after it count as unseen. A thread whose proposal a person discarded is remembered, so its agent asks no more.

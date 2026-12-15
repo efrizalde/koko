@@ -317,6 +317,13 @@ impl Orchestrator {
                 .owns_app_tool_turn(thread_id, &live, None)
                 .await
                 .ok_or_else(|| anyhow!("native tool request has no active owning turn"))?;
+            // A tool of an MCP gateway server (#201): the gateway checks the scope again and journals it.
+            if crate::mcp_gateway::is_gateway_tool(name) {
+                let thread =
+                    self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
+                let session = session_instance_id.to_string();
+                return self.inner.mcp_gateway.call(&thread, &session, call_id, name, arguments).await;
+            }
             let operation_id =
                 crate::app_tools::prepare_native_operation(thread_id, session_instance_id, turn_id, call_id, name, &mut arguments)?;
             // `machine: "all"` reads every machine's notes and tasks (design §9.2).
@@ -640,6 +647,8 @@ struct Inner {
     provider_catalogs: Arc<crate::state::ProviderCatalogCache>,
     app_tools: crate::app_tools::AppTools,
     native_tools: Option<crate::native_tools_mcp::NativeToolsGateway>,
+    /// MCP servers configured on this machine for its threads (#201).
+    mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     retained_sessions: Mutex<RetainedSessions>,
@@ -1676,6 +1685,7 @@ impl Orchestrator {
     ) -> Self {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
+        let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
         let usage = crate::usage::UsageMonitor::new(store.clone(), settings.clone());
         let task_threads = store.task_run_thread_ids().map(|ids| ids.into_iter().collect::<HashSet<_>>()).unwrap_or_else(|error| {
@@ -1700,6 +1710,7 @@ impl Orchestrator {
                 provider_catalogs: Arc::new(crate::state::ProviderCatalogCache::with_disk(catalog_file)),
                 app_tools,
                 native_tools: None,
+                mcp_gateway,
                 computer,
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
@@ -1789,6 +1800,10 @@ impl Orchestrator {
 
     pub(crate) fn computer(&self) -> &crate::computer::ComputerUse {
         &self.inner.computer
+    }
+
+    pub(crate) fn mcp_gateway(&self) -> &crate::mcp_gateway::McpGateway {
+        &self.inner.mcp_gateway
     }
 
     pub(crate) fn usage(&self) -> &crate::usage::UsageMonitor {
@@ -2186,6 +2201,7 @@ impl Orchestrator {
         }
         let _ = futures::future::join_all(sessions.iter().map(|(_, live)| live.session.close())).await;
         self.inner.computer.shutdown().await;
+        self.inner.mcp_gateway.shutdown().await;
     }
 
     // ---- persistence helpers ----
@@ -6402,6 +6418,13 @@ impl Orchestrator {
         } else {
             false
         };
+        // MCP gateway servers in this thread's scope (#201), started now. Their tools follow Koko's own
+        // in the session's list; a server that does not start is left out rather than delaying the turn.
+        let gateway_tools = if self.inner.native_tools.is_some() && thread.provider.kind != ProviderKind::Antigravity {
+            self.inner.mcp_gateway.session_tools(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await
+        } else {
+            Vec::new()
+        };
         let native_tool_bridge = if thread.provider.kind == ProviderKind::Antigravity && !antigravity_tools {
             let guide = self.agent_guide(&[], &restrictions);
             (guide.is_some() || coordinator_instructions.is_some()).then(|| koko_drivers::NativeToolBridge {
@@ -6434,6 +6457,8 @@ impl Orchestrator {
                     }
                     self.offer_machine_tools(thread, &mut tools);
                     let guide = self.agent_guide(&tools, &restrictions);
+                    let room = crate::mcp_gateway::MAX_SESSION_TOOLS.saturating_sub(tools.len());
+                    tools.extend(gateway_tools.into_iter().take(room));
                     gateway.register_coordinator(thread.id, session_instance_id, tools, restrictions, coordinator_instructions, guide)
                 })
                 .transpose()?

@@ -8,7 +8,7 @@
 // `autosave.ts` binds the decision to the buffers and the dialog.
 
 /** The slice of a buffer the leave decision reads. */
-export interface LeaveBufferState { dirty: boolean; saving: boolean; conflict: unknown; error: Error | null }
+export interface LeaveBufferState { dirty: boolean; saving: boolean; conflict: unknown; gone?: boolean; error: Error | null }
 
 export type LeaveDecision =
   /** Nothing to lose: navigate now. */
@@ -22,13 +22,21 @@ export type LeaveDecision =
 
 export function leaveDecision(buffer: LeaveBufferState | undefined, autosaveOn: boolean): LeaveDecision {
   if (!buffer?.dirty) return 'allow'
-  if (buffer.conflict) return 'block-conflict'
+  if (buffer.conflict || buffer.gone) return 'block-conflict'
   if (buffer.error) return 'block-failed'
   return autosaveOn ? 'flush' : 'allow'
 }
 
 /** The one notice for a buffer that cannot be left: a refused save and an external change never stack. */
 export function leaveNotice(buffer: LeaveBufferState, name: string): { title: string; detail: string; primary: 'Save' | 'Overwrite'; discard: "Don't save" | 'Reload' } {
+  if (buffer.gone && !buffer.conflict) {
+    return {
+      title: `${name} was deleted on disk`,
+      detail: 'Your edits are kept here and are not saved over the checkout. Reload to discard them, or cancel and keep editing.',
+      primary: 'Save',
+      discard: 'Reload',
+    }
+  }
   if (buffer.conflict) {
     return {
       title: buffer.error ? `Failed to save ${name}` : `${name} changed on disk`,
