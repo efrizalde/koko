@@ -91,6 +91,13 @@ export function threadMenuItems(
     items.push({ title: "Allow moving to Older", icon: "clock", onPress: () => update({ keep_out_of_older: false }) });
   else if (!archived && options.older && !thread.pinned)
     items.push({ title: "Never move to Older", icon: "clock.badge.xmark", onPress: () => update({ keep_out_of_older: true }) });
+  if (!archived)
+    items.push({
+      title: "Tags…",
+      icon: "tag",
+      onPress: () =>
+        router.push({ pathname: "/thread-tags", params: { threadId: thread.id, tags: (thread.tags ?? []).join(", ") } }),
+    });
   items.push({ title: "Export thread", icon: "arrow.down.circle", onPress: () => void exportThread(thread) });
   items.push(
     archived

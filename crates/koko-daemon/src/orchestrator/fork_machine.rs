@@ -202,6 +202,7 @@ impl Orchestrator {
             operation_id,
             origin: origin.clone(),
             source_title: thread.title.clone(),
+            tags: thread.tags.clone(),
             handoff_note: handoff_note.clone(),
             title: params.title.clone().filter(|title| !title.trim().is_empty()),
             repo: repo_identity,
@@ -734,6 +735,8 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
+            tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -743,6 +746,7 @@ impl Orchestrator {
             forked_from: None,
         };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
+        self.inner.store.thread_set_tags(thread.id, &thread.tags).map_err(internal)?;
         let event = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
         let thread = Thread { last_seq: event.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;

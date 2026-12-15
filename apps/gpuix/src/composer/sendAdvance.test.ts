@@ -78,7 +78,7 @@ describe('next thread in visible sidebar order', () => {
     const working = [thread('a1', 'a', 'running'), thread('a2', 'a'), thread('b1', 'b', 'running')]
     const filtered = buildRows({
       projects, threads: working, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {},
-      nav: { ...nav, filter: { threads: 'working', agent: null } }, now: 0,
+      nav: { ...nav, filter: { threads: 'working' as const, agent: null, tag: null } }, now: 0,
     })
     expect(visibleThreadIds(filtered)).toEqual(['a1', 'b1'])
     expect(nextVisibleThreadId(filtered, working, 'a2')).toBe('b1')

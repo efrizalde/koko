@@ -1983,6 +1983,20 @@ expression: schema_for!(ThreadEvent)
               "type": "null"
             }
           ]
+        },
+        "branch": {
+          "description": "The branch the checkout was on when this thread last ran, for a local\n(non-worktree, single-repository) thread: clients compare it with the\ncheckout's current branch and warn before a send resumes the thread\non a different one. Absent for worktree and group threads, a detached\nor non-git checkout, and threads that have not run since this was\nrecorded. Only thread creation and a send write it; a thread upsert\nnever clears it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "The person's own labels for organizing the sidebar (urgent, waiting,\nexperiment). Only `threads.update` writes them; they never reach the\nagent. Bounded by [`normalize_thread_tags`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

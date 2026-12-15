@@ -11,6 +11,7 @@ fn layout_update(thread: &Thread, diff_layout: Option<Option<DiffLayout>>) -> me
         keep_out_of_older: None,
         move_out_of_older: false,
         diff_layout,
+        tags: None,
     }
 }
 

@@ -44,8 +44,8 @@ test("a dragged row drops past every row whose midpoint it crossed", () => {
 })
 
 test("filters match pinned threads, working threads, and one agent", () => {
-  const pinned = { threads: "pinned", agent: null }
-  const working = { threads: "working", agent: null }
+  const pinned = { threads: "pinned", agent: null, tag: null }
+  const working = { threads: "working", agent: null, tag: null }
   assert.equal(threadMatchesFilter(thread(), DEFAULT_SIDEBAR_FILTER), true)
   assert.equal(threadMatchesFilter(thread({ pinned: true }), pinned), true)
   assert.equal(threadMatchesFilter(thread(), pinned), false)
@@ -53,14 +53,21 @@ test("filters match pinned threads, working threads, and one agent", () => {
   assert.equal(threadMatchesFilter(thread({ status: "awaiting-approval" }), working), true)
   assert.equal(threadMatchesFilter(thread(), working, "monitoring"), true)
   assert.equal(threadMatchesFilter(thread({ status: "failed" }), working), false)
-  const codex = { threads: "all", agent: "codex" }
+  const codex = { threads: "all", agent: "codex", tag: null }
   assert.equal(threadMatchesFilter(thread(), codex), false)
   assert.equal(threadMatchesFilter(thread({ provider: { kind: "codex", instance: "default" } }), codex), true)
+  const urgent = { threads: "all", agent: null, tag: "urgent" }
+  assert.equal(isFiltering(urgent), true)
+  assert.equal(threadMatchesFilter(thread({ tags: ["Urgent", "waiting"] }), urgent), true)
+  assert.equal(threadMatchesFilter(thread({ tags: ["waiting"] }), urgent), false)
+  assert.equal(threadMatchesFilter(thread(), urgent), false)
 })
 
 test("stored filters are read back only when valid", () => {
   assert.equal(isFiltering(DEFAULT_SIDEBAR_FILTER), false)
-  assert.deepEqual(readSidebarFilter({ threads: "pinned", agent: "codex" }), { threads: "pinned", agent: "codex" })
+  assert.deepEqual(readSidebarFilter({ threads: "pinned", agent: "codex" }), { threads: "pinned", agent: "codex", tag: null })
+  assert.deepEqual(readSidebarFilter({ threads: "all", agent: null, tag: "urgent" }), { threads: "all", agent: null, tag: "urgent" })
+  assert.equal(readSidebarFilter({ threads: "all", agent: null, tag: 4 }), undefined)
   assert.equal(readSidebarFilter({ threads: "starred", agent: null }), undefined)
   assert.equal(readSidebarFilter({ threads: "all", agent: 4 }), undefined)
   assert.equal(readSidebarFilter(null), undefined)

@@ -169,6 +169,10 @@ pub struct PeerMoveCommitParams {
     pub title: Option<String>,
     pub from_thread: ThreadId,
     pub from_title: String,
+    /// The person's tags on the source thread; the moved thread keeps them.
+    /// Absent from an older daemon, which simply moves no tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub items: Vec<HistoryItem>,
     /// Items dropped from the front to fit [`MAX_HISTORY_BYTES`].
     #[serde(default)]

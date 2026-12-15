@@ -65,6 +65,7 @@ import {
   SearchAddIcon,
   SearchMinusIcon,
   SearchFocusIcon,
+  Tag01Icon,
 } from '@hugeicons/core-free-icons'
 import { filled, glyph } from '../icons.tsx'
 
@@ -126,6 +127,7 @@ export const N = {
   /** `UsersIcon` = UserGroup (Create coordinator). */
   users: glyph(UserGroupIcon),
   filter: glyph(FilterIcon),
+  tag: glyph(Tag01Icon),
   plus: glyph(PlusSignIcon),
   /** `HandoffIcon`. */
   handoff: glyph(ArrowDataTransferHorizontalIcon),

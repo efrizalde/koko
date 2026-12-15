@@ -45,6 +45,7 @@ async fn fork_at_a_middle_turn_copies_exactly_through_it() {
     let source_events_before = fixture.store.events_for_thread(thread.id).unwrap().len();
     let source_session_before = fixture.store.thread_get(thread.id).unwrap().unwrap().provider_session_id;
     let source_checkpoint = fixture.store.checkpoint_get(thread.id, t2).unwrap().unwrap();
+    fixture.store.thread_set_tags(thread.id, &["urgent".into(), "experiment".into()]).unwrap();
 
     let result = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(t2), ForkEnvironment::Local)).await.unwrap();
     let fork = result.thread;
@@ -58,6 +59,14 @@ async fn fork_at_a_middle_turn_copies_exactly_through_it() {
     assert_eq!(fork.cwd, thread.cwd, "a local fork stays in the source's folder");
     assert_eq!(fork.provider, thread.provider);
     assert_eq!(fork.permission_mode, thread.permission_mode);
+    assert_eq!(fork.tags, ["urgent", "experiment"], "the fork starts with a copy of the source's tags");
+    assert_eq!(fixture.store.thread_get(fork.id).unwrap().unwrap().tags, ["urgent", "experiment"], "stored, not only in the result");
+    fixture.store.thread_set_tags(fork.id, &["waiting".into()]).unwrap();
+    assert_eq!(
+        fixture.store.thread_get(thread.id).unwrap().unwrap().tags,
+        ["urgent", "experiment"],
+        "editing the fork's tags leaves the source's alone"
+    );
 
     // The source is untouched: same log, same checkpoints, same session.
     assert_eq!(fixture.store.events_for_thread(thread.id).unwrap().len(), source_events_before);

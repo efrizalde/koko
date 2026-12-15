@@ -10,11 +10,11 @@ export interface RecordSettings {
   cursor: boolean
   /** Click rings where the pointer presses. */
   rings: boolean
-  /** Key chips for presses. Secret fields never name their keys. */
+  /** Key chips for presses, opt-in and off by default. Secret fields never name their keys. */
   keys: boolean
 }
 
-export const DEFAULT_RECORD_SETTINGS: RecordSettings = { fps: 15, cursor: true, rings: true, keys: true }
+export const DEFAULT_RECORD_SETTINGS: RecordSettings = { fps: 15, cursor: true, rings: true, keys: false }
 
 export function recordSettings(value: unknown): RecordSettings {
   const raw = (value && typeof value === 'object' ? value : {}) as Partial<RecordSettings>
@@ -22,7 +22,7 @@ export function recordSettings(value: unknown): RecordSettings {
     fps: raw.fps === 10 || raw.fps === 30 ? raw.fps : 15,
     cursor: raw.cursor !== false,
     rings: raw.rings !== false,
-    keys: raw.keys !== false,
+    keys: raw.keys === true,
   }
 }
 
