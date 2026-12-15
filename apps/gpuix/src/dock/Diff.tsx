@@ -38,6 +38,9 @@ import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest }
 import { toast } from '../shell/toasts.tsx'
 import { aheadLabel, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
+import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from './DiffComments.tsx'
+import { revalidateDiffComments, staleDiffComments } from './diffCommentQueue.ts'
+import { firstChangedLine } from './diffComments.ts'
 
 export function openWeb(url: string) {
   // Only web links from daemon records; never hand arbitrary schemes to the system.
@@ -50,6 +53,16 @@ export function openWeb(url: string) {
  * diff, open. `path`: one file's diff tab.
  */
 const FIND_FILE_CAP = 100
+
+/** The identity a queued comment revalidates against: same source, same turn or commit. */
+export function diffSourceKey(source: DiffSource): string {
+  switch (source.kind) {
+    case 'turn': return `turn:${source.turn_id ?? ''}`
+    case 'commit': return `commit:${source.commit ?? ''}`
+    case 'branch': return `branch:${source.base ?? ''}`
+    default: return source.kind
+  }
+}
 
 /** What each source includes, in one line under the picker. */
 function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], commits: GitLogEntry[], diffSource?: DiffSource | null): string {
@@ -186,6 +199,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   }, [thread.id])
   const discardedTurns = useApp(selectDiscardedTurns)
   const sourceDiscarded = source.kind === 'turn' && !!source.turn_id && discardedTurns.has(source.turn_id)
+  useEffect(() => { if (sourceDiscarded) staleDiffComments(thread.id, diffSourceKey(source)) }, [sourceDiscarded, source, thread.id])
   const run = async (kind: 'commit' | 'push' | 'pr') => {
     if (busy) return
     setBusy(kind); setNotice(null)
@@ -382,6 +396,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         {searching && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{`${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`}</Label>}
       </div>}
     </div>}
+    {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn — these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
     {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, commits, diffSource)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
@@ -430,6 +445,23 @@ export const FileDiff = memo(function FileDiff({ file, threadId, source, open, o
   const rawPatch = patchOverride ?? patch
   const filtered = useMemo(() => rawPatch && settings.hideWhitespace ? hideWhitespaceOnly(rawPatch) : null, [rawPatch, settings.hideWhitespace])
   const shownPatch = filtered?.patch ?? rawPatch
+  // Line comments (#105): a line click starts a draft (a second click while
+  // the editor is open extends its range); the Comment button is the
+  // keyboard start. A refreshed patch revalidates this file's queue.
+  const [draft, setDraft] = useState<CommentDraft | null>(null)
+  const sourceKey = diffSourceKey(source)
+  useEffect(() => { if (rawPatch) revalidateDiffComments(threadId, file.path, sourceKey, rawPatch) }, [rawPatch, threadId, file.path, sourceKey])
+  const pickLine = (side: 'new' | 'old', line: number) => {
+    if (!line || line < 1) return
+    setDraft((current) => current && current.side === side
+      ? { ...current, endLine: line }
+      : { path: file.path, side, startLine: line, endLine: line })
+  }
+  const startComment = () => {
+    if (!rawPatch) return
+    const first = firstChangedLine(rawPatch, file.path)
+    if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
+  }
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
       <NativeDiffHeader file={{ ...file, oldPath: file.old_path }} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
@@ -439,9 +471,18 @@ export const FileDiff = memo(function FileDiff({ file, threadId, source, open, o
           <Label color={t.textTertiary} size={11}>{`${match.count} ${match.count === 1 ? 'match' : 'matches'} in this file`}</Label>
           {match.lines.slice(0, 5).map((line, i) => <Label key={i} color={t.textSecondary} size={11} truncate>{`${line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '} ${line.text.trim()}`}</Label>)}
         </div>}
-        {file.binary ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Binary file changed</Label> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} /> : <diff testId={`dock-native-diff-${file.path}`} patch={shownPatch} scroll={file.additions + file.deletions > 200} style={{ userSelect: 'text', ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} theme={desktopDiffTheme(t, false, 13, { palette: settings.palette })} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {file.binary ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Binary file changed</Label> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} onLineClick={pickLine} /> : <diff testId={`dock-native-diff-${file.path}`} patch={shownPatch} onLineClick={(e: { oldLine?: number; newLine?: number }) => { if (e.newLine && e.newLine > 0) pickLine('new', e.newLine); else if (e.oldLine) pickLine('old', e.oldLine) }} scroll={file.additions + file.deletions > 200} style={{ userSelect: 'text', ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} theme={desktopDiffTheme(t, false, 13, { palette: settings.palette })} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
         {filtered && filtered.hiddenHunks > 0 && !filtered.whitespaceOnly && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{`${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? 'hunk' : 'hunks'} hidden.`}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
+        {!file.binary && rawPatch && <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 8 }}>
+          <DiffCommentCards threadId={threadId} path={file.path} palette={settings.palette} />
+          {draft
+            ? <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
+            : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Label>
+              <Button size="sm" variant="ghost" testId={`diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
+            </div>}
+        </div>}
       </>}
     </div>
   </div>
