@@ -257,6 +257,7 @@ mod tests {
             forked_from: None,
             diff_layout: None,
             branch: None,
+            tags: Vec::new(),
             quoted_from: None,
         };
         store.thread_upsert(&thread).unwrap();

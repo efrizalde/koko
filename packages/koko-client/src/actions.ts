@@ -2,6 +2,7 @@
 // notifications, job log lines (GitHub's markers and ANSI colours mapped to tones, escapes stripped), the bounded
 // log window and the "Fix with agent" prompt. GPUIX draws them; mobile can reuse them as they are.
 import type { ActionsLogResult, WorkflowJob, WorkflowRun, WorkflowStep } from "./types.ts"
+import { untrustedDataBlock } from "./untrustedPrompt.ts"
 
 export type RunBucket = "failed" | "running" | "queued" | "passed" | "skipped" | "cancelled"
 type Statused = Pick<WorkflowRun | WorkflowJob | WorkflowStep, "status" | "conclusion">
@@ -250,17 +251,33 @@ export function failedStep(job: WorkflowJob): WorkflowStep | undefined {
   return job.steps.find(s => s.status === "completed" && runBucket(s) === "failed")
 }
 
-/** The agent's prompt for a failed job: what failed, where, a bounded log excerpt and the run's link. */
+/**
+ * The agent's prompt for a failed job. Trusted instructions name only the
+ * run reference and head commit; the job, workflow, branch and step names
+ * and the bounded log excerpt are framed as untrusted data. The excerpt
+ * keeps the end of the log, where the failure is, and the prompt states
+ * how much of its start was cut.
+ */
 export function fixPrompt(run: WorkflowRun, job: WorkflowJob, excerpt: readonly string[]): string {
   const step = failedStep(job)
-  const log = excerpt.map(stripAnsi).join("\n").slice(-12 * 1024)
+  const fullLog = excerpt.map(stripAnsi).join("\n")
+  const log = fullLog.slice(-12 * 1024)
+  const logCut = fullLog.length - log.length
+  const records = [
+    { heading: "Job", text: job.name },
+    { heading: "Workflow", text: run.workflow_name },
+    { heading: "Branch", text: run.head_branch },
+    ...(step ? [{ heading: "Failed step", text: step.name }] : []),
+    ...(log ? [{ heading: "End of the job's log", text: log }] : []),
+  ]
   return [
-    `Fix the failing CI job “${job.name}” in ${run.workflow_name} #${run.number}${run.attempt > 1 ? ` (attempt ${run.attempt})` : ""}.`,
+    `Fix the failing CI job in run #${run.number}${run.attempt > 1 ? ` (attempt ${run.attempt})` : ""}.`,
     `Run: ${run.url}`,
-    `Branch: ${run.head_branch} at ${run.head_sha.slice(0, 12)}`,
-    ...(step ? [`Failed step: ${step.name}`] : []),
+    `Head commit: ${run.head_sha.slice(0, 12)}`,
+    ...(logCut > 0 ? [`The log excerpt in the data block is the end of the log; its first ${logCut} characters were cut.`] : []),
     "",
-    log ? `End of the job's log:\n\`\`\`\n${log}\n\`\`\`` : isGitLabRun(run) ? `Read the trace on GitLab: ${job.url}` : "GitHub has no log for this job yet. Read the run with `gh run view` first.",
+    untrustedDataBlock("CI run details from the code host:", records, 13 * 1024),
+    ...(log ? [] : ["", isGitLabRun(run) ? `Read the trace on GitLab: ${job.url}` : "GitHub has no log for this job yet. Read the run with `gh run view` first."]),
     "",
     "Find the cause, fix it on this branch and run the relevant checks locally. Report what failed, what you changed and how you verified it. Leave pushing and rerunning CI to the human.",
   ].join("\n")

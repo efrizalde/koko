@@ -49,6 +49,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         keep_out_of_older: false,
         diff_layout: None,
         branch: None,
+        tags: Vec::new(),
         latest_reply_preview: None,
         quoted_from: None,
         read_only: false,

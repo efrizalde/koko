@@ -2199,6 +2199,8 @@ impl Orchestrator {
             thread.diff_layout = current.diff_layout;
             // Only creation and a send record the branch a local thread runs on; a stale copy must not undo it.
             thread.branch = current.branch;
+            // Only `threads.update`'s tag edit changes them; a stale copy must not undo it.
+            thread.tags = current.tags;
         }
         thread.updated_at = Utc::now();
         self.inner.store.thread_upsert(&thread)?;
@@ -2499,6 +2501,7 @@ impl Orchestrator {
             keep_out_of_older: false,
             diff_layout: None,
             branch: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -2738,6 +2741,7 @@ impl Orchestrator {
             keep_out_of_older: false,
             diff_layout: None,
             branch,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: params.quoted_from.clone(),
             read_only: false,
@@ -2863,7 +2867,7 @@ impl Orchestrator {
         if t.inbound.is_some() {
             return Err(inbound::record_thread_refused(&t));
         }
-        let only_layout = params.diff_layout.is_some()
+        let only_quiet = (params.diff_layout.is_some() || params.tags.is_some())
             && params.title.is_none()
             && params.pinned.is_none()
             && params.permission_mode.is_none()
@@ -2890,12 +2894,15 @@ impl Orchestrator {
         }
         if let Some(layout) = params.diff_layout {
             self.inner.store.thread_set_diff_layout(t.id, layout)?;
-            // A layout choice alone is a reading preference, not activity: publish it
-            // without bringing the thread to the top of its list or restarting its
-            // Older clock (the Older sweep's quiet publish, `older.rs`).
-            if only_layout {
-                return self.publish_thread_quietly(t.id);
-            }
+        }
+        if let Some(tags) = params.tags {
+            self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
+        }
+        // A layout choice or a tag edit alone is organizing, not activity: publish it
+        // without bringing the thread to the top of its list or restarting its
+        // Older clock (the Older sweep's quiet publish, `older.rs`).
+        if only_quiet {
+            return self.publish_thread_quietly(t.id);
         }
         let thread_id = t.id;
         let updated = self.update_thread(t)?;
@@ -9264,6 +9271,7 @@ mod tests {
             keep_out_of_older: false,
             diff_layout: None,
             branch: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -9689,6 +9697,7 @@ mod tests {
                 keep_out_of_older: false,
                 diff_layout: None,
                 branch: None,
+                tags: Vec::new(),
                 latest_reply_preview: None,
                 quoted_from: None,
                 read_only: false,
@@ -13835,6 +13844,7 @@ for line in sys.stdin:
                 effort: None,
                 keep_out_of_older: None,
                 diff_layout: None,
+                tags: None,
                 move_out_of_older: false,
             })
             .is_err()
@@ -14112,6 +14122,7 @@ for line in sys.stdin:
     include!("orchestrator/older_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
+    include!("orchestrator/tags_tests.rs");
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");
     include!("orchestrator/groups_tests.rs");
