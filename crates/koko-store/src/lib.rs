@@ -2052,6 +2052,49 @@ impl Store {
         })
     }
 
+    /// One bounded batch of a thread's provider notices, newest first among
+    /// `after < seq < before`, as `(seq, data)` pairs: only the notice's
+    /// object `data` is read, never its text or any other event's payload.
+    /// The batch bounds the events scanned, not just the notices returned,
+    /// so a thread with no notices at all still releases the connection
+    /// between batches instead of scanning its whole history under the lock.
+    /// The second value is the next `before`, or `None` when the range is
+    /// exhausted.
+    pub fn provider_notice_data_batch(
+        &self,
+        thread_id: ThreadId,
+        after: EventSeq,
+        before: EventSeq,
+    ) -> Result<(Vec<(EventSeq, Option<serde_json::Value>)>, Option<EventSeq>)> {
+        const BATCH: i64 = 1024;
+        let thread = thread_id.to_string();
+        let (rows, next) = self.with(|c| {
+            // The oldest sequence this batch may look at: the BATCH-th newest
+            // event in the range, read from the index alone. No such event
+            // means the whole range fits in one batch.
+            let floor: Option<EventSeq> = c
+                .query_row(
+                    "SELECT seq FROM events WHERE thread_id = ?1 AND seq > ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1 OFFSET ?4",
+                    params![thread, after, before, BATCH - 1],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let lowest = floor.unwrap_or_else(|| after.saturating_add(1));
+            let mut st = c.prepare_cached(
+                "SELECT seq, CASE WHEN json_type(payload, '$.data') = 'object' THEN json_extract(payload, '$.data') END
+                 FROM events
+                 WHERE thread_id = ?1 AND seq >= ?2 AND seq < ?3 AND kind = 'provider_notice'
+                 ORDER BY seq DESC",
+            )?;
+            let rows = st
+                .query_map(params![thread, lowest, before], |row| Ok((row.get::<_, EventSeq>(0)?, row.get::<_, Option<String>>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((rows, floor))
+        })?;
+        let notices = rows.into_iter().map(|(seq, data)| (seq, data.and_then(|data| serde_json::from_str(&data).ok()))).collect();
+        Ok((notices, next))
+    }
+
     /// Keep a hydrated transcript aligned with the thread's acknowledged head.
     ///
     /// Read in bounded batches, releasing the connection between them: a long thread (tens of thousands of events,
@@ -3215,6 +3258,42 @@ mod tests {
         assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
         let through = events[400].seq;
         assert_eq!(store.events_for_thread_through(thread.id, through).unwrap().len(), 401);
+    }
+
+    #[test]
+    fn provider_notice_data_batches_bound_the_events_scanned_not_just_the_notices() {
+        let (store, thread) = thread_fixture();
+        let notice = |data: Option<serde_json::Value>| EventPayload::ProviderNotice {
+            level: NoticeLevel::Info,
+            text: "notice".into(),
+            data,
+            problem: None,
+        };
+        let oldest = store.event_append(thread.id, None, notice(Some(serde_json::json!({"mark": "oldest"})))).unwrap();
+        // More non-notice events than two batches scan: the first batch
+        // from the top must come back with a cursor, and the next batch
+        // empty-handed, rather than either scanning the whole history
+        // looking for a notice.
+        for _ in 0..2200 {
+            store.event_append(thread.id, None, EventPayload::WorktreeRestored { branch: "main".into() }).unwrap();
+        }
+        let plain = store.event_append(thread.id, None, notice(None)).unwrap();
+        let newest = store.event_append(thread.id, None, notice(Some(serde_json::json!({"mark": "newest"})))).unwrap();
+
+        let (batch, next) = store.provider_notice_data_batch(thread.id, 0, i64::MAX).unwrap();
+        assert_eq!(batch, [(newest.seq, Some(serde_json::json!({"mark": "newest"}))), (plain.seq, None)], "newest first, object data only");
+        let next = next.expect("the filler events leave an older batch");
+        let (batch, next) = store.provider_notice_data_batch(thread.id, 0, next).unwrap();
+        assert!(batch.is_empty(), "a batch of filler events returns no notices: {batch:?}");
+        let next = next.expect("the oldest notice is still below");
+        let (batch, next) = store.provider_notice_data_batch(thread.id, 0, next).unwrap();
+        assert_eq!(batch, [(oldest.seq, Some(serde_json::json!({"mark": "oldest"})))]);
+        assert_eq!(next, None, "the range is exhausted");
+
+        // The lower bound excludes everything at or below it, so a caller
+        // that already checked through the newest notice reads nothing.
+        let (batch, next) = store.provider_notice_data_batch(thread.id, newest.seq, i64::MAX).unwrap();
+        assert!(batch.is_empty() && next.is_none());
     }
 
     #[test]

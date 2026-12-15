@@ -261,6 +261,69 @@ fn record_pr_receipt(fixture: &Fixture, thread: &Thread, number: u64, head: &str
         .unwrap();
 }
 
+#[tokio::test]
+async fn a_checkout_is_prepended_until_delivered_and_a_stale_receipt_hides_no_newer_checkout() {
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let head = Repo::new(&thread.cwd).rev_parse("HEAD").await.unwrap();
+    let message = UserMessage::text("Inspect the checkout");
+    let checked_through = |fixture: &Fixture| fixture.store.thread_get(thread.id).unwrap().unwrap().last_seq;
+
+    // An undelivered checkout is prepended on every send until delivery.
+    record_pr_receipt(&fixture, &thread, 7, &head, true);
+    let (context, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
+    assert!(serde_json::to_string(&context).unwrap().contains("pull request #7"));
+    let pending = pending.expect("the checkout is pending");
+    let (_, again) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
+    assert_eq!(again, Some(pending), "still pending before its delivery receipt");
+
+    // After delivery it stops being prepended, and a successful send may
+    // then mark the thread checked through its pre-delivery snapshot.
+    fixture.orchestrator.workspace_transition_delivered(thread.id, pending).unwrap();
+    let (context, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
+    assert_eq!(pending, None);
+    assert!(!serde_json::to_string(&context).unwrap().contains("pull request #7"));
+    fixture.orchestrator.mark_workspace_transition_checked(thread.id, checked_through(&fixture)).unwrap();
+
+    // Repair still matches the delivered checkout after later sends
+    // checked past it.
+    let params = repair_checkout_params(&thread, 7, &head);
+    assert!(fixture.orchestrator.pr_repair_receipt_matches(&thread, &params).await.unwrap());
+
+    // A newer checkout above the checked position is not hidden by the
+    // stale receipt for the older one.
+    record_pr_receipt(&fixture, &thread, 8, &head, true);
+    let (context, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
+    assert!(pending.is_some(), "the newer checkout is pending");
+    assert!(serde_json::to_string(&context).unwrap().contains("pull request #8"));
+}
+
+#[tokio::test]
+async fn a_delivery_receipt_separated_from_its_checkout_by_a_scan_batch_is_honored() {
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let head = Repo::new(&thread.cwd).rev_parse("HEAD").await.unwrap();
+    record_pr_receipt(&fixture, &thread, 7, &head, true);
+    let message = UserMessage::text("Inspect the checkout");
+    let (_, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
+    let pending = pending.expect("the checkout is pending");
+
+    // More events than one scan batch holds land between the checkout and
+    // its delivery receipt, so the receipt is read in an earlier batch
+    // than the checkout it covers.
+    for _ in 0..1100 {
+        fixture
+            .store
+            .event_append(
+                thread.id,
+                None,
+                EventPayload::ProviderNotice { level: NoticeLevel::Info, text: "filler".into(), data: None, problem: None },
+            )
+            .unwrap();
+    }
+    fixture.orchestrator.workspace_transition_delivered(thread.id, pending).unwrap();
+    let (_, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
+    assert_eq!(pending, None, "the receipt across the batch boundary is honored");
+}
+
 // Repair preparation requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]

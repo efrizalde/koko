@@ -4308,6 +4308,11 @@ impl Orchestrator {
         );
 
         let mut workspace_transition = None;
+        // The pre-delivery snapshot a successful send may mark checked for
+        // checkout notices, set only when the check ran and found none
+        // pending. A notice appended while the provider starts sits above
+        // this sequence, so marking it can never skip that notice.
+        let mut workspace_checked_through = None;
         let delivery = if is_compact_message(&message) {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
@@ -4317,6 +4322,9 @@ impl Orchestrator {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
                 Ok((workspace_message, transition)) => {
                     workspace_transition = transition;
+                    if transition.is_none() {
+                        workspace_checked_through = Some(thread.last_seq);
+                    }
                     // A brief the user changed since this Coordinator's session began
                     // rides in front of the next message, in the provider's copy only.
                     let brief_update = self.lead_brief_update(&thread, &live).await.unwrap_or_else(|error| {
@@ -4445,6 +4453,8 @@ impl Orchestrator {
             self.switch_context_delivered(thread.id)?;
             if let Some(sequence) = workspace_transition {
                 self.workspace_transition_delivered(thread.id, sequence)?;
+            } else if let Some(through) = workspace_checked_through {
+                self.mark_workspace_transition_checked(thread.id, through)?;
             }
         }
         tracing::info!(
