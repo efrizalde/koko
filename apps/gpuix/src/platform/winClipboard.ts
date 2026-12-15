@@ -116,16 +116,19 @@ function bind(): WinClipboardCalls {
     RtlMoveMemory: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.void },
   })
   const u = user32.symbols, k = kernel32.symbols
+  // bun-types widens pointer returns to include bigint; at runtime they are numbers or null.
+  const pointer = (value: Pointer | bigint | null): Pointer | null =>
+    typeof value === 'bigint' ? (value === 0n ? null : (Number(value) as Pointer)) : value
   return {
     openClipboard: () => u.OpenClipboard(null) !== 0,
     closeClipboard: () => { u.CloseClipboard() },
     emptyClipboard: () => u.EmptyClipboard() !== 0,
     isTextAvailable: () => u.IsClipboardFormatAvailable(CF_UNICODETEXT) !== 0,
-    getText: () => u.GetClipboardData(CF_UNICODETEXT),
+    getText: () => pointer(u.GetClipboardData(CF_UNICODETEXT)),
     setText: (memory) => u.SetClipboardData(CF_UNICODETEXT, memory) !== null,
-    alloc: (size) => k.GlobalAlloc(GMEM_MOVEABLE, size),
+    alloc: (size) => pointer(k.GlobalAlloc(GMEM_MOVEABLE, size)),
     free: (memory) => { k.GlobalFree(memory) },
-    lock: (memory) => k.GlobalLock(memory),
+    lock: (memory) => pointer(k.GlobalLock(memory)),
     unlock: (memory) => { k.GlobalUnlock(memory) },
     size: (memory) => Number(k.GlobalSize(memory)),
     copyTo: (target, bytes) => { k.RtlMoveMemory(target, bytes, bytes.byteLength) },
