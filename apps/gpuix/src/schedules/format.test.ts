@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
+import { clockLabel, countdown, daysCaption, fitWords, listLine, outcomeLabel, presetOf, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -141,6 +141,7 @@ describe('repoReview', () => {
     expect(review.tone).toBe('warning')
     expect(review.body).toContain('Claude Code runs the prompt below in this project every weekday')
     expect(review.body).toContain('asks before it edits files or runs commands')
+    expect(review.body).toContain('long time to finish')
   })
   test('full access is called out', () => {
     const review = repoReview(shared({ key: 'nightly', content_hash: 'a' }, { permission_mode: 'full-access' }), 'Codex')!
@@ -152,5 +153,18 @@ describe('repoReview', () => {
     expect(repoReview(shared({ key: 'k', content_hash: 'a', approved_hash: 'a' }), 'x')).toMatchObject({ approve: false, tone: 'info' })
     expect(repoReview(shared({ key: 'k', content_hash: '', approved_hash: 'a', problem: 'Unknown field `foo`.' }), 'x')).toMatchObject({ approve: false, tone: 'danger' })
     expect(repoReview(shared({ key: 'k', content_hash: 'a', approved_hash: 'a', retired_at: '2026-12-12T00:00:00Z' }), 'x')).toMatchObject({ approve: false, tone: 'neutral' })
+  })
+})
+
+describe('outcomeLabel', () => {
+  const run = (patch: Record<string, unknown>) => ({ outcome: 'started', trigger: 'catch_up', occurrences: 1, ...patch }) as never
+  test('sleep is named only when the run carries sleep evidence', () => {
+    expect(outcomeLabel(run({ after_sleep: true }))).toBe('Ran late after sleep')
+    expect(outcomeLabel(run({}))).toBe('Ran late')
+    expect(outcomeLabel(run({ outcome: 'skipped', after_sleep: true, occurrences: 3 }))).toBe('Skipped after sleep · 3 missed runs')
+  })
+  test('a script approval says how long a run can take', () => {
+    const shared = { ...draft(), name: 'Backup', prompt: '', script: 'backup.sh', permission_mode: 'supervised', repo: { key: 'backup', content_hash: 'a' } } as unknown as Schedule
+    expect(repoReview(shared, 'Claude Code')!.body).toContain('long-running: the script can run for up to 10 minutes')
   })
 })

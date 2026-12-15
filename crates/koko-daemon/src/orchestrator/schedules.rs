@@ -185,13 +185,78 @@ fn first_line(prompt: &str) -> String {
     name
 }
 
-/// What the thread receives: a "From schedule …" row, then the prompt. Providers get only the prompt.
-pub(crate) fn run_message(schedule_id: ScheduleId, name: &str, prompt: &str) -> UserMessage {
+/// What the thread receives: a "From schedule …" row, then the prompt as written. Providers get
+/// the prompt, plus a late run's timing context in place of the row; on time they get only the
+/// prompt, byte-identical to a run with no note.
+pub(crate) fn run_message(schedule_id: ScheduleId, name: &str, prompt: &str, late: Option<(&str, &str)>) -> UserMessage {
+    let (label, context) = match late {
+        Some((label, context)) => (format!(" · {label}"), Some(context.to_string())),
+        None => (String::new(), None),
+    };
     UserMessage {
         parts: vec![
-            ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: format!("From schedule {name}"), schedule_id: Some(schedule_id) },
+            ContentPart::SystemRow {
+                kind: SystemRowKind::Schedule,
+                text: format!("From schedule {name}{label}"),
+                schedule_id: Some(schedule_id),
+                context,
+            },
             ContentPart::Text { text: prompt.to_string() },
         ],
+    }
+}
+
+/// A delay in words: "25 minutes", "2 hours", "3 days 4 hours".
+fn delay_words(delay: chrono::Duration) -> String {
+    let minutes = delay.num_minutes().max(1);
+    let (days, hours, mins) = (minutes / 1440, (minutes % 1440) / 60, minutes % 60);
+    let part = |n: i64, unit: &str| (n > 0).then(|| format!("{n} {unit}{}", if n == 1 { "" } else { "s" }));
+    let parts: Vec<String> = [part(days, "day"), part(hours, "hour"), part(mins, "minute")].into_iter().flatten().collect();
+    parts.join(" ")
+}
+
+/// An instant in the schedule's zone, named: "2026-11-29 09:00 UTC".
+fn zoned(at: DateTime<Utc>, zone: &jiff::tz::TimeZone) -> String {
+    let stamp = jiff::Timestamp::from_millisecond(at.timestamp_millis()).unwrap_or(jiff::Timestamp::MIN);
+    let name = zone.iana_name().unwrap_or("UTC");
+    format!("{} {name}", stamp.to_zoned(zone.clone()).strftime("%Y-%m-%d %H:%M"))
+}
+
+/// The run record's lateness sentence, and the model's neutral context for the same run. Sleep is
+/// named only with sleep evidence; without it the lateness is plain and unattributed.
+fn late_words(
+    due: DateTime<Utc>,
+    started: DateTime<Utc>,
+    zone: &jiff::tz::TimeZone,
+    after_sleep: bool,
+    skipped: bool,
+) -> (String, String, String) {
+    let delay = delay_words(started - due);
+    let (due, started) = (zoned(due, zone), zoned(started, zone));
+    if after_sleep {
+        (
+            if skipped {
+                format!("Missed after sleep: due {due}, recorded {started}, {delay} late.")
+            } else {
+                format!("Ran after sleep: due {due}, started {started}, {delay} late.")
+            },
+            format!(
+                "Timing note: this scheduled run was due at {due} and is starting at {started}, {delay} late, after this computer slept. Use the current time, not the scheduled time, for anything time-sensitive."
+            ),
+            format!("ran after sleep, {delay} late"),
+        )
+    } else {
+        (
+            if skipped {
+                format!("Missed: due {due}, recorded {started}, {delay} late.")
+            } else {
+                format!("Ran late: due {due}, started {started}, {delay} late.")
+            },
+            format!(
+                "Timing note: this scheduled run was due at {due} and is starting at {started}, {delay} late. Use the current time, not the scheduled time, for anything time-sensitive."
+            ),
+            format!("ran {delay} late"),
+        )
     }
 }
 
@@ -1114,11 +1179,15 @@ impl Orchestrator {
             // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
             // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
             // twice, and a paused schedule or a manual run keeps the failed marking below.
+            // A run with a check or script may already have done work when the host stopped, so it
+            // is never rerun; only a prompt-only launch that reached nothing is restored.
             if delivered.is_none()
                 && run.trigger != ScheduleRunTrigger::Manual
                 && let Some(due) = run.due_at
                 && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
                 && schedule.enabled
+                && schedule.pre_run_check.is_none()
+                && schedule.script.is_none()
                 && schedule.timing.after_finish_minutes().is_some()
                 && matches!(self.inner.store.schedule_restore_due(run.id, run.schedule_id, due), Ok(true))
             {
@@ -1142,12 +1211,18 @@ impl Orchestrator {
                 None => {
                     run.outcome = ScheduleRunOutcome::Failed;
                     run.reason = Some(RESTART_REASON.into());
+                    run.ended_at = Some(Utc::now());
                     // It never reached a thread, so it has none to open.
                     run.thread_id = None;
                 }
             }
             if let Err(error) = self.inner.store.schedule_run_update(&run) {
                 tracing::warn!(schedule = %run.schedule_id, %error, "could not record a schedule run a restart cut off");
+            }
+            // A finish-relative cadence counts from this end, as for any ended run; other timings
+            // keep the next due time the claim already set.
+            if let Some(ended) = run.ended_at {
+                self.schedule_after_finish_next(run.schedule_id, &run, ended);
             }
             self.publish_schedule(run.schedule_id);
         }
@@ -1171,9 +1246,9 @@ impl Orchestrator {
         let schedules = self.inner.store.schedules_list(None)?;
         // Confirmed wake (#419): while it is unconfirmed, due runs wait unclaimed. Their due times stay
         // put, so nothing is dropped and catch-up coalesces whatever passed once the gate opens.
-        let (confirmed, release) = {
+        let (confirmed, release, sleep_evidence) = {
             let gate = self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            (gate.is_confirmed(), gate.last_release())
+            (gate.is_confirmed(), gate.last_release(), gate.last_sleep_evidence())
         };
         if !confirmed {
             let due: Vec<ScheduleId> = schedules
@@ -1218,6 +1293,9 @@ impl Orchestrator {
             };
             let late = now - due > MISSED_GRACE;
             let skip = late && schedule.missed == ScheduleMissed::Skip;
+            // Sleep is claimed only for a run this wake held, with sleep evidence behind it.
+            let held_sleep = sleep_evidence && held.contains(&schedule.id);
+            let after_sleep = late && held_sleep;
             // A skipped missed run executes nothing, so it never waits for a slot (#299).
             if !skip && active >= MAX_PARALLEL_RUNS {
                 waiting.push(schedule.id);
@@ -1242,11 +1320,13 @@ impl Orchestrator {
                 thread_id: None,
                 outcome: if skip { ScheduleRunOutcome::Skipped } else { ScheduleRunOutcome::Starting },
                 reason: match (skip, held.contains(&schedule.id).then_some(release).flatten()) {
-                    (true, Some(release)) => Some(format!("{} {}", missed_reason(occurrences), release.waited_reason())),
+                    (true, Some(release)) => Some(format!("{} {}", missed_reason(occurrences), release.waited_reason(held_sleep))),
                     (true, None) => Some(missed_reason(occurrences)),
-                    (false, Some(release)) => Some(release.waited_reason().to_string()),
+                    (false, Some(release)) => Some(release.waited_reason(held_sleep).to_string()),
                     (false, None) => None,
                 },
+                late_note: late.then(|| late_words(due, now, &zone, after_sleep, skip).0),
+                after_sleep,
                 ended_at: skip.then_some(now),
                 check_output: None,
                 output: None,
@@ -1281,6 +1361,11 @@ impl Orchestrator {
             changed
         };
         drop(reserved);
+        // A held run that waited for a slot keeps its wake marking, so its note survives the wait.
+        {
+            let mut wake_held = self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            wake_held.extend(waiting.iter().copied().filter(|id| held.contains(id)));
+        }
         for id in changed {
             tracing::info!(schedule = %id, "a due schedule's run-slot wait changed");
             self.publish_schedule(id);
@@ -1359,6 +1444,8 @@ impl Orchestrator {
             thread_id: (schedule.thread_policy == ScheduleThreadPolicy::NewEach).then(Uuid::now_v7),
             outcome: ScheduleRunOutcome::Starting,
             reason: None,
+            late_note: None,
+            after_sleep: false,
             ended_at: None,
             check_output: None,
             output: None,
@@ -1452,10 +1539,21 @@ impl Orchestrator {
             .ok_or_else(|| anyhow!("The schedule's project was removed. Choose another project."))?;
         let keep = schedule.thread_policy.keeps_thread();
         let kept = schedule.thread_id.filter(|_| keep);
+        // A late run carries its timing to the model; the prompt itself is never rewritten.
+        let (late_context, late_label) = match (run.late_note.as_ref(), run.due_at) {
+            (Some(_), Some(due)) => {
+                let zone = timing::zone(&schedule.time_zone).unwrap_or(jiff::tz::TimeZone::UTC);
+                let (_, context, label) = late_words(due, Utc::now(), &zone, run.after_sleep, false);
+                (Some(context), Some(label))
+            }
+            _ => (None, None),
+        };
         let mut launch = ScheduleLaunch {
             schedule_id: schedule.id,
             schedule_name: schedule.name.clone(),
             prompt: schedule.prompt.clone(),
+            late_context,
+            late_label,
             pre_run_check: schedule.pre_run_check.clone(),
             script: schedule.script.clone(),
             provider: schedule.provider.clone(),
@@ -1769,7 +1867,11 @@ impl Orchestrator {
                 return remember(result);
             }
         }
-        let message = run_message(launch.schedule_id, &launch.schedule_name, &launch.prompt);
+        let late = match (&launch.late_label, &launch.late_context) {
+            (Some(label), Some(context)) => Some((label.as_str(), context.as_str())),
+            _ => None,
+        };
+        let message = run_message(launch.schedule_id, &launch.schedule_name, &launch.prompt, late);
         if let Some(thread_id) = launch.continue_thread
             && let Some(thread) = self.inner.store.thread_get(thread_id)?
             && thread.status != ThreadStatus::Archived
@@ -1952,6 +2054,13 @@ impl Orchestrator {
         })
     }
 
+    /// Restart recovery cut this turn off: its schedule run settles host-stopped, not cancelled.
+    pub(super) fn mark_schedule_host_stopped(&self, turn_id: TurnId) {
+        if self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{turn_id}")).ok().flatten().is_some() {
+            let _ = self.inner.store.meta_set(&format!("{HOST_STOPPED_PREFIX}{turn_id}"), "1");
+        }
+    }
+
     /// Follow the turn `message_id` starts, so the run records how it ended.
     fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId) {
         self.follow_run_message(message_id, &run_id.to_string());
@@ -1985,7 +2094,13 @@ impl Orchestrator {
         }
         let failure = match &event.payload {
             EventPayload::TurnCompleted { stop_reason: StopReason::Completed | StopReason::MaxTurns, .. } => None,
-            EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. } => Some("The run was stopped.".to_string()),
+            EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. } => {
+                Some(if self.shutting_down() || store.meta_get(&format!("{HOST_STOPPED_PREFIX}{turn_id}"))?.is_some() {
+                    HOST_STOPPED_REASON.to_string()
+                } else {
+                    "The run was stopped.".to_string()
+                })
+            }
             EventPayload::TurnCompleted { stop_reason: StopReason::Error, .. } => Some("The run failed.".to_string()),
             EventPayload::TurnFailed { problem, .. } => Some(turn_failure(problem.as_ref())),
             _ => return Ok(()),
@@ -1993,6 +2108,7 @@ impl Orchestrator {
         let key = format!("{RUN_TURN_PREFIX}{turn_id}");
         let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
         store.meta_delete_prefix(&key)?;
+        store.meta_delete_prefix(&format!("{HOST_STOPPED_PREFIX}{turn_id}"))?;
         if let Some(remote) = RemoteRun::decode(&value) {
             // The schedule moved here since the run started: it is a run of this machine's own now.
             if let Some(run) = store.schedule_run_get(remote.run_id)? {
@@ -2087,7 +2203,11 @@ const FRESH_SUFFIX: &str = ":fresh";
 /// `meta` keys that follow a run's turn: its message id, then its turn id, to the run id.
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
-const RESTART_REASON: &str = "Koko stopped before this run started. The next run is on schedule.";
+const RESTART_REASON: &str = "Koko stopped before this run started. It was not rerun, and the next run is on schedule.";
+/// A run cut off by the host stopping, as against a person's cancel ("The run was stopped.").
+const HOST_STOPPED_REASON: &str =
+    "Koko stopped while this run was going, so it was cut off. It was not rerun, and the next run is on schedule.";
+const HOST_STOPPED_PREFIX: &str = "schedule_run_host_stopped:";
 
 /// The failure's headline when Koko could word it; the thread shows the rest.
 fn turn_failure(problem: Option<&koko_protocol::rpc::Problem>) -> String {

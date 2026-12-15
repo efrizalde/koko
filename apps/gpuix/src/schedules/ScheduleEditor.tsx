@@ -1008,7 +1008,7 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
               <Label color={t.text} size={13} lineHeight={18}>{outcomeLabel(run)}</Label>
               <Label color={t.textTertiary} size={12} lineHeight={16}>
-                {[fullWhen(run.started_at), run.reason ?? run.machine_name].filter(Boolean).join(' · ')}
+                {[fullWhen(run.started_at), run.late_note, run.reason ?? run.machine_name].filter(Boolean).join(' · ')}
               </Label>
               {(run.output ?? run.check_output) && (
                 <Label color={t.textSecondary} size={12} lineHeight={16}>{(run.output ?? run.check_output)!.split('\n').slice(0, 3).join('\n')}</Label>

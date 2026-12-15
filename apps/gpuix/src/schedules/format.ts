@@ -196,11 +196,11 @@ export function outcomeLabel(run: ScheduleRun): string {
     case 'starting':
       return 'Starting…'
     case 'started':
-      return (run.trigger === 'manual' ? 'Ran now' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
+      return (run.trigger === 'manual' ? 'Ran now' : run.after_sleep ? 'Ran late after sleep' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
     case 'skipped':
-      return 'Skipped' + missed
+      return (run.after_sleep ? 'Skipped after sleep' : 'Skipped') + missed
     case 'succeeded':
-      return (run.trigger === 'manual' ? 'Ran now' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
+      return (run.trigger === 'manual' ? 'Ran now' : run.after_sleep ? 'Ran late after sleep' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
     case 'failed':
       return run.thread_id ? 'Failed' : 'Didn’t start'
   }
@@ -276,7 +276,9 @@ export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 
   if (!repo.content_hash) return { tone: 'danger', title: `Its entry in ${file} can’t be read`, body: 'It won’t run until the file is fixed.', detail: repo.problem ?? undefined, approve: false }
   if (repo.approved_hash === repo.content_hash) return { tone: 'info', title: `Shared in ${file}`, body: 'Approved on this computer. To change it, edit the file; any change needs your approval again.', approve: false }
   const permission = PERMISSION_WORDS[schedule.permission_mode ?? 'supervised']
-  const what = `If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.`
+  // A run can be long: say so before approval, with the script cap where there is one.
+  const longRunning = schedule.script ? ' Each run is long-running: the script can run for up to 10 minutes.' : ' A run can take a long time to finish.'
+  const what = `If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.${longRunning}`
   const changed = repo.approved_hash ? 'Its entry changed since you approved it, so it’s paused. ' : ''
   return {
     tone: schedule.permission_mode === 'full-access' ? 'danger' : 'warning',

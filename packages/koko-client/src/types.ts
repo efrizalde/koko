@@ -849,6 +849,8 @@ export interface SystemRowPart {
   text: string;
   /** The schedule that started this run (`kind: "schedule"`), when the run recorded it. Absent on older rows. */
   schedule_id?: string;
+  /** Provider-only context for the row; clients never draw it. */
+  context?: string | null;
 }
 
 export interface UserMessage {
@@ -3077,6 +3079,10 @@ export interface ScheduleRun {
   thread_id?: ThreadId | null;
   outcome: ScheduleRunOutcome;
   reason?: string | null;
+  /** Due time and delay, worded for a person, when the run was meaningfully late. */
+  late_note?: string | null;
+  /** The lateness followed sleep, on sleep evidence rather than a clock gap alone. */
+  after_sleep?: boolean;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
   /** The pre-run check's bounded output, when one ran. */
