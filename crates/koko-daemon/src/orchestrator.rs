@@ -1542,6 +1542,16 @@ fn carries_instructions_in_conversation(kind: ProviderKind) -> bool {
     matches!(kind, ProviderKind::Cursor | ProviderKind::Antigravity | ProviderKind::GrokBuild)
 }
 
+/// How a send is taken: queued behind a running turn or started now, whether
+/// its id may replay, an interaction mode for this turn only, and whether a
+/// request-too-large rejection continues as a handoff (`oversized.rs`).
+struct SendOptions {
+    queued: bool,
+    retryable: bool,
+    interaction_override: Option<InteractionMode>,
+    recover_oversized: bool,
+}
+
 /// How `send_with_id` took a message.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Admission {
@@ -3136,7 +3146,13 @@ impl Orchestrator {
         retryable: bool,
         interaction_override: Option<InteractionMode>,
     ) -> Result<(TurnId, MessageId, Admission)> {
-        self.send_with_id_recovering(thread_id, message_id, message, queued, retryable, interaction_override, true).await
+        self.send_with_id_recovering(
+            thread_id,
+            message_id,
+            message,
+            SendOptions { queued, retryable, interaction_override, recover_oversized: true },
+        )
+        .await
     }
 
     /// `send_with_id`, with `recover_oversized` off for an explicit retry of
@@ -3147,11 +3163,9 @@ impl Orchestrator {
         thread_id: ThreadId,
         message_id: MessageId,
         mut message: UserMessage,
-        queued: bool,
-        retryable: bool,
-        interaction_override: Option<InteractionMode>,
-        recover_oversized: bool,
+        options: SendOptions,
     ) -> Result<(TurnId, MessageId, Admission)> {
+        let SendOptions { queued, retryable, interaction_override, recover_oversized } = options;
         // Drain epoch (#305): captured as the send arrives and checked where
         // work is created, so a send admitted before a drain cannot create
         // work after it starts. Queued dispatch is the daemon's own work: it
@@ -6158,8 +6172,14 @@ impl Orchestrator {
         }
         // An explicit retry sends the same turn again as it was: even after a
         // request-too-large rejection it is not converted into a handoff.
-        let (turn_id, message_id, admission) =
-            self.send_with_id_recovering(thread_id, Uuid::now_v7(), message, false, false, None, false).await?;
+        let (turn_id, message_id, admission) = self
+            .send_with_id_recovering(
+                thread_id,
+                Uuid::now_v7(),
+                message,
+                SendOptions { queued: false, retryable: false, interaction_override: None, recover_oversized: false },
+            )
+            .await?;
         if admission == Admission::Started {
             self.inner.regenerating.lock().await.insert(thread_id, (turn_id, message_id, session_restarted));
         }
