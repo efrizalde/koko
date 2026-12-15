@@ -79,6 +79,7 @@ Finished child threads now archive with their parent, MCP servers can be set up 
 - [Retry a connection-failed editor save once on reconnect](https://github.com/efrizalde/koko/pull/706)
 - [Skip tunnel fake-IP addresses in pairing invitations](https://github.com/efrizalde/koko/pull/707)
 - [Continue the thread after a request-too-large rejection](https://github.com/efrizalde/koko/pull/708)
+- [Pass updated_at to the mobile archived toast](https://github.com/efrizalde/koko/pull/727)
 - [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.5)
 
 ### Stable 0.2.4 · 2026-12-15

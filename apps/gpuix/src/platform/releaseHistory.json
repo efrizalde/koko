@@ -306,6 +306,10 @@
         "url": "https://github.com/efrizalde/koko/pull/708"
       },
       {
+        "label": "Pass updated_at to the mobile archived toast",
+        "url": "https://github.com/efrizalde/koko/pull/727"
+      },
+      {
         "label": "Published macOS, Windows, Linux, and Android assets",
         "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.5"
       }
