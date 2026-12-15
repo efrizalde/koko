@@ -13,7 +13,7 @@ expression: schema_for!(ThreadsCreateParams)
       "default": false
     },
     "project_id": {
-      "description": "Omit to create a free chat in the daemon-owned neutral workspace.",
+      "description": "Omit to create a free chat in its own daemon-owned folder.",
       "type": [
         "string",
         "null"
