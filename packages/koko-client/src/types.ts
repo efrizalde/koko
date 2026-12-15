@@ -480,6 +480,14 @@ export interface Thread {
    */
   diff_layout?: DiffLayout | null;
   /**
+   * The branch the checkout was on when this thread last ran, for a local
+   * (non-worktree, single-repository) thread. Clients compare it with the
+   * checkout's current branch and warn before a send resumes the thread on
+   * a different one. Absent for worktree and group threads, a detached or
+   * non-git checkout, and threads that have not run since this was recorded.
+   */
+  branch?: string | null;
+  /**
    * Set when this thread was forked from another thread's settled turn: the
    * source, the boundary turn, and how the provider conversation carried
    * over. Only the daemon sets it; the source thread is never changed.
