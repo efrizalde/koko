@@ -163,7 +163,11 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
       <Button size="sm" variant="ghost" onClick={() => cancelSideSelection(request)}>Discard quote</Button>
     </div>}
     <div testId="dock-side-conversation" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
-      {side ? <ThreadPage selectedId={targetId} /> : <LoadingLines />}
+      {side ? <ThreadPage selectedId={targetId} onOpenMain={side.forked_from?.thread_id === ownerId ? () => {
+        const main = mainChatPane(ownerId, host, machine)
+        if (main) selectTab(main, CHAT)
+        else openThread(ownerId, machine)
+      } : undefined} /> : <LoadingLines />}
     </div>
   </>
 }

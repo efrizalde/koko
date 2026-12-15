@@ -20,6 +20,7 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { subscribe, threadSyncKey, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSyncingVisible } from './transcript/warm.ts'
+import { sideHistory } from './transcript/sideHistory.ts'
 import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
@@ -111,17 +112,19 @@ function useTranscriptScrollbar(dark: boolean) {
   return { scrollbarColor, showScrollbar }
 }
 
-export function Transcript() {
+export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
   const pane = usePaneAccess()
   const t = useTheme()
   const { scrollbarColor, showScrollbar } = useTranscriptScrollbar(t.variant === 'dark')
   const renderer = useGpuixRequired()
   const threadId = useApp((s) => s.selectedId)
   const thread = useApp(s => s.open.thread)
-  const blocks = usePacedBlocks()
+  const paced = usePacedBlocks()
+  const sideFork = onOpenMain ? thread?.forked_from : null
+  const { blocks, marker } = useMemo(() => sideHistory(paced, sideFork), [paced, sideFork])
   const loaded = useApp((s) => s.open.loaded)
   const syncing = useSyncingVisible(useApp((s) => (s.selectedId ? threadSyncKey(s.selectedId, 'generation' in s ? (s as { machineId?: string }).machineId : s.selectedMachineId) : null)))
-  const hasEarlier = useApp((s) => s.open.nextBeforeSeq != null)
+  const hasEarlier = useApp((s) => s.open.nextBeforeSeq != null) && !marker
   const loadingEarlier = useApp((s) => !!s.open.loadingEarlier)
   const threadRunning = useApp((s) => s.open.thread?.status === 'running' || s.open.thread?.status === 'awaiting-approval')
   const earlierError = useEarlierError()
@@ -232,13 +235,14 @@ export function Transcript() {
   // or two tall, and the reader cannot scroll any higher to re-enter the top. So after it lays out, a reader still at
   // the top gets the next page too, up to `TOP_CHAIN` pages per visit to the top.
   const loadFromTop = useCallback(function next(chain = 0) {
+    if (sideFork && sideHistory(pane.get().open.blocks, sideFork).marker) return
     const id = pane.get().selectedId
     void loadEarlier(pane.id).then(nothing => {
       const still = () => nearTop.current && !pane.frozen && pane.get().selectedId === id
       if (nothing) { if (still()) next(chain) }
       else if (chain + 1 < TOP_CHAIN) setTimeout(() => { if (still() && pane.get().open.nextBeforeSeq != null) next(chain + 1) }, 120)
     })
-  }, [pane])
+  }, [pane, sideFork])
 
   useEffect(() => {
     setCodeState(threadId ? scrollAnchors.get(`${pane.id}:${threadId}`)?.code ?? {} : {})
@@ -583,7 +587,7 @@ export function Transcript() {
       </div>
     )
 
-  if (turns.length === 0)
+  if (turns.length === 0 && !marker)
     return (
       <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
         {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
@@ -688,7 +692,7 @@ export function Transcript() {
             : [
                 <div key="__top" style={{ display: 'flex', flexDirection: 'column' }}>
                   <div ref={topRef} testId={`transcript-top:${pane.id}`} style={{ height: 16 }} />
-                  <QuotedFromRow />
+                  {marker ? <Row><ForkedRow block={marker} onOpenMain={onOpenMain} /></Row> : <QuotedFromRow />}
                 </div>,
               ]),
           ...(windowIndices ? windowIndices.filter(i => i > 0 && i < count - 1).map(i => i - 1) : rows.map((_,i) => i)).map(index => {
