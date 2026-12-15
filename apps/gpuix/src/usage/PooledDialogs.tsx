@@ -136,7 +136,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
     if (!client || !doc) return
     setBusy(true)
     try {
-      const saved = await client.call('settings.update', { settings: { ...doc, usage: { model_prices: prices, model_mappings: mappings } }, base: doc })
+      const saved = await client.call('settings.update', { settings: { ...doc, usage: { ...doc.usage, model_prices: prices, model_mappings: mappings } }, base: doc })
       setSettings(saved)
       onSaved()
       onClose()

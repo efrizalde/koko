@@ -1,3 +1,5 @@
+import { PROVIDER_DISPLAY_NAME, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import { useSettings, updateSettings } from '../settings/store.ts'
 import { N } from '../nav/glyphs.ts'
 import { ProblemLine } from '../problems/Line.tsx'
 import { resolveAction } from '../problems/actions.ts'
@@ -17,7 +19,7 @@ import { amount, cached, combine, missing, PERIODS, rangeStart, type Metric, typ
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
-import { getNav, useNav } from '../nav/store.ts'
+import { getNav, setNav, useNav } from '../nav/store.ts'
 import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
@@ -29,11 +31,13 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { TextField } from '../kit/Field.tsx'
 
 const dayLabel = (key: string, year = false) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC', ...(year ? { year: 'numeric' } : {}) })
+const TRACKABLE = Object.keys(PROVIDER_DISPLAY_NAME) as ProviderKind[]
+const ALL_TRACKED: ProviderKind[] = []
 const TABS = [['usage', 'Usage'], ['limits', 'Limits']] as const
 type Tab = typeof TABS[number][0]
 const storedTab = load('usage.tab', null)
-let lastTab: Tab = storedTab === 'limits' ? 'limits' : 'usage'
-type Loaded = { period: Period; group: UsageGroup; revision: number; summary: UsageSummaryResult; timeline: UsageRow[]; now: number }
+const defaultTab: Tab = storedTab === 'limits' ? 'limits' : 'usage'
+type Loaded = { tracking: string; period: Period; group: UsageGroup; revision: number; summary: UsageSummaryResult; timeline: UsageRow[]; now: number }
 const GROUPS = [{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'project', label: 'Project' }, { value: 'day', label: 'Day' }]
 const COLUMNS = ['Turns', 'Input', 'Output', 'Cached', 'Tokens', 'Cost']
 
@@ -58,16 +62,30 @@ function UsageLoading({ limits = false }: { limits?: boolean }) {
 export function UsagePage() {
   const t = useTheme()
   const connection = useApp(s => s.status)
-  const [tab, setTab] = useState<Tab>(lastTab)
+  const tab = useNav(s => s.usageTab ?? defaultTab)
+  const [forecastOpen, setForecastOpen] = useState(false)
   const running = useApp(s => s.threads.filter(t => t.status === 'running').length)
   const limits = useNav(s => s.limits)
+  const { settings, saving, error: settingsError } = useSettings()
+  const excluded = settings?.usage?.untracked_providers ?? ALL_TRACKED
+  const tracking = excluded.join(',')
+  const toggle = (kind: ProviderKind) => {
+    const next = excluded.includes(kind) ? excluded.filter(p => p !== kind) : [...excluded, kind]
+    void updateSettings({ usage: { ...settings?.usage, untracked_providers: next } })
+  }
   const fillMode = useLimitFillMode()
   const refreshing = useNav(s => s.limitsRefreshing.length > 0)
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
   const [accountLimits, setAccountLimits] = useState<ProviderLimits[]>([])
   const [machines, setMachines] = useState<MachineUsageStatus[]>([])
-  const [quotaSources, setQuotaSources] = useState<QuotaSourceStatus[]>([])
-  const [forecast, setForecast] = useState<QuotaForecast | undefined>(undefined)
+  const [allSources, setQuotaSources] = useState<QuotaSourceStatus[]>([])
+  const quotaSources = allSources.filter(s => !excluded.includes(s.provider))
+  const [rawForecast, setForecast] = useState<QuotaForecast | undefined>(undefined)
+  const forecast = rawForecast && { ...rawForecast,
+    pools: rawForecast.pools.filter(p => !excluded.includes(p.provider)),
+    headlines: rawForecast.headlines?.filter(p => !excluded.includes(p.provider)),
+    use_before_reset: rawForecast.use_before_reset?.filter(p => !excluded.includes(p.provider)),
+  }
   const [accountRevision, refreshAccounts] = useState(0)
   const [pooledRevision, refetchPooled] = useState(0)
   const [readingLimits, setReadingLimits] = useState(false)
@@ -80,7 +98,7 @@ export function UsagePage() {
     setReadingLimits(true)
     const unsubscribe = client.onNotification('usage.limits.changed', () => { if (!canceled) refetchPooled(n => n + 1) })
     void client.call('providers.accounts.list', {}).then(r => { if (!canceled) setAccounts(r.accounts) }, () => {})
-    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, ...(accountRevision > 0 ? { refresh: true } : {}) }).then(r => {
+    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, untracked_providers: excluded, ...(accountRevision > 0 ? { refresh: true } : {}) }).then(r => {
       if (canceled) return
       setAccountLimits(r.accounts ?? [])
       setMachines(r.machines ?? [])
@@ -88,24 +106,25 @@ export function UsagePage() {
       setForecast(r.forecast)
     }, () => {}).finally(() => { if (!canceled) setReadingLimits(false) })
     return () => { canceled = true; unsubscribe() }
-  }, [connection, accountRevision, pooledRevision, tab])
+  }, [connection, accountRevision, pooledRevision, tab, excluded])
   const accountFor = (entry: ProviderLimits) => accounts.find(a => a.key && entry.account_key && a.key === entry.account_key) ?? accounts.find(a => a.provider.kind === entry.provider && a.provider.instance === entry.instance)
-  const groups = [...new Set([...limits.map(l => l.provider), ...accountLimits.map(l => l.provider)])].flatMap(kind => {
+  const groups = [...new Set([...limits.map(l => l.provider), ...accountLimits.map(l => l.provider)])].filter(kind => !excluded.includes(kind)).flatMap(kind => {
     const pooled = accountLimits.filter(entry => entry.provider === kind && entry.limits.length)
     const cards = pooled.length ? pooled.map(entry => ({ entry, account: accountFor(entry) })) : [{ entry: limits.find(l => l.provider === kind), account: accounts.find(a => a.provider.kind === kind) }].filter((c): c is { entry: ProviderLimits; account: AccountSummary | undefined } => !!c.entry?.limits.length)
     return cards.length ? [{ kind, cards }] : []
   })
-  const newest = [...limits, ...accountLimits].reduce<string | undefined>((last, entry) => entry.updated_at && (!last || entry.updated_at > last) ? entry.updated_at : last, undefined)
+  const newest = [...limits, ...accountLimits].filter(l => !excluded.includes(l.provider)).reduce<string | undefined>((last, entry) => entry.updated_at && (!last || entry.updated_at > last) ? entry.updated_at : last, undefined)
   useLayoutEffect(() => {
-    if (takeUsageAnchor()) setTab('limits')
+    if (takeUsageAnchor()) setNav({ usageTab: 'limits' })
   }, [])
-  const changeTab = (next: Tab) => { lastTab = next; setTab(next); try { savePreference('usage.tab', next) } catch { /* the choice still holds for this run */ } }
+  const changeTab = (next: Tab) => { setNav({ usageTab: next }); try { savePreference('usage.tab', next) } catch { /* the choice still holds for this run */ } }
   const [requestedPeriod, setPeriod] = useState<Period>('7')
   const [metric, setMetric] = useState<Metric>('cost')
   const [selected, setSelected] = useState('')
   const [requestedGroup, setGroup] = useState<UsageGroup>('provider')
   const [revision, refresh] = useState(0)
-  const [loaded, setLoaded] = useState<Loaded | null>(null)
+  const [previous, setLoaded] = useState<Loaded | null>(null)
+  const loaded = previous?.tracking === tracking ? previous : null
   const [failure, setFailure] = useState<{ scope: string; error: Error } | null>(null)
   const [entryMotion] = useState(() => !getNav().keyboardNav)
   const previousRunning = useRef(running)
@@ -113,7 +132,7 @@ export function UsagePage() {
   const scope = `${connection}:${requestedPeriod}:${requestedGroup}`
   useEffect(() => {
     if (connection !== 'open') { setLoaded(null); return }
-    if (tab !== 'usage') return
+    if (tab !== 'usage' || saving) return
     const period = requestedPeriod, group = requestedGroup
     let canceled = false
     const now = Date.now()
@@ -123,10 +142,10 @@ export function UsagePage() {
     const timeline = period === '24h' ? client.call('usage.summary', { ...params, group_by: 'day_hour' })
       : group === 'day' ? summary : client.call('usage.summary', { ...params, group_by: 'day' })
     void Promise.all([summary, timeline]).then(([summary, timeline]) => {
-      if (!canceled) { setLoaded({ period, group, revision, summary, timeline: timeline.rows, now }); setFailure(null) }
+      if (!canceled) { setLoaded({ tracking, period, group, revision, summary, timeline: timeline.rows, now }); setFailure(null) }
     }, e => { if (!canceled) setFailure({ scope, error: asError(e) }) })
     return () => { canceled = true }
-  }, [scope, requestedPeriod, requestedGroup, revision, connection, tab])
+  }, [scope, requestedPeriod, requestedGroup, revision, connection, tab, saving, tracking])
   // Keep the last complete frame until its replacement arrives. Never relabel old points or rows.
   const current = loaded?.period === requestedPeriod && loaded.group === requestedGroup
   const error = failure?.scope === scope ? failure.error : null
@@ -156,22 +175,30 @@ export function UsagePage() {
         </Menu>
         {!!providers.length && <Menu testId="usage-provider" trigger={() => <Button chevron>{providerName(provider)}</Button>}>
           <MenuItem id="all" label="All providers" checked={!provider} testId="usage-provider-all" onSelect={() => setSelected('')} />
-          {providers.map(p => <MenuItem key={p.key} id={p.key} label={providerName(p.key)} checked={provider === p.key} testId={`usage-provider-${p.key}`} onSelect={() => setSelected(p.key)} />)}
+          {providers.map(p => <MenuItem key={p.key} id={p.key} iconNode={<ProviderMark kind={p.key} size={16} />} label={providerName(p.key)} checked={provider === p.key} testId={`usage-provider-${p.key}`} onSelect={() => setSelected(p.key)} />)}
         </Menu>}
       </div> : <div style={row}><Label color={t.textSecondary} size={12}>Limit bars fill by</Label><Segmented aria-label="Limit bars fill by" value={fillMode} options={[{ value: 'remaining', label: 'Remaining' }, { value: 'used', label: 'Used' }]} onChange={v => setLimitFillMode(v as LimitFillMode)} testId="usage-fill-mode" /></div>}
       <div style={{ ...row, gap: 8 }}>
         {tab === 'usage' && <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>}
         <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
+        {tab === 'limits' && <Menu testId="tracking-menu" trigger={() => <Button chevron>Tracked providers</Button>}>
+          {TRACKABLE.map(kind => <MenuItem key={kind} id={kind} testId={`tracking-${kind}`} iconNode={<ProviderMark kind={kind} size={16} />} label={PROVIDER_DISPLAY_NAME[kind]} checked={!excluded.includes(kind)} disabled={!settings} keepOpen onSelect={() => toggle(kind)} />)}
+        </Menu>}
         <Segmented aria-label="Usage view" value={tab} options={TABS.map(([value, label]) => ({ value, label }))} onChange={v => changeTab(v as Tab)} testId="usage-tab" />
       </div>
     </div> },
   ]
-  if (tab === 'limits' && !groups.length) sections.push({ key: 'limits-empty', content: refreshing || readingLimits ? <UsageLoading limits /> : <div style={{ ...column, gap: 10, paddingTop: 30, paddingBottom: 30, alignItems: 'flex-start' }}><Label color={t.text}>No account limits yet</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{ maxWidth: 440 }}>Limits appear here once a signed-in agent reports its plan windows. Refresh to read them now.</Label></div> })
+  if (tab === 'limits' && settingsError) sections.push({ key: 'tracking-error', content: <Label color={t.red}>Could not save provider tracking. Try again.</Label> })
+  if (tab === 'limits' && excluded.length === TRACKABLE.length) sections.push({ key: 'tracking-empty', content: <Label color={t.textSecondary}>Select a tracked provider to see its limits.</Label> })
+  else if (tab === 'limits' && !groups.length) sections.push({ key: 'limits-empty', content: refreshing || readingLimits ? <UsageLoading limits /> : <div style={{ ...column, gap: 10, paddingTop: 30, paddingBottom: 30, alignItems: 'flex-start' }}><Label color={t.text}>No account limits yet</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{ maxWidth: 440 }}>Limits appear here once a signed-in agent reports its plan windows. Refresh to read them now.</Label></div> })
   if (tab === 'limits' && groups.length) {
     sections.push({ key: 'limits-heading', content: <Heading title="Account limits" detail={refreshing ? 'Updating…' : newest ? `Updated ${updatedAgo(newest, Date.now())}` : undefined} /> })
-    if (forecastProviders(forecast).length || forecast?.use_before_reset?.length) sections.push({ key: 'forecast', content: <ForecastSection forecast={forecast} accounts={accounts} /> })
     if (machines.length > 1) sections.push({ key: 'machines', content: <div testId="usage-machines" style={{ ...row, flexWrap: 'wrap', gap: 16 }}>{machines.map(machine => <Label key={machine.machine_id} color={machine.stale ? t.warning : t.textSecondary} size={12}>{machine.stale ? `${machine.name} · last seen ${updatedAgo(machine.updated_at, Date.now()) ?? 'earlier'} (stale)` : `${machine.name} · live`}</Label>)}</div> })
     for (const group of groups) sections.push({ key: `limits-${group.kind}`, content: <div style={{ ...column, gap: 10 }}><div style={row}><ProviderMark kind={group.kind} size={14} /><Label color={t.textSecondary} size={12} weight={500}>{PROVIDER_NAMES[group.kind] ?? group.kind}</Label></div><div style={{ ...row, width: '100%', alignItems: 'stretch', flexWrap: 'wrap', gap: 14 }}>{group.cards.map(({ entry, account }) => <LimitCard key={entry.account_key ?? `${entry.provider}:${entry.instance ?? 'default'}`} entry={entry} account={account} showDefault={group.cards.length > 1} showMachine={machines.length > 1} play={entryMotion} onPooled={() => setDialog({ kind: 'pooled', entry })} onRedeem={() => setDialog({ kind: 'redeem', entry })} />)}</div></div> })
+    if (forecastProviders(forecast).length || forecast?.use_before_reset?.length) sections.push({ key: 'forecast', content: <div style={{ ...column, gap: 10, alignItems: 'flex-start' }}>
+      <Button variant="ghost" testId="usage-forecast-toggle" onClick={() => setForecastOpen(open => !open)}>{forecastOpen ? 'Hide cross-account forecast' : 'Show cross-account forecast'}</Button>
+      {forecastOpen && <div style={{ width: '100%' }}><ForecastSection forecast={forecast} accounts={accounts} /></div>}
+    </div> })
   }
   if (tab === 'limits') sections.push({ key: 'quota', content: <div style={{ ...column, gap: 10 }}>
     <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={14} weight={600}>Quota sources</Label><Button testId="usage-quota-manage" variant="ghost" label="Manage" onClick={() => setDialog({ kind: 'quota' })}>Manage</Button></div>
@@ -183,14 +210,28 @@ export function UsagePage() {
   if (tab === 'usage' && loading && !data) sections.push({ key: 'loading', content: <UsageLoading /> })
   if (tab === 'usage' && error) sections.push({ key: 'error', content: <div role="alert" style={{ ...column, gap: 10 }}><ProblemLine error={error} action={data ? 'refresh usage' : 'load usage'} retry={refreshAll} testId="usage-problem" />{data && <Label color={t.textSecondary}>Showing the last loaded totals.</Label>}</div> })
   if (tab === 'usage' && data && total) {
-    sections.push({ key: 'chart', content: rows.length ? <ActivityChart timeline={data.timeline} providers={providers} period={period} now={data.now}
-      total={total} metric={metric} onMetric={setMetric} provider={provider} onProvider={setSelected} />
-      : <div style={{ ...column, gap: 10, paddingTop: 30, paddingBottom: 30, alignItems: 'flex-start' }}>
-        <Label color={t.text}>No usage in this period</Label>
-        <Label color={t.textSecondary} size={13}>Usage appears after an agent finishes a turn. Try a longer period to see earlier activity.</Label>
-        {period !== 'all' && <Button onClick={() => setPeriod('all')}>Show all time</Button>}
-      </div> })
-    if (rows.length) sections.push({ key: 'breakdown', content: <div style={{ ...column, gap: 18, paddingBottom: 10 }}>
+    const tracked = TRACKABLE.filter(kind => !excluded.includes(kind))
+    const empty = !rows.length && !total.turns
+    const emptyTitle = period === 'all' ? 'No usage recorded yet' : period === '24h' ? 'No activity in the last 24 hours' : `No activity in the last ${period} days`
+    const emptyMessage = empty ? <>
+      <Label color={t.text} size={16} weight={600}>{tracked.length ? emptyTitle : 'Provider tracking is off'}</Label>
+      <Label color={t.textSecondary} size={13} style={{ textAlign: 'center' }}>{!tracked.length ? 'Select a provider in Limits to track its usage.' : 'Usage appears here when a tracked provider finishes a turn.'}</Label>
+      {tracked.length && period !== 'all' ? <Button size="sm" testId="usage-empty-all-time" onClick={() => setPeriod('all')}>View all time</Button> : null}
+    </> : undefined
+    sections.push({ key: 'chart', content: <ActivityChart emptyMessage={emptyMessage} timeline={data.timeline} providers={providers} period={period} now={data.now}
+      total={total} metric={metric} onMetric={setMetric} provider={provider} onProvider={setSelected} /> })
+    if (empty) sections.push({ key: 'tracking', content: <div style={{ ...column, gap: 14 }}>
+      <div style={{ ...row, justifyContent: 'space-between' }}>
+        <Heading title="Tracked providers" detail={`${tracked.length} of ${TRACKABLE.length} selected`} />
+        <Button size="sm" variant="ghost" testId="usage-empty-limits" onClick={() => changeTab('limits')}>Manage in Limits</Button>
+      </div>
+      {!!tracked.length && <div style={{ ...row, flexWrap: 'wrap', gap: 16 }}>{tracked.map(kind => <div key={kind} style={{ ...row, gap: 5 }}>
+        <ProviderMark kind={kind} size={14} /><Label color={t.textSecondary} size={12}>{PROVIDER_DISPLAY_NAME[kind]}</Label>
+      </div>)}</div>}
+    </div> })
+  }
+  if (tab === 'usage' && data && total && rows.length) {
+    sections.push({ key: 'breakdown', content: <div style={{ ...column, gap: 18, paddingBottom: 10 }}>
       <div style={{ ...row, justifyContent: 'space-between' }}>
         <Heading title="Breakdown" />
         <Segmented size="sm" aria-label="Group by" value={requestedGroup} options={GROUPS} onChange={v => setGroup(v as UsageGroup)} testId="usage-group" />
@@ -220,9 +261,11 @@ export function UsagePage() {
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    if (rows.length) sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.</Label> })
+  }
+  if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })
-    if (!provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue cost={total.cost_usd} period={period} /> })
+    if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue cost={total.cost_usd} period={period} /> })
   }
   const lastSection = sections[sections.length - 1]!.key
   const dialogName = dialog && (dialog.kind === 'pooled' || dialog.kind === 'redeem') ? accountFor(dialog.entry)?.name ?? dialog.entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account' : ''

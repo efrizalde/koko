@@ -47,6 +47,7 @@ export type ActivitySection = 'pinned' | 'active' | 'working' | 'settled'
 
 export interface NavState {
   page: Page
+  usageTab: 'usage' | 'limits' | null
   settingsOpen: boolean
   /** Pull requests hide the thread panel; ⌘B peeks it there. */
   pullsPeek: boolean
@@ -113,6 +114,7 @@ export const DEFAULT_FILTER: SidebarFilter = { threads: 'all', agent: null, tag:
 
 const initialNav: NavState = {
   page: 'home',
+  usageTab: null,
   settingsOpen: false,
   pullsPeek: false,
   panelInstant: false,
