@@ -843,15 +843,37 @@ export function MenuSeparator() {
 
 /** Tooltip box metrics: 13px text, 8px × 4px padding, 1px border; `Kbd` chips are 18px (`kit/Kbd.tsx`). */
 const TIP_TEXT_EM = 0.53
-const TIP_HEIGHT = 4 * 2 + 17 + 2
+const TIP_LINE_HEIGHT = 17
+const TIP_HEIGHT = 4 * 2 + TIP_LINE_HEIGHT + 2
 const TIP_KBD_HEIGHT = 4 * 2 + 18 + 2
+const TIP_CHROME_X = 8 * 2 + 2
+const TIP_MIN_WIDTH = 160
+export const TIP_MAX_WIDTH = 384
 
-/** Estimated tooltip width; GPUIX cannot measure a layer before it paints. */
-function tipWidth(label: string, keys?: string[]) {
-  const text = label.length * 13 * TIP_TEXT_EM
+/** Estimated tooltip width and wrapped height; GPUIX cannot measure a layer before it paints. */
+export function tipLayout(
+  label: string,
+  keys?: string[],
+  maxWidth = TIP_MAX_WIDTH,
+): { wraps: boolean; width: number; height: number; kbdWidth: number } {
   // A one-glyph chip is 18 wide; a word ("Ctrl", "Enter" off macOS) is its 11px text plus 8 padding.
-  const kbd = keys?.length ? 8 + keys.reduce((sum, key) => sum + Math.max(18, Math.round(key.length > 1 ? key.length * 11 * 0.6 + 8 : 18)) + 3, 0) - 3 : 0
-  return Math.round(text + kbd + 16 + 2)
+  const kbdWidth = keys?.length
+    ? 8 + keys.reduce((sum, key) => sum + Math.max(18, Math.round(key.length > 1 ? key.length * 11 * 0.6 + 8 : 18)) + 3, 0) - 3
+    : 0
+  const lines = label.split('\n')
+  const longestLinePx = Math.max(0, ...lines.map((line) => line.length * 13 * TIP_TEXT_EM))
+  const naturalWidth = Math.round(longestLinePx + kbdWidth + TIP_CHROME_X)
+  const wraps = naturalWidth > maxWidth || lines.length > 1
+  const width = wraps ? Math.min(naturalWidth, maxWidth) : naturalWidth
+  if (!wraps) {
+    return { wraps: false, width, height: keys?.length ? TIP_KBD_HEIGHT : TIP_HEIGHT, kbdWidth }
+  }
+  const innerTextWidth = Math.max(1, maxWidth - TIP_CHROME_X - kbdWidth)
+  const wrappedLines = lines.reduce(
+    (sum, line) => sum + Math.max(1, Math.ceil((line.length * 13 * TIP_TEXT_EM) / innerTextWidth)),
+    0,
+  )
+  return { wraps: true, width, height: 4 * 2 + wrappedLines * TIP_LINE_HEIGHT + 2, kbdWidth }
 }
 
 /**
@@ -859,14 +881,16 @@ function tipWidth(label: string, keys?: string[]) {
  * 8px × 4px padding, centred on its trigger. GPUIX 0.10.0's `align: "center"`
  * puts the layer's far edge on the trigger's centre, so the layer is
  * start-aligned and offset by half the size difference instead. `size` is the
- * trigger's extent along the alignment axis.
+ * trigger's extent along the alignment axis (measured from the wrapper when omitted).
  */
 export function Tip({
   label,
   shortcut,
   side = 'top',
   sideOffset = 4,
-  size = 28,
+  size,
+  maxWidth = TIP_MAX_WIDTH,
+  rootStyle,
   priority,
   children,
   disabled,
@@ -879,12 +903,16 @@ export function Tip({
   /** Show it regardless of hover (a drag target naming where the drop goes). */
   open?: boolean
   size?: number
+  maxWidth?: number
+  rootStyle?: StyleDesc
   priority?: number
   /** One host element (a `div`) that takes the trigger's handlers. */
   children: ReactElement
   disabled?: boolean
 }) {
   const t = useTheme()
+  const { renderer } = useGpuix()
+  const wrapperRef = useRef<PublicInstance | null>(null)
   // Opening right after a neighbour closed skips the delay and the fade (`data-instant`).
   // The controller keeps one tooltip visible app-wide and applies every leave (R4-1).
   const { ctl, state } = useHover({ delay: TOOLTIP_DELAY_MS, skip: TOOLTIP_SKIP_MS })
@@ -899,14 +927,20 @@ export function Tip({
   label = shortcutLabel(label)
   const caps = shortcut && keyCaps(shortcut)
   const vertical = side === 'left' || side === 'right'
-  const extent = vertical ? (caps?.length ? TIP_KBD_HEIGHT : TIP_HEIGHT) : tipWidth(label, caps)
-  const alignOffset = Math.round((size - extent) / 2)
+  const shown = open || leaving
+  const windowWidth = shown ? renderer?.getWindowSize?.()?.width : undefined
+  const widthCap = windowWidth ? Math.max(TIP_MIN_WIDTH, Math.min(maxWidth, windowWidth - 16)) : maxWidth
+  const layout = tipLayout(label, caps, widthCap)
+  const triggerBounds = shown && size === undefined && wrapperRef.current ? renderer?.getElementBounds?.(wrapperRef.current.id) : null
+  const triggerSize = size ?? (triggerBounds ? (vertical ? triggerBounds.height : triggerBounds.width) : 28)
+  const extent = vertical ? layout.height : layout.width
+  const alignOffset = Math.round((triggerSize - extent) / 2)
   return (
-    <div style={{ display: 'flex', position: 'relative', alignItems: 'start', flexShrink: 0 }}>
+    <div ref={wrapperRef} style={{ display: 'flex', position: 'relative', alignItems: 'start', flexShrink: 0, ...rootStyle }}>
       {/* The control itself is the trigger: a wrapper would be occluded by the
           control's own hover fill and lose the pointer at once. */}
       {hoverTrigger(ctl, true, children, pressed)}
-      {(open || leaving) && (
+      {shown && (
         // `TooltipContent`'s placement, with the surface animated.
         <PopupLayer
           testId="tooltip"
@@ -923,6 +957,7 @@ export function Tip({
             display: 'flex',
             alignItems: 'center',
             gap: 8,
+            ...(layout.wraps ? { maxWidth: widthCap } : {}),
             paddingLeft: 8,
             paddingRight: 8,
             paddingTop: 4,
@@ -935,7 +970,21 @@ export function Tip({
             pointerEvents: 'none',
           }}
         >
-          <Label color={t.text} size={13} lineHeight={17} style={{ whiteSpace: 'nowrap' }}>
+          <Label
+            color={t.text}
+            size={13}
+            lineHeight={TIP_LINE_HEIGHT}
+            style={
+              layout.wraps
+                ? {
+                    whiteSpace: 'normal',
+                    flexShrink: 1,
+                    minWidth: 0,
+                    maxWidth: Math.max(1, widthCap - TIP_CHROME_X - layout.kbdWidth),
+                  }
+                : { whiteSpace: 'nowrap' }
+            }
+          >
             {label}
           </Label>
           {caps && <Kbd keys={shortcut!} />}

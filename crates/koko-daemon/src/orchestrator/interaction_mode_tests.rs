@@ -14,6 +14,8 @@ fn interaction_update(thread: &Thread, mode: Option<InteractionMode>) -> methods
         diff_layout: None,
         tags: None,
         interaction_mode: mode,
+        snoozed_until: None,
+        snooze_indefinitely: None,
     }
 }
 

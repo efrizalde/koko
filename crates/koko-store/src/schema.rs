@@ -1043,6 +1043,23 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX mcp_gateway_operations_started ON mcp_gateway_operations(started_at);
     COMMIT;
     ",
+    // Snooze (#47): a deadline or an indefinite flag on the thread itself, plus when
+    // the last timed snooze woke it. Only `threads.update` and the wake paths write
+    // them; a thread upsert never touches them.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN snoozed_until TEXT;
+    ALTER TABLE threads ADD COLUMN snoozed_indefinitely INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
+    COMMIT;
+    ",
+    // The model-comparison group a thread belongs to (#42): siblings started
+    // from one prompt on several models share the id. NULL for ordinary threads.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN comparison_group_id TEXT;
+    COMMIT;
+    ",
     // A thread's first page reads its provider usage, async questions and
     // provider commands at the snapshot (`ThreadSideState`). Without these
     // the three reads walked every event of the thread, about 37 ms on a

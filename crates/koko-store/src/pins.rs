@@ -249,6 +249,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -260,6 +263,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             quoted_from: None,
+            comparison_group_id: None,
         };
         store.thread_upsert(&thread).unwrap();
         thread

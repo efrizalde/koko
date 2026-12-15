@@ -166,7 +166,11 @@ impl Delegating {
             .unwrap();
         let parent = t.fixture.store.thread_get(t.parent.id).unwrap().unwrap();
         assert_eq!((parent.model.as_deref(), parent.status), (Some("claude-opus-5-5"), ThreadStatus::Running));
-        assert_eq!(t.fixture.orchestrator.thread_target(t.parent.id).unwrap().target.model.as_deref(), Some("opus"));
+        // The first send consumed the stored alias pick (#496); the target now
+        // reads as the canonical model the thread runs, and is not pending.
+        let state = t.fixture.orchestrator.thread_target(t.parent.id).unwrap();
+        assert_eq!(state.target.model.as_deref(), Some("claude-opus-5-5"));
+        assert!(!state.pending_next_turn);
         t
     }
 
@@ -404,6 +408,8 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         keep_out_of_older: None,
         diff_layout: None,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         move_out_of_older: false,
         interaction_mode: None,
     };

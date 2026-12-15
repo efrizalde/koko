@@ -1996,6 +1996,26 @@ expression: schema_for!(ThreadEvent)
           "description": "The person chose \"Never move to Older\" for this thread.",
           "type": "boolean"
         },
+        "snoozed_until": {
+          "description": "Set while the thread is snoozed until a deadline: it leaves the active and\nneeds-attention lists and wakes at this time, or earlier on an approval, a\nquestion, a failure or a new message. Snooze is metadata on the thread,\nwritten only by `threads.update` and the wake paths; a thread upsert never\ntouches it, so a stale copy cannot unsnooze it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "snoozed_indefinitely": {
+          "description": "Snoozed with no deadline: only a manual Wake (or an early-wake event) brings\nit back. Never set together with `snoozed_until`.",
+          "type": "boolean"
+        },
+        "snooze_woke_at": {
+          "description": "When the last timed snooze reached its deadline and woke the thread. Clients\ncompare it with what they have seen to restore unread and post at most one\nreminder per snooze; a new snooze clears it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
         "latest_reply_preview": {
           "description": "The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a\nword with \"…\"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on\n`threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread\ninside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.",
           "type": [
@@ -2042,6 +2062,13 @@ expression: schema_for!(ThreadEvent)
           "items": {
             "type": "string"
           }
+        },
+        "comparison_group_id": {
+          "description": "Set when this thread is one run of a model comparison (#42): every\nsibling started from the same prompt carries the same group id, so\nclients can cross-link them. Written once at creation; settling or\narchiving one sibling never touches the others.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

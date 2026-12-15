@@ -122,6 +122,13 @@ expression: schema_for!(ThreadsCreateParams)
           "type": "null"
         }
       ]
+    },
+    "comparison_group_id": {
+      "description": "The model-comparison group this run belongs to (#42): siblings started\nfrom the same prompt share one client-chosen id. Recorded on the thread.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

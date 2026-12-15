@@ -64,6 +64,7 @@ import { EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
+import { compareKey, type CompareSelection } from './compare.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { halo, planets, trails, ULTRA_AURA_REST, ultraSky, ultraSurge, universe, type SkyLayerStyle } from './effortSky.ts'
@@ -187,6 +188,13 @@ export interface ModelPickerProps {
   side?: 'top' | 'bottom'
   /** The panel's layer; one inside a dialog sits above the dialog's (`nav/overlay.tsx`). */
   priority?: number
+  /** Model comparison (#42), new-thread picker only: shift-click (or Shift+Enter) toggles a route in
+   *  the set without closing; the footer names how many runs sending will start. Absent hides it. */
+  compare?: {
+    selected: readonly CompareSelection[]
+    onToggle: (selection: CompareSelection) => void
+    onClear: () => void
+  }
 }
 
 export function ModelPicker(props: ModelPickerProps) {
@@ -294,6 +302,7 @@ function ModelPickerPanel({
   onBrowseCatalog,
   machineName,
   priority,
+  compare,
   close,
   fromFavorites,
   rememberSource,
@@ -614,7 +623,29 @@ function ModelPickerPanel({
     }
   }
 
-  const onKeyDown = (key: string, cmd: boolean) => {
+  const compareKeys = useMemo(() => new Set((compare?.selected ?? []).map(compareKey)), [compare?.selected])
+  /** Shift-click / Shift+Enter: toggle this row's route in the comparison set; the panel stays open. */
+  const toggleCompareRow = (row: Row) => {
+    if (!compare || busy) return
+    if (row.kind !== 'model' && row.kind !== 'custom' && row.kind !== 'default') return
+    if (row.kind !== 'default' && row.disabled) return
+    const account = row.kind === 'model' ? row.account : viewed
+    const target = row.kind === 'model' ? row.model : catalog.find((item) => item.is_default)
+    const offered = [...(target?.efforts ?? []), ...(target?.variants ?? []).flatMap((variant) => variant.efforts ?? [])]
+    const favorite = row.kind === 'model' ? favoriteForModel(favorites, account.kind, row.model, account.instance) : undefined
+    const effort = favoriteEffort(favorite, offered) ??
+      (effortValue && offered.includes(effortValue) ? effortValue : target?.default_effort ?? undefined)
+    const key = accounts.find((item) => item.provider.kind === account.kind && item.provider.instance === account.instance)?.key
+    compare.onToggle({
+      provider: account,
+      ...(key ? { accountKey: key } : {}),
+      pinAccount: account.instance !== 'default' || showFavorites || !!preview?.pinAccount,
+      model: row.kind === 'model' ? row.model.id : row.kind === 'custom' ? row.id : undefined,
+      ...(effort ? { effort } : {}),
+    })
+  }
+
+  const onKeyDown = (key: string, cmd: boolean, shift = false) => {
     if (key === 'escape') {
       close()
       return
@@ -632,6 +663,8 @@ function ModelPickerPanel({
       const next = navigableRows[(index + step + navigableRows.length) % navigableRows.length]!.key
       cursor.move(next)
       reveal(next)
+    } else if (key === 'enter' && activeRow && shift && compare) {
+      toggleCompareRow(activeRow)
     } else if (key === 'enter' && activeRow) {
       void pick(activeRow)
     } else if (key === 'd' && cmd && activeRow?.kind === 'model') {
@@ -701,8 +734,8 @@ function ModelPickerPanel({
   const divider = <div style={{ height: 1, marginLeft: 12, marginRight: 12, flexShrink: 0, backgroundColor: ink(t, 0.07) }} />
 
   // Rows keep their React output while their inputs hold (#218): the handlers are stable and call the latest closures.
-  const latest = useRef({ pick, star, selectAccountTab, focusInput, close })
-  latest.current = { pick, star, selectAccountTab, focusInput, close }
+  const latest = useRef({ pick, star, selectAccountTab, focusInput, close, toggleCompareRow })
+  latest.current = { pick, star, selectAccountTab, focusInput, close, toggleCompareRow }
   const onAccount = useCallback((tab: Extract<PickerTab, { type: 'account' }>) => void latest.current.selectAccountTab(tab), [])
   const onStarred = useCallback(() => {
     setView('favorites')
@@ -717,6 +750,7 @@ function ModelPickerPanel({
   }, [])
   const onRowPick = useCallback((row: Row) => void latest.current.pick(row), [])
   const onRowStar = useCallback((row: Row) => latest.current.star(row), [])
+  const onRowToggle = useCallback((row: Row) => latest.current.toggleCompareRow(row), [])
   const renderRow = (row: Row) => {
     const favorite = row.kind !== 'model' ? undefined : showFavorites
       ? favoriteForModel(favorites, row.account.kind, row.model, row.account.instance)
@@ -738,10 +772,15 @@ function ModelPickerPanel({
         cursor={cursor}
         shortcut={shortcutOf.get(row.key)}
         selected={isSelected(row)}
+        compareSelected={compare ? compareKeys.has(compareKey({
+          provider: row.kind === 'model' ? row.account : viewed,
+          model: row.kind === 'model' ? row.model.id : row.kind === 'custom' ? row.id : undefined,
+        })) : undefined}
         favorite={!!favorite}
         favoriteDetail={favoriteDetail}
         starUpdates={starUpdates}
         onPick={onRowPick}
+        onToggle={compare ? onRowToggle : undefined}
         onStar={onRowStar}
         tipPriority={tipPriority}
       />
@@ -824,7 +863,7 @@ function ModelPickerPanel({
               setQuery(value)
               cursor.move(null)
             }}
-            onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers))}
+            onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift)}
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
             onSubmit={() => onKeyDown('enter', false)}
           />
@@ -875,6 +914,20 @@ function ModelPickerPanel({
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+          {compare && <>
+            {divider}
+            <div testId="model-compare-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }}>
+              <Label color={muted(t, 0.7)} size={12} truncate>
+                {compare.selected.length > 1
+                  ? `${compare.selected.length} runs will start, each in its own worktree`
+                  : 'Shift-click models to run one prompt on several'}
+              </Label>
+              <div style={{ flexGrow: 1 }} />
+              {compare.selected.length > 0 && (
+                <Button variant="ghost" size="sm" testId="model-compare-clear" disabled={busy} onClick={compare.onClear}>Clear</Button>
+              )}
+            </div>
+          </>}
           {divider}
           <ModelFooter
             key={`${viewed.kind}:${viewed.instance}:${preview ? 'browse' : 'selected'}`}
@@ -958,6 +1011,8 @@ interface ModelRowProps {
   cursor: RowCursor
   shortcut?: number
   selected: boolean
+  /** In the comparison set (#42); undefined when comparison is not offered here. */
+  compareSelected?: boolean
   favorite: boolean
   /** The favorite's stored combination (`High · Fast`), shown quietly beside the name. */
   favoriteDetail?: string
@@ -965,13 +1020,14 @@ interface ModelRowProps {
   starUpdates?: boolean
   tipPriority?: number
   onPick: (row: Row) => void
+  onToggle?: (row: Row) => void
   onStar: (row: Row) => void
 }
 
 const sameModelRow = (a: ModelRowProps, b: ModelRowProps) =>
-  a.cursor === b.cursor && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
+  a.cursor === b.cursor && a.shortcut === b.shortcut && a.selected === b.selected && a.compareSelected === b.compareSelected && a.favorite === b.favorite &&
   a.favoriteDetail === b.favoriteDetail && a.starUpdates === b.starUpdates &&
-  a.tipPriority === b.tipPriority && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
+  a.tipPriority === b.tipPriority && a.onPick === b.onPick && a.onToggle === b.onToggle && a.onStar === b.onStar && sameRowData(a.row, b.row)
 
 /** `PickerRow`: the selected model keeps a soft fill; the trailing edge holds ⌘N and the star. */
 const ModelRow = memo(function ModelRow({
@@ -979,11 +1035,13 @@ const ModelRow = memo(function ModelRow({
   cursor,
   shortcut,
   selected,
+  compareSelected,
   favorite,
   favoriteDetail,
   starUpdates,
   tipPriority,
   onPick,
+  onToggle,
   onStar,
 }: ModelRowProps) {
   const t = useTheme()
@@ -1002,7 +1060,7 @@ const ModelRow = memo(function ModelRow({
     borderRadius: ROW_RADIUS,
     cursor: 'default' as const,
     ...(disabled ? { opacity: 0.55 } : {}),
-    ...(selected ? { backgroundColor: t.buttonSecondary } : active && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
+    ...(selected || compareSelected ? { backgroundColor: t.buttonSecondary } : active && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
   }
   if (row.kind === 'more') {
     return (
@@ -1029,9 +1087,13 @@ const ModelRow = memo(function ModelRow({
     <div
       testId={row.kind === 'model' ? `model-row-${row.model.id}` : `model-row-${row.kind}`}
       onMouseMove={() => !active && cursor.move(disabled ? null : row.key)}
-      onClick={() => {
+      onClick={(e) => {
         if (starClicked.current) {
           starClicked.current = false
+          return
+        }
+        if (e.modifiers?.shift && onToggle) {
+          onToggle(row)
           return
         }
         onPick(row)
@@ -1055,6 +1117,11 @@ const ModelRow = memo(function ModelRow({
           </Label>
         )}
       </div>
+      {compareSelected && (
+        <div testId={`model-compare-check-${row.kind === 'model' ? row.model.id : row.kind}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: 9, flexShrink: 0, backgroundColor: t.v('--color-accent-blue') }}>
+          <CheckMark color="#ffffff" />
+        </div>
+      )}
       {shortcut && <Kbd keys={['⌘', String(shortcut)]} testId={`model-shortcut-${shortcut}`} />}
       {row.kind === 'model' && (
         <Tip label={starUpdates ? 'Update favorite effort' : favorite ? 'Remove from favorites' : 'Pin to favorites'} side="left" size={22} priority={tipPriority}>

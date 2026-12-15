@@ -58,12 +58,16 @@ fn fixture(store: &Store) -> Thread {
         moved: None,
         older_at: None,
         keep_out_of_older: false,
+        snoozed_until: None,
+        snoozed_indefinitely: false,
+        snooze_woke_at: None,
         diff_layout: None,
         interaction_mode: Default::default(),
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
         quoted_from: None,
+        comparison_group_id: None,
         read_only: false,
         subagent: None,
         delegation: None,
@@ -142,6 +146,20 @@ fn quoted_from_round_trips_and_never_changes() {
     thread.quoted_from = None;
     store.thread_upsert(&thread).unwrap();
     assert_eq!(store.thread_get(thread.id).unwrap().unwrap().quoted_from, Some(source));
+}
+
+#[test]
+fn comparison_group_id_round_trips_and_never_changes() {
+    let (_dir, store) = on_disk();
+    let mut thread = fixture(&store);
+    thread.comparison_group_id = Some("group-42".to_string());
+    store.thread_upsert(&thread).unwrap();
+    assert_eq!(store.thread_get(thread.id).unwrap().unwrap().comparison_group_id.as_deref(), Some("group-42"));
+    // Written once at creation: a later upsert without it keeps the group, so
+    // siblings stay cross-linked however the thread is updated afterwards.
+    thread.comparison_group_id = None;
+    store.thread_upsert(&thread).unwrap();
+    assert_eq!(store.thread_get(thread.id).unwrap().unwrap().comparison_group_id.as_deref(), Some("group-42"));
 }
 
 #[test]

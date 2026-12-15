@@ -72,6 +72,10 @@ fn thread(p: &Project) -> Thread {
         delegation: None,
         members: Vec::new(),
         forked_from: None,
+        snoozed_until: None,
+        snoozed_indefinitely: false,
+        snooze_woke_at: None,
+        comparison_group_id: None,
     }
 }
 

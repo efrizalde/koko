@@ -137,6 +137,10 @@ expression: schema_for!(PeerSchedulesStartParams)
           "description": "Start the continued thread's run in a new agent session (`threads.session.clear` first). Sent only to a\nmachine that lists `schedules.fresh_session.v1`.",
           "type": "boolean"
         },
+        "delivery": {
+          "description": "Steer into the kept thread's running turn when safe (#531). Sent only to a machine that\nlists `schedules.steer.v1`; an older machine queues, as it always did.",
+          "$ref": "#/$defs/ScheduleDelivery"
+        },
         "run_id": {
           "description": "The home machine's run: when its turn ends, the target reports how with `peer.schedules.report`. Sent only\nto a machine that lists `schedules.report.v1`.",
           "type": [
@@ -212,6 +216,21 @@ expression: schema_for!(PeerSchedulesStartParams)
           "description": "Nothing asks. Sandboxing is the provider's problem.",
           "type": "string",
           "const": "full-access"
+        }
+      ]
+    },
+    "ScheduleDelivery": {
+      "description": "How a run for a kept thread is delivered while a turn is in progress (#531).",
+      "oneOf": [
+        {
+          "description": "Wait in the thread's queue behind the turn in progress.",
+          "type": "string",
+          "const": "queue"
+        },
+        {
+          "description": "Steer into the running turn when it can accept the prompt safely; start a turn when idle,\nand queue instead whenever steering is unsafe or refused.",
+          "type": "string",
+          "const": "steer_or_start"
         }
       ]
     },

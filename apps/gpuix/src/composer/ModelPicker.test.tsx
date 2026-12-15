@@ -704,3 +704,34 @@ test('a favorite row shows its stored effort and selecting it applies the combin
     patch({ favorites, recents })
   }
 })
+
+test('shift-click toggles a comparison route without closing or picking; the hint counts the runs', () => {
+  const h = harness()
+  const models = catalog(6)
+  const toggled: unknown[] = []
+  const picks: string[] = []
+  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  const render = (selected: { provider: { kind: 'opencode'; instance: string }; model: string }[]) => h.render(
+    <ThemeProvider>
+      <ModelPicker provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model={models[0]!.id} canPickModel canPickProvider={false} canReload={false}
+        loading={false} busy={false} accounts={[]} onModelChange={async (model) => { picks.push(model); return true }} onEffortChange={async () => true} onProviderChange={async () => true}
+        onReload={() => {}} label={() => null}
+        compare={{ selected, onToggle: (selection) => toggled.push(selection), onClear: () => {} }} />
+    </ThemeProvider>,
+  )
+  render([])
+  h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  expect(h.text()).toContain('Shift-click models to run one prompt on several')
+  h.fire(h.find(`model-row-${models[1]!.id}`)!, { eventType: 'click', modifiers: { shift: true } })
+  expect(toggled).toEqual([{ provider: { kind: 'opencode', instance: 'default' }, pinAccount: false, model: models[1]!.id }])
+  expect(picks).toEqual([])
+  expect(h.find('model-picker-panel')).toBeDefined()
+  render([
+    { provider: { kind: 'opencode', instance: 'default' }, model: models[0]!.id },
+    { provider: { kind: 'opencode', instance: 'default' }, model: models[1]!.id },
+  ])
+  expect(h.text()).toContain('2 runs will start, each in its own worktree')
+  expect(h.find(`model-compare-check-${models[1]!.id}`)).toBeDefined()
+  expect(h.find('model-compare-clear')).toBeDefined()
+})

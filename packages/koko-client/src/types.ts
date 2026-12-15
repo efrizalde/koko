@@ -235,6 +235,8 @@ export interface AcpAgent {
 export interface SessionTarget { provider: ProviderInstance; model?: string | null; effort?: string | null }
 export interface ThreadTargetState {
   target: SessionTarget;
+  /** A manually chosen next-turn target is stored and differs from what the thread runs now. Absent on older daemons. */
+  pending_next_turn?: boolean;
   native_session_id?: string | null;
   account_override: boolean;
   effective_permission_mode: PermissionMode;
@@ -470,6 +472,12 @@ export interface Thread {
   older_at?: string | null;
   /** The person chose "Never move to Older" for this thread. */
   keep_out_of_older?: boolean;
+  /** Set while snoozed until a deadline (#47): out of the active and needs-attention lists until it wakes. */
+  snoozed_until?: string | null;
+  /** Snoozed with no deadline; only Wake or an early-wake event brings it back. Never with `snoozed_until`. */
+  snoozed_indefinitely?: boolean;
+  /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
+  snooze_woke_at?: string | null;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -509,6 +517,12 @@ export interface Thread {
    * over. Only the daemon sets it; the source thread is never changed.
    */
   forked_from?: ForkLineage | null;
+  /**
+   * Set when this thread is one run of a model comparison (#42): siblings
+   * started from the same prompt share the id, for cross-linking. Written
+   * once at creation; archiving one sibling never affects the others.
+   */
+  comparison_group_id?: string | null;
 }
 
 /** Where a thread started from a quoted selection came from (#290). */
@@ -2549,6 +2563,8 @@ export interface ThreadsCreateParams {
   base_branches?: Record<string, string>;
   /** The selection this chat was started from (#290); the quoted text travels in `message`. */
   quoted_from?: QuotedFrom;
+  /** The model-comparison group this run belongs to (#42); recorded on the thread. */
+  comparison_group_id?: string;
 }
 
 export interface ThreadsGetParams {
@@ -3182,6 +3198,8 @@ export interface SchedulesDeleteResult {
   unreachable?: string[];
 }
 export type ScheduleMissed = "run_once" | "skip";
+/** How a run for a kept thread is delivered while a turn is in progress (#531). Absent means `"queue"`. */
+export type ScheduleDelivery = "queue" | "steer_or_start";
 
 export interface ScheduleDraft {
   /** Empty: the prompt's first line. */
@@ -3202,6 +3220,8 @@ export interface ScheduleDraft {
   /** IANA name; empty for the home machine's zone. */
   time_zone: string;
   thread_policy: ScheduleThreadPolicy;
+  /** Absent from older daemons and for the default: queue behind the running turn. */
+  delivery?: ScheduleDelivery;
   missed: ScheduleMissed;
   enabled: boolean;
 }
@@ -3223,6 +3243,8 @@ export interface ScheduleRun {
   machine_name: string;
   thread_id?: ThreadId | null;
   outcome: ScheduleRunOutcome;
+  /** A steer-or-start prompt waiting in the thread's queue: outcome stays `"starting"` until delivery. */
+  queued?: boolean;
   reason?: string | null;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
@@ -3339,6 +3361,10 @@ export interface ThreadsUpdateParams {
    * thread to the client's default; a value remembers it for this thread only.
    */
   diff_layout?: DiffLayout | null;
+  /** Snooze until this instant; absent leaves the snooze, null wakes the thread. */
+  snoozed_until?: string | null;
+  /** Snooze with no deadline (`true`) or clear an indefinite snooze (`false`). */
+  snooze_indefinitely?: boolean;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
@@ -3352,6 +3378,8 @@ export interface ThreadsArchiveParams {
 /** Bring an archived thread back as idle; its worktree returns with the next message. Children stay archived. */
 export interface ThreadsUnarchiveParams {
   thread_id: ThreadId;
+  /** Archive Undo: restore this pre-archive `updated_at` so the thread keeps its exact place. */
+  restore_updated_at?: string;
 }
 
 export interface ThreadsSendParams {
@@ -3467,6 +3495,8 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
+  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
 }

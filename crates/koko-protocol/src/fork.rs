@@ -157,6 +157,11 @@ pub struct ThreadsForkParams {
     /// "(fork)" suffix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The new thread's permission mode. Absent inherits the source's.
+    /// Side chats pass `supervised` so their turns ask before mutating
+    /// anything until the person promotes the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
     /// Reuse the same key to make a repeated request return the first fork.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<Uuid>,

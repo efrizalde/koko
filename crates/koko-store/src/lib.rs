@@ -86,6 +86,10 @@ pub struct SavedToolResult {
 /// A turn's tool calls with the sequence each started at, and the pull requests already linked to it.
 pub type TurnToolCallsAndLinks = (Vec<(EventSeq, ToolCall)>, Vec<PullRequestLink>);
 
+/// One bounded batch of provider-notice `(seq, data)` pairs, newest first,
+/// with the cursor for the next older batch (`None` when exhausted).
+pub type ProviderNoticeBatch = (Vec<(EventSeq, Option<serde_json::Value>)>, Option<EventSeq>);
+
 /// A token's stored scopes. A name this build doesn't know (written by a newer daemon, or one an older
 /// build used) is skipped, never an error: one unknown scope must not stop the daemon from starting or
 /// a client from connecting. Run an older daemon on a newer data folder and it simply lacks that scope.
@@ -1296,6 +1300,44 @@ impl Store {
         })
     }
 
+    /// Snooze a thread until `until`, or indefinitely when `indefinite` is set
+    /// (the two never combine; the caller validates). Either form clears the
+    /// last wake marker. Both absent wakes the thread without a marker.
+    pub fn thread_set_snooze(&self, id: ThreadId, until: Option<DateTime<Utc>>, indefinite: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET snoozed_until = ?2, snoozed_indefinitely = ?3, snooze_woke_at = NULL WHERE id = ?1",
+                params![id.to_string(), until.map(|at| at.to_rfc3339()), indefinite],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Wake a snoozed thread, stamping `woke_at` for a deadline wake (`None` for
+    /// an early or manual wake, which needs no reminder marker). Returns whether
+    /// the thread was snoozed, so a wake fires at most once per snooze.
+    pub fn thread_wake_snooze(&self, id: ThreadId, woke_at: Option<DateTime<Utc>>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE threads SET snoozed_until = NULL, snoozed_indefinitely = 0, snooze_woke_at = ?2
+                 WHERE id = ?1 AND (snoozed_until IS NOT NULL OR snoozed_indefinitely)",
+                params![id.to_string(), woke_at.map(|at| at.to_rfc3339())],
+            )? > 0)
+        })
+    }
+
+    /// Timed snoozes whose deadline has passed, oldest deadline first.
+    pub fn threads_snooze_due(&self, now: DateTime<Utc>) -> Result<Vec<ThreadId>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id FROM threads WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1 AND status != 'archived'
+                 ORDER BY snoozed_until, id",
+            )?;
+            let rows = st.query_map([now.to_rfc3339()], |r| parse_uuid(r.get::<_, String>(0)?))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// Whether the person set this thread's title by hand. An agent renaming
     /// its own thread checks this before replacing the title.
     pub fn thread_title_set_by_hand(&self, id: ThreadId) -> Result<bool> {
@@ -1322,6 +1364,20 @@ impl Store {
             Ok(c.execute(
                 "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2 WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339()],
+            )? > 0)
+        })
+    }
+
+    /// Undo of an archive: like `thread_unarchive`, but the row keeps its
+    /// pre-archive `updated_at`, so lists sort it back into its exact prior
+    /// place until it genuinely changes again.
+    pub fn thread_unarchive_restoring_place(&self, id: ThreadId, now: DateTime<Utc>, updated_at: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2, updated_at = ?3,
+                    snoozed_until = NULL, snoozed_indefinitely = 0
+                 WHERE id = ?1 AND status = 'archived'",
+                params![id.to_string(), now.to_rfc3339(), updated_at.to_rfc3339()],
             )? > 0)
         })
     }
@@ -2146,6 +2202,44 @@ impl Store {
         })
     }
 
+    /// One bounded batch of a thread's provider notices, newest first among
+    /// `after < seq < before`, as `(seq, data)` pairs: only the notice's
+    /// object `data` is read, never its text or any other event's payload.
+    /// The batch bounds the events scanned, not just the notices returned,
+    /// so a thread with no notices at all still releases the connection
+    /// between batches instead of scanning its whole history under the lock.
+    /// The second value is the next `before`, or `None` when the range is
+    /// exhausted.
+    pub fn provider_notice_data_batch(&self, thread_id: ThreadId, after: EventSeq, before: EventSeq) -> Result<ProviderNoticeBatch> {
+        const BATCH: i64 = 1024;
+        let thread = thread_id.to_string();
+        let (rows, next) = self.with(|c| {
+            // The oldest sequence this batch may look at: the BATCH-th newest
+            // event in the range, read from the index alone. No such event
+            // means the whole range fits in one batch.
+            let floor: Option<EventSeq> = c
+                .query_row(
+                    "SELECT seq FROM events WHERE thread_id = ?1 AND seq > ?2 AND seq < ?3 ORDER BY seq DESC LIMIT 1 OFFSET ?4",
+                    params![thread, after, before, BATCH - 1],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let lowest = floor.unwrap_or_else(|| after.saturating_add(1));
+            let mut st = c.prepare_cached(
+                "SELECT seq, CASE WHEN json_type(payload, '$.data') = 'object' THEN json_extract(payload, '$.data') END
+                 FROM events
+                 WHERE thread_id = ?1 AND seq >= ?2 AND seq < ?3 AND kind = 'provider_notice'
+                 ORDER BY seq DESC",
+            )?;
+            let rows = st
+                .query_map(params![thread, lowest, before], |row| Ok((row.get::<_, EventSeq>(0)?, row.get::<_, Option<String>>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((rows, floor))
+        })?;
+        let notices = rows.into_iter().map(|(seq, data)| (seq, data.and_then(|data| serde_json::from_str(&data).ok()))).collect();
+        Ok((notices, next))
+    }
+
     /// Keep a hydrated transcript aligned with the thread's acknowledged head.
     ///
     /// Read in bounded batches, releasing the connection between them: a long thread (tens of thousands of events,
@@ -2800,7 +2894,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, interaction_mode FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2951,12 +3045,16 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         moved: r.get::<_, Option<String>>(24)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         older_at: r.get::<_, Option<String>>(25)?.map(parse_time).transpose()?,
         keep_out_of_older: r.get(26)?,
+        snoozed_until: r.get::<_, Option<String>>(32)?.map(parse_time).transpose()?,
+        snoozed_indefinitely: r.get(33)?,
+        snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
-        interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(32)?.as_deref()),
+        interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(35)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         branch: r.get(31)?,
+        comparison_group_id: r.get(36)?,
         // A stored list this build cannot read is no tags, never a lost row.
         tags: r
             .get::<_, Option<String>>(30)?
@@ -3159,8 +3257,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode, comparison_group_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -3176,7 +3274,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
                     inbound = COALESCE(threads.inbound, excluded.inbound),
                     forked_from = COALESCE(excluded.forked_from, threads.forked_from),
                     quoted_from = COALESCE(threads.quoted_from, excluded.quoted_from),
-                    branch = COALESCE(excluded.branch, threads.branch)",
+                    branch = COALESCE(excluded.branch, threads.branch),
+                    comparison_group_id = COALESCE(threads.comparison_group_id, excluded.comparison_group_id)",
         params![
             t.id.to_string(),
             t.project_id.to_string(),
@@ -3206,6 +3305,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.quoted_from.as_ref().map(serde_json::to_string).transpose()?,
             t.branch,
             (!t.interaction_mode.is_default()).then(|| t.interaction_mode.as_str()),
+            t.comparison_group_id,
         ],
     )?;
     Ok(())
@@ -3298,6 +3398,42 @@ mod tests {
         assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
         let through = events[400].seq;
         assert_eq!(store.events_for_thread_through(thread.id, through).unwrap().len(), 401);
+    }
+
+    #[test]
+    fn provider_notice_data_batches_bound_the_events_scanned_not_just_the_notices() {
+        let (store, thread) = thread_fixture();
+        let notice = |data: Option<serde_json::Value>| EventPayload::ProviderNotice {
+            level: NoticeLevel::Info,
+            text: "notice".into(),
+            data,
+            problem: None,
+        };
+        let oldest = store.event_append(thread.id, None, notice(Some(serde_json::json!({"mark": "oldest"})))).unwrap();
+        // More non-notice events than two batches scan: the first batch
+        // from the top must come back with a cursor, and the next batch
+        // empty-handed, rather than either scanning the whole history
+        // looking for a notice.
+        for _ in 0..2200 {
+            store.event_append(thread.id, None, EventPayload::WorktreeRestored { branch: "main".into() }).unwrap();
+        }
+        let plain = store.event_append(thread.id, None, notice(None)).unwrap();
+        let newest = store.event_append(thread.id, None, notice(Some(serde_json::json!({"mark": "newest"})))).unwrap();
+
+        let (batch, next) = store.provider_notice_data_batch(thread.id, 0, i64::MAX).unwrap();
+        assert_eq!(batch, [(newest.seq, Some(serde_json::json!({"mark": "newest"}))), (plain.seq, None)], "newest first, object data only");
+        let next = next.expect("the filler events leave an older batch");
+        let (batch, next) = store.provider_notice_data_batch(thread.id, 0, next).unwrap();
+        assert!(batch.is_empty(), "a batch of filler events returns no notices: {batch:?}");
+        let next = next.expect("the oldest notice is still below");
+        let (batch, next) = store.provider_notice_data_batch(thread.id, 0, next).unwrap();
+        assert_eq!(batch, [(oldest.seq, Some(serde_json::json!({"mark": "oldest"})))]);
+        assert_eq!(next, None, "the range is exhausted");
+
+        // The lower bound excludes everything at or below it, so a caller
+        // that already checked through the newest notice reads nothing.
+        let (batch, next) = store.provider_notice_data_batch(thread.id, newest.seq, i64::MAX).unwrap();
+        assert!(batch.is_empty() && next.is_none());
     }
 
     #[test]
@@ -3585,12 +3721,16 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3665,12 +3805,16 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3807,12 +3951,16 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3953,12 +4101,16 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -4789,12 +4941,16 @@ mod orchestration_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation,
@@ -5556,12 +5712,16 @@ mod coordinator_upgrade_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,

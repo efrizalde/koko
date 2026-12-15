@@ -147,6 +147,7 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   if (schedule.waiting_reason) return { text: fitWords(waitingTitle(schedule.waiting_reason), max), tone: 'muted' }
   // A daemon pause outranks the failed run that caused it: the pause is what needs a person.
   if (!schedule.enabled && schedule.paused_reason) return { text: pausedTitle(schedule.paused_reason), tone: 'danger' }
+  if (schedule.last_run?.queued) return { text: 'Queued behind the running turn', tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
   if (!schedule.enabled) return { text: 'Paused', tone: 'muted' }
   if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }
@@ -201,6 +202,7 @@ export interface SummaryInput {
 }
 
 export function outcomeLabel(run: ScheduleRun): string {
+  if (run.queued) return 'Queued'
   const missed = run.occurrences > 1 ? ` · ${run.occurrences} missed runs` : ''
   switch (run.outcome) {
     case 'starting':

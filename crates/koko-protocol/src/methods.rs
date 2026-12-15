@@ -1153,6 +1153,13 @@ pub struct ThreadTargetParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadTargetState {
     pub target: SessionTarget,
+    /// A manually chosen next-turn target is stored and differs from what the
+    /// thread runs now (#496): the composer shows current and next distinctly,
+    /// and the send that uses it consumes the record. Absent on older daemons
+    /// and when the target is simply what the thread already runs (including
+    /// an account that only follows project or global defaults).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_next_turn: bool,
     /// Only the native session owned by this resolved account/configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
@@ -1988,6 +1995,10 @@ pub struct ThreadsCreateParams {
     /// as its source linkage. The quoted text itself travels in `message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quoted_from: Option<QuotedFrom>,
+    /// The model-comparison group this run belongs to (#42): siblings started
+    /// from the same prompt share one client-chosen id. Recorded on the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_group_id: Option<String>,
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 
@@ -2333,6 +2344,15 @@ pub struct ThreadsUpdateParams {
     /// `normalize_thread_tags`): at most 8 tags of 24 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    /// Snooze until this deadline. Absent leaves the snooze as it is; `null` wakes
+    /// the thread; a time snoozes it (and clears any indefinite snooze). The
+    /// deadline is an instant: clients compute presets in local time.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub snoozed_until: Option<Option<chrono::DateTime<chrono::Utc>>>,
+    /// Snooze with no deadline (`true`), or clear an indefinite snooze (`false`).
+    /// Setting both a deadline and `true` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_indefinitely: Option<bool>,
     /// The thread's interaction mode (#111). Absent leaves it as it is;
     /// `default` returns the thread to today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2352,6 +2372,11 @@ method!(ThreadsArchive, "threads.archive", Some(Scope::OrchestrationOperate), Th
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsUnarchiveParams {
     pub thread_id: ThreadId,
+    /// Undo of an archive: restore this pre-archive `updated_at` so the thread
+    /// keeps its exact place in the lists instead of jumping to the top. Absent
+    /// (an explicit Unarchive) keeps the go-to-top behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 method!(ThreadsUnarchive, "threads.unarchive", Some(Scope::OrchestrationOperate), ThreadsUnarchiveParams, Thread);
 
