@@ -35,6 +35,7 @@ import {
 import { NETWORK_FEATURES, type MachineId, type Route, type Project, type Thread, type ThreadActivitySummary } from "../../../../packages/koko-client/src/types";
 import { verifyMachineProof } from "./proof";
 import { isLegacyMachineId, routeUrl } from "./records";
+import { firstOwner, locateOrder, nextStandIn, type StandInCandidate } from "./standIn";
 
 export interface PrimaryProfile {
   /** The machine id the phone saved the computer under (a stand-in until the daemon answers). */
@@ -188,6 +189,10 @@ export class MachineHub {
   private dirty = false;
   private connecting: Promise<void> | undefined;
   private disposed = false;
+  /** The member standing in for the primary while it is away (`standIn()`, #246). */
+  private standInId: MachineId | undefined;
+  /** Owners found for thread ids no list names (`locateThread`), oldest first. */
+  private readonly located = new Map<string, MachineId>();
 
   constructor(options: MachineHubOptions) {
     this.options = options;
@@ -417,14 +422,14 @@ export class MachineHub {
   }
 
   /**
-   * The machine a request is for when its params name a listed thread, else a listed project.
-   * Undefined for one machine, an unlisted id (a new chat) or no id: those go to the machine the user is at.
+   * The machine a request is for when its params name a listed thread (or one `locateThread` found), else a listed
+   * project. Undefined for one machine, an unlisted id (a new chat) or no id: those go to the machine the user is at.
    */
   routeFor(params: unknown): MachineId | undefined {
     if (this.set.connections().length < 2) return undefined;
     const ids = params as { thread_id?: unknown; project_id?: unknown } | null;
     if (typeof ids?.thread_id === "string") {
-      const owner = this.set.machineOfThread(ids.thread_id);
+      const owner = this.set.machineOfThread(ids.thread_id) ?? this.located.get(ids.thread_id);
       if (owner) return owner;
     }
     if (typeof ids?.project_id === "string") return this.set.machineOfProject(ids.project_id);
@@ -457,6 +462,46 @@ export class MachineHub {
           (c.record.member || c.record.machineId === local),
       )
       .sort((a, b) => Number(b.record.machineId === local) - Number(a.record.machineId === local) || (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))[0];
+  }
+
+  /** Live members that could stand in for the computer the phone is at (`standIn.ts`). */
+  private standInCandidates(): StandInCandidate[] {
+    const primaryId = this.primary?.machineId;
+    return this.set
+      .connections()
+      .filter((c) => c.record.machineId !== primaryId && c.features.has(NETWORK_FEATURES.network) && c.record.member)
+      .map((c) => ({ machineId: c.record.machineId, live: LIVE.has(c.status), ...(c.latencyMs !== undefined ? { latencyMs: c.latencyMs } : {}) }));
+  }
+
+  /**
+   * The member standing in for the computer the phone is at (#246): none while it answers or is inside its reconnect
+   * grace, else the nearest live member, kept while it stays live.
+   */
+  standIn(): MachineId | undefined {
+    const primaryId = this.primary?.machineId;
+    const primary = primaryId ? this.set.connection(primaryId) : undefined;
+    const primaryLive = this.primary?.client.status === "open" || (!!primary && LIVE.has(primary.status));
+    this.standInId = nextStandIn(this.standInId, primaryLive, this.standInCandidates());
+    return this.standInId;
+  }
+
+  /**
+   * Find the machine that holds a thread no list names (a delegated child the phone never listed), by asking the live
+   * members. The owner is remembered, so later requests and `routeFor` go straight to it.
+   */
+  async locateThread(threadId: string): Promise<MachineId | undefined> {
+    const known = this.located.get(threadId) ?? this.set.machineOfThread(threadId);
+    if (known) return known;
+    const order = locateOrder(this.standIn(), this.standInCandidates());
+    const owner = await firstOwner(order, async (machineId) => {
+      const result = await this.set.clientFor(machineId).call("threads.get", { thread_id: threadId, transcript_limit: 1 });
+      return result?.thread?.id === threadId;
+    });
+    if (owner) {
+      if (this.located.size >= 256) this.located.delete(this.located.keys().next().value!);
+      this.located.set(threadId, owner);
+    }
+    return owner;
   }
 
   /**
