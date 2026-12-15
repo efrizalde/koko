@@ -23,9 +23,9 @@ export function CloseDirtyDialog() {
   const [saving, setSaving] = useState(false)
   if (!current) return null
   const close = 'close' in current ? current.close : () => closeTab(current.leafId, current.key)
-  const state = buffer ?? { dirty: true, saving: false, conflict: null, error: null }
+  const state = buffer ?? { dirty: true, saving: false, conflict: null, gone: false, error: null }
   const notice = leaveNotice(state, current.name)
-  const detail = state.error && !state.conflict
+  const detail = state.error && !state.conflict && !state.gone
     ? `${problemSentence(state.error, { action: `save ${current.name}` })} Your edits are kept here.`
     : notice.detail
   const finish = () => { set(null); close() }
@@ -53,7 +53,8 @@ export function CloseDirtyDialog() {
           <Button size="lg" variant="secondary" danger testId="close-dirty-discard" disabled={saving} onClick={discard}>{notice.discard}</Button>
         </div>
         <Button size="lg" variant="secondary" testId="close-dirty-cancel" disabled={saving} onClick={() => set(null)}>Cancel</Button>
-        <Button size="lg" variant="primary" testId="close-dirty-save" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : notice.primary}</Button>
+        {/* A deleted file cannot be saved back over the checkout (#591): Reload or Cancel decide. */}
+        {!state.gone && <Button size="lg" variant="primary" testId="close-dirty-save" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : notice.primary}</Button>}
       </AlertDialogFooter>
     </AlertDialog>
   )
