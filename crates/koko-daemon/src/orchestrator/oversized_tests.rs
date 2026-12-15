@@ -10,8 +10,10 @@ fn oversized_thread(fixture: &Fixture) -> Thread {
     let message = UserMessage {
         parts: vec![
             ContentPart::Text { text: "Compare these screenshots and fix the layout".into() },
-            ContentPart::Image { media_type: "image/png".into(), data: "aGVsbG8=".into() },
-            ContentPart::Image { media_type: "image/png".into(), data: "d29ybGQ=".into() },
+            // Real PNG bytes: images are validated by content before they
+            // reach the agent, so a retry only resends decodable pictures.
+            ContentPart::Image { media_type: "image/png".into(), data: pasted_png(1) },
+            ContentPart::Image { media_type: "image/png".into(), data: pasted_png(1) },
         ],
     };
     fixture
