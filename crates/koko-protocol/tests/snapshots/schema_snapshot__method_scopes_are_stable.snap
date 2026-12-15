@@ -398,6 +398,10 @@ expression: scopes
   - "orchestration:read"
 - - git.commit
   - "orchestration:operate"
+- - git.commit_draft
+  - "orchestration:operate"
+- - git.push
+  - "orchestration:operate"
 - - github.pr.create
   - "orchestration:operate"
 - - github.pr.create_group

@@ -772,6 +772,11 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
             "Force push needs an explicit confirmation naming the branch and remote it overwrites: {branch} on {remote}. Nothing was pushed."
         );
     }
+    if force {
+        // Refresh the remote-tracking branch so the lease guards the remote
+        // tip as it stands now, the one the confirmation agreed to overwrite.
+        run(cwd, "git", &["fetch", &remote, &branch]).await?;
+    }
     let mut args = vec!["push", "-u"];
     if force {
         args.push("--force-with-lease");

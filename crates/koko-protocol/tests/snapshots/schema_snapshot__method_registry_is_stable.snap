@@ -200,6 +200,8 @@ expression: names
 - git.log
 - git.branches
 - git.commit
+- git.commit_draft
+- git.push
 - github.pr.create
 - github.pr.create_group
 - github.pr.list
