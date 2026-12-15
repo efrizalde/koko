@@ -3449,6 +3449,7 @@ impl Orchestrator {
         }
         self.emit(thread_id, None, EventPayload::MessageRemoved { message_id: id })?;
         self.messaging_queue_removed(thread_id, id);
+        self.schedule_queued_removed(thread_id, id);
         Ok(())
     }
 
@@ -3952,6 +3953,7 @@ impl Orchestrator {
                     && self.inner.store.turn_started_receipt(thread_id, queued.id)?.is_none()
                 {
                     self.messaging_steer_reverted(thread_id, turn_id, queued.id);
+                    self.schedule_steer_reverted(queued.id);
                     if let Err(error) = self.enqueue(queued) {
                         tracing::warn!(%thread_id, %error, "reverted pending steer could not be queued as a follow-up");
                         self.emit_steer_queue_failed_notice(thread_id, Some(turn_id), 1);
@@ -4031,6 +4033,7 @@ impl Orchestrator {
                 }
             }
             self.messaging_steer_reverted(thread_id, steered_turn, message.id);
+            self.schedule_steer_reverted(message.id);
             match self.enqueue(message) {
                 Ok(()) => queued_count += 1,
                 Err(error) => {
@@ -4095,6 +4098,7 @@ impl Orchestrator {
             return Ok(());
         }
         self.emit(thread_id, None, EventPayload::MessageRemoved { message_id })?;
+        self.schedule_queued_removed(thread_id, message_id);
         if !self.messaging_queue_failed(thread_id, message_id) {
             let _ = self.emit(
                 thread_id,

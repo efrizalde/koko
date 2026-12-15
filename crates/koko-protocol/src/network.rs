@@ -165,6 +165,12 @@ pub mod features {
     /// `CheckSkipped`, `ScriptSucceeded` or `ScriptFailed`. A schedule with either runs only on machines
     /// that list it, so an older machine never runs the prompt past its gate.
     pub const SCHEDULES_SCRIPT_V1: &str = "schedules.script.v1";
+    /// `peer.schedules.start` takes `ScheduleLaunch.delivery` (`steer_or_start`, #531) and can answer
+    /// `Started` with `queued`; as a home machine it understands a `peer.schedules.report` that only
+    /// says the prompt was delivered or queued again. A steer-or-start schedule is kept only by a
+    /// machine that lists it, and its runs steer only on machines that list it: an older machine
+    /// queues, as it always did.
+    pub const SCHEDULES_STEER_V1: &str = "schedules.steer.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [

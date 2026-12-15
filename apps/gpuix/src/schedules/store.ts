@@ -377,7 +377,11 @@ export async function setScheduleEnabled(schedule: ListedSchedule, enabled: bool
 export async function runScheduleNow(schedule: ListedSchedule): Promise<ScheduleRun | null> {
   try {
     const run = await holderClient(schedule.holder).call('schedules.run', { id: schedule.id })
-    if (run.outcome === 'started' && run.thread_id) {
+    if (run.queued && run.thread_id) {
+      const threadId = run.thread_id
+      const machine = run.machine_id || schedule.holder || undefined
+      toast(`${schedule.name} queued behind the running turn`, { action: { label: 'Open', onClick: () => openThread(threadId, machine) } })
+    } else if (run.outcome === 'started' && run.thread_id) {
       const threadId = run.thread_id
       // A run's machine is named from the keeping machine's side: empty is that machine.
       const machine = run.machine_id || schedule.holder || undefined

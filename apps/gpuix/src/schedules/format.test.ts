@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
+import { clockLabel, countdown, daysCaption, fitWords, listLine, outcomeLabel, presetOf, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -115,6 +115,9 @@ describe('timing words', () => {
     expect(listLine({ ...base, waiting_reason: 'Waiting for a confirmed wake after sleep.' }, { project: 'acme-web' })).toEqual({ text: 'Waiting for this computer to wake', tone: 'muted' })
     expect(listLine({ ...base, waiting_reason: 'Waiting for a slot: 8 schedule runs are already going.' }, { project: 'acme-web' })).toEqual({ text: 'Waiting for a slot', tone: 'muted' })
     expect(listLine({ ...base, last_run: { outcome: 'failed' } as Schedule['last_run'] })).toEqual({ text: 'Last run didn’t start', tone: 'danger' })
+    // A steer-or-start run waiting in the queue reads Queued, never as a finished run.
+    expect(listLine({ ...base, last_run: { outcome: 'starting', queued: true } as Schedule['last_run'] })).toEqual({ text: 'Queued behind the running turn', tone: 'muted' })
+    expect(outcomeLabel({ outcome: 'starting', queued: true, occurrences: 1, trigger: 'scheduled' } as Schedule['last_run'] & object)).toBe('Queued')
     // A run whose turn failed has a thread to open; one that never started has none.
     expect(listLine({ ...base, last_run: { outcome: 'failed', thread_id: 't' } as Schedule['last_run'] })).toEqual({ text: 'Last run failed', tone: 'danger' })
   })

@@ -145,6 +145,7 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   if (names.away) return { text: fitWords(`${names.away} is offline`, max), tone: 'muted' }
   // Due, but held (wake confirmation, or a free run slot): say so instead of the timing it missed.
   if (schedule.waiting_reason) return { text: fitWords(waitingTitle(schedule.waiting_reason), max), tone: 'muted' }
+  if (schedule.last_run?.queued) return { text: 'Queued behind the running turn', tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
   if (!schedule.enabled) return { text: schedule.paused_reason ? 'Paused · its thread moved' : 'Paused', tone: 'muted' }
   if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }
@@ -191,6 +192,7 @@ export interface SummaryInput {
 }
 
 export function outcomeLabel(run: ScheduleRun): string {
+  if (run.queued) return 'Queued'
   const missed = run.occurrences > 1 ? ` · ${run.occurrences} missed runs` : ''
   switch (run.outcome) {
     case 'starting':

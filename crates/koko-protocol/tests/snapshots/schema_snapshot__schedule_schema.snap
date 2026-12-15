@@ -70,6 +70,9 @@ expression: schema_for!(Schedule)
     "thread_policy": {
       "$ref": "#/$defs/ScheduleThreadPolicy"
     },
+    "delivery": {
+      "$ref": "#/$defs/ScheduleDelivery"
+    },
     "missed": {
       "$ref": "#/$defs/ScheduleMissed"
     },
@@ -425,6 +428,21 @@ expression: schema_for!(Schedule)
         }
       ]
     },
+    "ScheduleDelivery": {
+      "description": "How a run for a kept thread is delivered while a turn is in progress (#531).",
+      "oneOf": [
+        {
+          "description": "Wait in the thread's queue behind the turn in progress.",
+          "type": "string",
+          "const": "queue"
+        },
+        {
+          "description": "Steer into the running turn when it can accept the prompt safely; start a turn when idle,\nand queue instead whenever steering is unsafe or refused.",
+          "type": "string",
+          "const": "steer_or_start"
+        }
+      ]
+    },
     "ScheduleMissed": {
       "description": "What happens to a due time that passed while the daemon was off or asleep.",
       "oneOf": [
@@ -491,6 +509,10 @@ expression: schema_for!(Schedule)
         "outcome": {
           "$ref": "#/$defs/ScheduleRunOutcome"
         },
+        "queued": {
+          "description": "A steer-or-start run whose prompt is waiting in the kept thread's queue (#531): the outcome\nstays `starting` and this is set until the agent actually receives the prompt, then the run\nbecomes `started`. Omitted when false, so older machines still decode the row.",
+          "type": "boolean"
+        },
         "reason": {
           "type": [
             "string",
@@ -555,7 +577,7 @@ expression: schema_for!(Schedule)
           "const": "starting"
         },
         {
-          "description": "The thread got the prompt (or queued it behind the turn in progress).",
+          "description": "The agent got the prompt. A queue-delivery run also reads this once its prompt is queued\nbehind the turn in progress, as it always has; a steer-or-start run queued instead stays\n`starting` with `queued` set until delivery.",
           "type": "string",
           "const": "started"
         },

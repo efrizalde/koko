@@ -31,6 +31,17 @@
 //! progress, and starts when it ends. One run of a schedule waits there at most: while it does, later runs are
 //! skipped instead of piling up prompts. A run that starts a new thread always starts.
 //!
+//! **Delivery** (#531). A schedule chooses `queue` (the default, and what rows from before the choice
+//! read as) or `steer_or_start`. Steer-or-start steers into the kept thread's running turn only when
+//! that is safe: the turn is simply running, no request is pending, no context refresh or fresh
+//! session is in the way, no prompt is already queued ahead of it, and the schedule's agent, model
+//! and effort match the turn. Any refusal queues instead, and that run stays `starting` with
+//! `queued` set, showing Queued, until the agent receives the prompt; late delivery and a steer
+//! that reverts to the queue move the run between queued and started, and removing the queued
+//! prompt fails it. One queued copy per schedule at most: a later run is skipped rather than
+//! stacking a duplicate. Steering is asked only of machines listing `schedules.steer.v1`; an older
+//! machine queues, and every new field is omitted at its default so older machines decode the rows.
+//!
 //! **Thread modes.** `new_each` starts a thread per run. `continue` and `fresh_session` keep the thread the first
 //! run made; `fresh_session` clears the agent session before each later run (`threads.session.clear`, which
 //! leaves a "New session" divider), so every run starts without the earlier runs' context. A kept thread that
@@ -344,7 +355,7 @@ impl Orchestrator {
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
     pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
-        match self.adopting_member(&draft.machine, &draft.timing) {
+        match self.adopting_member(&draft.machine, &draft.timing, draft.delivery) {
             Some(target) => {
                 let schedule = self.new_schedule(draft)?;
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
@@ -358,7 +369,7 @@ impl Orchestrator {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         Self::refuse_shared_edit(&schedule)?;
         if schedule.machine != params.draft.machine
-            && let Some(target) = self.adopting_member(&params.draft.machine, &params.draft.timing)
+            && let Some(target) = self.adopting_member(&params.draft.machine, &params.draft.timing, params.draft.delivery)
         {
             return self.schedule_move(SchedulesMoveParams { id: params.id, machine_id: target.id, draft: Some(params.draft) }).await;
         }
@@ -367,7 +378,12 @@ impl Orchestrator {
 
     /// The member a schedule with this Runs on is kept by, when that isn't this machine: a fixed member that lists
     /// `schedules.home.v1`. One that doesn't (or hasn't said yet) leaves the schedule here.
-    fn adopting_member(&self, machine: &ScheduleMachine, timing: &ScheduleTiming) -> Option<super::remote_delegation::RemoteTarget> {
+    fn adopting_member(
+        &self,
+        machine: &ScheduleMachine,
+        timing: &ScheduleTiming,
+        delivery: ScheduleDelivery,
+    ) -> Option<super::remote_delegation::RemoteTarget> {
         let ScheduleMachine::Fixed { machine_id, .. } = machine else { return None };
         let hub = self.remote_hub()?;
         if hub.self_id() == *machine_id {
@@ -376,6 +392,7 @@ impl Orchestrator {
         hub.target(machine_id).filter(|target| {
             has_feature(target, features::SCHEDULES_HOME_V1)
                 && (timing.after_finish_minutes().is_none() || has_feature(target, features::SCHEDULES_AFTER_FINISH_V1))
+                && (delivery.is_queue() || has_feature(target, features::SCHEDULES_STEER_V1))
         })
     }
 
@@ -407,6 +424,16 @@ impl Orchestrator {
         {
             return Err(ScheduleError::Invalid(format!(
                 "Update Koko on {} to keep a schedule that counts from when its runs finish.",
+                target.name
+            ))
+            .into());
+        }
+        if params.draft.as_ref().map_or(schedule.delivery, |draft| draft.delivery) == ScheduleDelivery::SteerOrStart
+            && target.features.is_some()
+            && !has_feature(&target, features::SCHEDULES_STEER_V1)
+        {
+            return Err(ScheduleError::Invalid(format!(
+                "Update Koko on {} to keep a schedule that steers into a running turn.",
                 target.name
             ))
             .into());
@@ -444,6 +471,7 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled: draft.enabled,
             updated_at: now,
@@ -588,6 +616,7 @@ impl Orchestrator {
                 run.machine_id = here(&run.machine_id);
                 if run.outcome == ScheduleRunOutcome::Starting {
                     run.outcome = ScheduleRunOutcome::Failed;
+                    run.queued = false;
                     run.reason = Some("The schedule moved before this run started.".into());
                 }
                 run
@@ -638,6 +667,7 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled: draft.enabled,
             thread_id: None,
@@ -688,6 +718,7 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled: draft.enabled,
             next_run_at: next,
@@ -1110,11 +1141,22 @@ impl Orchestrator {
             Err(error) => return tracing::warn!(%error, "could not read the schedule runs a restart cut off"),
         };
         for (mut run, message_id) in starting {
+            // A steer-or-start run waiting in a thread's queue (#531) is not cut off by a restart:
+            // the queued prompt survives here or on the machine that holds the thread, and delivery
+            // (or the turn's end) settles the run then. Keep following its message.
+            if run.queued && (!run.machine_id.is_empty() || self.inner.store.queue_is_pending(message_id).unwrap_or(false)) {
+                if run.machine_id.is_empty() {
+                    self.track_schedule_message(message_id, run.id);
+                }
+                self.publish_schedule(run.schedule_id);
+                continue;
+            }
             let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
             // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
             // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
             // twice, and a paused schedule or a manual run keeps the failed marking below.
             if delivered.is_none()
+                && !run.queued
                 && run.trigger != ScheduleRunTrigger::Manual
                 && let Some(due) = run.due_at
                 && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
@@ -1127,8 +1169,14 @@ impl Orchestrator {
                 continue;
             }
             match delivered {
-                Some(thread_id) => {
+                Some(thread_id)
+                    if !(run.queued
+                        && self.inner.store.queue_receipt(message_id).ok().flatten().is_some()
+                        && self.inner.store.turn_started_receipt_any(message_id).ok().flatten().is_none()
+                        && self.inner.store.steering_receipt(message_id).ok().flatten().is_none()) =>
+                {
                     run.outcome = ScheduleRunOutcome::Started;
+                    run.queued = false;
                     run.thread_id = Some(thread_id);
                     run.reason = None;
                     self.track_schedule_message(message_id, run.id);
@@ -1139,8 +1187,9 @@ impl Orchestrator {
                         let _ = self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), "", schedule.updated_at);
                     }
                 }
-                None => {
+                _ => {
                     run.outcome = ScheduleRunOutcome::Failed;
+                    run.queued = false;
                     run.reason = Some(RESTART_REASON.into());
                     // It never reached a thread, so it has none to open.
                     run.thread_id = None;
@@ -1156,6 +1205,9 @@ impl Orchestrator {
     /// The thread on this machine that got `message_id`, sent or waiting in its queue.
     fn delivered_thread(&self, message_id: Uuid) -> Option<ThreadId> {
         if let Ok(Some((thread_id, _, _))) = self.inner.store.turn_started_receipt_any(message_id) {
+            return Some(thread_id);
+        }
+        if let Ok(Some((thread_id, _, _))) = self.inner.store.steering_receipt(message_id) {
             return Some(thread_id);
         }
         self.inner.store.queue_receipt(message_id).ok().flatten().map(|queued| queued.thread_id)
@@ -1241,6 +1293,7 @@ impl Orchestrator {
                 machine_name: String::new(),
                 thread_id: None,
                 outcome: if skip { ScheduleRunOutcome::Skipped } else { ScheduleRunOutcome::Starting },
+                queued: false,
                 reason: match (skip, held.contains(&schedule.id).then_some(release).flatten()) {
                     (true, Some(release)) => Some(format!("{} {}", missed_reason(occurrences), release.waited_reason())),
                     (true, None) => Some(missed_reason(occurrences)),
@@ -1358,6 +1411,7 @@ impl Orchestrator {
             machine_name: String::new(),
             thread_id: (schedule.thread_policy == ScheduleThreadPolicy::NewEach).then(Uuid::now_v7),
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             ended_at: None,
             check_output: None,
@@ -1396,6 +1450,9 @@ impl Orchestrator {
         let (outcome, reason) = match self.schedule_launch_inner(schedule, &mut run, message_id).await {
             // A started run may carry a note (a machine that won't report how it ends).
             Ok(LaunchOutcome::Started) => (ScheduleRunOutcome::Started, run.reason.take()),
+            // Queued behind the turn in progress (#531): not started, not ended, and not a success
+            // until the agent receives the prompt; delivery flips it to `started`.
+            Ok(LaunchOutcome::Queued) => (ScheduleRunOutcome::Starting, Some("Queued behind the turn in progress.".into())),
             Ok(LaunchOutcome::Skipped(skipped)) => (ScheduleRunOutcome::Skipped, Some(skipped)),
             Ok(LaunchOutcome::Succeeded) => (ScheduleRunOutcome::Succeeded, None),
             Ok(LaunchOutcome::Failed(reason)) => (ScheduleRunOutcome::Failed, Some(reason)),
@@ -1415,7 +1472,8 @@ impl Orchestrator {
             (Some(reason), Some(waited)) if reason != waited => Some(format!("{reason} {waited}")),
             (reason, waited) => reason.or(waited),
         };
-        if outcome != ScheduleRunOutcome::Started {
+        run.queued = outcome == ScheduleRunOutcome::Starting;
+        if outcome != ScheduleRunOutcome::Started && !run.queued {
             // Skipped or failed at launch: the run ended here, so a finish-relative interval counts
             // from now (#299).
             run.ended_at = Some(Utc::now());
@@ -1468,6 +1526,7 @@ impl Orchestrator {
             message_id,
             continue_thread: kept,
             fresh_session: schedule.thread_policy == ScheduleThreadPolicy::FreshSession,
+            delivery: schedule.delivery,
             run_id: None,
         };
         let candidates = if !run.machine_id.is_empty() {
@@ -1504,11 +1563,20 @@ impl Orchestrator {
                     if !reports {
                         run.reason = Some(format!("Result not reported by {name} (update Koko there)"));
                     }
+                    // Steering is asked only of a machine that lists it (and reports delivery):
+                    // an older machine queues the prompt, as it always did (#531).
+                    let steers = self
+                        .remote_hub()
+                        .and_then(|hub| hub.target(id))
+                        .is_some_and(|target| has_feature(&target, features::SCHEDULES_STEER_V1));
+                    if !steers || !reports {
+                        launch.delivery = ScheduleDelivery::Queue;
+                    }
                     self.schedule_launch_peer(id, name, &project, &launch).await
                 }
             };
             match result {
-                Ok(ScheduleLaunchResult::Started { thread_id, check_output }) => {
+                Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued }) => {
                     run.check_output = check_output;
                     run.thread_id = Some(thread_id);
                     if keep && schedule.thread_id != Some(thread_id) {
@@ -1519,7 +1587,7 @@ impl Orchestrator {
                         // An edit during the run (another project, machine or mode) wins over this binding.
                         self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), &machine, schedule.updated_at)?;
                     }
-                    return Ok(LaunchOutcome::Started);
+                    return Ok(if queued { LaunchOutcome::Queued } else { LaunchOutcome::Started });
                 }
                 Ok(ScheduleLaunchResult::CheckSkipped { reason, check_output }) => {
                     run.check_output = check_output;
@@ -1542,7 +1610,9 @@ impl Orchestrator {
                 }
                 Ok(ScheduleLaunchResult::Busy) => {
                     run.thread_id = kept;
-                    return Ok(LaunchOutcome::Skipped("The previous run hadn't started yet, so this one was skipped.".into()));
+                    return Ok(LaunchOutcome::Skipped(
+                        "The previous run hadn't started yet and is still queued, so this one was skipped instead of stacking another copy.".into(),
+                    ));
                 }
                 Ok(ScheduleLaunchResult::Moved { thread_id, machine_id, machine_name }) => {
                     run.thread_id = kept;
@@ -1562,6 +1632,7 @@ impl Orchestrator {
                 Err(LaunchFailure::Error(error)) => return Err(error),
             }
             launch.continue_thread = kept;
+            launch.delivery = schedule.delivery;
             run.reason = None;
         }
         run.machine_id.clear();
@@ -1815,11 +1886,12 @@ impl Orchestrator {
                 quoted_from: None,
             })
             .await?;
-        Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output })
+        Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output, queued: false })
     }
 
-    /// Continue a kept thread that is here and usable: send the run's message, or queue it behind the turn
-    /// in progress (one of a schedule's runs at most).
+    /// Continue a kept thread that is here and usable: steer into its running turn when the schedule
+    /// chose steer-or-start and that is safe, send when idle, or queue behind the turn in progress
+    /// (one of a schedule's runs at most). Any doubt queues (#531).
     async fn schedule_continue_here(
         &self,
         thread_id: ThreadId,
@@ -1828,27 +1900,66 @@ impl Orchestrator {
         message: UserMessage,
         check_output: Option<String>,
     ) -> Result<ScheduleLaunchResult> {
-        // Sent or queued already: a repeated request after a lost answer.
+        let steer = launch.delivery == ScheduleDelivery::SteerOrStart;
+        // Delivered or queued already: a repeated request after a lost answer.
         if self.inner.store.turn_started_receipt(thread_id, launch.message_id)?.is_some()
-            || self.inner.store.queue_receipt(launch.message_id)?.is_some()
+            || self.inner.store.steering_receipt(launch.message_id)?.is_some()
         {
-            return Ok(ScheduleLaunchResult::Started { thread_id, check_output });
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
+        }
+        if self.inner.store.queue_receipt(launch.message_id)?.is_some() {
+            let queued = steer && self.inner.store.queue_is_pending(launch.message_id)?;
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued });
         }
         if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || self.is_rotating(thread_id) {
-            // T3 Code queues a run behind the turn in progress, one of a schedule's runs at most.
             if self.schedule_waiting_in_queue(thread_id, launch.schedule_id)? {
                 return Ok(ScheduleLaunchResult::Busy);
+            }
+            // Steering is safe only into a turn that is simply running: never one waiting on the
+            // person (a pending request), never during a context refresh or a fresh-session run,
+            // never ahead of prompts already queued (a held or paused queue keeps its order), and
+            // never when the schedule names a different agent, model or effort than the turn is
+            // running. The steer itself also refuses a pending model/account switch, an internal
+            // turn, and a harness that cannot take it (compaction included); every refusal queues.
+            let safe = steer
+                && !launch.fresh_session
+                && thread.status == ThreadStatus::Running
+                && !self.is_rotating(thread_id)
+                && super::delegation::harness_supports_steer(thread.provider.kind)
+                && self.schedule_provider_here(&launch.provider) == thread.provider
+                && launch.model.as_ref().is_none_or(|model| thread.model.as_ref() == Some(model))
+                && launch.effort.as_ref().is_none_or(|effort| thread.effort.as_ref() == Some(effort))
+                && self.inner.store.approvals_pending(Some(thread_id))?.is_empty()
+                && self.inner.store.queue_list(Some(thread_id))?.is_empty();
+            if safe {
+                let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone() };
+                match self.steer_from(queued_message, super::SteerSource::Koko).await {
+                    Ok(sent) if !sent.queued => {
+                        return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
+                    }
+                    Ok(_) => {
+                        // The harness took it as a follow-up instead: it waits in the queue, marked
+                        // as this schedule's one waiting run, and the run stays queued.
+                        let marker = format!("{}", launch.schedule_id);
+                        self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
+                        return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: true });
+                    }
+                    Err(error) => {
+                        tracing::debug!(%thread_id, %error, "steering a schedule run was refused; queueing it instead");
+                    }
+                }
             }
             let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
             self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
             self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
-            return Ok(ScheduleLaunchResult::Started { thread_id, check_output });
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: steer });
         }
         if launch.fresh_session {
             self.schedule_fresh_session(thread_id).await?;
         }
-        self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
-        Ok(ScheduleLaunchResult::Started { thread_id, check_output })
+        let sent = self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
+        // A turn began between the check and the send and the prompt queued behind it.
+        Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: steer && sent.queued })
     }
 
     /// The schedule's account when this machine has it, else the harness's default account here.
@@ -1908,7 +2019,31 @@ impl Orchestrator {
         if run.schedule_id != params.schedule_id || run.machine_id != from {
             return Ok(Empty {});
         }
-        if run.outcome == ScheduleRunOutcome::Starting {
+        if params.delivered || params.queued {
+            // The prompt reached the agent, or went back to the queue (#531): the run changes state
+            // but has not ended. A report that beat the launch answer retries in a moment.
+            if run.ended_at.is_some() {
+                return Ok(Empty {});
+            }
+            if run.outcome == ScheduleRunOutcome::Starting && !run.queued {
+                return Err(RpcError::new(codes::NOT_AVAILABLE, "This run is still being recorded. Try again in a moment."));
+            }
+            let mut run = run;
+            if params.delivered {
+                run.outcome = ScheduleRunOutcome::Started;
+                run.queued = false;
+                run.reason = None;
+            } else {
+                run.outcome = ScheduleRunOutcome::Starting;
+                run.queued = true;
+                run.reason = Some("Queued behind the turn in progress.".into());
+            }
+            run.thread_id = Some(params.thread_id);
+            store.schedule_run_update(&run).map_err(internal)?;
+            self.publish_schedule(run.schedule_id);
+            return Ok(Empty {});
+        }
+        if run.outcome == ScheduleRunOutcome::Starting && !run.queued {
             // The report beat the answer to `peer.schedules.start`: the outbox tries again in a moment.
             return Err(RpcError::new(codes::NOT_AVAILABLE, "This run is still being recorded. Try again in a moment."));
         }
@@ -1975,11 +2110,25 @@ impl Orchestrator {
     fn schedule_track_turn_inner(&self, event: &ThreadEvent) -> Result<()> {
         let store = &self.inner.store;
         let Some(turn_id) = event.turn_id else { return Ok(()) };
-        if let EventPayload::TurnStarted { message_id, .. } = &event.payload {
+        // The prompt reached the agent: a queued run starts now, and the turn's end settles it.
+        // A steered prompt joins the running turn, whose end settles its run the same way; several
+        // runs can follow one turn, so the turn key holds one value per line.
+        let delivered_message = match &event.payload {
+            EventPayload::TurnStarted { message_id, .. } | EventPayload::MessageSteered { message_id, .. } => Some(*message_id),
+            _ => None,
+        };
+        if let Some(message_id) = delivered_message {
             let key = format!("{RUN_MESSAGE_PREFIX}{message_id}");
-            if let Some(run_id) = store.meta_get(&key)?.filter(|value| !value.is_empty()) {
-                store.meta_set(&format!("{RUN_TURN_PREFIX}{turn_id}"), &run_id)?;
+            if let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) {
+                let turn_key = format!("{RUN_TURN_PREFIX}{turn_id}");
+                let mut values: Vec<String> =
+                    store.meta_get(&turn_key)?.map(|saved| saved.lines().map(str::to_string).collect()).unwrap_or_default();
+                if !values.contains(&value) {
+                    values.push(value.clone());
+                    store.meta_set(&turn_key, &values.join("\n"))?;
+                }
                 store.meta_delete_prefix(&key)?;
+                self.schedule_run_delivered(&value, event.thread_id)?;
             }
             return Ok(());
         }
@@ -1991,22 +2140,147 @@ impl Orchestrator {
             _ => return Ok(()),
         };
         let key = format!("{RUN_TURN_PREFIX}{turn_id}");
-        let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
+        let Some(saved) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
         store.meta_delete_prefix(&key)?;
-        if let Some(remote) = RemoteRun::decode(&value) {
-            // The schedule moved here since the run started: it is a run of this machine's own now.
-            if let Some(run) = store.schedule_run_get(remote.run_id)? {
-                return self.schedule_run_ended(run, Some(event.thread_id), failure);
+        for value in saved.lines() {
+            if let Some(remote) = RemoteRun::decode(value) {
+                // The schedule moved here since the run started: it is a run of this machine's own now.
+                if let Some(run) = store.schedule_run_get(remote.run_id)? {
+                    self.schedule_run_ended(run, Some(event.thread_id), failure.clone())?;
+                } else {
+                    self.schedule_report_home(remote, event.thread_id, failure.clone())?;
+                }
+            } else if let Some(run) = store.schedule_run_get(value.parse()?)? {
+                self.schedule_run_ended(run, None, failure.clone())?;
             }
-            return self.schedule_report_home(remote, event.thread_id, failure);
         }
-        let Some(run) = store.schedule_run_get(value.parse()?)? else { return Ok(()) };
-        self.schedule_run_ended(run, None, failure)
+        Ok(())
+    }
+
+    /// A run's prompt reached the agent (#531): a queued run becomes `started` here, or its home
+    /// machine is told. `value` is a run id here, or an encoded [`RemoteRun`].
+    fn schedule_run_delivered(&self, value: &str, thread_id: ThreadId) -> Result<()> {
+        if let Some(remote) = RemoteRun::decode(value) {
+            if let Some(run) = self.inner.store.schedule_run_get(remote.run_id)? {
+                return self.schedule_run_mark_delivered(run, thread_id);
+            }
+            return self.schedule_report_home_delivered(remote, thread_id);
+        }
+        if let Some(run) = self.inner.store.schedule_run_get(value.parse()?)? {
+            return self.schedule_run_mark_delivered(run, thread_id);
+        }
+        Ok(())
+    }
+
+    fn schedule_run_mark_delivered(&self, mut run: ScheduleRun, thread_id: ThreadId) -> Result<()> {
+        if !run.queued || run.ended_at.is_some() {
+            return Ok(());
+        }
+        run.outcome = ScheduleRunOutcome::Started;
+        run.queued = false;
+        run.reason = None;
+        run.thread_id = Some(thread_id);
+        self.inner.store.schedule_run_update(&run)?;
+        self.publish_schedule(run.schedule_id);
+        Ok(())
+    }
+
+    /// A steer the agent did not take went back to the thread's queue (#531): a local run is queued
+    /// again until delivery. A run another machine keeps keeps its started state there until the
+    /// delivery or end report; only local runs flip back.
+    pub(super) fn schedule_steer_reverted(&self, message_id: Uuid) {
+        let Ok(Some(value)) = self.inner.store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}")) else { return };
+        if RemoteRun::decode(&value).is_some() {
+            return;
+        }
+        let Ok(run_id) = value.parse::<ScheduleRunId>() else { return };
+        let Ok(Some(mut run)) = self.inner.store.schedule_run_get(run_id) else { return };
+        if run.ended_at.is_some() || run.outcome == ScheduleRunOutcome::Failed {
+            return;
+        }
+        run.outcome = ScheduleRunOutcome::Starting;
+        run.queued = true;
+        run.reason = Some("Queued behind the turn in progress.".into());
+        if self.inner.store.schedule_run_update(&run).is_ok() {
+            self.publish_schedule(run.schedule_id);
+        }
+    }
+
+    /// A queued schedule prompt was removed before delivery (#531): its run fails instead of
+    /// waiting forever, here or by report to its home machine.
+    pub(super) fn schedule_queued_removed(&self, thread_id: ThreadId, message_id: Uuid) {
+        let Ok(Some(value)) = self.inner.store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}")) else { return };
+        let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
+        let _ = self.inner.store.meta_delete_prefix(&queued_key(message_id));
+        let reason = "The queued run was removed before it was delivered.".to_string();
+        if let Some(remote) = RemoteRun::decode(&value) {
+            if let Ok(Some(run)) = self.inner.store.schedule_run_get(remote.run_id) {
+                let _ = self.schedule_run_ended(run, Some(thread_id), Some(reason));
+            } else {
+                let _ = self.schedule_report_home(remote, thread_id, Some(reason));
+            }
+            return;
+        }
+        let Ok(run_id) = value.parse::<ScheduleRunId>() else { return };
+        let Ok(Some(run)) = self.inner.store.schedule_run_get(run_id) else { return };
+        if run.queued {
+            let _ = self.schedule_run_ended(run, Some(thread_id), Some(reason));
+        }
+    }
+
+    /// Tell a run's home machine its prompt was delivered after queueing (#531), through the outbox.
+    /// Only a home listing `schedules.steer.v1` is told: an older home would read any report as the
+    /// turn ending, and its run settles at the turn's end as before.
+    fn schedule_report_home_delivered(&self, remote: RemoteRun, thread_id: ThreadId) -> Result<()> {
+        let steers = self
+            .remote_hub()
+            .and_then(|hub| hub.target(&remote.home))
+            .is_some_and(|target| has_feature(&target, features::SCHEDULES_STEER_V1));
+        if !steers {
+            return Ok(());
+        }
+        let params = PeerSchedulesReportParams {
+            schedule_id: remote.schedule_id,
+            run_id: remote.run_id,
+            thread_id,
+            failure: None,
+            delivered: true,
+            queued: false,
+        };
+        let now = Utc::now();
+        let item = OutboxItem {
+            id: Uuid::now_v7(),
+            operation_id: Uuid::now_v7(),
+            target: remote.home,
+            kind: OutboxKind::ScheduleReport,
+            payload: serde_json::to_value(&params)?,
+            origin: None,
+            state: OutboxState::Queued,
+            attempts: 0,
+            next_attempt_at: None,
+            last_error: None,
+            result: None,
+            created_at: now,
+            expires_at: now + chrono::Duration::days(self.outbox_expiry_days()),
+            updated_at: now,
+        };
+        self.inner.store.outbox_insert(&item)?;
+        if let Some(hub) = self.remote_hub() {
+            hub.kick();
+        }
+        Ok(())
     }
 
     /// Queue the report of another machine's run for it: the outbox delivers it when that machine is online.
     fn schedule_report_home(&self, remote: RemoteRun, thread_id: ThreadId, failure: Option<String>) -> Result<()> {
-        let params = PeerSchedulesReportParams { schedule_id: remote.schedule_id, run_id: remote.run_id, thread_id, failure };
+        let params = PeerSchedulesReportParams {
+            schedule_id: remote.schedule_id,
+            run_id: remote.run_id,
+            thread_id,
+            failure,
+            delivered: false,
+            queued: false,
+        };
         let now = Utc::now();
         let item = OutboxItem {
             id: Uuid::now_v7(),
@@ -2036,8 +2310,15 @@ impl Orchestrator {
     /// changes, so a repeated or late report changes nothing.
     fn schedule_run_ended(&self, mut run: ScheduleRun, thread_id: Option<ThreadId>, failure: Option<String>) -> Result<()> {
         let store = &self.inner.store;
-        if run.outcome != ScheduleRunOutcome::Started || run.ended_at.is_some() {
+        if !(run.outcome == ScheduleRunOutcome::Started || (run.outcome == ScheduleRunOutcome::Starting && run.queued))
+            || run.ended_at.is_some()
+        {
             return Ok(());
+        }
+        run.queued = false;
+        if run.outcome == ScheduleRunOutcome::Starting {
+            run.outcome = ScheduleRunOutcome::Started;
+            run.reason = None;
         }
         // A report for a deleted schedule is dropped.
         if store.schedule_get(run.schedule_id)?.is_none() {
@@ -2151,6 +2432,8 @@ impl HandOver {
 /// How one claimed run ended, as `schedule_launch_inner` reports it.
 enum LaunchOutcome {
     Started,
+    /// The prompt waits in the kept thread's queue (#531).
+    Queued,
     Skipped(String),
     Succeeded,
     Failed(String),
