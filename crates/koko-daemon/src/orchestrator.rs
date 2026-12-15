@@ -47,6 +47,7 @@ mod groups;
 mod harness_switch;
 mod idle_compaction;
 pub(crate) mod image_capability;
+pub(crate) mod image_validation;
 pub(crate) mod inbound;
 mod lead;
 mod lead_git;
@@ -1395,9 +1396,40 @@ impl Drop for AgentUpdateWaitAnnouncer {
     }
 }
 
-/// The file extension for an uploaded asset: its name's own (short and alphanumeric), else one for its media type.
-/// A `.jfif` name is handed over as `.jpg`: agents tell a file's kind by its extension, and the bytes are JPEG.
+/// One image part from raw bytes: the image itself under its real media
+/// type when the bytes decode, a readable text error naming only the file
+/// when they do not (#535). BMP and TIFF become PNG, as uploads already do,
+/// since providers do not take them.
+fn validated_image_part(name: Option<&str>, bytes: Vec<u8>) -> ContentPart {
+    use base64::Engine;
+    match image_validation::validate(&bytes) {
+        Ok("image/bmp" | "image/tiff") => match crate::thumbnail::portable_png(&bytes) {
+            Some(png) => ContentPart::Image { media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(png) },
+            None => ContentPart::Text { text: image_validation::error_text(name, image_validation::ImageProblem::Corrupt) },
+        },
+        Ok(mime) => ContentPart::Image { media_type: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) },
+        Err(problem) => ContentPart::Text { text: image_validation::error_text(name, problem) },
+    }
+}
+
+/// The file extension for an uploaded asset: a validated image's real type, else its name's own (short and
+/// alphanumeric), else one for its media type. A `.jfif` name is handed over as `.jpg`: agents tell a file's
+/// kind by its extension, and the bytes are JPEG.
 fn asset_extension(name: &str, media_type: &str) -> Option<String> {
+    // A validated image's real type beats its name (#535): a JPEG saved as
+    // `.png` is handed over as `.jpg`, the extension agents read it by.
+    let by_type = match media_type.split(';').next().unwrap_or("").trim() {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/avif" => Some("avif"),
+        "image/heic" => Some("heic"),
+        _ => None,
+    };
+    if let Some(ext) = by_type {
+        return Some(ext.into());
+    }
     let own = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
     if let Some(ext) = own.filter(|ext| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())) {
         return Some(if ext == "jfif" { "jpg".into() } else { ext });
@@ -5624,12 +5656,24 @@ impl Orchestrator {
             tracing::warn!(%error, "a stored image could not be read back for the agent");
         }
         for part in message.parts.iter_mut() {
-            if let ContentPart::Attachment { asset_id, media_type, .. } = part
-                && media_type.starts_with("image/")
+            // An image is validated by its bytes, not its name (#535): the
+            // real format wins, and an empty, corrupt or pointer file
+            // becomes a readable text error instead of an image block the
+            // provider rejects and history keeps carrying.
+            if let ContentPart::Attachment { asset_id, name, media_type, .. } = part
+                && image_validation::claims_image(name, media_type)
                 && let Ok(bytes) = std::fs::read(self.inner.paths.assets.join(asset_id.to_string()))
             {
-                *part =
-                    ContentPart::Image { media_type: media_type.clone(), data: base64::engine::general_purpose::STANDARD.encode(bytes) };
+                *part = validated_image_part(Some(name), bytes);
+                continue;
+            }
+            if let ContentPart::Image { media_type, data } = part
+                && image_validation::claims_image("", media_type)
+            {
+                *part = match base64::engine::general_purpose::STANDARD.decode(data.trim()) {
+                    Ok(bytes) => validated_image_part(None, bytes),
+                    Err(_) => ContentPart::Text { text: image_validation::error_text(None, image_validation::ImageProblem::Corrupt) },
+                };
                 continue;
             }
             // Audio is classified by content, not by the name it arrived
@@ -8294,7 +8338,10 @@ mod tests {
         let image_message = || UserMessage {
             parts: vec![
                 ContentPart::Text { text: "look at this".into() },
-                ContentPart::Image { media_type: "image/png".into(), data: "AA==".into() },
+                ContentPart::Image {
+                    media_type: "image/png".into(),
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=".into(),
+                },
             ],
         };
         let turns_started = |fixture: &Fixture| {
@@ -13004,7 +13051,10 @@ mod tests {
             UserMessage {
                 parts: vec![
                     ContentPart::Text { text: "Review this screenshot".into() },
-                    ContentPart::Image { media_type: "image/png".into(), data: "test".into() },
+                    ContentPart::Image {
+                        media_type: "image/png".into(),
+                        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=".into(),
+                    },
                 ],
             },
         ];
