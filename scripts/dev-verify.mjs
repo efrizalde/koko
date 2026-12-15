@@ -20,6 +20,7 @@ const KNOWN_SCRIPT_TESTS = [
   'scripts/release-tag.test.mjs',
   'scripts/dev-verify.test.mjs',
   'scripts/check-repo-layout.test.mjs',
+  'scripts/perf-baseline.test.mjs',
 ]
 
 const AREA_PATTERNS = {
