@@ -278,3 +278,58 @@ export function buildCrashReport(input: CrashReportInput, environment: ReportEnv
   }
   return { title, body }
 }
+
+/** One screenshot staged for a report: metadata only. The bytes stay on the device, in the dialog, until the person copies them. */
+export interface StagedReportImage {
+  /** "image/png", "image/jpeg", … as sniffed from the bytes, never from a file name. */
+  mediaType: string
+  /** Size in bytes. */
+  bytes: number
+}
+
+/** How many screenshots one report may stage; more than this stops being a report and starts being an album. */
+export const MAX_STAGED_REPORT_IMAGES = 8
+/** The largest single staged screenshot, in bytes. */
+export const MAX_STAGED_REPORT_IMAGE_BYTES = 10 * 1024 * 1024
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/bmp": "bmp",
+  "image/tiff": "tiff",
+}
+
+/**
+ * The name a staged screenshot carries in the composed report: `screenshot-1.png`, numbered in staging order. The original
+ * file name never reaches the report: it can carry the person's name, a project, or a folder.
+ */
+export function stagedImageName(index: number, mediaType: string): string {
+  return `screenshot-${index + 1}.${IMAGE_EXTENSIONS[mediaType] ?? "png"}`
+}
+
+/** "812 B", "123 KB", "1.4 MB": a staged screenshot's size as a person reads it. */
+export function stagedImageSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/**
+ * `report` with its staged screenshots counted and listed. The images themselves are not in the text and nothing has been
+ * uploaded: the section names each one (`screenshot-1.png`, its type and size) so the person can copy each image out of the
+ * dialog and attach it where they post the report. With nothing staged the report is returned unchanged.
+ */
+export function reportWithStagedImages(report: ProblemReport, images: readonly StagedReportImage[]): ProblemReport {
+  if (!images.length) return report
+  const count = images.length === 1 ? "1 screenshot" : `${images.length} screenshots`
+  const lines = [
+    "",
+    "**Screenshots**",
+    "",
+    `${count} staged on this computer, not uploaded. Copy each image from the report dialog and attach it here:`,
+    ...images.map((image, index) => `- ${stagedImageName(index, image.mediaType)} (${image.mediaType}, ${stagedImageSize(image.bytes)})`),
+  ]
+  return { title: report.title, body: `${report.body.trimEnd()}\n${lines.join("\n")}` }
+}

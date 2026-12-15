@@ -1,5 +1,6 @@
 import { textEdit } from '../notes/rich-text.ts'
 import { FONTS, chipPad } from '../platform/fonts.ts'
+import { fencedCodeRanges } from '../../../../packages/koko-client/src/composerTokens.ts'
 /** `icon` is the glyph the chip leads with: its room is the spaces before the label (`ICON_PAD`), under the native icon. */
 export interface TokenReference { token: string; label: string; icon?: string }
 /** The composer's text size and the chip icon's size: the pad is sized from them. */
@@ -20,10 +21,14 @@ export function tokenText(source: string, references: readonly TokenReference[])
   if (references.length === 0) return { source, text: source, spans: [] }
   const result: TokenText = { source, text: '', spans: [] }
   const refs = references.filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
+  // Code is literal: no chip is painted inside a fenced block, matching what sending produces.
+  const fences = fencedCodeRanges(source)
   let plainStart = 0
   for (let at = 0; at < source.length;) {
-    if (at && !/\s|[([{]/.test(source[at - 1]!)) { at++; continue }
-    const ref = refs.find(r => source.startsWith(r.token, at) && (at + r.token.length === source.length || /\s|[.,!?;:)\]}]/.test(source[at + r.token.length]!)))
+    const fence = fences.find(range => at >= range.start && at < range.end)
+    if (fence) { at = fence.end; continue }
+    if (at && !/\s|[([{"'“‘]/.test(source[at - 1]!)) { at++; continue }
+    const ref = refs.find(r => source.startsWith(r.token, at) && (at + r.token.length === source.length || /\s|[.,!?;:)\]}"'”’]/.test(source[at + r.token.length]!)) && !fences.some(range => at < range.end && at + r.token.length > range.start))
     if (!ref) { at++; continue }
     result.text += source.slice(plainStart, at)
     const start = result.text.length
