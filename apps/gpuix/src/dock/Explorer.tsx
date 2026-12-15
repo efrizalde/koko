@@ -413,7 +413,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
-        : <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
+        : <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} conflicted={!!buffer?.conflict} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} onSelectLines={threadId ? noteLineSelection : undefined} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}
     {lineSelection && threadId && <FileQuoteBar key={`${lineSelection.startLine}-${lineSelection.endLine}-${lineSelection.x}-${lineSelection.y}`} selection={lineSelection} threadId={threadId} onClose={() => setLineSelection(null)} />}
