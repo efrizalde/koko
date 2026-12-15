@@ -2919,6 +2919,7 @@ impl Orchestrator {
             && params.model.is_none()
             && params.effort.is_none()
             && params.keep_out_of_older.is_none()
+            && !params.settle
             && !params.move_out_of_older;
         let title_set = params.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         if let Some(title) = params.title {
@@ -2927,7 +2928,7 @@ impl Orchestrator {
         if let Some(p) = params.pinned {
             t.pinned = p;
         }
-        self.update_older_fields(&t, params.keep_out_of_older, params.move_out_of_older)?;
+        self.update_older_fields(&t, params.keep_out_of_older, params.settle, params.move_out_of_older, t.pinned)?;
         if let Some(m) = params.permission_mode {
             t.permission_mode = m;
         }
@@ -13976,6 +13977,7 @@ for line in sys.stdin:
                 diff_layout: None,
                 tags: None,
                 move_out_of_older: false,
+                settle: false,
             })
             .is_err()
         );

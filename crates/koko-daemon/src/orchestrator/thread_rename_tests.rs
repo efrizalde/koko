@@ -13,6 +13,7 @@ fn title_update(thread_id: Uuid, title: &str) -> methods::ThreadsUpdateParams {
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
+        settle: false,
     }
 }
 

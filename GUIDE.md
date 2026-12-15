@@ -11,6 +11,12 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Run from a phone or another desktop | [Device pairing](#connect-to-another-machine-over-tailscale) |
 | Understand disk use | [Storage](#check-storage) |
 
+## Keep the thread list short
+
+Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread or stops what it started.
+
+**Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+
 ## Work on two changes at once
 
 Use a separate checkout when an agent is going to edit. For a first handoff, let one agent implement a small change and let a second inspect the diff against the same acceptance criteria. A reviewer can work from the change and its tests without inheriting an implementation agent’s uncommitted edits. Use a task for a durable owner and status, and a note for a decision you will need later.

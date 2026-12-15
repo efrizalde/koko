@@ -541,7 +541,7 @@ expression: schema_for!(EventsSubscribeResult)
           ]
         },
         "older_at": {
-          "description": "Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.\nOnly the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, \"Move out of\nOlder\" and unarchiving take it out. Older threads are listed like any other; clients group them.",
+          "description": "Set while the thread is settled: the person settled it, or no turn ran for the `older_after`\nauto-settle setting's time. A new turn, reopening and unarchiving take it out; pinned, busy, waiting,\nchild and opted-out threads never auto-settle. Settled threads are listed like any other; clients group them.",
           "type": [
             "string",
             "null"
@@ -549,7 +549,7 @@ expression: schema_for!(EventsSubscribeResult)
           "format": "date-time"
         },
         "keep_out_of_older": {
-          "description": "The person chose \"Never move to Older\" for this thread.",
+          "description": "The person chose \"Never auto-settle\" for this thread.",
           "type": "boolean"
         },
         "latest_reply_preview": {

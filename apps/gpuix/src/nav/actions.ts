@@ -4,7 +4,7 @@
 import { RpcCallError, type KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { seedFromGet } from '../../../../packages/koko-client/src/transcript.ts'
-import { codes, type DiffLayout, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { codes, isFreeChatProject, type DiffLayout, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
@@ -34,17 +34,22 @@ function replaceThread(thread: Thread) {
   set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
 }
 
-/** Rename, pin, move out of Older, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[] }) {
+/** Rename, pin, settle, reopen, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[] }) {
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.
   set({ threads: [...getState().threads].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)) })
+  return thread
 }
 
 const byPinnedThenRecent = (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
 
-/** A sidebar settlement never archives the conversation or stops its processes. */
+/**
+ * Settle or reopen a thread. The daemon records the settle, so every client groups it the same way and it
+ * survives restarts; a daemon too old to know the field answers without `older_at`, and the local mark this
+ * window kept before carries the settle instead. Settling never archives or stops anything.
+ */
 export async function setThreadSettled(thread: StateThread, settle: boolean) {
   const key = settlementKey(thread)
   if (!settle) {
@@ -56,23 +61,37 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   }
   const before = getState().threads.find(t => settlementKey(t) === key)
   if (!before || before.last_seq !== thread.last_seq || before.pinned !== thread.pinned || before.status !== thread.status) return
-  if (thread.pinned) await updateThread(thread.id, { pinned: false })
+  if (before.coordinator_project_id || before.status === 'running' || before.status === 'awaiting-approval' || before.status === 'archived' || getNav().pending[before.id] || getNav().activity[before.id]) return
+  // Settling the open thread moves selection to the next active one, so keyboard flow never lands on a settled row.
+  const listed = getState().threads
+  const at = listed.findIndex(t => settlementKey(t) === key)
+  const active = (t: StateThread) => settlementKey(t) !== key && t.status !== 'archived' && !t.older_at && !getNav().settled[settlementKey(t)]
+  const next = getState().selectedId === thread.id ? (listed.slice(at + 1).find(active) ?? listed.slice(0, at).reverse().find(active)) : undefined
+  const updated = await updateThread(thread.id, { settle: true, ...(thread.pinned ? { pinned: false } : {}) })
   const current = getState().threads.find(t => settlementKey(t) === key)
-  if (!current || current.pinned || current.status !== thread.status || current.status === 'running' || current.status === 'awaiting-approval' || getNav().pending[current.id] || getNav().activity[current.id]) return
+  if (!current) return
+  const daemonSettled = !!updated.older_at
   const mark = { seq: current.last_seq, at: Date.now() }
   const nav = getNav()
   const unread = { ...nav.unread }
   delete unread[thread.id]
+  const settled = { ...nav.settled }
+  if (daemonSettled) delete settled[key]
+  else settled[key] = mark
   setNav({
-    settled: { ...nav.settled, [key]: mark },
+    settled,
     unread,
     ...(current.status === 'failed' ? { attentionDismissals: { ...nav.attentionDismissals, [thread.id]: mark.seq } } : {}),
   })
+  if (getState().selectedId === thread.id) {
+    if (next) void selectThread(next.id, next.machineId)
+    else selectDraft(isFreeChatProject(thread.project_id) ? undefined : thread.project_id)
+  }
   toast('Thread settled', {
     id: `settled:${key}`, duration: 5000,
     action: { label: 'Undo', onClick: () => {
       const live = getNav()
-      if (live.settled[key] !== mark) return
+      if (!daemonSettled && live.settled[key] !== mark) return
       const settled = { ...live.settled }
       delete settled[key]
       const attentionDismissals = { ...live.attentionDismissals }
@@ -82,7 +101,10 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
         else attentionDismissals[thread.id] = previous
       }
       setNav({ settled, attentionDismissals, ...(nav.unread[thread.id] ? { unread: { ...live.unread, [thread.id]: true } } : {}) })
-      if (thread.pinned) void updateThread(thread.id, { pinned: true }).catch(e => toastProblem(e, { action: 'pin the thread', projectId: thread.project_id }))
+      const reopen = daemonSettled && getState().threads.find(t => settlementKey(t) === key)?.older_at
+        ? updateThread(thread.id, { move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) })
+        : thread.pinned ? updateThread(thread.id, { pinned: true }) : Promise.resolve()
+      void reopen.catch(e => toastProblem(e, { action: 'reopen the thread', projectId: thread.project_id }))
     } },
   })
 }

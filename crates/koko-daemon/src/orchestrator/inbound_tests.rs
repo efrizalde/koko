@@ -938,6 +938,7 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             diff_layout: None,
             tags: None,
             move_out_of_older: false,
+            settle: false,
         })
         .unwrap_err();
     typed(&error);
@@ -953,6 +954,7 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             diff_layout: None,
             tags: None,
             move_out_of_older: false,
+            settle: false,
         })
         .await
         .unwrap_err();

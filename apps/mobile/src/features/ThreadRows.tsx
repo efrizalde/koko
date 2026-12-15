@@ -189,12 +189,12 @@ function CompactDisclosure({ title, open, onToggle }: { title: string; open: boo
   );
 }
 
-/** A project's "Older" fold under its main threads: one tap opens or folds it. */
+/** A project's "Settled" fold under its main threads: one tap opens or folds it. */
 export function OlderDisclosure({ variant, open, onToggle }: { variant: ThreadRowContext["variant"]; open: boolean; onToggle: () => void }) {
-  if (variant === "sidebar") return <CompactDisclosure title="Older" open={open} onToggle={onToggle} />;
+  if (variant === "sidebar") return <CompactDisclosure title="Settled" open={open} onToggle={onToggle} />;
   return (
     <View style={{ minHeight: 44, justifyContent: "center" }}>
-      <DisclosureRow title="Older" open={open} onToggle={onToggle} />
+      <DisclosureRow title="Settled" open={open} onToggle={onToggle} />
     </View>
   );
 }

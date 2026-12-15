@@ -22,7 +22,7 @@ import {
   type Thread,
 } from '../../../../packages/koko-client/src/types.ts'
 import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
-import { activityRows } from './activity.ts'
+import { activityRows, settlementKey } from './activity.ts'
 import { frameRows } from './cards.ts'
 
 export const MAX_PROJECT_THREADS = 8
@@ -295,11 +295,19 @@ export function buildRows(input: SidebarInput): Row[] {
       const showAll = !!input.showAll[project.id] || !!shown
       let counted = 0
       let cutting = false
+      const busyRoots = new Set(shownChildren.filter(isChildWorking).map((child) => child.parent_thread_id))
+      const settleOf = (thread: Thread): 'settle' | 'reopen' | undefined => {
+        if (thread.coordinator_project_id) return undefined
+        if (olderIds.has(thread.id) || nav.settled?.[settlementKey(thread as Thread & { machineId?: string })]) return 'reopen'
+        const canSettle = thread.status !== 'running' && thread.status !== 'awaiting-approval' && thread.status !== 'archived'
+          && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busyRoots.has(thread.id)
+        return canSettle ? 'settle' : undefined
+      }
       const pushRow = (row: (typeof nested)[number]) =>
         rows.push(
           isChildThread(row.thread)
             ? { kind: 'child', key: row.thread.id, thread: row.thread, depth: row.depth, childCount: row.childCount, childrenOpen: row.open }
-            : { kind: 'thread', key: row.thread.id, thread: row.thread, depth: row.depth, childCount: row.childCount, childrenOpen: row.open, nested: true },
+            : { kind: 'thread', key: row.thread.id, thread: row.thread, depth: row.depth, childCount: row.childCount, childrenOpen: row.open, nested: true, settle: settleOf(row.thread) },
         )
       for (const row of nested) {
         if (!showAll) {
@@ -343,7 +351,11 @@ export function buildRows(input: SidebarInput): Row[] {
     rows.push({ kind: 'recents', key: '__recents', open })
     if (open)
       for (const thread of [...free].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, MAX_PROJECT_THREADS))
-        rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false })
+        rows.push({
+          kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false,
+          settle: thread.older_at || nav.settled?.[settlementKey(thread as Thread & { machineId?: string })] ? 'reopen'
+            : thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] ? 'settle' : undefined,
+        })
   }
   return withTree(rows)
 }

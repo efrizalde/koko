@@ -10,6 +10,7 @@ fn tags_update(thread: &Thread, tags: Option<Vec<String>>) -> methods::ThreadsUp
         effort: None,
         keep_out_of_older: None,
         move_out_of_older: false,
+        settle: false,
         diff_layout: None,
         tags,
     }

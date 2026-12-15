@@ -314,6 +314,7 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
+        settle: false,
         })
         .await
         .unwrap();
@@ -484,6 +485,7 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
+        settle: false,
         })
         .await;
     assert!(rejected.is_err());
@@ -608,6 +610,7 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 diff_layout: None,
                 tags: None,
                 move_out_of_older: false,
+                settle: false,
                 })
                 .await
                 .unwrap();
@@ -730,6 +733,7 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
+        settle: false,
         })
         .await
         .unwrap();

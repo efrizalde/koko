@@ -1015,6 +1015,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // Manual settling (#1): 1 while `older_at` was set by the person settling
+    // the thread, so the auto-settle sweep keeps it settled whatever the
+    // inactivity setting says. A new turn, reopening, unarchiving and the
+    // "Never auto-settle" exemption clear it with `older_at`.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN settled_manually INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
