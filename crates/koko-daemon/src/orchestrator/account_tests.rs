@@ -965,3 +965,103 @@ fn a_one_shot_helper_runs_with_the_threads_account_never_the_machines_login() {
     assert!(fixture.orchestrator.one_shot_env(&thread, ProviderKind::ClaudeCode).is_some());
     std::fs::remove_dir_all(&fixture.root).ok();
 }
+
+#[tokio::test]
+async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.model = Some("opus".into());
+    fixture.store.thread_upsert(&thread).unwrap();
+    // Nothing picked: the target is what the thread runs, not pending.
+    assert!(!fixture.orchestrator.thread_target(thread.id).unwrap().pending_next_turn);
+    let pick = SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None };
+    let state = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick.clone(), inherit_account: true })
+        .await
+        .unwrap();
+    assert!(state.pending_next_turn, "a same-harness model pick is pending");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("opus"), "current model untouched");
+    // The record is in the store, so it survives a restart and is restored.
+    assert!(fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_some_and(|saved| !saved.is_empty()));
+    assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().target, pick);
+
+    fixture
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("use it"),
+            message_id: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("sonnet"));
+    assert!(
+        fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()),
+        "the send consumed the pending record"
+    );
+    assert!(!fixture.orchestrator.thread_target(thread.id).unwrap().pending_next_turn);
+}
+
+#[tokio::test]
+async fn a_dead_pending_pick_queues_with_guidance_and_a_new_pick_releases_it() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.model = Some("opus".into());
+    fixture.store.thread_upsert(&thread).unwrap();
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None },
+            inherit_account: true,
+        })
+        .await
+        .unwrap();
+    // The target dies before sending: its provider is disabled.
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.disabled_providers.insert(thread.provider.kind);
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+
+    let result = fixture
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("held"),
+            message_id: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert!(result.queued, "the message stays queued");
+    let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(count(&fixture, thread.id, |p| matches!(p, EventPayload::TurnStarted { .. })), 0, "nothing was sent");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("opus"), "current model kept");
+    let blocked = fixture.orchestrator.queue_blocked(&queued).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].reason.contains("disabled"), "{}", blocked[0].reason);
+    assert!(blocked[0].reason.contains("pick another model or account"), "{}", blocked[0].reason);
+    // Dispatch holds it too, and reports waiting so the worker retries.
+    assert!(fixture.orchestrator.drain_queues().await.unwrap());
+    assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
+
+    // Picking another harness releases the queued message onto that target.
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget { provider: ProviderInstance::default_for(ProviderKind::Codex), model: None, effort: None },
+            inherit_account: false,
+        })
+        .await
+        .unwrap();
+    fixture.orchestrator.drain_queues().await.unwrap();
+    assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "the held message dispatched");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider.kind, ProviderKind::Codex);
+    assert!(
+        fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()),
+        "the releasing send consumed the new pick"
+    );
+}
