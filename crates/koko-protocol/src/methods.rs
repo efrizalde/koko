@@ -4619,8 +4619,8 @@ pub struct GitPathsParams {
 method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
 method!(GitUnstage, "git.unstage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
 // Discard whole files: tracked files return to HEAD (staged and unstaged
-/// changes both go), untracked files are deleted. The client confirms first,
-/// naming each file; the daemon never asks.
+// changes both go), untracked files are deleted. The client confirms first,
+// naming each file; the daemon never asks.
 method!(GitDiscard, "git.discard", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
