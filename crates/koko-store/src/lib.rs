@@ -4340,6 +4340,9 @@ mod transcript_scan_allocation_tests {
             to: ProviderInstance::default_for(ProviderKind::ClaudeCode),
             native_resume: false,
             text: "switched".into(),
+            handoff_summary: None,
+            handoff_source: None,
+            carried_facts: None,
         })
         .unwrap();
         for (seq, kind, payload, owner) in [

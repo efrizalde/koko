@@ -286,6 +286,19 @@ pub enum EventPayload {
         to: ProviderInstance,
         native_resume: bool,
         text: String,
+        /// An ordinary thread's harness switch (#218): the handoff summary the
+        /// receiving harness was given, shown to the user on this record.
+        /// Absent for account switches and records from before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff_summary: Option<String>,
+        /// Who wrote `handoff_summary`: the previous harness, or Koko from
+        /// the transcript when that harness could not (`transcript`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff_source: Option<crate::HandoffSource>,
+        /// The facts Koko carried with the summary (files changed, open
+        /// tasks, permission mode), as the receiving harness read them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        carried_facts: Option<String>,
     },
     /// `/clear` (`threads.session.clear`): the agent process was closed and the next turn starts a fresh
     /// provider session on the same harness, account, model, effort and mode. The transcript stays; clients

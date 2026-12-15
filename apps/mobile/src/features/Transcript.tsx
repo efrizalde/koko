@@ -8,6 +8,7 @@ import { GROUP_COPY, outsideChangeText } from "../../../../packages/koko-client/
 import { pageRowDone } from "../../../../packages/koko-client/src/browserOpen";
 import { forkNotice, forkNoticeText } from "../../../../packages/koko-client/src/forkMachine";
 import { accountNotice } from "../../../../packages/koko-client/src/accountNotices";
+import { harnessSwitchDetails, harnessSwitchNotice } from "../../../../packages/koko-client/src/harnessSwitch";
 import { ACCOUNT_WAIT_CONTINUE_FEATURE } from "../../../../packages/koko-client/src/types";
 import { hookWarningDetails, hookWarningHelp } from "../../../../packages/koko-client/src/hookWarnings";
 import { Details } from "../ui/Problem";
@@ -586,6 +587,16 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             <T variant="footnote" tone="secondary">{block.text}</T>
             {help ? <T variant="footnote" tone="secondary">{help}</T> : null}
             <Details text={hookWarningDetails(block.hooks)} />
+          </View>
+        );
+      }
+      // A harness switch record expands to its handoff summary and carried facts (#218).
+      const switched = harnessSwitchNotice(block.data);
+      if (switched) {
+        return (
+          <View style={{ gap: space.xs }}>
+            <T variant="footnote" tone="secondary">{block.text}</T>
+            <Details text={harnessSwitchDetails(switched)} />
           </View>
         );
       }
