@@ -519,7 +519,7 @@ impl Shared {
     async fn withdraw_all(&self) {
         let open: Vec<String> = self.pending.lock().await.drain().map(|(id, _)| id).collect();
         for request_id in open {
-            self.events.emit(DriverEvent::PermissionWithdrawn { request_id });
+            self.events.emit(DriverEvent::PermissionWithdrawn { request_id, cause: None });
         }
     }
 

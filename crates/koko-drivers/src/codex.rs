@@ -2155,7 +2155,7 @@ impl CodexSession {
                 if let Some(key) = pend.iter().find(|(_, (id, _))| *id == rid).map(|(k, _)| k.clone()) {
                     pend.remove(&key);
                     drop(pend);
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: key }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: key, cause: None }).await;
                 }
             }
             "thread/settings/updated" => {

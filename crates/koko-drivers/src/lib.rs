@@ -416,6 +416,26 @@ pub enum SteerOutcome {
     RevertToFollowup,
 }
 
+/// The model-facing sentence for an approval that ended without the user, from
+/// the fixed reason the daemon records for it. `None` for the user's own
+/// decline (their note, or no note): that is a decline, and reads as one.
+/// Internal review text never passes through here; only the conclusion does.
+pub fn approval_end_message(reason: Option<&str>) -> Option<&'static str> {
+    Some(match reason?.trim() {
+        "timed out" => "The approval timed out with nobody confirming. The tool did not run. Do not retry automatically.",
+        "turn ended" | "the turn ended" => "The turn ended before the user answered. The tool did not run.",
+        "daemon restarted" => "Koko restarted before the user answered. The tool did not run.",
+        "withdrawn by provider" => "The approval was withdrawn before the user answered. The tool did not run.",
+        "no active turn" => "No confirmation surface was available for this approval. The tool did not run.",
+        "forked before it was answered" => "The approval ended when the chat was forked before the user answered. The tool did not run.",
+        "command exited" => "The command exited before the user answered. The tool did not run.",
+        "Koko is collecting a handoff; tools are not available." => {
+            "Koko is collecting a handoff; tools are not available. The tool did not run."
+        }
+        _ => return None,
+    })
+}
+
 /// Normalized stream of what a provider is doing. Ordered per session.
 #[derive(Debug, Clone)]
 pub enum DriverEvent {
@@ -532,8 +552,12 @@ pub enum DriverEvent {
         suggestions: Vec<Value>,
     },
     /// The provider withdrew a pending permission request (tool was cancelled).
+    /// `cause` is the fixed reason it ended without the user (e.g. "timed out"
+    /// when nobody confirmed in time), when the driver knows it; the recorded
+    /// decision keeps it, so the card never reads as the user declining.
     PermissionWithdrawn {
         request_id: String,
+        cause: Option<String>,
     },
     /// The provider is waiting for a result from one of Koko's internal,
     /// read-only app tools. The daemon binds the request to the live session's
