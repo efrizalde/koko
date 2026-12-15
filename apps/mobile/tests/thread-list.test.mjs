@@ -241,3 +241,18 @@ test("activityLine omits kinds with none and the whole line when nothing is live
   assert.equal(activityLine([summary(1, 0, 0), summary(1, 1, 0)]), "2 agents · 1 process");
   assert.equal(activityLine([summary(0, 2, 1)]), "2 processes · 1 monitor");
 });
+
+test("shelves: snoozed threads sit on their own shelf, out of counts, blocked stays in needs-you", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("snoozed-running", { status: "running", snoozed_until: "2026-10-24T14:00:00Z", updated_at: at(5) }),
+    thread("snoozed-forever", { snoozed_indefinitely: true, updated_at: at(6) }),
+    thread("snoozed-blocked", { status: "awaiting-approval", snoozed_indefinitely: true, updated_at: at(7) }),
+    thread("plain", { updated_at: at(8) }),
+  ];
+  const shelves = threadShelves(threads, { now }, working);
+  assert.deepEqual(shelves.snoozed.map((t) => t.id), ["snoozed-running", "snoozed-forever"]);
+  assert.deepEqual(shelves.needsYou.map((t) => t.id), ["snoozed-blocked"]);
+  assert.deepEqual(shelves.recent.map((t) => t.id), ["plain"]);
+  assert.deepEqual(shelves.counts, { running: 0, needsYou: 1, review: 0 });
+});

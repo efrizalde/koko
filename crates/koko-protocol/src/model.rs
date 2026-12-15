@@ -779,6 +779,22 @@ pub struct Thread {
     /// The person chose "Never move to Older" for this thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_out_of_older: bool,
+    /// Set while the thread is snoozed until a deadline: it leaves the active and
+    /// needs-attention lists and wakes at this time, or earlier on an approval, a
+    /// question, a failure or a new message. Snooze is metadata on the thread,
+    /// written only by `threads.update` and the wake paths; a thread upsert never
+    /// touches it, so a stale copy cannot unsnooze it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<DateTime<Utc>>,
+    /// Snoozed with no deadline: only a manual Wake (or an early-wake event) brings
+    /// it back. Never set together with `snoozed_until`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snoozed_indefinitely: bool,
+    /// When the last timed snooze reached its deadline and woke the thread. Clients
+    /// compare it with what they have seen to restore unread and post at most one
+    /// reminder per snooze; a new snooze clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_woke_at: Option<DateTime<Utc>>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread

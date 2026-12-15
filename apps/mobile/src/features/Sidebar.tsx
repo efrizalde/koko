@@ -454,6 +454,7 @@ export function Sidebar() {
                   ["Pinned", shelves.pinned],
                   ["Running", shelves.running],
                   ["Needs you", shelves.needsYou],
+                  ["Snoozed", shelves.snoozed],
                 ] as const
               )
                 .filter(([, threads]) => threads.length > 0)

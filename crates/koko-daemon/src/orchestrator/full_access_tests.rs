@@ -72,6 +72,8 @@ fn set_mode(thread: &Thread, mode: PermissionMode) -> methods::ThreadsUpdatePara
         tags: None,
         move_out_of_older: false,
         interaction_mode: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
     }
 }
 

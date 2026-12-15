@@ -1286,6 +1286,44 @@ impl Store {
         })
     }
 
+    /// Snooze a thread until `until`, or indefinitely when `indefinite` is set
+    /// (the two never combine; the caller validates). Either form clears the
+    /// last wake marker. Both absent wakes the thread without a marker.
+    pub fn thread_set_snooze(&self, id: ThreadId, until: Option<DateTime<Utc>>, indefinite: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET snoozed_until = ?2, snoozed_indefinitely = ?3, snooze_woke_at = NULL WHERE id = ?1",
+                params![id.to_string(), until.map(|at| at.to_rfc3339()), indefinite],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Wake a snoozed thread, stamping `woke_at` for a deadline wake (`None` for
+    /// an early or manual wake, which needs no reminder marker). Returns whether
+    /// the thread was snoozed, so a wake fires at most once per snooze.
+    pub fn thread_wake_snooze(&self, id: ThreadId, woke_at: Option<DateTime<Utc>>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE threads SET snoozed_until = NULL, snoozed_indefinitely = 0, snooze_woke_at = ?2
+                 WHERE id = ?1 AND (snoozed_until IS NOT NULL OR snoozed_indefinitely)",
+                params![id.to_string(), woke_at.map(|at| at.to_rfc3339())],
+            )? > 0)
+        })
+    }
+
+    /// Timed snoozes whose deadline has passed, oldest deadline first.
+    pub fn threads_snooze_due(&self, now: DateTime<Utc>) -> Result<Vec<ThreadId>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id FROM threads WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1 AND status != 'archived'
+                 ORDER BY snoozed_until, id",
+            )?;
+            let rows = st.query_map([now.to_rfc3339()], |r| parse_uuid(r.get::<_, String>(0)?))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// Whether the person set this thread's title by hand. An agent renaming
     /// its own thread checks this before replacing the title.
     pub fn thread_title_set_by_hand(&self, id: ThreadId) -> Result<bool> {
@@ -1312,6 +1350,20 @@ impl Store {
             Ok(c.execute(
                 "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2 WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339()],
+            )? > 0)
+        })
+    }
+
+    /// Undo of an archive: like `thread_unarchive`, but the row keeps its
+    /// pre-archive `updated_at`, so lists sort it back into its exact prior
+    /// place until it genuinely changes again.
+    pub fn thread_unarchive_restoring_place(&self, id: ThreadId, now: DateTime<Utc>, updated_at: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2, updated_at = ?3,
+                    snoozed_until = NULL, snoozed_indefinitely = 0
+                 WHERE id = ?1 AND status = 'archived'",
+                params![id.to_string(), now.to_rfc3339(), updated_at.to_rfc3339()],
             )? > 0)
         })
     }
@@ -2841,7 +2893,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, interaction_mode FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2992,10 +3044,13 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         moved: r.get::<_, Option<String>>(24)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         older_at: r.get::<_, Option<String>>(25)?.map(parse_time).transpose()?,
         keep_out_of_older: r.get(26)?,
+        snoozed_until: r.get::<_, Option<String>>(32)?.map(parse_time).transpose()?,
+        snoozed_indefinitely: r.get(33)?,
+        snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
-        interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(32)?.as_deref()),
+        interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(35)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         branch: r.get(31)?,
         // A stored list this build cannot read is no tags, never a lost row.
@@ -3662,6 +3717,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -3742,6 +3800,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -3884,6 +3945,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -4009,6 +4073,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -4845,6 +4912,9 @@ mod orchestration_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -5612,6 +5682,9 @@ mod coordinator_upgrade_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
