@@ -138,6 +138,19 @@ mod schedule_remote_tests {
         }
     }
 
+    /// Run a two-daemon test on the stack the daemon's own runtime gives its threads: the
+    /// unoptimized dispatch frames under a remote schedule run do not fit a test thread's
+    /// 2 MiB, and a test must not depend on how close to the edge the dispatch happens to be.
+    fn on_daemon_stack<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_stack_size(crate::RUNTIME_THREAD_STACK)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
     struct ScheduleChild(ScriptedChild);
 
     impl ScheduleChild {
@@ -146,8 +159,12 @@ mod schedule_remote_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
+    #[test]
+    fn a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
+        on_daemon_stack(run_a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done());
+    }
+
+    async fn run_a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
         let Some(home) = Home::new(false).await else { return };
         let (run, agent) = home.run().await;
         assert_eq!(run.reason, None, "b reports, so there is nothing to say yet");
@@ -315,8 +332,12 @@ mod schedule_remote_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+    #[test]
+    fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+        on_daemon_stack(run_a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home());
+    }
+
+    async fn run_a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
         let Some(home) = Home::new(false).await else { return };
         let mut draft = home.schedule.draft();
         draft.thread_policy = ScheduleThreadPolicy::Continue;
