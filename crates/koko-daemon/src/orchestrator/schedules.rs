@@ -813,7 +813,24 @@ impl Orchestrator {
             ScheduleSessionAction::Stop => {
                 let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(false) };
                 if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
-                    self.stop_thread(thread_id, "the schedule was paused or deleted").await?;
+                    // A run that just started may not have its agent session up yet; pausing or
+                    // deleting right then must still stop it, so wait for the session to appear.
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        match self.stop_thread(thread_id, "the schedule was paused or deleted").await {
+                            Ok(()) => break,
+                            Err(error)
+                                if error.to_string().contains("no live session")
+                                    && tokio::time::Instant::now() < deadline
+                                    && self.inner.store.thread_get(thread_id)?.is_some_and(|thread| {
+                                        matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+                                    }) =>
+                            {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                 }
                 Ok(true)
             }
