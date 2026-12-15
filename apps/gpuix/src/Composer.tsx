@@ -127,8 +127,8 @@ import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
 import { findSecret, insertedRange, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
-import { threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
-import { prependThreadHistory, seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
+import { collectThreadSnapshotMarkdown, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
+import { seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
@@ -1578,26 +1578,42 @@ export function ComposerView(input: ComposerViewProps) {
   /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
   const attachThreadSnapshot = async (thread: StateThread) => {
     const machineName = machineNameOf(thread.machineId)
-    let blocks = await cachedThreadBlocks(thread.id, thread.machineId).catch(() => null)
-    if (!blocks?.length) {
+    const cached = await cachedThreadBlocks(thread.id, thread.machineId).catch(() => null)
+    let markdown: string | null = null
+    let failure: string | null = null
+    if (cached?.complete && cached.blocks.length) {
+      markdown = threadSnapshotMarkdown(thread, cached.blocks, machineName ?? null)
+    } else {
+      // Page the whole history back by cursor, keeping only each page's
+      // Markdown segment: a trimmed first page, or a kept copy of only the
+      // newest page, must not become a snapshot with no beginning. A broken
+      // cursor attaches nothing and says so.
       try {
         const client = requireThreadClient(thread.id, thread.machineId)
-        let state = seedFromGet(await client.call('threads.get', { thread_id: thread.id, transcript_limit: 500, include_tool_output: false }))
-        for (let page = 0; page < 10 && state.nextBeforeSeq != null; page++) {
-          const earlier = await client.call('threads.get', { thread_id: thread.id, transcript_limit: 500, include_tool_output: false, before_seq: state.nextBeforeSeq })
-          state = prependThreadHistory(state, earlier, [])
-        }
-        blocks = state.blocks
-      } catch {
-        blocks = null
+        markdown = await collectThreadSnapshotMarkdown(thread, machineName ?? null, async (beforeSeq) => {
+          const page = await client.call('threads.get', {
+            thread_id: thread.id,
+            transcript_limit: SNAPSHOT_PAGE_ROWS,
+            include_tool_output: false,
+            ...(beforeSeq !== null ? { before_seq: beforeSeq, transcript_only: true } : {}),
+          })
+          return { blocks: seedFromGet(page).blocks, nextBeforeSeq: page.next_before_seq, rowCount: page.transcript.length }
+        })
+        if (!markdown) failure = `“${thread.title || 'Untitled thread'}” has no messages to snapshot yet.`
+      } catch (e) {
+        failure = e instanceof Error && e.message.includes('nothing was attached')
+          ? e.message
+          : cached?.blocks.length
+            ? `“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and only a partial copy of it is kept here, so a snapshot would miss its beginning.`
+            : `“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and no copy of it is kept here.`
       }
     }
-    if (!blocks?.length) {
-      setError(`“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and no copy of it is kept here.`)
+    if (!markdown) {
+      setError(failure)
       focusEditor()
       return
     }
-    const bytes = new TextEncoder().encode(threadSnapshotMarkdown(thread, blocks, machineName ?? null))
+    const bytes = new TextEncoder().encode(markdown)
     const hash = contentHash(bytes)
     const name = threadSnapshotName(thread, attachmentsNow.current.map((a) => a.name))
     if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); focusEditor(); return }
