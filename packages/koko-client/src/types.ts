@@ -227,6 +227,8 @@ export interface AcpAgent {
 export interface SessionTarget { provider: ProviderInstance; model?: string | null; effort?: string | null }
 export interface ThreadTargetState {
   target: SessionTarget;
+  /** A manually chosen next-turn target is stored and differs from what the thread runs now. Absent on older daemons. */
+  pending_next_turn?: boolean;
   native_session_id?: string | null;
   account_override: boolean;
   effective_permission_mode: PermissionMode;
