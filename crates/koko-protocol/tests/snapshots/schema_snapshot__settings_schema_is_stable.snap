@@ -90,6 +90,11 @@ expression: schema_for!(Settings)
       "type": "boolean",
       "default": true
     },
+    "terminal_notifications": {
+      "description": "Show OS notifications when a terminal command finishes or fails, or\na terminal's program exits (#115). Independent of `notifications`.",
+      "type": "boolean",
+      "default": true
+    },
     "auto_update_harnesses": {
       "description": "Check installed harnesses daily and update them when idle. Opt-in per environment.",
       "type": "boolean",
