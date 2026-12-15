@@ -2606,6 +2606,7 @@ pub async fn run() -> Result<()> {
                     query,
                     case_sensitive: case_sensitive.then_some(true),
                     limit,
+                    ..Default::default()
                 })
                 .await?;
             print_json(&result)?;

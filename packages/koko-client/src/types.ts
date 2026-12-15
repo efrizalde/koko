@@ -2572,14 +2572,21 @@ export interface ThreadsToolOutputResult {
 /** Find in thread (⌘F): every match in the thread's whole persisted history, tool results included. */
 export interface ThreadsFindParams {
   thread_id: ThreadId;
-  /** A plain substring of one line, up to 1,000 characters. */
+  /** A plain substring of one line, up to 1,000 characters. Empty only with a date range (date-only results). */
   query: string;
   /** Case-insensitive unless true. */
   case_sensitive?: boolean;
   /** 1..1000, default 500. */
   limit?: number;
+  /** Skip this many matches; the whole history is still searched and counted. */
+  offset?: number;
+  /** Only rows at or after this instant (ISO 8601). */
+  from_at?: string;
+  /** Only rows before this instant (exclusive). */
+  to_at?: string;
 }
 export type ThreadFindPart = "message" | "reasoning" | "tool_input" | "tool_output";
+export type ThreadFindRole = "user" | "assistant" | "tool";
 export interface ThreadFindHit {
   /** The transcript row's `seq`. */
   seq: EventSeq;
@@ -2592,12 +2599,18 @@ export interface ThreadFindHit {
   length: number;
   /** The match with some text around it, on one line. */
   snippet: string;
+  /** Who wrote the row; older daemons leave it out. */
+  role?: ThreadFindRole;
+  /** When the row was written; older daemons leave it out. */
+  at?: string;
 }
 export interface ThreadsFindResult {
   /** In transcript order. */
   hits: ThreadFindHit[];
-  /** More matches exist than `limit`. */
+  /** More matches exist beyond this page. */
   truncated?: boolean;
+  /** Every match in the searched history; older daemons leave it out. */
+  total?: number;
   through_seq: EventSeq;
 }
 

@@ -862,7 +862,7 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     assert!(page.next_before_seq.is_some_and(|before| before > tool_start), "the first page leaves the old turns unloaded");
 
     let find =
-        |query: &str, limit: Option<u32>| ThreadsFindParams { thread_id: thread.id, query: query.into(), case_sensitive: None, limit };
+        |query: &str, limit: Option<u32>| ThreadsFindParams { thread_id: thread.id, query: query.into(), limit, ..Default::default() };
     let found = client.call::<ThreadsFind>(find("ZEBRA", None)).await.unwrap();
     assert!(!found.truncated);
     let parts: Vec<(ThreadFindPart, String)> = found.hits.iter().map(|hit| (hit.part, hit.item_id.clone())).take(3).collect();
@@ -880,6 +880,40 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     let bounded = client.call::<ThreadsFind>(find("zebra", Some(3))).await.unwrap();
     assert!(bounded.truncated);
     assert_eq!(bounded.hits, found.hits[..3]);
+    // Paging counts the whole history: the next page continues where the first stopped, total stays honest.
+    assert_eq!(found.total, Some(22));
+    assert_eq!(bounded.total, Some(22));
+    let next_page = client.call::<ThreadsFind>(ThreadsFindParams { offset: Some(3), ..find("zebra", Some(3)) }).await.unwrap();
+    assert_eq!(next_page.hits, found.hits[3..6]);
+    assert_eq!(next_page.total, Some(22));
+    assert!(next_page.truncated);
+    let last_page = client.call::<ThreadsFind>(ThreadsFindParams { offset: Some(21), ..find("zebra", Some(3)) }).await.unwrap();
+    assert_eq!(last_page.hits, found.hits[21..]);
+    assert!(!last_page.truncated);
+    // Hits say who wrote the row and when, for a results list.
+    assert_eq!(found.hits[0].role, Some(ThreadFindRole::Assistant));
+    assert!(found.hits[0].at.is_some());
+    assert_eq!(found.hits[2].role, Some(ThreadFindRole::Tool));
+    // A date range narrows a keyword search, and on its own lists the messages inside it.
+    let past = chrono::Utc::now() - chrono::Duration::days(1);
+    let future = chrono::Utc::now() + chrono::Duration::days(1);
+    let in_range =
+        client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(past), to_at: Some(future), ..find("zebra", None) }).await.unwrap();
+    assert_eq!(in_range.hits, found.hits);
+    let out_of_range = client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(future), ..find("zebra", None) }).await.unwrap();
+    assert_eq!((out_of_range.hits.len(), out_of_range.total), (0, Some(0)));
+    let date_only =
+        client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(past), to_at: Some(future), ..find("", None) }).await.unwrap();
+    // 20 prompts and 20 answers; tool rows are not messages.
+    assert_eq!(date_only.total, Some(40));
+    assert_eq!(date_only.hits[0].role, Some(ThreadFindRole::User));
+    assert_eq!(date_only.hits[0].snippet, "Prompt 0");
+    assert_eq!(date_only.hits[1].role, Some(ThreadFindRole::Assistant));
+    let date_only_empty = client.call::<ThreadsFind>(ThreadsFindParams { to_at: Some(past), ..find("", None) }).await.unwrap();
+    assert_eq!(date_only_empty.total, Some(0));
     assert!(client.call::<ThreadsFind>(find("", None)).await.is_err());
     assert!(client.call::<ThreadsFind>(find("zebra", Some(0))).await.is_err());
+    assert!(
+        client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(future), to_at: Some(past), ..find("zebra", None) }).await.is_err()
+    );
 }

@@ -3251,25 +3251,40 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
 pub(crate) async fn thread_find(state: &AppState, p: ThreadsFindParams) -> Result<ThreadsFindResult, RpcError> {
     if p.query.chars().count() > koko_store::FIND_MAX_QUERY_CHARS
         || p.limit.is_some_and(|limit| !(1..=koko_store::FIND_MAX_LIMIT as u32).contains(&limit))
+        || matches!((p.from_at, p.to_at), (Some(from), Some(to)) if from >= to)
     {
-        return Err(RpcError::invalid_params("use a query of at most 1000 characters and a limit of 1..1000"));
+        return Err(RpcError::invalid_params(
+            "use a query of at most 1000 characters, a limit of 1..1000, and a date range that starts before it ends",
+        ));
     }
-    let Some(query) = koko_store::FindQuery::new(&p.query, p.case_sensitive.unwrap_or(false)) else {
-        return Err(RpcError::invalid_params("use a query of one line with at least one character"));
+    // An empty query is a date-only search; with no range either there is nothing to search for.
+    let query = if p.query.is_empty() {
+        if p.from_at.is_none() && p.to_at.is_none() {
+            return Err(RpcError::invalid_params("use a query of one line with at least one character, or a date range"));
+        }
+        None
+    } else {
+        Some(
+            koko_store::FindQuery::new(&p.query, p.case_sensitive.unwrap_or(false))
+                .ok_or_else(|| RpcError::invalid_params("use a query of one line with at least one character, or a date range"))?,
+        )
     };
     let thread = state.store.thread_get(p.thread_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("thread"))?;
     let through_seq = thread.last_seq.max(state.store.thread_head_seq(thread.id).map_err(internal)?);
     let projection = state.thread_projections.transcript(state.store.clone(), thread.id, through_seq).await.map_err(internal)?;
     let store = state.store.clone();
     let limit = p.limit.map_or(koko_store::FIND_DEFAULT_LIMIT, |limit| limit as usize);
+    let offset = p.offset.unwrap_or(0) as usize;
+    let (from_at, to_at) = (p.from_at, p.to_at);
     let started = std::time::Instant::now();
-    let found =
-        tokio::task::spawn_blocking(move || store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, &query, limit))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-    tracing::debug!(thread = %p.thread_id, hits = found.hits.len(), truncated = found.truncated, elapsed_ms = started.elapsed().as_millis() as u64, "threads.find");
-    Ok(ThreadsFindResult { hits: found.hits, truncated: found.truncated, through_seq })
+    let found = tokio::task::spawn_blocking(move || {
+        store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, query.as_ref(), from_at, to_at, offset, limit)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    tracing::debug!(thread = %p.thread_id, hits = found.hits.len(), total = found.total, truncated = found.truncated, elapsed_ms = started.elapsed().as_millis() as u64, "threads.find");
+    Ok(ThreadsFindResult { hits: found.hits, truncated: found.truncated, total: Some(found.total), through_seq })
 }
 
 fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKinds, PendingKinds)> {

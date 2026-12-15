@@ -7,7 +7,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use anyhow::Result;
-use koko_protocol::methods::{ThreadFindHit, ThreadFindPart};
+use chrono::{DateTime, Utc};
+use koko_protocol::methods::{ThreadFindHit, ThreadFindPart, ThreadFindRole};
 use koko_protocol::{ContentPart, EventPayload, EventSeq, ThreadId, TranscriptEntry, TurnId};
 use rusqlite::params;
 use serde_json::{Map, Value};
@@ -117,25 +118,31 @@ impl FindQuery {
 pub struct FindOutcome {
     pub hits: Vec<ThreadFindHit>,
     pub truncated: bool,
+    /// Every match in the searched history, beyond this page too.
+    pub total: u32,
 }
 
 struct Collector {
     hits: Vec<ThreadFindHit>,
+    offset: usize,
     limit: usize,
-    truncated: bool,
+    total: usize,
 }
 
 impl Collector {
-    fn full(&self) -> bool {
-        self.truncated
+    /// Whether the next match falls in the page being returned.
+    fn wants_next(&self) -> bool {
+        self.total >= self.offset && self.hits.len() < self.limit
     }
-
-    fn push(&mut self, hit: ThreadFindHit) {
-        if self.hits.len() >= self.limit {
-            self.truncated = true;
-        } else {
+    /// Count one match; keep it when the caller built it for this page.
+    fn record(&mut self, hit: Option<ThreadFindHit>) {
+        self.total += 1;
+        if let Some(hit) = hit {
             self.hits.push(hit);
         }
+    }
+    fn truncated(&self) -> bool {
+        self.total > self.offset + self.hits.len()
     }
 }
 
@@ -145,29 +152,55 @@ struct Origin {
     turn_id: TurnId,
     part: ThreadFindPart,
     item_id: String,
+    role: ThreadFindRole,
+    at: DateTime<Utc>,
 }
 
-/// Every match of `query` in `text`, at most `limit + 1`, as hits of `origin`.
-fn part_hits(query: &FindQuery, text: &str, origin: &Origin, limit: usize) -> Vec<ThreadFindHit> {
-    let mut hits = Vec::new();
-    let (mut byte, mut units) = (0usize, 0u32);
-    for (start, end) in query.ranges(text) {
-        if hits.len() > limit {
-            break;
+impl Origin {
+    fn hit(&self, offset: u32, length: u32, snippet: String) -> ThreadFindHit {
+        ThreadFindHit {
+            seq: self.seq,
+            turn_id: Some(self.turn_id),
+            part: self.part,
+            item_id: self.item_id.clone(),
+            offset,
+            length,
+            snippet,
+            role: Some(self.role),
+            at: Some(self.at),
         }
-        units += text[byte..start].encode_utf16().count() as u32;
-        byte = start;
-        hits.push(ThreadFindHit {
-            seq: origin.seq,
-            turn_id: Some(origin.turn_id),
-            part: origin.part,
-            item_id: origin.item_id.clone(),
-            offset: units,
-            length: text[start..end].encode_utf16().count() as u32,
-            snippet: snippet(text, start, end),
-        });
     }
-    hits
+}
+
+/// Every match of `query` in `text`, counted in `out`; only matches in the returned page are built.
+fn part_hits(query: &FindQuery, text: &str, origin: &Origin, out: &mut Collector) {
+    let (mut byte, mut units) = (0usize, 0u32);
+    let mut units_known = true;
+    for (start, end) in query.ranges(text) {
+        if !out.wants_next() {
+            units_known = false;
+            out.record(None);
+            continue;
+        }
+        if units_known {
+            units += text[byte..start].encode_utf16().count() as u32;
+        } else {
+            units = text[..start].encode_utf16().count() as u32;
+            units_known = true;
+        }
+        byte = start;
+        let length = text[start..end].encode_utf16().count() as u32;
+        out.record(Some(origin.hit(units, length, snippet(text, start, end))));
+    }
+}
+
+/// One date-only result: the message itself, opening text as its snippet.
+fn message_hit(text: &str, origin: &Origin, out: &mut Collector) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let hit = out.wants_next().then(|| origin.hit(0, 0, snippet(text, 0, 0)));
+    out.record(hit);
 }
 
 /// The match's line, cut to some text either side. The window counts
@@ -257,38 +290,61 @@ fn is_image_bytes(record: Option<&Map<String, Value>>, key: &str, text: &str) ->
 }
 
 impl Store {
-    /// Search `rows`, the thread's projection through `through_seq`, for `query`: at most `limit` hits in order.
-    /// Large results the rows leave out are read one at a time as the walk reaches them, so a search that fills its
-    /// limit early stops early, and the store is never held for the whole walk.
+    /// Search `rows`, the thread's projection through `through_seq`: one page (`offset`, `limit`) of the matches in
+    /// order, with every match in the whole history counted, so paging never narrows what was searched. A `None`
+    /// query is a date-only search: each user or assistant message in range is one result. Large results the rows
+    /// leave out are read one at a time as the walk reaches them, and the store is never held for the whole walk.
+    #[allow(clippy::too_many_arguments)]
     pub fn find_in_transcript(
         &self,
         thread_id: ThreadId,
         rows: &[TranscriptEntry],
         through_seq: EventSeq,
-        query: &FindQuery,
+        query: Option<&FindQuery>,
+        from_at: Option<DateTime<Utc>>,
+        to_at: Option<DateTime<Utc>>,
+        offset: usize,
         limit: usize,
     ) -> Result<FindOutcome> {
-        let completions = self.omitted_completions(thread_id, rows, through_seq)?;
+        let in_range = |at: DateTime<Utc>| from_at.is_none_or(|from| at >= from) && to_at.is_none_or(|to| at < to);
+        let completions = if query.is_some() { self.omitted_completions(thread_id, rows, through_seq)? } else { HashMap::new() };
         let mut scratch = String::new();
-        let mut out = Collector { hits: Vec::new(), limit, truncated: false };
+        let mut out = Collector { hits: Vec::new(), offset, limit, total: 0 };
         for row in rows {
             let mut parts: Vec<(Origin, Cow<'_, str>)> = Vec::new();
             let mut stored: Option<Value> = None;
             let mut stored_origin: Option<Origin> = None;
             match row {
-                TranscriptEntry::User { id, turn_id, seq, message, .. } => {
-                    let origin = Origin { seq: *seq, turn_id: *turn_id, part: ThreadFindPart::Message, item_id: id.to_string() };
+                TranscriptEntry::User { id, turn_id, seq, message, at } if in_range(*at) => {
+                    let origin = Origin {
+                        seq: *seq,
+                        turn_id: *turn_id,
+                        part: ThreadFindPart::Message,
+                        item_id: id.to_string(),
+                        role: ThreadFindRole::User,
+                        at: *at,
+                    };
                     parts.push((origin, Cow::Owned(user_text(&message.parts))));
                 }
-                TranscriptEntry::Assistant { id, turn_id, seq, text, thinking, .. } => {
-                    let origin = |part| Origin { seq: *seq, turn_id: *turn_id, part, item_id: id.to_string() };
-                    if let Some(thinking) = thinking {
-                        parts.push((origin(ThreadFindPart::Reasoning), Cow::Borrowed(thinking.as_str())));
+                TranscriptEntry::Assistant { id, turn_id, seq, text, thinking, at, .. } if in_range(*at) => {
+                    let origin = |part| Origin {
+                        seq: *seq,
+                        turn_id: *turn_id,
+                        part,
+                        item_id: id.to_string(),
+                        role: ThreadFindRole::Assistant,
+                        at: *at,
+                    };
+                    if query.is_some() {
+                        if let Some(thinking) = thinking {
+                            parts.push((origin(ThreadFindPart::Reasoning), Cow::Borrowed(thinking.as_str())));
+                        }
                     }
                     parts.push((origin(ThreadFindPart::Message), Cow::Borrowed(text.as_str())));
                 }
-                TranscriptEntry::ToolCall { turn_id, seq, call, output, output_omitted, .. } => {
-                    let origin = |part| Origin { seq: *seq, turn_id: *turn_id, part, item_id: call.id.clone() };
+                TranscriptEntry::ToolCall { turn_id, seq, call, output, output_omitted, at, .. } if query.is_some() && in_range(*at) => {
+                    let origin =
+                        |part| Origin { seq: *seq, turn_id: *turn_id, part, item_id: call.id.clone(), role: ThreadFindRole::Tool, at: *at };
                     parts.push((origin(ThreadFindPart::ToolInput), Cow::Owned(string_leaves(&call.input))));
                     if *output_omitted {
                         stored = self.omitted_output(
@@ -297,7 +353,7 @@ impl Store {
                             *seq,
                             completions.get(seq).copied(),
                             through_seq,
-                            query,
+                            query.expect("tool rows are keyword-only"),
                             &mut scratch,
                         )?;
                         stored_origin = Some(origin(ThreadFindPart::ToolOutput));
@@ -308,16 +364,16 @@ impl Store {
                 _ => {}
             }
             for (origin, text) in parts {
-                part_hits(query, &text, &origin, limit).into_iter().for_each(|hit| out.push(hit));
+                match query {
+                    Some(query) => part_hits(query, &text, &origin, &mut out),
+                    None => message_hit(&text, &origin, &mut out),
+                }
             }
-            if let (Some(output), Some(origin)) = (stored, stored_origin) {
-                part_hits(query, &output_text(&output), &origin, limit).into_iter().for_each(|hit| out.push(hit));
-            }
-            if out.full() {
-                break;
+            if let (Some(query), Some(output), Some(origin)) = (query, stored, stored_origin) {
+                part_hits(query, &output_text(&output), &origin, &mut out);
             }
         }
-        Ok(FindOutcome { hits: out.hits, truncated: out.truncated })
+        Ok(FindOutcome { truncated: out.truncated(), total: u32::try_from(out.total).unwrap_or(u32::MAX), hits: out.hits })
     }
 
     /// For each row whose result the projection left out (by its start `seq`), the completion event holding the result,
@@ -401,8 +457,17 @@ mod tests {
     fn matching_folds_case_and_keeps_utf16_offsets() {
         let query = FindQuery::new("needle", false).unwrap();
         let text = "é😀 NEEDLE then needle\nneed\nle";
-        let origin = Origin { seq: 7, turn_id: TurnId::nil(), part: ThreadFindPart::Message, item_id: "m".into() };
-        let hits = part_hits(&query, text, &origin, 10);
+        let origin = Origin {
+            seq: 7,
+            turn_id: TurnId::nil(),
+            part: ThreadFindPart::Message,
+            item_id: "m".into(),
+            role: ThreadFindRole::Assistant,
+            at: DateTime::UNIX_EPOCH,
+        };
+        let mut out = Collector { hits: Vec::new(), offset: 0, limit: 10, total: 0 };
+        part_hits(&query, text, &origin, &mut out);
+        let hits = out.hits;
         // "é😀 " is 1 + 2 + 1 UTF-16 units; a match never crosses the line break.
         assert_eq!(hits.iter().map(|hit| (hit.offset, hit.length)).collect::<Vec<_>>(), vec![(4, 6), (16, 6)]);
         assert_eq!(hits[0].snippet, "é😀 NEEDLE then needle");
@@ -410,6 +475,32 @@ mod tests {
         assert_eq!(unicode.ranges("un été chaud"), vec![(3, 8)]);
         assert!(FindQuery::new("Needle", true).unwrap().ranges(text).is_empty());
         assert!(FindQuery::new("a\nb", false).is_none());
+    }
+
+    #[test]
+    fn paging_counts_every_match_and_builds_only_the_page() {
+        let query = FindQuery::new("needle", false).unwrap();
+        let origin = Origin {
+            seq: 7,
+            turn_id: TurnId::nil(),
+            part: ThreadFindPart::Message,
+            item_id: "m".into(),
+            role: ThreadFindRole::User,
+            at: DateTime::UNIX_EPOCH,
+        };
+        // The second page of five matches: counted in full, built from the offset, offsets still exact.
+        let mut out = Collector { hits: Vec::new(), offset: 2, limit: 2, total: 0 };
+        part_hits(&query, "needle needle needle needle needle", &origin, &mut out);
+        assert_eq!(out.total, 5);
+        assert!(out.truncated());
+        assert_eq!(out.hits.iter().map(|hit| hit.offset).collect::<Vec<_>>(), vec![14, 21]);
+        assert_eq!(out.hits[0].role, Some(ThreadFindRole::User));
+        // A date-only result is the message itself; an empty one is not a result.
+        let mut out = Collector { hits: Vec::new(), offset: 0, limit: 10, total: 0 };
+        message_hit("  \n", &origin, &mut out);
+        message_hit("first line\nsecond", &origin, &mut out);
+        assert_eq!(out.total, 1);
+        assert_eq!((out.hits[0].offset, out.hits[0].length, out.hits[0].snippet.as_str()), (0, 0, "first line"));
     }
 
     #[test]
