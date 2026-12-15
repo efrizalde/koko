@@ -33,7 +33,7 @@ import {
 } from '../shared/views/composerMentions.ts'
 import { noteScopeLabel, noteTitle } from '@/state/notesModel'
 import { keyMatchesQuery, PRIORITY_LABEL, STATUS_LABEL } from '@/state/tasksModel'
-import { COMPUTER_MENTION_PATH, modelMentionPart, noteMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
+import { COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
 import { sharesHome } from '../notes/home.ts'
 import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
@@ -97,6 +97,8 @@ type Item =
   | { id: string; type: 'task'; task: TaskItem }
   | { id: string; type: 'thread'; thread: Thread; snippet?: string | null }
   | { id: string; type: 'file'; path: string }
+  /** A folder mention; in the directory picker (`browse`) Enter opens or goes up instead of attaching, except `use`, which attaches the folder being browsed. */
+  | { id: string; type: 'folder'; path: string; browse?: 'use' | 'open' | 'parent'; label?: string }
   | { id: string; type: 'project'; project: Project }
   | { id: string; type: 'model'; model: MentionModel; ambiguous: boolean }
   | { id: string; type: 'pull'; pr: PullRequest; linked: boolean }
@@ -204,7 +206,7 @@ export function useCompletion({
   }, [draftKey, text, mentioned, picked, threadRefs, mentionRefs, pullRefs])
   const [dismissed, setDismissed] = useState<string | null>(null)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
-  const [files, setFiles] = useState<{ query: string; files: string[] }>({ query: '', files: [] })
+  const [files, setFiles] = useState<{ query: string; files: string[]; folders: string[] }>({ query: '', files: [], folders: [] })
   const [found, setFound] = useState<{ query: string; threads: { thread: Thread; snippet?: string | null }[] }>({ query: '', threads: [] })
   const [catalog, setCatalog] = useState<{ key: string; skills: SkillInfo[] }>({ key: '', skills: [] })
   // Bumped when a "Copy here" lands: the catalog is read again (its cache on the target was cleared).
@@ -235,6 +237,11 @@ export function useCompletion({
   const term = scope ? scope.term : null
   const mentionKey = mention ? `@${mention.start}` : null
   const filter: MentionFilter = scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
+  // The directory picker behind the Folders chip: the folder being browsed, rooted at the project (or the thread's
+  // worktree). A new `@` starts back at the root; drilling never attaches, only the picker's Use row does.
+  const [browse, setBrowse] = useState<{ key: string; dir: string }>({ key: '', dir: '' })
+  const browseDir = browse.key === mentionKey ? browse.dir : ''
+  const [folderList, setFolderList] = useState<{ key: string; dirs: string[] }>({ key: '', dirs: [] })
   // Notes and tasks are read only while the @ picker is up, so their changes never re-render an idle composer.
   // A draft already carrying a note chip is the exception: its pill must strike
   // through if that note is deleted before sending, so the feed stays live then.
@@ -341,9 +348,10 @@ export function useCompletion({
       if (!client) return
       if (projectId)
         void client
-          .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12 })
-          .then((r) => live && setFiles({ query: term, files: r.files }))
-          .catch(() => live && setFiles({ query: term, files: [] }))
+          // A thread searches its own workspace (its worktree), as the file explorer lists it.
+          .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
+          .then((r) => live && setFiles({ query: term, files: r.files, folders: r.folders ?? [] }))
+          .catch(() => live && setFiles({ query: term, files: [], folders: [] }))
       if (!term) { setFound({ query: '', threads: [] }); setNoteHits({ query: '', hits: NO_HITS }); return }
       void client
         .call('threads.search', { project_id: ownProject ?? null, all_projects: true, query: term, limit: 12 })
@@ -359,7 +367,23 @@ export function useCompletion({
       live = false
       clearTimeout(id)
     }
-  }, [term, projectId, listMachine, listProject, listLive])
+  }, [term, projectId, currentThreadId, listMachine, listProject, listLive])
+
+  // The directory picker lists one folder at a time from the thread's machine, so empty folders are reachable too.
+  const folderListKey = `${listMachine ?? ''}:${listProject ?? projectId ?? ''}:${currentThreadId ?? ''}:${browseDir}`
+  const browsing = !!mention && filter === 'folder' && !!projectId
+  useEffect(() => {
+    if (!browsing || !projectId) return
+    let live = true
+    const client = listClient()
+    if (!client) return
+    void client
+      .call('files.list', { project_id: listProject ?? projectId, path: browseDir, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
+      .then((r) => live && setFolderList({ key: folderListKey, dirs: r.entries.filter((entry) => entry.kind === 'directory').map((entry) => entry.path) }))
+      .catch(() => live && setFolderList({ key: folderListKey, dirs: [] }))
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browsing, folderListKey, listLive])
 
   const catalogKey = provider ? `${listMachine ?? ''}:${skillsProject}:${provider.kind}:${provider.instance}` : ''
   const needsSkills = !!skill || !!slash || !!mention
@@ -433,10 +457,26 @@ export function useCompletion({
   // Chips for kinds that can have results; none when there is only one kind to show.
   const chips = useMemo<MentionFilter[]>(() => {
     if (!mention) return []
-    const available: Record<MentionKind, boolean> = { thread: anyThread, note: mentionNotes.any, task: mentionTasks.any, file: !!projectId, project: mentionProjects.any, model: mentionModels.any, plugin: anyPlugin }
+    const available: Record<MentionKind, boolean> = { thread: anyThread, note: mentionNotes.any, task: mentionTasks.any, file: !!projectId, folder: !!projectId, project: mentionProjects.any, model: mentionModels.any, plugin: anyPlugin }
     const kinds = MENTION_KINDS.filter((kind) => available[kind] || kind === filter)
     return kinds.length > 1 || filter !== 'all' ? ['all', ...kinds] : []
   }, [anyPlugin, anyThread, mention, filter, mentionNotes.any, mentionTasks.any, mentionProjects.any, mentionModels.any, projectId])
+
+  /** The directory picker's rows: Use this folder first, then up, then the folders inside, filtered by the term. */
+  const folderPickerRows = (): Item[] => {
+    if (!projectId) return []
+    const projectName = projects.find((project) => project.id === projectId)?.name
+    const dirs = folderList.key === folderListKey ? folderList.dirs : []
+    const open = dirs
+      .flatMap((path) => { const score = fuzzyScore(basename(path), term ?? ''); return score == null ? [] : [{ path, score }] })
+      .sort((a, b) => a.score - b.score || a.path.localeCompare(b.path))
+      .map(({ path }): Item => ({ id: `folder-open:${path}`, type: 'folder', path, browse: 'open' }))
+    return [
+      { id: `folder-use:${browseDir || '.'}`, type: 'folder', path: browseDir || '.', browse: 'use', ...(browseDir ? {} : projectName ? { label: projectName } : {}) },
+      ...(browseDir ? [{ id: `folder-parent:${browseDir}`, type: 'folder' as const, path: parentPath(browseDir), browse: 'parent' as const }] : []),
+      ...open,
+    ]
+  }
 
   const listed = useMemo<Item[]>(() => {
     if (hash) return pullHits
@@ -446,6 +486,7 @@ export function useCompletion({
         note: mentionNotes.hits.map(({ note, snippet }) => ({ id: `note:${note.id}`, type: 'note' as const, note, snippet })),
         task: mentionTasks.hits.map((task) => ({ id: `task:${task.id}`, type: 'task' as const, task })),
         file: (files.query === term ? files.files : []).map((path) => ({ id: `file:${path}`, type: 'file' as const, path })),
+        folder: filter === 'folder' ? folderPickerRows() : (files.query === term ? files.folders : []).map((path) => ({ id: `folder:${path}`, type: 'folder' as const, path })),
         project: mentionProjects.hits.map((project) => ({ id: `project:${project.id}`, type: 'project' as const, project })),
         model: mentionModels.hits.map(({ model, ambiguous }) => ({ id: `model:${model.kind}:${model.instance}:${model.model}`, type: 'model' as const, model, ambiguous })),
         plugin: rankSkills(skills, term, 12, 'plugin').map((s) => ({ id: `plugin:${s.path}`, type: 'plugin' as const, skill: s })),
@@ -476,14 +517,14 @@ export function useCompletion({
     ].sort((a, b) => a.score - b.score || a.kind - b.kind).slice(0, 16)
     const first = ranked[0]?.kind ?? 0
     return [...ranked.filter((row) => row.kind === first), ...ranked.filter((row) => row.kind !== first)].map(({ item }) => item).concat(elsewhere)
-  }, [mention, term, filter, threadHits, files, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
+  }, [mention, term, filter, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
   const wants = (kind: MentionKind) => filter === 'all' || filter === kind
   const pullsLoading = !!hash && pullList.key !== pullKey
   const loading = hash
     ? pullsLoading
-    : mention && term !== null ? (wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
+    : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
       ? 'Loading pull requests…'
@@ -514,6 +555,7 @@ export function useCompletion({
       case 'pull': return pullRefs.find((r) => pullReferenceIdentity(r.part) === pullReferenceIdentity(pullReferencePart(item.pr)))?.token ?? null
       case 'thread': return threadRefs.find((r) => r.part.thread_id === item.thread.id)?.token ?? null
       case 'file': return mentioned.has(item.path) ? `@${item.path}` : null
+      case 'folder': return mentionRefs.find((r) => r.part.path === folderMentionPart(item.path, item.label).path)?.token ?? null
       case 'attachment': return `@${item.label}`
       case 'plugin': case 'skill': return skillReference(item.skill).token
       case 'command': case 'elsewhere': return null
@@ -528,7 +570,7 @@ export function useCompletion({
   const attachedIds = useMemo(() => {
     if (listed.length === 0) return EMPTY_IDS
     const standing = standingTokens(text, knownTokens(), trigger)
-    return new Set(listed.filter((item) => { const token = tokenOf(item); return !!token && standing.has(token) }).map((item) => item.id))
+    return new Set(listed.filter((item) => { if (item.type === 'folder' && item.browse && item.browse !== 'use') return false; const token = tokenOf(item); return !!token && standing.has(token) }).map((item) => item.id))
   },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [listed, text, mention?.start, skill?.start, slash?.start, hash?.start, caret, mentionRefs, threadRefs, pullRefs, mentioned, picked, attachments])
@@ -567,6 +609,11 @@ export function useCompletion({
   const pick = (i: number) => {
     const item = items[i]
     if (!item) return
+    // Drilling into a folder (or back up) never attaches it; only Use this folder, or a folder row under All, does.
+    if (item.type === 'folder' && (item.browse === 'open' || item.browse === 'parent')) {
+      if (mentionKey) setBrowse({ key: mentionKey, dir: item.path })
+      return
+    }
     if (attachedIds.has(item.id) && detach(tokenOf(item)!)) return
     if (item.type === 'pull' && hash) {
       const part = pullReferencePart(item.pr, listProject ?? projectId)
@@ -589,6 +636,10 @@ export function useCompletion({
       const project = projects.find((p) => p.id === item.thread.project_id)
       const reference = createComposerThreadReference(item.thread, threadRefs, project?.name ?? 'Free chat')
       if (replace(mention.start, `${reference.token} `, threadReference(reference))) setThreadRefs((list) => [...list.filter((r) => r.part.thread_id !== item.thread.id), reference])
+    } else if (item.type === 'folder' && mention) {
+      const part = folderMentionPart(item.path, item.label)
+      const reference = createComposerMentionReference(part, mentionRefs, threadRefs.map((r) => r.token))
+      if (replace(mention.start, `${reference.token} `, mentionReference(reference))) setMentionRefs((list) => [...list.filter((r) => r.part.path !== part.path), reference])
     } else if (item.type === 'file' && mention) {
       if (replace(mention.start, `@${item.path} `, fileReference(item.path))) setMentioned((set) => new Set(set).add(item.path))
     } else if (item.type === 'attachment' && mention) {
@@ -728,6 +779,20 @@ export function useCompletion({
     if (done) setThreadRefs((list) => [...list.filter((r) => r.part.thread_id !== reference.part.thread_id), reference])
     return done
   }
+  /** Insert folder chips at the caret in one edit (dropped folders, or ones picked from the attach menu). */
+  const insertFolderChips = (paths: readonly string[]): boolean => {
+    if (!paths.length) return false
+    const references: ComposerMentionReference[] = []
+    for (const path of paths) {
+      const part = folderMentionPart(path)
+      if (references.some((r) => r.part.path === part.path)) continue
+      references.push(createComposerMentionReference(part, [...mentionRefs, ...references], threadRefs.map((r) => r.token)))
+    }
+    const token = references.map((r) => `${r.token} `).join('')
+    const done = edit ? edit(caret, caret, token, references.map((r) => mentionReference(r))) : (setText(`${text.slice(0, caret)}${token}${text.slice(caret)}`), true)
+    if (done) setMentionRefs((list) => [...list.filter((r) => !references.some((next) => next.part.path === r.part.path)), ...references])
+    return done
+  }
   const snapshot = (): DraftReferences => ({ mentioned, picked, threads: threadRefs, mentions: mentionRefs, pulls: pullRefs })
   /** Adds a sent draft's chips back (a failed send's Edit); setters only, so a stale closure is safe. */
   const restore = (refs: DraftReferences) => {
@@ -770,7 +835,7 @@ export function useCompletion({
     ]
   }, [mentionRefs, threadRefs, pullRefs, mentioned, picked, deletedNoteIds])
   const tokens = useMemo(() => references.length ? references.filter(r => text.includes(r.token)) : NO_TOKENS, [references, text])
-  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, tokens, open: open && items.length > 0 }
+  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertFolderChips, tokens, open: open && items.length > 0 }
 }
 
 const EMPTY_THREADS: Thread[] = []
@@ -785,7 +850,7 @@ function mentionEmptyText(filter: MentionFilter, term: string, hasProject: boole
   const query = term.trim()
   switch (filter) {
     case 'all':
-      return query ? `No results for “${query}”` : 'Type to search threads, notes, tasks, files, projects, and models'
+      return query ? `No results for “${query}”` : 'Type to search threads, notes, tasks, files, folders, projects, and models'
     case 'thread':
       return query ? 'No matching threads' : 'No other threads yet'
     case 'note':
@@ -794,6 +859,8 @@ function mentionEmptyText(filter: MentionFilter, term: string, hasProject: boole
       return query ? 'No matching tasks' : 'No tasks yet'
     case 'file':
       return !hasProject ? 'Open a project chat to mention its files' : query ? 'No matching files' : 'No files in this project'
+    case 'folder':
+      return !hasProject ? 'Open a project chat to mention its folders' : query ? 'No matching folders here' : 'No folders in this project'
     case 'project':
       return query ? 'No matching projects' : 'No other projects on this machine'
     case 'model':
@@ -811,6 +878,7 @@ function sectionOf(item: Item | undefined): string | null {
     case 'task': return 'Tasks'
     case 'attachment': return 'Attachments'
     case 'file': return 'Files'
+    case 'folder': return 'Folders'
     case 'project': return 'Projects'
     case 'model': return 'Models'
     case 'pull': return 'Pull requests'
@@ -839,7 +907,7 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
   const source =
     item.type === 'thread' ? G.message
       : item.type === 'pull' ? G.pullRequest
-        : item.type === 'project' ? G.folder
+        : item.type === 'project' || item.type === 'folder' ? G.folder
           : item.type === 'model' ? G.model
             : item.type === 'note' ? G.note
               : item.type === 'command' ? item.command.icon
@@ -860,6 +928,7 @@ function itemTitle(item: Item): string {
     case 'model': return item.model.displayName
     case 'attachment': return item.title
     case 'file': return basename(item.path)
+    case 'folder': return item.browse === 'use' ? 'Use this folder' : item.browse === 'parent' ? '..' : item.label ?? basename(item.path)
     case 'command': return item.command.label ?? titleCase(item.command.name)
     case 'elsewhere': return item.skill.entry.display_name || titleCase(item.skill.entry.name)
     default: return item.skill.display_name ?? titleCase(item.skill.name)
@@ -959,7 +1028,8 @@ function CompletionList({
                   : item.type === 'model' ? (item.model.model !== item.model.displayName ? item.model.model : item.model.description ?? null)
                     : item.type === 'note' ? item.snippet ?? item.note.preview
                       : item.type === 'attachment' ? (item.title === item.name ? null : item.name)
-                        : item.type === 'command' ? item.command.hint
+                        : item.type === 'folder' ? item.browse === 'use' ? item.path === '.' ? item.label ?? 'Project folder' : item.path : item.browse === 'parent' ? item.path || 'Project folder' : null
+                          : item.type === 'command' ? item.command.hint
                           : item.type === 'skill' || item.type === 'plugin' ? item.skill.description
                             : item.type === 'elsewhere' ? item.skill.entry.description
                               : null
@@ -1032,6 +1102,7 @@ function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: 
     case 'project': return null
     case 'model': return tail(item.model.providerLabel)
     case 'file': return tail(parentPath(item.path))
+    case 'folder': return item.browse === 'open' ? tail('Open') : item.browse ? null : tail(parentPath(item.path))
     case 'attachment': return null
     case 'command': return tail(`/${item.command.name}`, true)
     case 'elsewhere': return <CopyHere copying={item.copying} />

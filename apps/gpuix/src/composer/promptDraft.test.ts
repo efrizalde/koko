@@ -24,6 +24,19 @@ describe('partsToDraft', () => {
     expect(rebuilt).toEqual(parts)
   })
 
+  test('a folder mention with spaces and parentheses round-trips intact', () => {
+    const parts: ContentPart[] = [
+      { type: 'text', text: 'look in ' },
+      { type: 'mention', name: 'My Notes (draft)', path: 'koko://folder/docs%2FMy%20Notes%20(draft)', display_name: 'My Notes (draft)' },
+      { type: 'text', text: ' please' },
+    ]
+    const draft = partsToDraft(parts)
+    expect(draft.text).toBe('look in @"My Notes (draft)" please')
+    const refs = draftReferences(draft.references)
+    const rebuilt = buildStructuredTextParts(draft.text, refs.mentioned, [], refs.threads, [], refs.mentions)
+    expect(rebuilt).toEqual(parts)
+  })
+
   test('a thread reference restores its chip, and two same-titled threads stay distinct', () => {
     const parts: ContentPart[] = [
       { type: 'text', text: 'see ' },

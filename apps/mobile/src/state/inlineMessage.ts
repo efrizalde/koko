@@ -50,6 +50,7 @@ export type InlineTokenKind =
   | "note"
   | "task"
   | "project"
+  | "folder"
   | "model"
   | "pull"
   | "file"

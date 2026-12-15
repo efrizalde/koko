@@ -17,6 +17,7 @@ const TOKEN_ICONS: Record<InlineTokenKind, IconName> = {
   note: "square.and.pencil",
   task: "checklist",
   project: "folder",
+  folder: "folder",
   model: "cpu",
   pull: "arrow.triangle.pull",
   file: "doc.text",

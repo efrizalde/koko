@@ -1820,8 +1820,9 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
             let files = state.file_indexes.list(&root).await.map_err(internal)?;
             let total = files.len() as u32;
+            let folders = crate::files::rank_folders(&files, &p.query, p.limit as usize);
             let files = crate::files::rank(&files, &p.query, p.limit as usize);
-            ok(FilesSearchResult { files, total })
+            ok(FilesSearchResult { files, folders, total })
         }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;

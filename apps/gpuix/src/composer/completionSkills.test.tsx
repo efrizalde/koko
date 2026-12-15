@@ -15,6 +15,15 @@ const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirn
 const catalogs = new Map<string, SkillInfo[]>()
 const listed: Array<{ machine: string | undefined; project_id: string; instance?: string }> = []
 const cleared: string[] = []
+const folderListings: Record<string, { name: string; path: string; kind: string }[]> = {
+  '': [
+    { name: 'docs', path: 'docs', kind: 'directory' },
+    { name: 'src', path: 'src', kind: 'directory' },
+    { name: 'README.md', path: 'README.md', kind: 'file' },
+  ],
+  docs: [{ name: 'My Notes (draft)', path: 'docs/My Notes (draft)', kind: 'directory' }],
+  'docs/My Notes (draft)': [],
+}
 function machineClient(machine: string | undefined) {
   return {
     status: 'open',
@@ -26,7 +35,8 @@ function machineClient(machine: string | undefined) {
         if (!skills) throw new Error(`Account ${params.instance} is unavailable`)
         return { skills }
       }
-      if (method === 'files.search') return { files: [] }
+      if (method === 'files.search') return { files: [], folders: ['docs/My Notes (draft)'] }
+      if (method === 'files.list') return { entries: folderListings[params.path] ?? [] }
       return { threads: [], results: [] }
     },
   }
@@ -95,12 +105,12 @@ function harness() {
 
 const skill = (name: string, description = ''): SkillInfo => ({ name, description, path: `/skills/${name}`, scope: 'user', enabled: true } as SkillInfo)
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
-let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean } | null = null
+let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean; buildParts: () => unknown[] } | null = null
 
 function Probe({ initial, machine, instance = 'default', commands = [], projectId = 'row-1' }: { initial: string; machine?: { id: string; projectId?: string }; instance?: string; commands?: any[]; projectId?: string | null }) {
   const [text, setText] = useState(initial)
   const completion = useCompletion({ draftKey: `skills:${initial}:${machine?.id}:${projectId}`, text, setText, attachments: [], commands, ...(projectId ? { projectId } : {}), ...(machine ? { machine } : {}), provider: { kind: 'claude-code', instance } })
-  api = { text, setText, onKey: completion.onKey }
+  api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
   return <div testId="probe">{completion.menu(600)}</div>
 }
 
@@ -208,7 +218,7 @@ test('an ACP agent\'s $ commands are listed with its skills and picked as a skil
   function AcpProbe() {
     const [text, setText] = useState('$rev')
     const completion = useCompletion({ draftKey: 'acp-skills', text, setText, attachments: [], commands: [], projectId: 'row-1', provider: thread.provider, currentThreadId: thread.id })
-    api = { text, setText, onKey: completion.onKey }
+    api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
     parts = completion.buildParts
     return <div testId="probe">{completion.menu(600)}</div>
   }
@@ -226,4 +236,45 @@ test('an ACP agent\'s $ commands are listed with its skills and picked as a skil
   expect(parts()).toContainEqual({ type: 'skill', name: 'review', path: 'acp://skill/review' })
   h.root.unmount?.()
   realState.set({ threads: [], open: emptyThreadState() } as any)
+})
+
+// The Folders chip is a directory picker: Enter drills in without attaching,
+// Use this folder attaches the folder being browsed, Escape cancels.
+test('drilling attaches nothing; Use this folder attaches the browsed folder intact', async () => {
+  catalogs.set('local:row-1', [])
+  const h = harness()
+  const key = async (name: string) => { flushSync(() => api!.onKey(name, false)); await settle(); h.render(<Probe initial="look in @folder:" />) }
+  h.render(<Probe initial="look in @folder:" />)
+  await settle()
+  h.render(<Probe initial="look in @folder:" />)
+  // Rows: Use this folder, docs, src (the file is not a folder row).
+  expect(h.rows()).toHaveLength(3)
+  expect(h.rows()[0]).toContain('Use this folder')
+  await key('down')
+  await key('enter') // into docs: no attach, the trigger text stands
+  expect(api!.text).toBe('look in @folder:')
+  // Rows now: Use this folder, .., My Notes (draft).
+  expect(h.rows()).toHaveLength(3)
+  await key('down')
+  await key('down')
+  await key('enter') // into My Notes (draft)
+  expect(api!.text).toBe('look in @folder:')
+  await key('enter') // Use this folder (the highlight resets to the first row)
+  expect(api!.text).toBe('look in @"My Notes (draft)" ')
+  const parts = api!.buildParts() as { type: string; path?: string }[]
+  expect(parts.find((part) => part.type === 'mention')?.path).toBe('koko://folder/docs%2FMy%20Notes%20(draft)')
+  h.root.unmount()
+})
+
+test('escape cancels the folder picker without attaching', async () => {
+  const h = harness()
+  h.render(<Probe initial="look in @folder:" />)
+  await settle()
+  h.render(<Probe initial="look in @folder:" />)
+  expect(api!.onKey('escape', false)).toBe(true)
+  await settle()
+  h.render(<Probe initial="look in @folder:" />)
+  expect(api!.onKey('enter', false)).toBe(false)
+  expect(api!.text).toBe('look in @folder:')
+  h.root.unmount()
 })

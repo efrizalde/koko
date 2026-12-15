@@ -208,6 +208,28 @@ pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
     scored.into_iter().take(limit).map(|(_, _, path)| path.to_string()).collect()
 }
 
+/// Every folder the indexed files sit in, each ancestor once, ranked like
+/// files: the searchable half of folder mentions. Empty folders have no
+/// indexed file, so the composer's directory picker (which lists one
+/// directory at a time) is how those are reached.
+pub fn rank_folders(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        let mut dir = file.as_str();
+        while let Some((parent, _)) = dir.rsplit_once('/') {
+            if parent.is_empty() {
+                break;
+            }
+            if seen.insert(parent.to_string()) {
+                folders.push(parent.to_string());
+            }
+            dir = parent;
+        }
+    }
+    rank(&folders, query, limit)
+}
+
 pub(crate) fn relative_wire_path(path: &Path) -> String {
     path.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
@@ -1192,8 +1214,8 @@ mod tests {
     use crate::files_outside::OutsideAccess;
 
     use super::{
-        CachedIndex, FileIndexCache, MAX_INDEX_SLOTS, WriteConflict, list_dir, listing_root, rank, read_file, read_thread_file,
-        resolve_thread_files, split_location, write_file, write_thread_file,
+        CachedIndex, FileIndexCache, MAX_INDEX_SLOTS, WriteConflict, list_dir, listing_root, rank, rank_folders, read_file,
+        read_thread_file, resolve_thread_files, split_location, write_file, write_thread_file,
     };
 
     #[tokio::test]
@@ -1546,6 +1568,21 @@ mod tests {
     fn empty_query_keeps_short_paths_first() {
         let files = vec!["src/very/deep/file.rs".into(), "a.rs".into()];
         assert_eq!(rank(&files, "", 10), vec!["a.rs", "src/very/deep/file.rs"]);
+    }
+
+    #[test]
+    fn ranks_folders_from_indexed_files_once_each() {
+        let files = vec![
+            "src/views/sidebar.rs".into(),
+            "src/views/composer.rs".into(),
+            "src/app.rs".into(),
+            "docs/My Notes (draft)/plan.md".into(),
+            "README.md".into(),
+        ];
+        assert_eq!(rank_folders(&files, "views", 10), vec!["src/views"]);
+        assert_eq!(rank_folders(&files, "notes", 10), vec!["docs/My Notes (draft)"]);
+        assert_eq!(rank_folders(&files, "", 10), vec!["src", "docs", "src/views", "docs/My Notes (draft)"]);
+        assert!(rank_folders(&files, "zzz", 10).is_empty());
     }
 
     #[tokio::test]
