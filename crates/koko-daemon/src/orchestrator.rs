@@ -8340,7 +8340,7 @@ mod tests {
                 ContentPart::Text { text: "look at this".into() },
                 ContentPart::Image {
                     media_type: "image/png".into(),
-                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=".into(),
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=".into(),
                 },
             ],
         };
@@ -13053,7 +13053,7 @@ mod tests {
                     ContentPart::Text { text: "Review this screenshot".into() },
                     ContentPart::Image {
                         media_type: "image/png".into(),
-                        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=".into(),
+                        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=".into(),
                     },
                 ],
             },

@@ -151,7 +151,23 @@ fn decode_fully(bytes: &[u8], format: ImageFormat) -> Result<(), ImageProblem> {
         ImageFormat::WebP => {
             let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(|_| ImageProblem::Corrupt)?;
             decoder.set_limits(limits).map_err(|_| ImageProblem::TooLarge)?;
-            decode_frames(decoder.into_frames())
+            if decoder.has_animation() {
+                decode_frames(decoder.into_frames())
+            } else {
+                // A still WebP has no frame stream; decode the image itself.
+                let (width, height) = decoder.dimensions();
+                if width == 0 || height == 0 {
+                    return Err(ImageProblem::Corrupt);
+                }
+                if decoder.total_bytes() > MAX_DECODE_BYTES {
+                    return Err(ImageProblem::TooLarge);
+                }
+                DynamicImage::from_decoder(decoder).map_err(|error| match error {
+                    image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                    _ => ImageProblem::Corrupt,
+                })?;
+                Ok(())
+            }
         }
         _ => {
             let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| ImageProblem::NotImage)?;
