@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { createSyncIndicator, type SyncIndicator } from '../../../../packages/koko-client/src/syncIndicator.ts'
 import type { ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
+import type { StartupThreadIndex } from './openFlow.ts'
 
 // ---- daemon capabilities, learned from answers ----
 
@@ -12,6 +13,31 @@ const capable = new WeakMap<KokoClient, boolean>()
 /** true: the daemon answers `as_of_seq`, `gap_snapshot` and list cursors; false: it does not; undefined: unknown yet. */
 export const isCapable = (client: KokoClient): boolean | undefined => capable.get(client)
 export function learnCapable(client: KokoClient, value: boolean) { capable.set(client, value) }
+
+// ---- the startup thread index a cold restore verifies its cache against (#530) ----
+
+/**
+ * The first thread list of a cold local start, registered before it is asked for so a restored cached chat can
+ * check itself against the answer already in flight. Only a cold start registers one: on a warm start the page
+ * cache answers faster than the index, so the restore's page fetch and the index stay parallel and nothing waits.
+ */
+let startupIndex: { owner: KokoClient; promise: Promise<StartupThreadIndex | null>; settle: (value: StartupThreadIndex | null) => void } | undefined
+export function registerStartupIndex(owner: KokoClient, cold: boolean): Promise<StartupThreadIndex | null> | undefined {
+  if (!cold) return undefined
+  if (startupIndex?.owner === owner) return startupIndex.promise
+  let settle!: (value: StartupThreadIndex | null) => void
+  const promise = new Promise<StartupThreadIndex | null>(resolve => { settle = resolve })
+  startupIndex = { owner, promise, settle }
+  return promise
+}
+export const startupIndexFor = (owner: KokoClient) => startupIndex?.owner === owner ? startupIndex.promise : undefined
+/** The index answered (or failed: `null`, which sends every waiting restore to the page). Settling twice is a no-op. */
+export function settleStartupIndex(owner: KokoClient, value: StartupThreadIndex | null) {
+  if (startupIndex?.owner === owner) startupIndex.settle(value)
+}
+export function clearStartupIndex(owner?: KokoClient) {
+  if (!owner || startupIndex?.owner === owner) { startupIndex?.settle(null); startupIndex = undefined }
+}
 
 // ---- copies a click can draw at once ----
 

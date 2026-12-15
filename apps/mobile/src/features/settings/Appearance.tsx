@@ -4,6 +4,12 @@ import { T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
 import { space, useTextScale, useTheme, type Appearance } from "../../ui/theme";
+import { useTranscriptDensity } from "../../state/transcriptDensity";
+import {
+  DENSITY_DESCRIPTIONS,
+  DENSITY_LABELS,
+  DENSITY_MODES,
+} from "../../state/transcriptDensityModel";
 import { useDiffDisplay } from "../../state/diffDisplay";
 import type { DiffPalette } from "../../state/diffDisplayModel";
 import { ToggleRow } from "./common";
@@ -23,6 +29,7 @@ export function AppearanceSettings() {
   const { appearance, setAppearance, colors } = useTheme();
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
+  const { density, setDensity } = useTranscriptDensity();
   // The end marks stay one size, so the control itself never moves under the finger.
   const mark = (fontSize: number) => (
     <Text allowFontScaling={false} style={{ fontSize, fontWeight: "500", color: colors.secondary, width: 22, textAlign: "center" }}>
@@ -69,6 +76,20 @@ export function AppearanceSettings() {
       </InsetGroup>
       <SectionFooter inset>
         Applies to conversations, lists and menus on this phone, on top of your device's text size.
+      </SectionFooter>
+      <SectionHeader title="Transcript" inset />
+      <InsetGroup>
+        {DENSITY_MODES.map((value) => (
+          <ListRow
+            key={value}
+            title={DENSITY_LABELS[value]}
+            checked={value === density}
+            onPress={() => setDensity(value)}
+          />
+        ))}
+      </InsetGroup>
+      <SectionFooter inset>
+        {`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show. Applies on this phone only.`}
       </SectionFooter>
       <SectionHeader title="Diffs" inset />
       <InsetGroup>

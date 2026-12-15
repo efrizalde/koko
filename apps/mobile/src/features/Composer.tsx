@@ -102,7 +102,6 @@ import {
   T,
   Tap,
 } from "../ui/primitives";
-import { randomUUID } from "expo-crypto";
 import {
   adjustFoldedPastes,
   draftWithPasteSentinels,

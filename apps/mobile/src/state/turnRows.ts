@@ -11,6 +11,11 @@ import { orchestrationTool } from "../../../../packages/koko-client/src/orchestr
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes.ts";
 import { visualAnswerInput } from "../../../../packages/koko-client/src/visualAnswer.ts";
 import { plural } from "./format.ts";
+import {
+  densityBlockVisible,
+  densityTaskFailed,
+  type TranscriptDensity,
+} from "./transcriptDensityModel.ts";
 import type { TranscriptOpeningGap } from "../../../../packages/koko-client/src/types.ts";
 
 type RuntimeTaskBlock = Extract<Block, { kind: "runtime_task" }>;
@@ -156,24 +161,35 @@ export function createTurnRows(threadId: string) {
   const groupTurns = createTurnGrouper();
   let cache = new Map<
     string,
-    { group: TurnGroup; expanded: ReadonlySet<string>; gap: string; rows: TurnRow[] }
+    { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; gap: string; rows: TurnRow[] }
   >();
   // Expansion keys of one turn: its own id and its running groups' keys.
   const turnKeys = (turnId: string, all: ReadonlySet<string>) =>
     new Set([...all].filter((key) => key === turnId || key.startsWith(`${turnId}:`)));
   const sameKeys = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
     a.size === b.size && [...a].every((key) => b.has(key));
-  return (blocks: Block[], expandedTurns: ReadonlySet<string>, openingGap?: TranscriptOpeningGap | null): TurnRow[] => {
+  return (
+    blocks: Block[],
+    expandedTurns: ReadonlySet<string>,
+    density: TranscriptDensity = "all",
+    openingGap?: TranscriptOpeningGap | null,
+  ): TurnRow[] => {
     const next = new Map<
       string,
-      { group: TurnGroup; expanded: ReadonlySet<string>; gap: string; rows: TurnRow[] }
+      { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; gap: string; rows: TurnRow[] }
     >();
     const result: TurnRow[] = [];
     for (const grouped of groupTurns(blocks)) {
       const expanded = turnKeys(grouped.turnId, expandedTurns);
       const previous = cache.get(grouped.turnId);
       const gapKey = openingGap && openingGap.turn_id === grouped.turnId ? `${openingGap.after_seq}:${openingGap.before_seq}:${openingGap.skipped_rows}` : "";
-      if (grouped.end && previous?.group === grouped && previous.gap === gapKey && sameKeys(previous.expanded, expanded)) {
+      if (
+        grouped.end &&
+        previous?.group === grouped &&
+        previous.density === density &&
+        previous.gap === gapKey &&
+        sameKeys(previous.expanded, expanded)
+      ) {
         next.set(grouped.turnId, previous);
         result.push(...previous.rows);
         continue;
@@ -182,7 +198,7 @@ export function createTurnRows(threadId: string) {
       const idle = grouped.work.find((block) => block.kind === "idle_compaction");
       if (idle) {
         const rows: TurnRow[] = [{ kind: "block", key: `${grouped.turnId}:${idle.kind}:${idle.id}`, block: idle, nested: false, thinking: false }];
-        next.set(grouped.turnId, { group: grouped, expanded, gap: gapKey, rows });
+        next.set(grouped.turnId, { group: grouped, expanded, density, gap: gapKey, rows });
         result.push(...rows);
         continue;
       }
@@ -191,6 +207,20 @@ export function createTurnRows(threadId: string) {
       const group = rotations.length ? { ...grouped, work: grouped.work.filter((block) => block.kind !== "rotation") } : grouped;
       const rows: TurnRow[] = [];
       const chips = signInRows(group.work);
+      // Transcript density (#38): quiet modes drop routine tool activity from
+      // the projection only; the blocks themselves are untouched. Delegations
+      // and messages to other threads keep their rows in every mode, and the
+      // prompt, final reply, edited-files card and footer below never pass
+      // through the filter.
+      const visibleWork =
+        density === "all"
+          ? group.work
+          : group.work.filter(
+              (block) =>
+                agentLaunch(block) ||
+                orchestrationRow(block) ||
+                densityBlockVisible(block, density, group.liveThinkingId),
+            );
       // A visual that asks is answered under the visual itself, not by a separate card.
       const underVisual = (block: Block) => {
         const asks = block.kind === "approval" && !block.decision ? visualAnswerInput(block.approval) : null;
@@ -213,9 +243,9 @@ export function createTurnRows(threadId: string) {
       // A foreground command's still-running tool call is its one row; its process
       // task joins this group only once that call settles and the process runs on.
       const runningCalls = new Set(
-        group.work.flatMap((block) => (block.kind === "tool" && !block.complete ? [block.call.id] : [])),
+        visibleWork.flatMap((block) => (block.kind === "tool" && !block.complete ? [block.call.id] : [])),
       );
-      const processes = group.work
+      const processes = visibleWork
         .filter(runningProcess)
         .filter((block) => !block.task.tool_call_id || !runningCalls.has(block.task.tool_call_id));
       const addProcesses = () => {
@@ -224,12 +254,12 @@ export function createTurnRows(threadId: string) {
       };
       // A launch tool whose agent task is in the turn: the task's row stands for it.
       const taskCalls = new Set(
-        group.work.flatMap((block) =>
+        visibleWork.flatMap((block) =>
           block.kind === "runtime_task" && block.task.kind === "agent" && block.task.tool_call_id ? [block.task.tool_call_id] : [],
         ),
       );
       const shadowed = (block: Block) => block.kind === "tool" && taskCalls.has(block.call.id);
-      const launches = group.work.filter(agentLaunch);
+      const launches = visibleWork.filter(agentLaunch);
       let groupShown = false;
       /** The agents group goes where the first launch was; later launches join it. */
       const addLaunch = (block: Block) => {
@@ -260,7 +290,7 @@ export function createTurnRows(threadId: string) {
           }
           run = [];
         };
-        const work = [...group.work, ...group.images, ...(group.visuals ?? []), ...(group.pages ?? [])].sort((a, b) => a.seq - b.seq);
+        const work = [...visibleWork, ...group.images, ...(group.visuals ?? []), ...(group.pages ?? [])].sort((a, b) => a.seq - b.seq);
         for (const block of work) {
           if (runningProcess(block) || shadowed(block)) continue;
           if (agentLaunch(block)) {
@@ -271,7 +301,7 @@ export function createTurnRows(threadId: string) {
           // Narration is a step boundary: it stays readable, so it is never folded. Settled reasoning
           // without text is part of the run (the summary says "Thought"); live reasoning stays visible.
           const reasoningOnly = block.kind === "assistant" && !block.text.trim() && block.id !== group.liveThinkingId;
-          if ((folds(block) && block.kind !== "assistant") || reasoningOnly) run.push(block);
+          if (((folds(block) && block.kind !== "assistant") || reasoningOnly) && !(density !== "all" && densityTaskFailed(block))) run.push(block);
           else {
             flush();
             add(block);
@@ -280,9 +310,14 @@ export function createTurnRows(threadId: string) {
         flush();
         addProcesses();
       } else {
-        const folded = (block: Block) => folds(block) && !(block.kind === "notice" && !group.answer);
-        const work = group.work.filter((block) => folded(block) && !runningProcess(block));
-        group.work
+        const folded = (block: Block) =>
+          folds(block) &&
+          !(block.kind === "notice" && !group.answer) &&
+          // A failed task appears with its error in quiet modes instead of
+          // waiting behind the work summary.
+          !(density !== "all" && densityTaskFailed(block));
+        const work = visibleWork.filter((block) => folded(block) && !runningProcess(block));
+        visibleWork
           .filter((block) => !folded(block) && !runningProcess(block) && !shadowed(block))
           .forEach((block) => (agentLaunch(block) ? addLaunch(block) : add(block)));
         if (work.length) {
@@ -315,7 +350,7 @@ export function createTurnRows(threadId: string) {
       rotations.forEach((block) => add(block));
       // `/clear` ("New session") and model/effort changes: lines between this turn and the next.
       group.markers?.forEach((block) => add(block));
-      next.set(group.turnId, { group: grouped, expanded, gap: gapKey, rows });
+      next.set(group.turnId, { group: grouped, expanded, density, gap: gapKey, rows });
       result.push(...rows);
     }
     cache = next;
