@@ -46,7 +46,11 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             // Reviewed: the reply preview is what the title already hints at, and only member machines of the same

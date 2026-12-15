@@ -12,6 +12,7 @@ import { getNav } from '../nav/store.ts'
 import { getPaneIds, getPaneState, getState } from '../state.ts'
 import { interrupt, reportError, respondApproval } from '../transcript/store.ts'
 import { agentName, approvalCard, forwardsDeclineReason, stepHighlight, type CardModel } from './model.ts'
+import { stripFixedDenial } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { getCardUi, patchCardUi } from './ui.ts'
 
@@ -79,8 +80,10 @@ export function sendDecline(approval: ApprovalRequest, threadId: ThreadId, note:
   // A harness that reads the deny's `reason` must not also get the note as a message; one that drops it gets only the message.
   const provider = threadProvider(approval.thread_id)
   const forwarded = forwardsDeclineReason(approval, provider)
-  void send(approval, decision, card.rows.length - 1, reason && !forwarded
-    ? () => { sendToThread(threadId, { parts: [{ type: 'text', text: reason }] }, 'queue').catch((e) => reportError(`Unable to send your note to ${agentName(provider)}. Send it again as a message`, e)) }
+  // The denied tool result already carries the fixed denial sentence; the follow-up carries only the user's own words.
+  const followUp = stripFixedDenial(reason)
+  void send(approval, decision, card.rows.length - 1, followUp && !forwarded
+    ? () => { sendToThread(threadId, { parts: [{ type: 'text', text: followUp }] }, 'queue').catch((e) => reportError(`Unable to send your note to ${agentName(provider)}. Send it again as a message`, e)) }
     : undefined)
 }
 

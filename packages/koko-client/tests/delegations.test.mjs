@@ -30,6 +30,7 @@ import {
   purposeLabel,
   resultNeedsClamp,
   resultPreview,
+  terminalReasonLabel,
   shortBranch,
   structuredMessageBody,
   structuredMessageSummary,
@@ -166,6 +167,19 @@ test("a failed result leads with its error", () => {
   assert.equal(resultPreview({ status: "completed", result: "Added the form.\nDetails", error: null }), "Added the form.");
   assert.equal(resultPreview({ status: "interrupted", result: null, error: "interrupted by a Koko restart" }), "interrupted by a Koko restart");
   assert.equal(resultPreview({ status: "completed", result: null, error: null }), "");
+  // A named terminal reason leads the preview, even on a cancelled receipt.
+  assert.equal(terminalReasonLabel("quota_exhausted"), "Quota exhausted");
+  assert.equal(terminalReasonLabel("model_unavailable"), "Model unavailable");
+  assert.equal(terminalReasonLabel(null), "");
+  assert.equal(
+    resultPreview({ status: "cancelled", result: null, error: "stopped while waiting", terminal_reason: "quota_exhausted" }),
+    "Quota exhausted: stopped while waiting",
+  );
+  assert.equal(
+    resultPreview({ status: "failed", result: null, error: "Quota exhausted for this model", terminal_reason: "quota_exhausted" }),
+    "Quota exhausted for this model",
+  );
+  assert.equal(resultPreview({ status: "failed", result: null, error: null, terminal_reason: "model_unavailable" }), "Model unavailable");
   assert.equal(resultNeedsClamp("short"), false);
   assert.equal(resultNeedsClamp("a\n".repeat(9)), true);
   assert.equal(resultNeedsClamp("x".repeat(800)), true);

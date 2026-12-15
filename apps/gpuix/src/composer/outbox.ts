@@ -10,7 +10,7 @@ import { FREE_CHAT_PROJECT_ID, type MachineId, type OutboxItem, type ThreadId, t
 import { machineHub } from '../machines/index.ts'
 import { getState, localClient } from '../state.ts'
 import { newChats } from './newChats.ts'
-import { addPending, updatePending } from './pending.ts'
+import { addPending, removePending, updatePending } from './pending.ts'
 import { asSendFailure } from './failure.ts'
 
 /** A machine's name as the composer says it ("Waiting for satyamas"). */
@@ -23,7 +23,12 @@ const sends = new Map<string, { threadId: ThreadId; sendId: string; machineId: M
 export async function queueSend(machineId: MachineId, params: ThreadsSendParams & { message_id: string }): Promise<void> {
   const client = localClient()
   if (!client) throw new Error('Reconnect and try again.')
+  // The daemon answers only after the item is stored here, so the bubble reads waiting only once the
+  // send is durably queued; a failed write throws and the caller hands the draft back.
   const item = await client.call('outbox.enqueue', { target: machineId, operation: { kind: 'thread_send', payload: params } })
+  // The context changed while the write was out: the queued item stays with the machine that stored
+  // it (its outbox restores it there), but nothing publishes into the new context.
+  if (localClient() !== client) { removePending(params.thread_id, params.message_id); return }
   sends.set(item.id, { threadId: params.thread_id, sendId: params.message_id, machineId })
   updatePending(params.thread_id, params.message_id, { state: 'waiting', machineId })
 }
@@ -45,7 +50,7 @@ function applyItem(item: OutboxItem) {
 }
 
 /** Chats still waiting from before this window started: shown again, with their first message. */
-function restoreChat(item: OutboxItem) {
+function restoreChat(item: OutboxItem, holder: KokoClient) {
   const params = item.payload as ThreadsCreateParams | null
   const threadId = outboxThreadId(item)
   if (item.kind !== 'thread_create' || !params?.message || !params.message_id || !threadId || newChats.get(threadId) || getState().threads.some((t) => t.id === threadId)) return
@@ -62,21 +67,26 @@ function restoreChat(item: OutboxItem) {
     offline: true,
     ...(params.project_id ? { ownProjectId: params.project_id } : {}),
   }
-  const retry = async () => {
-    const queued = await need().call('outbox.enqueue', { target: item.target, operation: queuedCreate({ ...params, thread_id: threadId }) })
+  const retry = async (message: typeof params.message, messageId: string) => {
+    // An unedited retry re-queues the original record itself, so restart recovery never rewrites the
+    // creation it found; only an edited first message is a new queued create.
+    if (messageId === params.message_id && message === params.message) {
+      const queued = await holder.call('outbox.retry', { id: item.id })
+      return { queued: { outboxId: queued.id } }
+    }
+    const queued = await holder.call('outbox.enqueue', { target: item.target, operation: queuedCreate({ ...params, message, message_id: messageId, thread_id: threadId }) })
     return { queued: { outboxId: queued.id } }
   }
   addPending({ id: messageId, threadId, message: params.message, at: item.created_at, delivery: 'send', state: 'waiting', machineId: item.target })
   newChats.restore({ threadId, messageId, message: params.message, worktree: !!params.use_worktree, thread, machineId: item.target, machineName: machineName(item.target), outboxId: item.id }, retry)
 }
-const need = () => { const client = localClient(); if (!client) throw new Error('Reconnect and try again.'); return client }
 
 /** Follow the machine you are at's outbox: live changes, and what is waiting now. Called once per connection. */
 export function watchOutbox(client: KokoClient, current: () => boolean) {
   client.onNotification('outbox.changed', (params) => { if (current() && params) applyItem(params as OutboxItem) })
   const read = () => client.call('outbox.list', {}).then(({ items }) => {
     if (!current()) return
-    for (const item of items) { if (item.state === 'queued' || item.state === 'sending') restoreChat(item); applyItem(item) }
+    for (const item of items) { if (item.state === 'queued' || item.state === 'sending') restoreChat(item, client); applyItem(item) }
   }).catch(() => {})
   void read()
   // A machine that returns is when waiting items move; read again so a missed notification cannot leave one stuck.

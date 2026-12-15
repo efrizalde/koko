@@ -181,6 +181,26 @@ expression: schema_for!(Thread)
       "description": "The person chose \"Never move to Older\" for this thread.",
       "type": "boolean"
     },
+    "snoozed_until": {
+      "description": "Set while the thread is snoozed until a deadline: it leaves the active and\nneeds-attention lists and wakes at this time, or earlier on an approval, a\nquestion, a failure or a new message. Snooze is metadata on the thread,\nwritten only by `threads.update` and the wake paths; a thread upsert never\ntouches it, so a stale copy cannot unsnooze it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "snoozed_indefinitely": {
+      "description": "Snoozed with no deadline: only a manual Wake (or an early-wake event) brings\nit back. Never set together with `snoozed_until`.",
+      "type": "boolean"
+    },
+    "snooze_woke_at": {
+      "description": "When the last timed snooze reached its deadline and woke the thread. Clients\ncompare it with what they have seen to restore unread and post at most one\nreminder per snooze; a new snooze clears it.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "latest_reply_preview": {
       "description": "The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a\nword with \"…\"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on\n`threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread\ninside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.",
       "type": [
@@ -209,6 +229,10 @@ expression: schema_for!(Thread)
           "type": "null"
         }
       ]
+    },
+    "interaction_mode": {
+      "description": "The interaction mode chosen for this thread (#111): `plan` or `debug`\nsteer every turn until changed; absent on the wire means `default`.\nOnly `threads.update` writes it; a thread upsert never touches it, and\na single turn may override it through `threads.send`.",
+      "$ref": "#/$defs/InteractionMode"
     },
     "branch": {
       "description": "The branch the checkout was on when this thread last ran, for a local\n(non-worktree, single-repository) thread: clients compare it with the\ncheckout's current branch and warn before a send resumes the thread\non a different one. Absent for worktree and group threads, a detached\nor non-git checkout, and threads that have not run since this was\nrecorded. Only thread creation and a send write it; a thread upsert\nnever clears it.",
@@ -610,6 +634,17 @@ expression: schema_for!(Thread)
             "null"
           ]
         },
+        "terminal_reason": {
+          "description": "The named reason the child ended (or, while `status` is still running,\nthe reason its receipt is held by a quota recovery wait).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DelegationTerminalReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "files_touched": {
           "description": "Repo-relative paths the child edited, deduplicated, at most 200.",
           "type": "array",
@@ -756,6 +791,21 @@ expression: schema_for!(Thread)
           "description": "Cut off by a daemon restart.",
           "type": "string",
           "const": "interrupted"
+        }
+      ]
+    },
+    "DelegationTerminalReason": {
+      "description": "Why a delegated child ended, when Koko can name it. Kept on the delegation\nwhile a quota recovery wait holds its receipt, so the classification\nsurvives the wait, a restart, and the trip back from another machine\ninstead of collapsing into a generic failure.",
+      "oneOf": [
+        {
+          "description": "The child's model could not be used (unknown, unsupported, or no access).",
+          "type": "string",
+          "const": "model_unavailable"
+        },
+        {
+          "description": "The child's account ran out of quota or hit its usage limit.",
+          "type": "string",
+          "const": "quota_exhausted"
         }
       ]
     },
@@ -1196,6 +1246,15 @@ expression: schema_for!(Thread)
       "enum": [
         "unified",
         "split"
+      ]
+    },
+    "InteractionMode": {
+      "description": "How a turn itself should work, orthogonal to [`PermissionMode`] (#111):\n`default` is today's behavior, `plan` inspects and proposes without\nmutating, and `debug` follows an evidence-first loop. The mode never\ngrants permission; it only steers the turn and, for `plan`, refuses\napproval-gated mutations. Persisted per thread, overridable per turn, and\nrecorded on `turn_started` so transcripts explain themselves.",
+      "type": "string",
+      "enum": [
+        "default",
+        "plan",
+        "debug"
       ]
     }
   }

@@ -34,19 +34,28 @@ interface RowProps {
   decorative?: boolean
   spinning?: boolean
   tooltip?: string
+  /** A small mark on the icon's corner; hovering the icon names it. */
+  iconBadge?: { icon: string; label: string; testId?: string }
 }
 
-export function DetailRow({ label, icon, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip }: RowProps) {
+export function DetailRow({ label, icon, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip, iconBadge }: RowProps) {
   const t = useTheme()
   const c = useControls()
   const action = !disabled && !decorative ? onClick : undefined
   const row = <div testId={testId} tabIndex={action ? 0 : -1} role={onClick ? 'button' : undefined} aria-label={onClick ? label : undefined} aria-disabled={disabled || undefined}
     onMouseEnter={onHoverChange && (() => onHoverChange(true))} onMouseLeave={onHoverChange && (() => onHoverChange(false))}
     onClick={action} onKeyDown={action ? e => { if (e.key === 'enter' || e.key === 'space') action() } : undefined}
-    style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', flexShrink: 0, borderRadius: 6, pointerEvents: decorative ? 'none' : undefined,
+    style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', flexShrink: 0, borderRadius: 6, pointerEvents: decorative && !iconBadge ? 'none' : undefined,
       ...((action || decorative) && { cursor: 'pointer', hover: { backgroundColor: c.ghost.hover }, active: { backgroundColor: c.ghost.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus } }) }}>
     <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 28, gap: 8, paddingLeft: 8, paddingRight: 6 }}>
-      {spinning ? <MatrixLoader variant="orbit" /> : icon && <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />}
+      {spinning ? <MatrixLoader variant="orbit" /> : icon && (iconBadge
+        ? <Tip side="left" size={22} label={iconBadge.label}><div testId={iconBadge.testId} style={{ position: 'relative', display: 'flex', flexShrink: 0, width: 14, height: 14 }}>
+            <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />
+            <div style={{ position: 'absolute', right: -5, bottom: -5, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 11, height: 11, borderRadius: 6, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+              <Icon source={iconBadge.icon} size={8} color={t.textSecondary} />
+            </div>
+          </div></Tip>
+        : <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />)}
       <Label color={disabled ? c.disabled.fg : t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{label}</Label>
       {trailing && <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>{trailing}</div>}
     </div>

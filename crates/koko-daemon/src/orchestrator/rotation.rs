@@ -548,9 +548,12 @@ impl Orchestrator {
                 pending_completion: None,
                 internal: Some(InternalTurn { messages: Vec::new(), partial: String::new(), done: Some(done) }),
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             });
         }
         live.touch();
+        live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
         let sent = live.session.send_message(&Uuid::now_v7().to_string(), &UserMessage::text(prompt)).await;
         let result = match sent {
             Err(error) => Err(format!("The handoff request could not be sent: {error}")),

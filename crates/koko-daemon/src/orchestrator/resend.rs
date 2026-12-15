@@ -2,8 +2,9 @@
 //!
 //! Recoveries end a session in the middle of a turn and send the same message to a new one: Claude Code lost
 //! the conversation ([`ResendReason::MissingConversation`], `claude_sessions.rs`), a lent login was rejected
-//! ([`ResendReason::RejectedLogin`], `login_borrow.rs`), or Antigravity hit a poisoned thinking signature
-//! ([`ResendReason::AntigravitySignature`], `antigravity_rules.rs`). Between the two sessions there is no live turn to
+//! ([`ResendReason::RejectedLogin`], `login_borrow.rs`), Antigravity hit a poisoned thinking signature
+//! ([`ResendReason::AntigravitySignature`], `antigravity_rules.rs`), or a provider process started on a
+//! broken model catalog ([`ResendReason::ModelCatalog`], `model_catalog.rs`). Between the two sessions there is no live turn to
 //! interrupt, so the turn's end belongs to whoever claims it first:
 //!
 //! * the resend, right before the new session gets the message ([`ResendOutcome::Sent`]); from then on the
@@ -28,6 +29,8 @@ pub(super) enum ResendReason {
     RejectedLogin,
     /// Antigravity's saved conversation has an invalid thinking signature; retrying on a fresh seeded conversation.
     AntigravitySignature,
+    /// The provider process started on a broken or stale model catalog; retrying on a rebuilt process.
+    ModelCatalog,
 }
 
 /// Who owns the turn's end.
@@ -288,6 +291,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     terminal_message_id: None,
+                    quiet: false,
                 },
                 ThreadStatus::Idle,
                 delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
@@ -320,6 +324,7 @@ impl Orchestrator {
             cost_usd: None,
             duration_ms: 0,
             terminal_message_id: None,
+            quiet: false,
         };
         if let Err(error) = self.emit(thread_id, Some(turn_id), ended) {
             tracing::warn!(%thread_id, %turn_id, %error, "could not end a superseded resend's turn");

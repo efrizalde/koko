@@ -2,7 +2,7 @@
 // arms the switch for the next send, shown on the composer with a cancel
 // action; the switch record in the transcript carries the handoff summary
 // and the facts Koko carried, expandable on the row.
-import type { HandoffSource, JsonValue, ProviderInstance, SessionTarget, Thread } from "./types.ts";
+import type { HandoffSource, JsonValue, ProviderInstance, SessionTarget, Thread, ThreadTargetState } from "./types.ts";
 import { providerName } from "./pluginSync.ts";
 
 export interface HarnessSwitchNotice {
@@ -50,6 +50,37 @@ export function harnessSwitchDetails(notice: HarnessSwitchNotice): string {
 export function armedHarnessSwitch(thread: Pick<Thread, "provider" | "coordinator_project_id">, target: SessionTarget | null | undefined): SessionTarget | null {
   if (!target || thread.coordinator_project_id) return null;
   return target.provider.kind !== thread.provider.kind ? target : null;
+}
+
+/**
+ * The pending next-turn pick on an ordinary thread (#496): a manually chosen
+ * model, effort, account or harness stored for the next send, differing from
+ * what the thread runs now. The daemon decides (`pending_next_turn`), so an
+ * account that only follows defaults and a model alias the thread already
+ * runs never read as pending. Older daemons report no flag; there only an
+ * armed harness switch shows, as before. Null when nothing is pending.
+ */
+export function pendingNextTurn(
+  thread: Pick<Thread, "provider" | "coordinator_project_id">,
+  state: Pick<ThreadTargetState, "target" | "pending_next_turn"> | null | undefined,
+): SessionTarget | null {
+  if (!state || thread.coordinator_project_id) return null;
+  if (state.pending_next_turn === undefined) return armedHarnessSwitch(thread, state.target);
+  return state.pending_next_turn ? state.target : null;
+}
+
+const targetName = (provider: ProviderInstance, model?: string | null, effort?: string | null): string => {
+  const account = provider.instance && provider.instance !== "default" ? ` · ${provider.instance}` : "";
+  const chosen = model ? ` (${model}${effort ? ` · ${effort}` : ""})` : effort ? ` (default model · ${effort})` : "";
+  return `${providerName(provider.kind)}${account}${chosen}`;
+};
+
+/** The composer's pending line: current and next-turn models, distinctly. */
+export function pendingNextTurnLabel(
+  thread: Pick<Thread, "provider" | "model" | "effort">,
+  target: SessionTarget,
+): string {
+  return `Next message: ${targetName(target.provider, target.model, target.effort)}. Current: ${targetName(thread.provider, thread.model, thread.effort)}.`;
 }
 
 /** The composer's armed line: what happens on send, and that nothing has yet. */

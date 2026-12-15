@@ -111,7 +111,7 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
   const label = glyphAriaLabel({
     contextPercent: context?.percent ?? null,
     cache,
-    account: binding && leftPercent !== null ? { name: multi ? accountName : 'Account', leftPercent, windowLabel: limitLabel(binding.limit, kind) } : null,
+    account: binding && leftPercent !== null ? { name: multi ? accountName : 'Account', leftPercent, windowLabel: limitLabel(binding.limit) } : null,
   })
   // `text-muted-foreground hover:text-foreground data-popup-open:text-foreground`; only the arc takes the tone.
   const base = hovered || open ? t.text : ink(t, t.variant === 'dark' ? 0.58 : 0.598)
@@ -259,7 +259,7 @@ function UsagePopover({
         {/* Likewise the label's 10px and the caption's 8px collapse to 10px when no limit is reported. */}
         {limits?.length ? limits.map((limit, index) => {
           const used = limitUsed(limit, now)
-          const name = limitLabel(limit, kind)
+          const name = limitLabel(limit)
           const pace = limitPace(limit, now)
           const reset = resetIn(limit.resets_at, now)
           return (

@@ -13,6 +13,7 @@ import { isChildThread, visibleSubagentThreads } from '../../../../packages/koko
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { attentionItems } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { inOlder } from '../../../../packages/koko-client/src/older.ts'
+import { compareSnoozed, isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { flatTree } from '../tree/geometry.ts'
 import {
   FREE_CHAT_PROJECT_ID,
@@ -63,6 +64,8 @@ export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
   | { kind: 'more'; key: string; projectId: string; projectName?: string; count: number; showAll: boolean; older?: boolean }
   /** The Older group's disclosure; its threads follow while it is open. */
   | { kind: 'older'; key: string; projectId: string; open: boolean }
+  /** The Snoozed group's disclosure; its threads follow while it is open. */
+  | { kind: 'snoozed'; key: string; projectId: string; open: boolean }
   /** Opens the project's archived threads. */
   | { kind: 'archived'; key: string; projectId: string }
   | { kind: 'no-threads'; key: string }
@@ -129,7 +132,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'sidebarView' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -252,12 +255,15 @@ export function buildRows(input: SidebarInput): Row[] {
       // Inactive threads go to the Older group, below the rest. Filters and the bell list every match together.
       const recent: Thread[] = []
       const older: Thread[] = []
+      const snoozed: Thread[] = []
       for (const thread of threads) {
         if (shown) {
           if (shown.has(thread.id)) recent.push(thread)
-        } else if (!thread.coordinator_project_id && inOlder(thread, signals)) older.push(thread)
+        } else if (!thread.coordinator_project_id && isSnoozed(thread, input.now) && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id]) snoozed.push(thread)
+        else if (!thread.coordinator_project_id && inOlder(thread, signals)) older.push(thread)
         else recent.push(thread)
       }
+      snoozed.sort(compareSnoozed)
       const olderIds = new Set(older.map((t) => t.id))
       const childById = new Map(shownChildren.map((c) => [c.id, c]))
       const childRoot = (child: Thread) => {
@@ -322,6 +328,11 @@ export function buildRows(input: SidebarInput): Row[] {
         const open = !!input.showAll[project.id]
         const count = open && leftHere > 0 ? leftHere : Math.max(0, topRows - MAX_PROJECT_THREADS) + leftHere
         rows.push({ kind: 'more', key: `${project.id}:more`, projectId: project.id, count, showAll: open && leftHere === 0 })
+      }
+      if (snoozed.length > 0) {
+        const snoozedOpen = !!nav.snoozedOpen?.[project.id]
+        rows.push({ kind: 'snoozed', key: `${project.id}:snoozed`, projectId: project.id, open: snoozedOpen })
+        if (snoozedOpen) for (const thread of snoozed) rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: true })
       }
       if (older.length > 0) {
         const olderOpen = !!nav.olderOpen?.[project.id]

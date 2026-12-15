@@ -82,9 +82,12 @@ export function flattenList(files: readonly FileMeta[]): Row[] {
   })
 }
 
+/** Search key: case-folded and Unicode-normalized, so a name stored composed matches a query typed decomposed (and back). Only the key is normalized; rows keep their original paths and order, and look-alike collisions stay separate entries. */
+const searchKey = (text: string) => text.toLowerCase().normalize('NFC')
+
 export function filterFiles(files: readonly FileMeta[], query: string): FileMeta[] {
-  const q = query.trim().toLowerCase()
-  return q ? files.filter(f => f.path.toLowerCase().includes(q) || f.old_path?.toLowerCase().includes(q)) : [...files]
+  const q = searchKey(query.trim())
+  return q ? files.filter(f => searchKey(f.path).includes(q) || (f.old_path !== null && searchKey(f.old_path).includes(q))) : [...files]
 }
 
 /** The files in the order the rows show them, so Up and Down move through the list as it reads. */

@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::StreamExt;
 
 use agent_client_protocol::schema::v1::{ContentBlock, StopReason as AcpStop};
-use koko_protocol::{PermissionMode, StopReason, Usage};
+use koko_protocol::{AcpIdleLimit, PermissionMode, StopReason, Usage};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{DriverError, DriverEvent, Result, SessionConfig};
@@ -23,6 +23,23 @@ pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a prompt may make no real progress before it fails: no assistant output, no tool
+/// activity and nothing waiting on the user. Generous, so a slow model thinking in silence is
+/// not killed; housekeeping updates do not count as progress (see the update handler).
+pub(crate) const DEFAULT_INACTIVITY: Duration = Duration::from_secs(15 * 60);
+/// Overrides [`DEFAULT_INACTIVITY`] in seconds, for slow local models and field diagnosis.
+/// `0` turns the watchdog off; an unreadable value keeps the default.
+pub(crate) const INACTIVITY_ENV: &str = "KOKO_TURN_IDLE_TIMEOUT_SECS";
+
+/// The watchdog limit `raw` asks for, over a flavor's `default`.
+fn inactivity_override(raw: Option<&str>, default: Option<Duration>) -> Option<Duration> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()).map(str::parse::<u64>) {
+        Some(Ok(0)) => None,
+        Some(Ok(secs)) => Some(Duration::from_secs(secs)),
+        _ => default,
+    }
+}
+
 /// A session's waits. Tests shorten them through the session's env (`KOKO_TEST_ACP_*_MS`), since a
 /// real agent child runs on real time.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +49,10 @@ pub(crate) struct Timings {
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     pub(crate) load_timeout: Option<Duration>,
     pub(crate) cancel_grace: Duration,
+    /// The provider default a prompt's idle-bound setting resolves against: fail a prompt
+    /// that makes no real progress for this long unless the setting names a fixed bound or
+    /// turns the watchdog off; `None` never fails it for silence on the default.
+    pub(crate) inactivity: Option<Duration>,
 }
 
 #[cfg(test)]
@@ -41,7 +62,15 @@ pub(crate) const TEST_CANCEL_GRACE_MS: &str = "KOKO_TEST_ACP_CANCEL_GRACE_MS";
 
 impl Timings {
     pub(crate) fn for_session<F: crate::acp::AcpFlavor>(config: &SessionConfig) -> Self {
-        let timings = Self { replay_idle: F::REPLAY_IDLE, load_timeout: F::LOAD_TIMEOUT, cancel_grace: CANCEL_GRACE };
+        // The session's own environment wins over the daemon's, so one account can carry a
+        // longer budget for a slow local model without changing every session.
+        let idle = config.env.get(INACTIVITY_ENV).cloned().or_else(|| std::env::var(INACTIVITY_ENV).ok());
+        let timings = Self {
+            replay_idle: F::REPLAY_IDLE,
+            load_timeout: F::LOAD_TIMEOUT,
+            cancel_grace: CANCEL_GRACE,
+            inactivity: inactivity_override(idle.as_deref(), F::INACTIVITY_LIMIT),
+        };
         #[cfg(test)]
         let timings = {
             let ms = |key: &str| config.env.get(key).and_then(|ms| ms.parse().ok()).map(Duration::from_millis);
@@ -50,10 +79,9 @@ impl Timings {
                 replay_idle: timings.replay_idle.map(|idle| ms(TEST_REPLAY_IDLE_MS).unwrap_or(idle)),
                 load_timeout: timings.load_timeout,
                 cancel_grace: ms(TEST_CANCEL_GRACE_MS).unwrap_or(timings.cancel_grace),
+                inactivity: timings.inactivity,
             }
         };
-        #[cfg(not(test))]
-        let _ = config;
         timings
     }
 }
@@ -84,9 +112,10 @@ pub(crate) struct Activity {
     pub(crate) reply_open: bool,
     /// Cards waiting for the user.
     pub(crate) cards: usize,
-    /// The agent's last update, or the last moment waiting on a tool or a card counted as progress.
+    /// The agent's last real progress, or the last moment waiting on a tool or a card counted as
+    /// progress. Housekeeping updates (mode, commands, usage, session info) never move this.
     pub(crate) last_progress: tokio::time::Instant,
-    /// The agent's last update or answered card: only the agent moves this.
+    /// The agent's last real progress or answered card: only the agent moves this.
     pub(crate) last_heard: tokio::time::Instant,
 }
 
@@ -101,6 +130,12 @@ impl Activity {
             last_progress: tokio::time::Instant::now(),
             last_heard: tokio::time::Instant::now(),
         }
+    }
+
+    /// The agent made real progress: output, a plan, or tool activity.
+    pub(crate) fn progressed(&mut self) {
+        self.last_progress = tokio::time::Instant::now();
+        self.last_heard = self.last_progress;
     }
 
     fn outliving(&self) -> bool {
@@ -133,8 +168,8 @@ pub(crate) struct Watch<'a> {
     pub(crate) holds: bool,
     /// Fail a prompt whose agent says nothing (and runs no tool, and asks nothing) for this long.
     pub(crate) inactivity: Option<Duration>,
-    /// The turn's end when the agent went silent.
-    pub(crate) silent: &'a (dyn Fn() -> DriverEvent + Sync),
+    /// The turn's end when the agent went silent, told how long it was silent.
+    pub(crate) silent: &'a (dyn Fn(Duration) -> DriverEvent + Sync),
     /// The turn starts held: a reply the agent started by itself, ended by this event once it closes.
     pub(crate) held: Option<DriverEvent>,
 }
@@ -157,6 +192,10 @@ fn with_usage(mut event: DriverEvent, extra: &Usage) -> DriverEvent {
 pub(crate) enum SessionCommand {
     Prompt {
         blocks: Vec<ContentBlock>,
+        /// The idle-progress setting as it stood when this turn was sent; a later
+        /// setting change applies to the next turn, never this one. The worker
+        /// resolves it against the session's provider default.
+        idle_limit: AcpIdleLimit,
     },
     /// Carry the running turn on with these blocks, sent as the next prompt (agents that steer that way).
     Steer {
@@ -222,8 +261,9 @@ pub(crate) struct Settled {
     pub(crate) event: DriverEvent,
     /// Koko closed the session (or dropped its handle) meanwhile: stop once this turn has ended.
     pub(crate) close: bool,
-    /// A prompt sent while the agent was replying by itself: it ends that reply and is sent next.
-    pub(crate) next: Option<Vec<ContentBlock>>,
+    /// A prompt sent while the agent was replying by itself: it ends that reply and is sent
+    /// next, with the idle-bound setting it was sent with.
+    pub(crate) next: Option<(Vec<ContentBlock>, AcpIdleLimit)>,
 }
 
 /// Wait for one prompt to end. `answer` is its `session/prompt` response, already as the turn's end.
@@ -329,9 +369,11 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                 } else if let Some(limit) = watch.inactivity
                     && now.saturating_duration_since(activity.last_progress) >= limit
                 {
+                    let silent_for = now.saturating_duration_since(activity.last_progress);
                     drop(activity);
+                    tracing::warn!(idle_secs = limit.as_secs(), "failing a turn that made no progress");
                     control.cancel();
-                    return Settled { event: (watch.silent)(), close, next: None };
+                    return Settled { event: (watch.silent)(silent_for), close, next: None };
                 }
             }
             () = &mut deadline, if cancelled => {
@@ -357,9 +399,9 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                         close = true;
                     }
                     // The agent's own reply ends here; the prompt goes next as a turn of its own.
-                    Some(SessionCommand::Prompt { blocks }) if background && held.is_some() && !cancelled => {
+                    Some(SessionCommand::Prompt { blocks, idle_limit }) if background && held.is_some() && !cancelled => {
                         let event = held.take().map(|event| with_usage(event, &extra)).expect("held");
-                        return Settled { event, close, next: Some(blocks) };
+                        return Settled { event, close, next: Some((blocks, idle_limit)) };
                     }
                     Some(SessionCommand::Prompt { .. }) => continue,
                     Some(SessionCommand::Steer { blocks, reply }) => {
@@ -541,7 +583,7 @@ mod tests {
         }
     }
 
-    fn silent() -> DriverEvent {
+    fn silent(_silent_for: Duration) -> DriverEvent {
         DriverEvent::turn_failed(koko_protocol::ProviderKind::Antigravity, "silent")
     }
 
@@ -655,7 +697,7 @@ mod tests {
         assert_eq!(cancels.get(), 1);
 
         // A prompt sent during a reply agy started ends that reply and goes next.
-        commands_tx.send(SessionCommand::Prompt { blocks: vec![] }).await.unwrap();
+        commands_tx.send(SessionCommand::Prompt { blocks: vec![], idle_limit: AcpIdleLimit::default() }).await.unwrap();
         let settled = settle_watched(
             std::future::pending(),
             "",
@@ -710,5 +752,47 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(&settled.event, DriverEvent::TurnFailed { error, .. } if error == "silent"));
         assert_eq!(cancels.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steady_progress_keeps_a_long_turn_alive_past_the_bound() {
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
+        let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
+        let activity = std::sync::Mutex::new(Activity::new());
+        let started = std::time::Instant::now();
+        // Progress every 30 seconds against a 60 second bound, for ten minutes:
+        // the bound is on silence, never a wall-clock cap on the turn.
+        let wait = settle_watched(
+            async {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                completed(3)
+            },
+            "p",
+            started,
+            &mut completions,
+            &mut commands,
+            CANCEL_GRACE,
+            || {},
+            watch(&activity, Some(Duration::from_secs(60)), None),
+        );
+        let mut wait = std::pin::pin!(wait);
+        for _ in 0..19 {
+            assert!(tokio::time::timeout(Duration::from_secs(30), &mut wait).await.is_err(), "progressing, not silent");
+            activity.lock().unwrap().last_progress = tokio::time::Instant::now();
+        }
+        let settled = wait.await;
+        assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }), "{:?}", settled.event);
+    }
+
+    #[test]
+    fn the_idle_budget_can_be_raised_or_turned_off_but_not_broken_by_a_bad_value() {
+        let default = Some(DEFAULT_INACTIVITY);
+        assert_eq!(inactivity_override(None, default), default);
+        assert_eq!(inactivity_override(Some(""), default), default);
+        assert_eq!(inactivity_override(Some("soon"), default), default);
+        assert_eq!(inactivity_override(Some("-5"), default), default);
+        assert_eq!(inactivity_override(Some(" 3600 "), default), Some(Duration::from_secs(3600)));
+        assert_eq!(inactivity_override(Some("0"), default), None, "zero turns the watchdog off");
+        assert_eq!(inactivity_override(Some("60"), None), Some(Duration::from_secs(60)), "and can turn one on");
     }
 }

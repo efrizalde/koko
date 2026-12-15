@@ -136,6 +136,7 @@ export default function Library() {
     shelf("pinned", "Pinned", shelves.pinned);
     shelf("running", "Running", shelves.running);
     shelf("needs-you", "Needs you", shelves.needsYou);
+    shelf("snoozed", "Snoozed", shelves.snoozed);
     if (shelves.recent.length)
       out.push({ kind: "header", key: "h:recent", title: "Recent", count: shelves.recent.length });
     for (const group of groupByProject(shelves.recent, lists.projects, list.projectOrder)) {
@@ -278,6 +279,7 @@ export default function Library() {
       children: [
         { title: "Projects", icon: "folder", onPress: () => router.push("/projects") },
         { title: "Pull requests", icon: "arrow.triangle.pull", onPress: () => router.push("/pulls") },
+        { title: "Schedules", icon: "calendar", onPress: () => router.push("/schedules") },
         {
           title: "Activity",
           icon: "waveform.path",

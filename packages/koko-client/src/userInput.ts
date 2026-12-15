@@ -263,8 +263,14 @@ export interface AnchorPayload {
   /** The element's `data-koko-id`, when it is in an inline visual. */
   id?: string
   box?: { x: number; y: number; width: number; height: number }
+  /** The page viewport (CSS px) the element was picked in. */
+  viewport?: { width: number; height: number }
+  /** Computed style readout: colour, background, font, padding, margin, radius. */
+  styles?: { color?: string; background?: string; font?: string; padding?: string; margin?: string; radius?: string }
   /** The daemon asset of the element's crop. */
   screenshot_asset?: string
+  /** The crop could not be captured; the element details still attach. */
+  screenshot_failed?: boolean
 }
 
 const toBase64Url = (text: string): string => {

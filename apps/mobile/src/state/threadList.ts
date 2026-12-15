@@ -8,6 +8,7 @@ import { isChildThread, visibleSubagentThreads } from "../../../../packages/koko
 import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
+import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
 import {
   isFreeChatProject,
   providerDisplayName,
@@ -304,6 +305,8 @@ export type ThreadShelves = {
   needsYou: Thread[];
   /** Everything else, in the caller's order: the project sections page it with "Show more". */
   recent: Thread[];
+  /** Snoozed threads (#47), soonest wake first; out of every count until they wake. */
+  snoozed: Thread[];
   /** Overview counts, counted from the same buckets so home and the shelves agree. */
   counts: { running: number; needsYou: number; review: number };
   /** The most recently updated approval/input/failed thread, for Home to name; null when none waits. */
@@ -326,13 +329,21 @@ export function threadShelves(
   const running: Thread[] = [];
   const needs: { thread: Thread; bucket: ThreadBucket }[] = [];
   const recent: Thread[] = [];
+  const snoozed: Thread[] = [];
   for (const thread of threads) {
+    // A snoozed thread sits on its own shelf even while it keeps working; a
+    // blocked one stays in Needs you, since it wakes for the request.
+    if (isSnoozed(thread, signals.now ?? Date.now()) && attentionKind(thread, signals) !== "blocked") {
+      snoozed.push(thread);
+      continue;
+    }
     const bucket = threadBucket(thread, signals, isWorking);
     if (bucket === "running") running.push(thread);
     else if (bucket === "recent") (thread.pinned ? pinned : recent).push(thread);
     else needs.push({ thread, bucket });
   }
   pinned.sort(byRecent);
+  snoozed.sort(compareSnoozed);
   running.sort(byRecent);
   needs.sort((a, b) => BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] || byRecent(a.thread, b.thread));
   const waiting = needs.filter((n) => n.bucket !== "review");
@@ -341,6 +352,7 @@ export function threadShelves(
     running,
     needsYou: needs.map((n) => n.thread),
     recent,
+    snoozed,
     counts: {
       running: running.length,
       needsYou: waiting.length,

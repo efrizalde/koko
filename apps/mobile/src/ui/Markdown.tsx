@@ -24,7 +24,9 @@ import {
   tableColumnWidths,
   type MarkdownImage,
 } from "./markdownModel";
-import { MONO, radius, useTextScale, useTheme } from "./theme";
+import { MONO, radius, space, useMathEnabled, useTextScale, useTheme } from "./theme";
+import { hasMath, rewriteInlineMath, splitMath, texToUnicode } from "../../../../packages/koko-client/src/mathText";
+import { Segmented } from "./Segmented";
 import { scaleFont, scaleLine } from "./textScale";
 import { MermaidBlock } from "./Mermaid";
 import { SvgBlock } from "./Svg";
@@ -34,8 +36,21 @@ import { TaskRef } from "./TaskRef";
 import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
+import { useDiffDisplay } from "../state/diffDisplay";
+import { diffPaletteColors, hideWhitespaceOnlyPatch } from "../state/diffDisplayModel";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
+import {
+  ALERT_LABELS,
+  linkifyBareUrls,
+  repairTables,
+  resolveWikiLinks,
+  splitAlerts,
+  wikiKey,
+  type AlertKind,
+} from "../../../../packages/koko-client/src/mdDialects";
+import { useNotes } from "../state/notes";
+import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
 import { failedToast } from "./failedToast";
 
@@ -69,10 +84,16 @@ function RefText({ text, checklist }: { text: string; checklist?: boolean }) {
     </>
   );
 }
-function Inline({ text, checklist }: { text: string; checklist?: boolean }) {
+function Inline({ text: rawText, checklist }: { text: string; checklist?: boolean }) {
+  // No native autolinker here: bare URLs become links, CJK punctuation excluded (#55).
+  const linked = linkifyBareUrls(rawText, { all: true });
   const { colors } = useTheme();
   const { textScale } = useTextScale();
+  const mathOn = useMathEnabled();
   const fileContext = useContext(ChatFileContext);
+  // Inline formulas read as Unicode math in a code span (#75), the desktop's
+  // reading; the currency guard and code-span exemption live in the rewrite.
+  const text = mathOn ? rewriteInlineMath(linked) : linked;
   return (
     <>
       {text
@@ -179,34 +200,70 @@ function ScrollContent({ style, children }: { style?: ViewStyle; children: React
  * A diff drawn like the desktop's diff rows (#294): removed lines on the removed tint in the removed colour, added lines
  * the same in green, hunk headers muted, context plain. Neighbouring lines of one kind share a row, so a long diff is a
  * few views; the tint runs the full width of the scroll content. Copy reads the exact source from `Code`.
+ * The reader's diff display choices (#43) apply here, so every mobile diff honours them: the colorblind palette swaps
+ * green/red for blue/vermillion and adds an edge bar, solid for additions and dashed for removals, so the two differ by
+ * more than hue; hiding whitespace folds whitespace-only hunks away and says how many went.
  */
 function DiffLines({ text }: { text: string }) {
   const { colors, dark } = useTheme();
   const { textScale } = useTextScale();
-  const runs = useMemo(() => diffRuns(text), [text]);
+  const { diffDisplay } = useDiffDisplay();
+  const filtered = useMemo(
+    () => (diffDisplay.hideWhitespace ? hideWhitespaceOnlyPatch(text) : null),
+    [text, diffDisplay.hideWhitespace],
+  );
+  const shown = filtered?.text ?? text;
+  const runs = useMemo(() => diffRuns(shown), [shown]);
+  const palette = diffPaletteColors(diffDisplay.palette, { add: colors.positive, del: colors.negative });
+  const colorblind = diffDisplay.palette === "colorblind";
   const wash = dark ? "29" : "1F";
-  const ink = { add: colors.positive, del: colors.negative, hunk: colors.secondary, plain: colors.ink };
-  const fill = { add: colors.positive + wash, del: colors.negative + wash, hunk: undefined, plain: undefined };
+  const ink = { add: palette.add, del: palette.del, hunk: colors.secondary, plain: colors.ink };
+  const fill = { add: palette.add + wash, del: palette.del + wash, hunk: undefined, plain: undefined };
+  const note = filtered && filtered.hiddenHunks > 0
+    ? filtered.whitespaceOnly
+      ? "Whitespace-only changes hidden."
+      : `${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? "hunk" : "hunks"} hidden.`
+    : null;
   return (
     <View style={{ flexGrow: 1 }}>
-      {runs.map((run, i) => (
-        <View
-          key={i}
-          style={{ paddingHorizontal: 16, flexGrow: 1, backgroundColor: fill[run.kind] }}
-        >
-          <Text
-            selectable
+      {runs.map((run, i) =>
+        shown.trim() ? (
+          <View
+            key={i}
             style={{
-              fontFamily: MONO,
-              fontSize: scaleFont(13, textScale),
-              lineHeight: scaleLine(21, textScale),
-              color: ink[run.kind],
+              paddingHorizontal: 16,
+              flexGrow: 1,
+              backgroundColor: fill[run.kind],
+              ...(colorblind && (run.kind === "add" || run.kind === "del")
+                ? {
+                    borderStartWidth: 3,
+                    borderStartColor: ink[run.kind],
+                    borderStyle: run.kind === "del" ? ("dashed" as const) : ("solid" as const),
+                  }
+                : null),
             }}
           >
-            {run.text || " "}
-          </Text>
+            <Text
+              selectable
+              style={{
+                fontFamily: MONO,
+                fontSize: scaleFont(13, textScale),
+                lineHeight: scaleLine(21, textScale),
+                color: ink[run.kind],
+              }}
+            >
+              {run.text || " "}
+            </Text>
+          </View>
+        ) : null,
+      )}
+      {note ? (
+        <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
+          <T variant="footnote" tone="muted">
+            {note}
+          </T>
         </View>
-      ))}
+      ) : null}
     </View>
   );
 }
@@ -307,70 +364,212 @@ export const Code = memo(function Code({
     </View>
   );
 });
-export const Markdown = memo(function Markdown({
-  text,
-  chat = false,
-  settled = true,
-}: {
+/**
+ * A display formula (`$$...$$`, `\[...\]`, or a math fence, #75): the code
+ * block's anatomy, a Preview/Source switch and a copy that reads the TeX
+ * source as written. The preview is the formula as Unicode math, drawn
+ * locally with no network fetch; a formula that does not read that way
+ * (`\begin{...}` environments) stays source with the switch still offered.
+ */
+const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source: string }) {
+  const { colors } = useTheme();
+  const [view, setView] = useState<"preview" | "source">("preview");
+  const preview = useMemo(() => {
+    if (tex.includes("\\begin{")) return "";
+    return tex
+      .split("\n")
+      .map((line) => texToUnicode(line.replace(/\\\\\s*$/, "")))
+      .filter(Boolean)
+      .join("\n");
+  }, [tex]);
+  const showPreview = view === "preview" && !!preview;
+  return (
+    <View
+      style={{
+        backgroundColor: colors.code,
+        borderRadius: radius.md,
+        borderCurve: "continuous",
+        overflow: "hidden",
+      }}
+    >
+      <View style={[styles.spread, { paddingStart: 15, paddingEnd: 4, gap: space.sm }]}>
+        <T variant="footnote" tone="secondary">
+          Math
+        </T>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <View style={{ width: 168 }}>
+            <Segmented
+              compact
+              label="Formula view"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "preview", label: "Preview" },
+                { value: "source", label: "Source" },
+              ]}
+            />
+          </View>
+          <IconButton
+            name="doc.on.doc"
+            label="Copy formula"
+            onPress={() => void Clipboard.setStringAsync(source)}
+          />
+        </View>
+      </View>
+      {showPreview ? (
+        <View
+          accessible
+          accessibilityLabel={`Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`}
+          style={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.lg }}
+        >
+          <T variant="prose" style={{ textAlign: "center" }}>
+            {preview}
+          </T>
+        </View>
+      ) : (
+        <CodeBody text={source} />
+      )}
+    </View>
+  );
+});
+type MarkdownProps = {
   text: string;
   /** A message in a conversation: references read their title and notice deletions. */
   chat?: boolean;
   /** False while the reply still streams: the last paragraph may still grow, so its table offers no copy yet. */
   settled?: boolean;
-}) {
-  const sections = useMemo(() => text.split(/(```[\s\S]*?(?:```|$))/g), [text]);
-  const visible = sections.filter(Boolean);
+};
+
+export const Markdown = memo(function Markdown(props: MarkdownProps) {
+  // Only a reply naming wiki targets subscribes to the notes/tasks lists (#55).
+  return props.text.includes("[[") ? <WikiMarkdown {...props} /> : <MarkdownBody {...props} resolveWiki={null} />;
+});
+
+/** Wiki links resolved against the phone's notes and tasks, like the desktop transcript. */
+function WikiMarkdown(props: MarkdownProps) {
+  const notes = useNotes();
+  const tasks = useTasks();
+  const resolveWiki = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const note of notes.notes) {
+      if (note.title.trim()) byKey.set(wikiKey(note.title), `koko://note/${note.id}`);
+      byKey.set(wikiKey(note.id), `koko://note/${note.id}`);
+    }
+    for (const task of tasks.tasks) {
+      if (task.title.trim() && !byKey.has(wikiKey(task.title))) byKey.set(wikiKey(task.title), `koko://task/${task.id}`);
+      if (task.key && !byKey.has(wikiKey(task.key))) byKey.set(wikiKey(task.key), `koko://task/${task.id}`);
+    }
+    return (target: string) => byKey.get(wikiKey(target)) ?? null;
+  }, [notes.notes, tasks.tasks]);
+  return <MarkdownBody {...props} resolveWiki={resolveWiki} />;
+}
+
+const ALERT_COLORS: Record<AlertKind, "secondary" | "positive" | "accent" | "warning" | "negative"> = {
+  note: "secondary",
+  tip: "positive",
+  important: "accent",
+  warning: "warning",
+  caution: "negative",
+};
+
+/** A GitHub-style alert as a labeled callout: the kind's text label, never color alone (#55). */
+function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; settled: boolean }) {
+  const { colors } = useTheme();
+  const color = colors[ALERT_COLORS[kind]];
+  return (
+    <View
+      accessible
+      accessibilityLabel={ALERT_LABELS[kind]}
+      style={{ borderStartWidth: 3, borderColor: color, paddingStart: 12, paddingVertical: 2, gap: 4 }}
+    >
+      <T variant="label" style={{ color }}>{ALERT_LABELS[kind]}</T>
+      {body.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
+        <MarkdownParagraph key={i} para={para} settled={settled} />
+      ))}
+    </View>
+  );
+}
+
+function MarkdownBody({
+  text,
+  chat = false,
+  settled = true,
+  resolveWiki,
+}: MarkdownProps & { resolveWiki: ((target: string) => string | null) | null }) {
+  const mathOn = useMathEnabled();
+  // Display formulas split out first (#75), before paragraphs, so a formula
+  // spanning blank lines stays one block; off, the text reads exactly as before.
+  const segments = useMemo(
+    () => (mathOn && hasMath(text) ? splitMath(text) : [{ kind: "markdown" as const, text }]),
+    [text, mathOn],
+  );
+  const renderMarkdown = (source: string, keyPrefix: string, settledHere: boolean) => {
+    const sections = source.split(/(```[\s\S]*?(?:```|$))/g);
+    const visible = sections.filter(Boolean);
+    return visible.flatMap((section, s) => {
+      if (section.startsWith("```")) {
+        const first = section.indexOf("\n");
+        const language = section.slice(3, first < 0 ? undefined : first).trim();
+        // A finished mermaid fence is drawn; one still streaming stays code.
+        if (language === "mermaid" && first >= 0 && section.trimEnd().endsWith("```")) {
+          const code = section.slice(first + 1).replace(/```\s*$/, "").trim();
+          return [<MermaidBlock key={`${keyPrefix}-mermaid:${s}`} source={code} code={<Code text={code} language="mermaid" />} />];
+        }
+        // A finished svg fence is drawn as a picture; one still streaming stays code (#338).
+        if (isSvgLanguage(language) && first >= 0 && section.trimEnd().endsWith("```")) {
+          const code = section.slice(first + 1).replace(/```\s*$/, "").trim();
+          return [<SvgBlock key={`${keyPrefix}-svg:${s}`} source={code} code={<Code text={code} language="svg" />} />];
+        }
+        return [
+          <Code
+            key={`${keyPrefix}-code:${s}`}
+            language={language}
+            diff={isDiffLanguage(language)}
+            runText={fenceRunText(section) ?? undefined}
+            text={
+              first < 0
+                ? ""
+                : section
+                    .slice(first + 1)
+                    .replace(/```$/, "")
+                    .trimEnd()
+            }
+          />,
+        ];
+      }
+      // The desktop dialects (#55): repaired table delimiters, wiki links
+      // against known notes/tasks (unknown ones plain text), alert callouts.
+      const prepared = resolveWikiLinks(repairTables(section), resolveWiki ?? (() => null), { unknown: "plain" });
+      return splitAlerts(prepared).flatMap((segment, a) => {
+        if (segment.kind === "alert")
+          return [<AlertCallout key={`${keyPrefix}-${s}-${a}`} kind={segment.alert} body={segment.body} settled={settledHere} />];
+        const paras = segment.text
+          .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
+          .trim()
+          .split(/\n\s*\n/)
+          .filter(Boolean);
+        return paras.map((para, p) => (
+          <MarkdownParagraph
+            key={`${keyPrefix}-${s}-${a}-${p}`}
+            para={para}
+            settled={settledHere || s < visible.length - 1 || p < paras.length - 1}
+          />
+        ));
+      });
+    });
+  };
   return (
     <ChatRefs value={chat}>
       <View style={{ gap: 10 }}>
-        {visible.map((section, s) => {
-          if (section.startsWith("```")) {
-            const first = section.indexOf("\n");
-            const language = section.slice(3, first < 0 ? undefined : first).trim();
-            // A finished mermaid fence is drawn; one still streaming stays code.
-            if (language === "mermaid" && first >= 0 && section.trimEnd().endsWith("```")) {
-              const source = section.slice(first + 1).replace(/```\s*$/, "").trim();
-              return <MermaidBlock key={`mermaid:${s}`} source={source} code={<Code text={source} language="mermaid" />} />;
-            }
-            // A finished svg fence is drawn as a picture; one still streaming stays code (#338).
-            if (isSvgLanguage(language) && first >= 0 && section.trimEnd().endsWith("```")) {
-              const source = section.slice(first + 1).replace(/```\s*$/, "").trim();
-              return <SvgBlock key={`svg:${s}`} source={source} code={<Code text={source} language="svg" />} />;
-            }
-            return (
-              <Code
-                key={`code:${s}`}
-                language={language}
-                diff={isDiffLanguage(language)}
-                runText={fenceRunText(section) ?? undefined}
-                text={
-                  first < 0
-                    ? ""
-                    : section
-                        .slice(first + 1)
-                        .replace(/```$/, "")
-                        .trimEnd()
-                }
-              />
-            );
-          }
-          const paras = section
-            .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
-            .trim()
-            .split(/\n\s*\n/)
-            .filter(Boolean);
-          return paras.map((para, p) => (
-            <MarkdownParagraph
-              key={`${s}-${p}`}
-              para={para}
-              settled={settled || s < visible.length - 1 || p < paras.length - 1}
-            />
-          ));
-        })}
+        {segments.flatMap((segment, i) =>
+          segment.kind === "math"
+            ? [<MathBlock key={`math:${i}`} tex={segment.tex} source={segment.source} />]
+            : renderMarkdown(segment.text, `md:${i}`, settled || i < segments.length - 1),
+        )}
       </View>
     </ChatRefs>
   );
-});
+}
 function imageSource(image: MarkdownImage, threadId?: string) {
   if (isRemoteImage(image.target)) return { uri: image.target };
   const path = localImagePath(image.target);

@@ -14,7 +14,7 @@ import { useEnvironment } from './environment.ts'
 // only fades. The spinner uses the shared loader clock, which parks while it is not
 // on screen.
 import type { PaintTransformProps } from '@gpuix/native/host'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { restartLive } from '../nav/live.ts'
 import { describe } from '../problems/describe.ts'
 import { EASE } from '../motion/kit.tsx'
@@ -27,6 +27,7 @@ import { ink, Label, LOGO_SVG, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { isCompleted, useFlow } from '../onboarding/flow.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
+import { recoverSettings, settingsRejection, setSettingsRejection, subscribeSettingsRejection } from './settingsRecovery.ts'
 
 
 
@@ -84,7 +85,8 @@ export function ConnectionBanner() {
   const g = useGlass()
   const status = useApp((s) => s.status)
   const detail = useApp((s) => s.statusDetail)
-  const failure = failureLine(detail, NAME, local)
+  const rejection = useSyncExternalStore(subscribeSettingsRejection, settingsRejection)
+  const failure = rejection ? `Settings file rejected: ${rejection.diagnosis.reason}` : failureLine(detail, NAME, local)
   const show = status === 'reconnecting' || status === 'failed'
   // `Presence` keeps what the banner said last, so it can finish leaving with its own words.
   const failed = status === 'failed'
@@ -188,9 +190,7 @@ export function Welcome({ kind }: { kind: WelcomeKind }) {
           </Label>
         </div>
       ) : kind === 'unavailable' ? (
-        <Label color={t.textSecondary} size={14} lineHeight={20}>
-          This environment is unavailable. Reconnect or choose another machine.
-        </Label>
+        <Unavailable />
       ) : (
         <>
           <Label color={ink(t, 0.95)} size={30} lineHeight={34.5}>
@@ -200,6 +200,72 @@ export function Welcome({ kind }: { kind: WelcomeKind }) {
             <Label color={ink(t, 0.58 * 0.7)} size={12} lineHeight={16} style={{ textAlign: 'center', width: '100%' }}>
               Koko runs coding agents inside your repositories. Pick a folder and start a thread.
             </Label>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The unavailable startup surface: the settings diagnosis with its recovery offer when that is why
+ * the daemon is down (#84), else the plain line. Declining leaves the file untouched. */
+function Unavailable() {
+  const t = useTheme()
+  const rejection = useSyncExternalStore(subscribeSettingsRejection, settingsRejection)
+  const [phase, setPhase] = useState<'idle' | 'confirming' | 'busy' | 'done'>('idle')
+  const [backup, setBackup] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  if (!rejection) return (
+    <Label color={t.textSecondary} size={14} lineHeight={20}>
+      This environment is unavailable. Reconnect or choose another machine.
+    </Label>
+  )
+  const { diagnosis } = rejection
+  const recover = async () => {
+    setPhase('busy'); setError(null)
+    try {
+      const result = await recoverSettings(rejection)
+      setBackup(result.backup); setPhase('done')
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure)); setPhase('idle')
+    }
+  }
+  return (
+    <div testId="settings-rejected" style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 480, maxWidth: '100%', paddingLeft: 20, paddingRight: 20, paddingTop: 18, paddingBottom: 16, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover }}>
+      <Label color={t.text} size={15} lineHeight={20} weight={600}>Koko cannot start: settings file rejected</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19}>{diagnosis.reason}</Label>
+      <Label color={t.textSecondary} size={12} lineHeight={17} style={{ overflowWrap: 'anywhere' } as never}>{diagnosis.path}</Label>
+      {diagnosis.detail && <Label color={t.textSecondary} size={12} lineHeight={17}>{`Detail: ${diagnosis.detail}`}</Label>}
+      {phase === 'done' && backup ? (
+        <>
+          <Label color={t.text} size={13} lineHeight={19} style={{ overflowWrap: 'anywhere' } as never}>
+            {`Moved the rejected settings to ${backup} and wrote default settings. Restore the backup by copying it back over settings.json.`}
+          </Label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+            <Button testId="settings-recovered-reconnect" variant="primary" onClick={() => { setSettingsRejection(null); void reconnect() }}>Reconnect</Button>
+          </div>
+        </>
+      ) : phase === 'confirming' || phase === 'busy' ? (
+        <>
+          <Label color={t.textSecondary} size={13} lineHeight={19}>
+            Move the rejected file aside as a timestamped backup and start with default settings? The backup keeps the
+            rejected file unchanged so you can restore or diff it. Provider sign-ins and this machine’s identity are
+            stored separately and are not touched.
+          </Label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+            <Button testId="settings-recover-cancel" variant="ghost" disabled={phase === 'busy'} onClick={() => setPhase('idle')}>Cancel</Button>
+            <Button testId="settings-recover-confirm" variant="primary" busy={phase === 'busy'} onClick={() => void recover()}>Back up and reset</Button>
+          </div>
+        </>
+      ) : (
+        <>
+          {error && <Label color={t.red} size={13} lineHeight={19}>{error}</Label>}
+          <Label color={t.textSecondary} size={13} lineHeight={19}>
+            Fix the file, then reconnect. Or move it aside as a backup and start with default settings.
+          </Label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+            <Button testId="settings-rejected-reconnect" variant="secondary" onClick={() => void reconnect()}>Reconnect</Button>
+            <Button testId="settings-recover" variant="primary" onClick={() => setPhase('confirming')}>Back up and reset</Button>
           </div>
         </>
       )}

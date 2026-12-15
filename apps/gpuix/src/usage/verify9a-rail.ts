@@ -78,7 +78,7 @@ try {
   })
   await check('rail: hovering a ring opens the card with accounts, limits, pace and the footer actions', async () => {
     await hover('codex'); await still('rail-card-codex')
-    for (const text of ['Usage details', '5-hour', 'Weekly', 'Manage accounts…', 'Add account', '% left', 'Needs sign-in']) assert.ok(await hasText(text), text)
+    for (const text of ['Usage details', 'Session', 'Weekly', 'Manage accounts…', 'Add account', '% left', 'Needs sign-in']) assert.ok(await hasText(text), text)
     assert.ok(await has('rail-account-default') && await has('rail-account-work') && await has('rail-account-side'))
   })
   await check('rail: choosing an account writes default_account on the daemon and says "Default changed"', async () => {

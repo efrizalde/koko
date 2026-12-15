@@ -2,9 +2,9 @@
 // the line that says where the value goes, and the one quiet line a settled request
 // leaves in the transcript. The value itself never passes through here.
 import { SECRET_REQUEST_TOOL, type ApprovalDecision, type ApprovalRequest, type SecretRequestInput } from "./types.ts";
+import { approvalEndKind } from "./approvalOutcome.ts";
 
 /** Why the daemon closes a card nobody answered (see `secret_request.rs`). */
-const TURN_ENDED = "turn ended";
 const TIMED_OUT = "timed out";
 
 export const SECRET_REQUEST_COPY = {
@@ -54,7 +54,7 @@ export type SecretOutcome = "pending" | "saved" | "declined" | "ended";
 export function secretOutcome(decision: ApprovalDecision | null): SecretOutcome {
   if (!decision) return "pending";
   if (decision.decision === "submit") return "saved";
-  if (decision.decision === "deny") return decision.reason === TURN_ENDED || decision.reason === TIMED_OUT ? "ended" : "declined";
+  if (decision.decision === "deny") return approvalEndKind(decision) ? "ended" : "declined";
   return "ended";
 }
 

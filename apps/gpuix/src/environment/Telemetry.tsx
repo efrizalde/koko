@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import { formatBytes } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import { codes, providerDisplayName, USAGE_LIMITS_CHANGED_NOTIFICATION, type MachineLoad, type Thread, type UsageLimitsResult } from '../../../../packages/koko-client/src/types.ts'
+import { codes, providerDisplayName, PROVIDER_DISPLAY_NAME, type ProviderKind, USAGE_LIMITS_CHANGED_NOTIFICATION, type MachineLoad, type Thread, type UsageLimitsResult } from '../../../../packages/koko-client/src/types.ts'
 import { useRefreshPoint } from '../coordinator/rotation.ts'
 import { useControls } from '../kit/controls.ts'
 import { useWindowVisible } from '../kit/Spin.tsx'
@@ -13,9 +13,11 @@ import { ProblemLine } from '../problems/Line.tsx'
 import { tokens } from '../shared/lib/format.ts'
 import { contextUsage, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsed, resetIn, staleCaption } from '../shared/lib/providerUsage.ts'
 import { isWindowFocused } from '../shell/window.ts'
-import { requireThreadClient, useApp, useFrozenPane, useThreadLive } from '../state.ts'
+import { breakdownLine, contributorRows, pressureLabel } from '../shell/memoryPressure.ts'
+import { requireThreadClient, selectThread, useApp, useFrozenPane, useThreadLive } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { setUsageAnchor } from '../usage/accounts.ts'
+import { useSettings } from '../settings/store.ts'
 import { useLimitFillMode } from '../usage/fillMode.ts'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { capacity, threadLimits } from './telemetryData.ts'
@@ -59,6 +61,8 @@ function Live({ machineId, children }: { machineId?: string; children: ReactNode
 export function UsageDetails(props: Props) {
   const { scope, thread, machineId } = props
   const { kind, instance } = thread.provider
+  const { settings } = useSettings()
+  if (settings?.usage?.untracked_providers?.includes(kind)) return null
   return <DetailSection scope={scope} id="usage" title="Usage limits" summary={providerDisplayName(kind)}>
     <Live machineId={machineId}><Limits key={`${scope}:${kind}:${instance}`} {...props} /></Live>
   </DetailSection>
@@ -89,7 +93,7 @@ function Limits({ thread, machineId }: Props) {
       try {
         const client = requireThreadClient(null, machineId)
         unsubscribe ??= client.onNotification(USAGE_LIMITS_CHANGED_NOTIFICATION, data => receive(data as UsageLimitsResult))
-        const result = await client.call('usage.limits', { cached: true, instances: [{ kind, instance }] })
+        const result = await client.call('usage.limits', { cached: true, untracked_providers: (Object.keys(PROVIDER_DISPLAY_NAME) as ProviderKind[]).filter(provider => provider !== kind), instances: [{ kind, instance }] })
         if (!disposed && at === revision) receive(result)
       } catch (e) {
         if (!disposed && at === revision) setError(asError(e))
@@ -114,7 +118,7 @@ function Limits({ thread, machineId }: Props) {
     : <DetailRow testId="environment-usage-open" label="Open Usage" detail="No limits reported for this account." onClick={open} />
   return <>
     {limits.map((limit, index) => {
-      const name = limitLabel(limit, kind)
+      const name = limitLabel(limit)
       const used = limitUsed(limit, now)
       const fill = limitFillPercent(used, mode)
       const pace = limitPace(limit, now)
@@ -168,7 +172,7 @@ function Load({ thread, machineId }: Props) {
     let timer: ReturnType<typeof setTimeout> | undefined
     async function read() {
       try {
-        const next = await requireThreadClient(null, machineId).call('machines.load', { thread_id: thread.id })
+        const next = await requireThreadClient(null, machineId).call('machines.load', { thread_id: thread.id, memory_detail: true })
         if (disposed) return
         setSample(next)
         timer = setTimeout(read, next.cpu_percent === null && next.cpu_count > 0 ? 1000 : 5000)
@@ -188,6 +192,24 @@ function Load({ thread, machineId }: Props) {
       tooltip={`${sample.cpu_count} logical ${sample.cpu_count === 1 ? 'CPU' : 'CPUs'}`} />
     <Capacity label="Memory" total={sample.memory_total_bytes} available={sample.memory_available_bytes} />
     <Capacity label="Disk" total={sample.disk_total_bytes} available={sample.disk_free_bytes} />
+    <MemoryPressureRows sample={sample} machineId={machineId} />
+  </>
+}
+
+/** The pressure level and Koko's own estimated footprint, reported whether or
+ * not the low-memory warning is showing. Largest agents link to their threads. */
+function MemoryPressureRows({ sample, machineId }: { sample: MachineLoad; machineId?: string }) {
+  const memory = sample.memory
+  if (!memory) return null
+  const breakdown = breakdownLine(memory)
+  return <>
+    <DetailRow testId="environment-memory-pressure" label="Memory pressure"
+      detail={breakdown ? `${pressureLabel(memory.pressure)} · ${breakdown}` : pressureLabel(memory.pressure)} />
+    {contributorRows(memory, 3).map((row, index) => (
+      <DetailRow key={`${row.label}:${index}`} testId={`environment-memory-agent-${index}`}
+        label={row.label} detail={row.detail}
+        onClick={row.threadId ? () => void selectThread(row.threadId!, machineId) : undefined} />
+    ))}
   </>
 }
 

@@ -47,7 +47,11 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         moved: None,
         older_at: None,
         keep_out_of_older: false,
+        snoozed_until: None,
+        snoozed_indefinitely: false,
+        snooze_woke_at: None,
         diff_layout: None,
+        interaction_mode: Default::default(),
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
@@ -74,6 +78,7 @@ fn delegation(parent: ThreadId, status: DelegationStatus) -> DelegationInfo {
         status,
         result: None,
         error: None,
+        terminal_reason: None,
         files_touched: Vec::new(),
         conflicts: Vec::new(),
         base_commit: None,
@@ -140,7 +145,11 @@ fn turns_fixture(host: &Host, thread: &Thread, turns: usize, rows: usize, text_b
                 .event_append(
                     thread.id,
                     Some(turn_id),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text(format!("Prompt {turn}")),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
             for row in 0..rows {
@@ -200,10 +209,14 @@ async fn page_budgets_take_whole_turns_cap_rows_and_bytes_and_page_back_with_bef
         .call::<ThreadsGet>(get(TranscriptPageBudget { turns: 10, max_rows: 500, max_bytes: newest_three as u32 }, None))
         .await
         .unwrap();
-    assert_eq!(bytes.transcript.len(), 3);
-    // A budget smaller than one row still returns the newest row.
+    // The byte cap leaves one turn's tail, so its prompt rides along with a gap (#532).
+    assert_eq!(bytes.transcript.len(), 4);
+    assert!(matches!(bytes.transcript.first(), Some(TranscriptEntry::User { .. })), "starts at the prompt");
+    assert!(bytes.opening_gap.is_some_and(|gap| gap.skipped_rows > 0));
+    // A budget smaller than one row still returns the newest row, plus that prompt and gap.
     let tiny = client.call::<ThreadsGet>(get(TranscriptPageBudget { turns: 1, max_rows: 1, max_bytes: 1 }, None)).await.unwrap();
-    assert_eq!(tiny.transcript.len(), 1);
+    assert_eq!(tiny.transcript.len(), 2);
+    assert!(tiny.opening_gap.is_some());
 
     // before_seq pages walk back two turns at a time and add up to the whole history.
     let full = client.call::<ThreadsGet>(ThreadsGetParams { thread_id: thread.id, ..Default::default() }).await.unwrap();
@@ -666,7 +679,11 @@ async fn a_first_load_stays_inside_its_transfer_budget() {
             .event_append(
                 long.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) },
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text(format!("Prompt {turn}")),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         for call in 0..10 {
@@ -797,7 +814,14 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     let mut tool_start = 0;
     for turn in 0..20 {
         let turn_id = Uuid::now_v7();
-        append(turn_id, EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) });
+        append(
+            turn_id,
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text(format!("Prompt {turn}")),
+                interaction_mode: Default::default(),
+            },
+        );
         if turn == 1 {
             // A result far larger than pages carry: the match is past every byte a page or stub holds.
             tool_start = append(
@@ -862,7 +886,7 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     assert!(page.next_before_seq.is_some_and(|before| before > tool_start), "the first page leaves the old turns unloaded");
 
     let find =
-        |query: &str, limit: Option<u32>| ThreadsFindParams { thread_id: thread.id, query: query.into(), case_sensitive: None, limit };
+        |query: &str, limit: Option<u32>| ThreadsFindParams { thread_id: thread.id, query: query.into(), limit, ..Default::default() };
     let found = client.call::<ThreadsFind>(find("ZEBRA", None)).await.unwrap();
     assert!(!found.truncated);
     let parts: Vec<(ThreadFindPart, String)> = found.hits.iter().map(|hit| (hit.part, hit.item_id.clone())).take(3).collect();
@@ -880,6 +904,40 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     let bounded = client.call::<ThreadsFind>(find("zebra", Some(3))).await.unwrap();
     assert!(bounded.truncated);
     assert_eq!(bounded.hits, found.hits[..3]);
+    // Paging counts the whole history: the next page continues where the first stopped, total stays honest.
+    assert_eq!(found.total, Some(22));
+    assert_eq!(bounded.total, Some(22));
+    let next_page = client.call::<ThreadsFind>(ThreadsFindParams { offset: Some(3), ..find("zebra", Some(3)) }).await.unwrap();
+    assert_eq!(next_page.hits, found.hits[3..6]);
+    assert_eq!(next_page.total, Some(22));
+    assert!(next_page.truncated);
+    let last_page = client.call::<ThreadsFind>(ThreadsFindParams { offset: Some(21), ..find("zebra", Some(3)) }).await.unwrap();
+    assert_eq!(last_page.hits, found.hits[21..]);
+    assert!(!last_page.truncated);
+    // Hits say who wrote the row and when, for a results list.
+    assert_eq!(found.hits[0].role, Some(ThreadFindRole::Assistant));
+    assert!(found.hits[0].at.is_some());
+    assert_eq!(found.hits[2].role, Some(ThreadFindRole::Tool));
+    // A date range narrows a keyword search, and on its own lists the messages inside it.
+    let past = chrono::Utc::now() - chrono::Duration::days(1);
+    let future = chrono::Utc::now() + chrono::Duration::days(1);
+    let in_range =
+        client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(past), to_at: Some(future), ..find("zebra", None) }).await.unwrap();
+    assert_eq!(in_range.hits, found.hits);
+    let out_of_range = client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(future), ..find("zebra", None) }).await.unwrap();
+    assert_eq!((out_of_range.hits.len(), out_of_range.total), (0, Some(0)));
+    let date_only =
+        client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(past), to_at: Some(future), ..find("", None) }).await.unwrap();
+    // 20 prompts and 20 answers; tool rows are not messages.
+    assert_eq!(date_only.total, Some(40));
+    assert_eq!(date_only.hits[0].role, Some(ThreadFindRole::User));
+    assert_eq!(date_only.hits[0].snippet, "Prompt 0");
+    assert_eq!(date_only.hits[1].role, Some(ThreadFindRole::Assistant));
+    let date_only_empty = client.call::<ThreadsFind>(ThreadsFindParams { to_at: Some(past), ..find("", None) }).await.unwrap();
+    assert_eq!(date_only_empty.total, Some(0));
     assert!(client.call::<ThreadsFind>(find("", None)).await.is_err());
     assert!(client.call::<ThreadsFind>(find("zebra", Some(0))).await.is_err());
+    assert!(
+        client.call::<ThreadsFind>(ThreadsFindParams { from_at: Some(future), to_at: Some(past), ..find("zebra", None) }).await.is_err()
+    );
 }

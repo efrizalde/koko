@@ -1549,7 +1549,7 @@ impl OpencodeSession {
             }
             for (id, question) in &before {
                 if *question == kind && !open.contains(id) && self.state.lock().await.pending.remove(id).is_some() {
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id.clone() }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id.clone(), cause: None }).await;
                 }
             }
         }
@@ -1875,7 +1875,7 @@ impl OpencodeSession {
             "permission.replied" => {
                 let id = p.get("requestID").and_then(|s| s.as_str()).unwrap_or("").to_string();
                 if self.state.lock().await.pending.remove(&id).is_some() {
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id, cause: None }).await;
                 }
             }
             "question.asked" => {
@@ -1896,7 +1896,7 @@ impl OpencodeSession {
             "question.replied" | "question.rejected" => {
                 let id = p.get("requestID").and_then(Value::as_str).unwrap_or("").to_owned();
                 if self.state.lock().await.pending.remove(&id).is_some() {
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id, cause: None }).await;
                 }
             }
             "session.status" => {

@@ -249,6 +249,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -256,6 +259,7 @@ mod tests {
             members: Vec::new(),
             forked_from: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             quoted_from: None,
@@ -329,6 +333,7 @@ mod tests {
                     commit: "abc".into(),
                     files_restored: true,
                     conversation: RewindConversation::Forked,
+                    removed_turn_ids: Vec::new(),
                 },
             )
             .unwrap();
