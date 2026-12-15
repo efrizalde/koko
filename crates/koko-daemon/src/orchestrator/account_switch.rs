@@ -563,6 +563,25 @@ impl Orchestrator {
             return Ok(());
         }
         if !self.inner.account_switch.deciding.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(thread_id) {
+            // Another pass is deciding. It may have started before a held
+            // quota receipt was recorded, so its decision cannot settle
+            // that receipt: decide again once it finishes, while the
+            // child is still held with no wait armed.
+            let held = thread.delegation.as_ref().is_some_and(|info| {
+                info.status == DelegationStatus::Running
+                    && info.terminal_reason == Some(koko_protocol::DelegationTerminalReason::QuotaExhausted)
+            });
+            if held {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if this.pending_wait(thread_id).ok().flatten().is_none()
+                        && let Err(error) = this.recover_limited_turn(thread_id).await
+                    {
+                        tracing::warn!(%thread_id, error = format!("{error:#}"), "could not schedule a wait for the account's limit to reset");
+                    }
+                });
+            }
             return Ok(());
         }
         let result = async {

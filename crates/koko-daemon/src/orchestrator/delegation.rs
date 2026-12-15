@@ -1612,6 +1612,28 @@ impl Orchestrator {
         {
             return false;
         }
+        // The latest turn completed (a resumed child finished): the
+        // delegation bookkeeping for that turn owns the ending and may
+        // not have run yet, so this recovery must not pre-empt it with
+        // the held quota receipt. A held receipt's latest turn is the
+        // quota failure itself.
+        if let Ok(events) = self.inner.store.events_for_thread_recent(thread_id, 600)
+            && events
+                .iter()
+                .rev()
+                .any(|event| matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. }))
+            && events
+                .iter()
+                .rev()
+                .find_map(|event| match &event.payload {
+                    EventPayload::TurnCompleted { .. } => Some(true),
+                    EventPayload::TurnFailed { .. } => Some(false),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        {
+            return false;
+        }
         let updated = self.delegation_update(thread_id, |info| {
             if info.status != DelegationStatus::Running || info.terminal_reason != Some(DelegationTerminalReason::QuotaExhausted) {
                 return false;
