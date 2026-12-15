@@ -1,6 +1,7 @@
 // Pure logic of the Issues tab (#217): the state words, the filters, the comment timeline and the first message of a thread
 // started from an issue. No React and no theme, so it is unit-tested directly (`model.test.ts`).
 import type { Issue, IssueComment, IssueDetailResult, PrTimelineEvent } from '../../../../../packages/koko-client/src/types.ts'
+import { untrustedDataBlock } from '../../../../../packages/koko-client/src/untrustedPrompt.ts'
 
 /** Issues per read: a page of the daemon's list. */
 export const PAGE = 30
@@ -44,42 +45,44 @@ export function commentEvents(comments: readonly IssueComment[]): PrTimelineEven
   }))
 }
 
-/** A thread's first message reads at most this much of an issue. */
-export const PROMPT_BODY_LIMIT = 8_000
-export const PROMPT_COMMENT_LIMIT = 1_500
+/** A thread's first message reads at most this many fetched comments. */
 export const PROMPT_COMMENTS = 20
+/** A thread's first message is at most this many bytes. */
 export const PROMPT_LIMIT = 24_000
 
 const cut = (text: string, limit: number) => text.length <= limit ? text : `${text.slice(0, limit).trimEnd()}…`
 const clean = (text: string) => text.replace(/<!--[\s\S]*?-->/g, '').replace(/\n{3,}/g, '\n\n').trim()
 
 /**
- * The first message of a thread started from an issue: its title, number and link, its description and its comments,
- * each bounded and the whole under `PROMPT_LIMIT`, then what to do first. `repoName` names the repository of a group project.
+ * The first message of a thread started from an issue. Trusted instructions
+ * name only the issue reference and its state; the title, labels, milestone,
+ * author, description and comments are framed as untrusted data, fitted to
+ * `PROMPT_LIMIT` with every fetched comment present (short ones whole, long
+ * ones sharing the budget, each cut marked). Comments beyond the fetched
+ * page stay a count. `repoName` names the repository of a group project.
  */
 export function issuePrompt(detail: IssueDetailResult, repoName?: string): string {
   const { issue } = detail
-  const facts = [`State: ${stateWord(issue).label.toLowerCase()}`, issue.labels?.length ? `Labels: ${issue.labels.map(l => l.name).join(', ')}` : '', issue.milestone ? `Milestone: ${issue.milestone}` : '', `Opened by ${issue.author || 'someone'}`].filter(Boolean)
-  const head = `Issue #${issue.number} "${issue.title}"${repoName ? ` in ${repoName}` : ''} (${issue.url}).\n${facts.join('. ')}.`
-  const body = clean(detail.body)
-  const tail = 'Start by reading the code this issue is about, then tell me what you plan to change. Do not push or close the issue without asking.'
-  const parts = [head, body ? cut(body, PROMPT_BODY_LIMIT) : 'The issue has no description.']
   const shown = detail.comments.slice(0, PROMPT_COMMENTS)
-  const comments: string[] = []
-  let budget = PROMPT_LIMIT - parts.join('\n\n').length - tail.length - 400
-  for (const c of shown) {
-    const text = clean(c.body)
-    if (!text) continue
-    const entry = `${c.author || 'Someone'} (${c.created_at.slice(0, 10)}):\n${cut(text, PROMPT_COMMENT_LIMIT)}`
-    if (entry.length > budget) break
-    budget -= entry.length + 2
-    comments.push(entry)
-  }
-  if (comments.length) parts.push(`Comments:\n\n${comments.join('\n\n')}`)
-  const unread = detail.comment_count - comments.length
-  if (unread > 0) parts.push(`${unread} more ${unread === 1 ? 'comment is' : 'comments are'} on GitHub: ${issue.url}`)
-  parts.push(tail)
-  return parts.join('\n\n')
+  const unread = Math.max(0, detail.comment_count - shown.length)
+  const head = `Work on Issue #${issue.number} on GitHub${repoName ? ` in ${repoName}` : ''} (${issue.url}). State: ${stateWord(issue).label.toLowerCase()}.`
+  const tail = 'Start by reading the code this issue is about, then tell me what you plan to change. Do not push or close the issue without asking.'
+  const unreadLine = unread > 0 ? `${unread} more ${unread === 1 ? 'comment is' : 'comments are'} on GitHub: ${issue.url}` : ''
+  const body = clean(detail.body)
+  const details = [issue.labels?.length ? `Labels: ${issue.labels.map(l => l.name).join(', ')}` : '', issue.milestone ? `Milestone: ${issue.milestone}` : '', `Opened by ${issue.author || 'someone'}`].filter(Boolean).join('. ')
+  const records = [
+    { heading: 'Issue title', text: issue.title },
+    { heading: 'Issue details', text: details },
+    ...(body ? [{ heading: 'Issue description', text: body }] : []),
+    ...shown.flatMap(c => {
+      const text = clean(c.body)
+      return text ? [{ heading: `Comment by ${c.author || 'Someone'} (${c.created_at.slice(0, 10)})`, text }] : []
+    }),
+  ]
+  const trusted = [head, ...(body ? [] : ['The issue has no description.']), ...(unreadLine ? [unreadLine] : []), tail]
+  const budget = PROMPT_LIMIT - new TextEncoder().encode(trusted.join('\n\n')).byteLength - 2 * trusted.length
+  const block = untrustedDataBlock('Issue content from GitHub:', records, budget)
+  return [head, ...(body ? [] : ['The issue has no description.']), block, ...(unreadLine ? [unreadLine] : []), tail].join('\n\n')
 }
 
 /** The thread's title: the issue's number and title, bounded. */
