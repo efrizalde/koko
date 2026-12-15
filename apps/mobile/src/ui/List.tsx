@@ -413,6 +413,8 @@ export type ListRowProps = {
   subtitleLines?: number;
   /** A quiet two-line preview under the subtitle (a thread row's latest reply). */
   preview?: string;
+  /** Small labels under the preview (a thread row's tags). */
+  chips?: ReactNode;
   /** "middle" for paths: ~/projects/…/mobile. */
   subtitleEllipsize?: "tail" | "middle";
   titleLines?: number;
@@ -457,6 +459,7 @@ export function ListRow(props: ListRowProps) {
     subtitleLines = 2,
     subtitleEllipsize = "tail",
     preview,
+    chips,
     titleLines = 1,
     mono,
     leading,
@@ -566,6 +569,7 @@ export function ListRow(props: ListRowProps) {
             {preview}
           </T>
         ) : null}
+        {chips ?? null}
       </View>
       {valueText}
       {end}

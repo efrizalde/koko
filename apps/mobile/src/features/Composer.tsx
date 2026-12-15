@@ -54,6 +54,7 @@ import {
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
   loadThread,
@@ -1132,6 +1133,7 @@ export const Composer = memo(function Composer({
       }}
     >
       <ErrorBanner error={error} />
+      <BranchNotice thread={thread} />
       {cameraOrigin && (
         <ComposerCamera
           origin={cameraOrigin}

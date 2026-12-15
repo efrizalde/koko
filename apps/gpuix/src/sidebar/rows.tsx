@@ -62,6 +62,7 @@ import { beginProjectDrag, consumeProjectDrag, endProjectPending, trackProjectDr
 import { leftSource } from '../drag/leave.ts'
 import { filterSummary, isFiltering, providerLabel, threadAgents, type Row } from './model.ts'
 import { pendingBadge } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { allThreadTags, formatThreadTags, parseThreadTags } from '../../../../packages/koko-client/src/threadTags.ts'
 import { popAnimation, popTransform, usePopOnChange } from '../kit/Pop.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { SwapOnChange } from '../motion/kit.tsx'
@@ -159,7 +160,7 @@ const focusRing = (t: Theme) => [{ offsetX: 0, offsetY: 0, blurRadius: 0, spread
  * context-menu key) opens the row's menu; everything else goes to the list.
  * While the row's rename field is open the field keeps its keys.
  */
-function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { rename?: () => void; menu?: () => void; active?: boolean }, focusedProp?: boolean) {
+function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { rename?: () => void; tags?: () => void; menu?: () => void; active?: boolean }, focusedProp?: boolean) {
   const [focused, setFocused] = useState(false)
   useSidebarRowLease(focused)
   const active = actions.active ?? true
@@ -173,6 +174,7 @@ function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { ren
       onKeyDown: (e: RowKeyEvent) => {
         if (!active || !kb) return
         if (e.key === 'f2' && actions.rename) { actions.rename(); return }
+        if (e.key === 't' && !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && actions.tags) { actions.tags(); return }
         if (((e.key === 'f10' && e.modifiers?.shift) || e.key === 'contextmenu') && actions.menu) { actions.menu(); return }
         kb.onKey(rowKey, e)
       },
@@ -331,6 +333,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const filtering = isFiltering(filter)
   const summaryPop = usePopOnChange(filtering)
   const agents = useMemo(() => threadAgents(threads, filter), [threads, filter])
+  const tags = useMemo(() => allThreadTags(threads), [threads])
   const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
     <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, gap: 4, ...INSET }}>
@@ -382,6 +385,16 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
                   <MenuItem id="agent-all" label="All agents" checked={!filter.agent} onSelect={() => setNav({ filter: { ...getNav().filter, agent: null } })} />
                   {agents.map((kind) => (
                     <MenuItem key={kind} id={`agent-${kind}`} label={providerLabel(kind)} checked={filter.agent === kind} onSelect={() => setNav({ filter: { ...getNav().filter, agent: kind } })} />
+                  ))}
+                </>
+              )}
+              {tags.length > 0 && (
+                <>
+                  <MenuSeparator />
+                  <MenuLabel>Tag</MenuLabel>
+                  <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
+                  {tags.map((tag) => (
+                    <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
                   ))}
                 </>
               )}
@@ -657,6 +670,43 @@ type SettleAction = { label: string; icon: string; run: () => void }
 
 // ---- thread rows ----
 
+/** A thread's tags on its row (#307): one quiet chip, then "+N" for the rest.
+ *  One chip and a "+N" for the rest: the chip keeps its width and the title
+ *  truncates, so a tagged row never breaks its 28px line. Pressing the
+ *  chip filters the sidebar to that tag (on mouse-down: a nested click
+ *  inside the row never arrives, the row's own click opens the thread);
+ *  pressing it again clears the filter. */
+function TagChips({ thread }: { thread: Thread }) {
+  const t = useTheme()
+  const filterTag = useNav((s) => s.filter.tag)
+  const tags = thread.tags ?? []
+  if (!tags.length) return null
+  const shown = tags.slice(0, 1)
+  const chip = (label: string, tag: string | null) => (
+    <div
+      key={label}
+      testId={tag ? `tag-chip-${thread.id}-${tag}` : `tag-more-${thread.id}`}
+      role={tag ? 'button' : undefined}
+      aria-label={tag ? `Filter by tag ${tag}` : `${tags.length - shown.length} more tags: ${tags.slice(shown.length).join(', ')}`}
+      onMouseDown={tag ? (e) => { (e as { stopPropagation?: () => void }).stopPropagation?.(); setNav({ filter: { ...getNav().filter, tag: filterTag === tag ? null : tag } }) } : undefined}
+      style={{
+        display: 'flex', alignItems: 'center', height: 16, paddingLeft: 6, paddingRight: 6, borderRadius: 999,
+        flexShrink: 0, minWidth: 0, maxWidth: 80,
+        backgroundColor: filterTag === tag && tag ? ink(t, 0.16) : ink(t, 0.07),
+        ...(tag ? { cursor: 'pointer', hover: { backgroundColor: ink(t, 0.14) } } : {}),
+      }}
+    >
+      <Label color={ink(t, 0.72)} size={11} weight={500} truncate style={{ minWidth: 0, pointerEvents: 'none' }}>{label}</Label>
+    </div>
+  )
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, minWidth: 0 }}>
+      {shown.map((tag) => chip(tag, tag))}
+      {tags.length > shown.length && chip(`+${tags.length - shown.length}`, null)}
+    </div>
+  )
+}
+
 export const ThreadRow = memo(function ThreadRow({
   thread,
   depth,
@@ -697,7 +747,9 @@ export const ThreadRow = memo(function ThreadRow({
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
   const [renaming, setRenaming] = useState(false)
-  useSidebarRowLease(renaming)
+  const [tagging, setTagging] = useState(false)
+  const [tagText, setTagText] = useState('')
+  useSidebarRowLease(renaming || tagging)
   // A row hovered for a moment fetches its thread's first page, so the click draws it at once (#248).
   useEffect(() => {
     if (!hover) return
@@ -711,9 +763,11 @@ export const ThreadRow = memo(function ThreadRow({
   const machineGlyph = machineName && remote.machineId && activityProject === undefined ? glyphOfMachine(remote.machineId) : undefined
   const { renderer } = useGpuix()
   const rowRef = useRef<PublicInstance | null>(null)
+  const startTagging = () => { setTagText(formatThreadTags(thread.tags)); setTagging(true) }
   const rowFocus = useRowFocus(kb, thread.id, {
-    active: !renaming,
+    active: !renaming && !tagging,
     rename: () => { setTitle(thread.title); setRenaming(true) },
+    tags: startTagging,
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
   const activity = useNav((s) => s.activity[thread.id])
@@ -727,12 +781,18 @@ export const ThreadRow = memo(function ThreadRow({
     icon: settle === 'settle' ? N.circleCheck : N.backToParent,
     run: () => void setThreadSettled(remote, settle === 'settle').catch(e => toastProblem(e, { action: `${settle} the thread`, projectId: thread.project_id })),
   }
-  const reveal = hover && !renaming
+  const reveal = hover && !renaming && !tagging
   const showToggle = childCount > 0 && (depth > 0 || hover)
   const fill = selected ? accentActive(t) : reveal ? accent(t) : undefined
   const pendingPop = usePopOnChange(!!badge)
   const wasRevealed = useWasRevealed(reveal)
   const tree = useRowTree({ depth, last, rails, open: nested && childrenOpen && childCount > 0, toggle: childCount > 0, anchor: 16 })
+  const commitTags = () => {
+    setTagging(false)
+    const next = parseThreadTags(tagText)
+    if (formatThreadTags(next) !== formatThreadTags(thread.tags))
+      void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
+  }
   const commitRename = () => {
     setRenaming(false)
     const next = title.trim()
@@ -752,7 +812,7 @@ export const ThreadRow = memo(function ThreadRow({
           onMouseUp={finishSplitDrag}
           onAuxClick={menu.onAuxClick}
           onClick={() => {
-            if (!consumeThreadDrag(thread.id) && !renaming) openThread(thread.id)
+            if (!consumeThreadDrag(thread.id) && !renaming && !tagging) openThread(thread.id)
           }}
           style={{
             display: 'flex',
@@ -778,7 +838,23 @@ export const ThreadRow = memo(function ThreadRow({
               : <ProviderMark kind={thread.provider.kind} size={12} />)}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
-            {renaming ? (
+            {tagging ? (
+              <input
+                autoFocus
+                value={tagText}
+                placeholder="urgent, waiting"
+                aria-label={`Tags for ${thread.title || 'Untitled'}, comma separated`}
+                onChange={(e) => setTagText(e.value ?? '')}
+                onSubmit={commitTags}
+                onFocus={editableFocus.onFocus}
+                onBlur={() => { editableFocus.onBlur(); commitTags() }}
+                onKeyDown={(e) => {
+                  if (e.key === 'escape') setTagging(false)
+                }}
+                ref={ownerRef} testId={`tags-${thread.id}`}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 13 }}
+              />
+            ) : renaming ? (
               <input
                 autoFocus
                 value={title}
@@ -805,7 +881,8 @@ export const ThreadRow = memo(function ThreadRow({
                 <MarqueeLabel hover={hover} text={thread.title || 'Untitled'} color={dim ? secondary : selected ? t.text : resting(t)} />
               </TitleSwap>
             )}
-            {hasDraft && !renaming && <DraftMarker />}
+            {hasDraft && !renaming && !tagging && <DraftMarker />}
+            {!renaming && !tagging && <TagChips thread={thread} />}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
             {badge && (
               <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
@@ -889,6 +966,7 @@ export const ThreadRow = memo(function ThreadRow({
             setTitle(thread.title)
             setRenaming(true)
           }}
+          onTags={startTagging}
         />
       )}
     </div>
@@ -903,6 +981,7 @@ function ThreadRowContextMenu({
   settleAction,
   onClose,
   onRename,
+  onTags,
 }: {
   at: { x: number; y: number }
   thread: Thread
@@ -911,10 +990,12 @@ function ThreadRowContextMenu({
   settleAction?: SettleAction
   onClose: () => void
   onRename: () => void
+  onTags: () => void
 }) {
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
       <MenuItem id="rename" icon={N.pencil} label="Rename thread" onSelect={onRename} />
+      <MenuItem id="tags" testId="thread-menu-tags" icon={N.tag} label="Tags…" shortcut="T" onSelect={onTags} />
       {settleAction && <MenuItem id="settlement" testId="thread-menu-settlement" label={settleAction.label} icon={settleAction.icon} onSelect={settleAction.run} />}
       <MenuItem
         id="pin"

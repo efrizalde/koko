@@ -900,6 +900,11 @@ impl JobRunner {
     /// The project the root's sessions join: the one the caller named, else the
     /// one at `root`, created when it does not exist yet.
     fn project_for(&self, entry: &SessionsImportRoot, root: &str) -> Result<Project> {
+        // Sessions in a chat folder import as free chats, never as a
+        // project of their own; an escaping path is refused here.
+        if let Some(project) = self.state.orchestrator.free_chat_project_for_path(Path::new(root))? {
+            return Ok(project);
+        }
         if let Some(id) = entry.project_id {
             return self.state.store.project_get(id)?.ok_or_else(|| anyhow!("That project no longer exists. Choose it again."));
         }

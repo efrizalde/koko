@@ -1907,7 +1907,7 @@ pub struct ThreadsCreateParams {
     /// Pin the explicitly selected account, including the regular CLI account.
     #[serde(default)]
     pub pin_account: bool,
-    /// Omit to create a free chat in the daemon-owned neutral workspace.
+    /// Omit to create a free chat in its own daemon-owned folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<ProjectId>,
     pub provider: ProviderInstance,
@@ -2243,6 +2243,11 @@ pub struct ThreadsUpdateParams {
     /// this thread only.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
     pub diff_layout: Option<Option<DiffLayout>>,
+    /// The thread's tags, replaced whole. Absent leaves them as they are;
+    /// an empty list clears them. The daemon normalizes (see
+    /// `normalize_thread_tags`): at most 8 tags of 24 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 

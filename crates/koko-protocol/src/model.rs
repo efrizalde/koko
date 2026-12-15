@@ -733,6 +733,48 @@ pub struct Thread {
     /// a thread upsert never touches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_layout: Option<DiffLayout>,
+    /// The branch the checkout was on when this thread last ran, for a local
+    /// (non-worktree, single-repository) thread: clients compare it with the
+    /// checkout's current branch and warn before a send resumes the thread
+    /// on a different one. Absent for worktree and group threads, a detached
+    /// or non-git checkout, and threads that have not run since this was
+    /// recorded. Only thread creation and a send write it; a thread upsert
+    /// never clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The person's own labels for organizing the sidebar (urgent, waiting,
+    /// experiment). Only `threads.update` writes them; they never reach the
+    /// agent. Bounded by [`normalize_thread_tags`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// The most tags one thread carries: enough to organize, few enough that a
+/// sidebar row stays a row.
+pub const MAX_THREAD_TAGS: usize = 8;
+/// The longest tag, in characters: a chip, not a sentence.
+pub const MAX_THREAD_TAG_CHARS: usize = 24;
+
+/// A tag list as stored: trimmed, inner whitespace collapsed, empties and
+/// case-insensitive duplicates dropped (the first spelling wins), each tag
+/// cut to [`MAX_THREAD_TAG_CHARS`] characters and the list to
+/// [`MAX_THREAD_TAGS`]. Normalizing instead of refusing keeps every client
+/// (and an older daemon's move or fork payload) from failing an edit over
+/// one tag too many.
+pub fn normalize_thread_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let cleaned: String = tag.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_THREAD_TAG_CHARS).collect();
+        let cleaned = cleaned.trim_end().to_string();
+        if cleaned.is_empty() || out.iter().any(|kept| kept.eq_ignore_ascii_case(&cleaned)) {
+            continue;
+        }
+        out.push(cleaned);
+        if out.len() == MAX_THREAD_TAGS {
+            break;
+        }
+    }
+    out
 }
 
 /// What the delegating agent asked this child to be.
@@ -4919,6 +4961,18 @@ mod orchestration_tests {
     }
 
     #[test]
+    fn thread_tags_normalize_to_their_bounds() {
+        assert_eq!(
+            normalize_thread_tags(&[" urgent ".into(), "Urgent".into(), "".into(), "waiting  on review".into()]),
+            ["urgent", "waiting on review"]
+        );
+        assert_eq!(normalize_thread_tags(&["x".repeat(40)]), ["x".repeat(MAX_THREAD_TAG_CHARS)]);
+        let many: Vec<String> = (0..12).map(|i| format!("tag-{i}")).collect();
+        assert_eq!(normalize_thread_tags(&many).len(), MAX_THREAD_TAGS);
+        assert!(normalize_thread_tags(&[]).is_empty());
+    }
+
+    #[test]
     fn thread_omits_delegation_when_absent_and_old_payloads_still_parse() {
         let now = Utc::now();
         let mut thread = serde_json::json!({
@@ -4929,7 +4983,9 @@ mod orchestration_tests {
         });
         let parsed: Thread = serde_json::from_value(thread.clone()).unwrap();
         assert!(parsed.delegation.is_none());
+        assert!(parsed.tags.is_empty(), "a payload from before tags parses as untagged");
         assert!(serde_json::to_value(&parsed).unwrap().get("delegation").is_none());
+        assert!(serde_json::to_value(&parsed).unwrap().get("tags").is_none(), "untagged stays off the wire");
         thread["delegation"] = serde_json::json!({
             "task_id": id(3), "operation_id": id(4), "parent_thread_id": id(5), "depth": 1,
             "role": "research", "workspace": "worktree", "status": "interrupted", "started_at": now

@@ -38,6 +38,9 @@ const ACTIVITY_BROADCAST_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// them together (notes and tasks share the budget).
 const NOTE_MENTION_MAX_BYTES: usize = 16 * 1024;
 const NOTE_MENTIONS_MAX_BYTES: usize = 48 * 1024;
+/// Appended to a mentioned note or task the budget shortened, so the agent
+/// knows it is reading part of the text, not all of it.
+const MENTION_SHORTENED_NOTICE: &str = "\n[shortened to fit the mention budget]";
 /// Path prefix of a mention that points at a note.
 pub(super) fn item_suffix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     path.strip_prefix(prefix)
@@ -1018,9 +1021,11 @@ impl Orchestrator {
 
     /// The provider's copy of a message whose references became text, or `None`
     /// when it has none: `koko://note/<id>` and `koko://task/<id>` mentions
-    /// become the note or task text (each capped at 16 KiB, all together at
-    /// 48 KiB; a deleted or missing note becomes "Note unavailable", a task
-    /// "Task not found"), a thread reference names the thread's agent and
+    /// become the note or task text as it stands at send time (each capped at
+    /// 16 KiB, all together at 48 KiB, the longest shortened first and marked
+    /// as shortened; a note deleted or missing by then contributes nothing, a
+    /// missing task becomes "Task not found"), a thread reference names the
+    /// thread's agent and
     /// folder, a `koko://project/<id>` mention names the project and its
     /// folder, and a `koko://model/…` mention names the harness and model to
     /// delegate with. The stored message keeps the chips.
@@ -1032,8 +1037,10 @@ impl Orchestrator {
         if !message.parts.iter().any(is_item) {
             return None;
         }
-        let mut remaining = NOTE_MENTIONS_MAX_BYTES;
-        let parts = message
+        // Note and task blocks are gathered whole first, so the shared budget
+        // can shorten the longest ones instead of whichever comes last.
+        let mut blocks: Vec<Option<String>> = Vec::new();
+        let mut parts: Vec<ContentPart> = message
             .parts
             .iter()
             .map(|part| match part {
@@ -1043,7 +1050,8 @@ impl Orchestrator {
                         .parse::<NoteId>()
                         .ok()
                         .and_then(|id| self.inner.store.note_get(id).ok().flatten());
-                    ContentPart::Text { text: note_block(note.as_ref(), &mut remaining) }
+                    blocks.push(note_block(note.as_ref()));
+                    ContentPart::Text { text: String::new() }
                 }
                 ContentPart::Mention { path, .. } if item_suffix(path, TASK_MENTION_PREFIX).is_some() => {
                     let task = item_suffix(path, TASK_MENTION_PREFIX)
@@ -1051,7 +1059,8 @@ impl Orchestrator {
                         .parse::<TaskItemId>()
                         .ok()
                         .and_then(|id| self.inner.store.task_item_get(id).ok().flatten());
-                    ContentPart::Text { text: self.task_block(task.as_ref(), &mut remaining) }
+                    blocks.push(self.task_block(task.as_ref()));
+                    ContentPart::Text { text: String::new() }
                 }
                 ContentPart::Mention { path, .. } if item_suffix(path, PROJECT_MENTION_PREFIX).is_some() => {
                     let project = item_suffix(path, PROJECT_MENTION_PREFIX)
@@ -1077,6 +1086,28 @@ impl Orchestrator {
                 other => other.clone(),
             })
             .collect();
+        // Spend the budget across the blocks, then write each shortened block
+        // back into the placeholder its mention left. A block that is `None`
+        // (a note gone by send time) stays empty: it contributes nothing.
+        let desired: Vec<usize> =
+            blocks.iter().map(|block| block.as_ref().map_or(0, |text| text.len().min(NOTE_MENTION_MAX_BYTES))).collect();
+        let allowed = mention_budget(&desired, NOTE_MENTIONS_MAX_BYTES);
+        let mut blocks = blocks.into_iter().zip(allowed);
+        for (index, part) in message.parts.iter().enumerate() {
+            let is_block = matches!(part, ContentPart::Mention { path, .. } if item_suffix(path, NOTE_MENTION_PREFIX).is_some() || item_suffix(path, TASK_MENTION_PREFIX).is_some());
+            if !is_block {
+                continue;
+            }
+            let (block, allowed) = blocks.next().expect("one block per note or task mention");
+            if let Some(mut text) = block {
+                let shortened = text.len() > allowed;
+                truncate_utf8(&mut text, allowed);
+                if shortened {
+                    text.push_str(MENTION_SHORTENED_NOTICE);
+                }
+                parts[index] = ContentPart::Text { text };
+            }
+        }
         Some(UserMessage { parts })
     }
 
@@ -1157,10 +1188,10 @@ impl Orchestrator {
         }
     }
 
-    /// One task as prompt text, spending from the shared `remaining` byte budget.
+    /// One task as prompt text, whole; the shared budget shortens it later.
     /// Facts come first so a long description is what gets cut.
-    fn task_block(&self, task: Option<&TaskItem>, remaining: &mut usize) -> String {
-        let Some(task) = task else { return "Task not found".into() };
+    fn task_block(&self, task: Option<&TaskItem>) -> Option<String> {
+        let Some(task) = task else { return Some("Task not found".into()) };
         let store = &self.inner.store;
         let mut text = format!(
             "Task {}: {}\nStatus: {}\nPriority: {}\n",
@@ -1194,14 +1225,7 @@ impl Orchestrator {
             text.push_str("\nDescription:\n");
             text.push_str(task.body.trim_end());
         }
-        let allowed = NOTE_MENTION_MAX_BYTES.min(*remaining);
-        let truncated = text.len() > allowed;
-        truncate_utf8(&mut text, allowed);
-        *remaining -= text.len();
-        if truncated {
-            text.push_str("\n[truncated]");
-        }
-        text
+        Some(text)
     }
 }
 
@@ -1303,7 +1327,6 @@ fn live_note(note: Option<Note>) -> Result<Note> {
     }
 }
 
-/// One note as prompt text, spending from the shared `remaining` byte budget.
 /// How a thread's agent reads in a reference: the harness, and the model it
 /// runs when one is set ("Claude Code · opus").
 pub(crate) fn thread_agent_label(thread: &Thread) -> String {
@@ -1435,19 +1458,46 @@ fn pull_problem_reason(error: &anyhow::Error) -> String {
     reason
 }
 
-fn note_block(note: Option<&Note>, remaining: &mut usize) -> String {
-    let Some(note) = note.filter(|note| note.summary.deleted_at.is_none()) else { return "Note unavailable".into() };
+/// One note as prompt text, whole; the shared budget shortens it later.
+/// `None` when the note is deleted or missing at send time: a mention of it
+/// contributes nothing, however long the chip sat in the draft.
+fn note_block(note: Option<&Note>) -> Option<String> {
+    let note = note.filter(|note| note.summary.deleted_at.is_none())?;
     let title = if note.summary.title.trim().is_empty() { "Untitled note" } else { note.summary.title.trim() };
-    let mut body = note.body.clone();
-    let allowed = NOTE_MENTION_MAX_BYTES.min(*remaining);
-    let truncated = body.len() > allowed;
-    truncate_utf8(&mut body, allowed);
-    *remaining -= body.len();
-    let mut text = format!("Note: {title}\n\n{body}");
-    if truncated {
-        text.push_str("\n[truncated]");
+    Some(format!("Note: {title}\n\n{}", note.body))
+}
+
+/// How much of each mentioned block the shared budget keeps. Blocks that fit
+/// keep everything; when the total runs over, a common ceiling shortens the
+/// longest blocks first, so a short note beside a huge one is never the one
+/// cut. Leftover bytes under the ceiling go to the longest blocks.
+fn mention_budget(desired: &[usize], budget: usize) -> Vec<usize> {
+    if desired.iter().sum::<usize>() <= budget {
+        return desired.to_vec();
     }
-    text
+    // The highest ceiling whose capped total still fits.
+    let (mut low, mut high) = (0usize, budget);
+    while low < high {
+        let ceiling = (low + high).div_ceil(2);
+        if desired.iter().map(|want| (*want).min(ceiling)).sum::<usize>() <= budget {
+            low = ceiling;
+        } else {
+            high = ceiling - 1;
+        }
+    }
+    let mut allowed: Vec<usize> = desired.iter().map(|want| (*want).min(low)).collect();
+    let mut leftover = budget - allowed.iter().sum::<usize>();
+    let mut longest: Vec<usize> = (0..desired.len()).filter(|&i| desired[i] > allowed[i]).collect();
+    longest.sort_by_key(|&i| std::cmp::Reverse(desired[i]));
+    for i in longest {
+        if leftover == 0 {
+            break;
+        }
+        let extra = leftover.min(desired[i] - allowed[i]);
+        allowed[i] += extra;
+        leftover -= extra;
+    }
+    allowed
 }
 
 // ---- tool activity ----
@@ -1668,6 +1718,8 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 diff_layout: None,
+                branch: None,
+                tags: Vec::new(),
                 latest_reply_preview: None,
                 quoted_from: None,
                 read_only: false,
@@ -2449,7 +2501,7 @@ mod tests {
     }
 
     #[test]
-    fn note_mentions_expand_with_caps_and_unavailable_markers() {
+    fn note_mentions_expand_as_of_send_with_caps_and_shortening_notice() {
         let fixture = Fixture::new();
         let small = fixture.note("Small", "tiny body");
         let big = fixture.note("Big", &"x".repeat(NOTE_MENTION_MAX_BYTES + 100));
@@ -2479,13 +2531,16 @@ mod tests {
         assert_eq!(text(0), "Do it");
         assert_eq!(text(1), "Note: Small\n\ntiny body");
         let big_text = text(2);
-        assert!(big_text.starts_with("Note: Big\n\n") && big_text.ends_with("\n[truncated]"));
-        assert_eq!(big_text.len(), "Note: Big\n\n".len() + NOTE_MENTION_MAX_BYTES + "\n[truncated]".len(), "16 KiB of body per note");
-        assert_eq!((text(3).as_str(), text(4).as_str(), text(6).as_str()), ("Note unavailable", "Note unavailable", "Note unavailable"));
+        assert!(
+            big_text.starts_with("Note: Big\n\n") && big_text.ends_with(MENTION_SHORTENED_NOTICE),
+            "the agent is told the note was shortened"
+        );
+        assert_eq!(big_text.len(), NOTE_MENTION_MAX_BYTES + MENTION_SHORTENED_NOTICE.len(), "16 KiB per note, notice aside");
+        assert_eq!((text(3).as_str(), text(4).as_str(), text(6).as_str()), ("", "", ""), "a note gone by send time contributes nothing");
         assert!(matches!(expanded.parts[5], ContentPart::Mention { .. }), "other mentions pass through");
         assert!(fixture.orchestrator.expand_item_mentions(&UserMessage::text("plain")).is_none());
 
-        // Four big notes share 48 KiB: the first three get 16 KiB, the rest what is left (nothing).
+        // Four big notes share 48 KiB evenly: the longest are shortened, none is starved for coming last.
         let message = UserMessage { parts: (0..4).map(|_| mention(big.summary.id)).collect() };
         let expanded = fixture.orchestrator.expand_item_mentions(&message).unwrap();
         let bodies: Vec<usize> = expanded
@@ -2496,17 +2551,81 @@ mod tests {
                 _ => 0,
             })
             .collect();
-        let overhead = "Note: Big\n\n".len() + "\n[truncated]".len();
-        assert_eq!(bodies[..3], [NOTE_MENTION_MAX_BYTES + overhead; 3]);
-        assert_eq!(bodies[3], overhead, "the budget is spent: only the marker is left");
-        let total: usize = bodies.iter().map(|len| len - overhead).sum();
+        assert_eq!(bodies, [NOTE_MENTIONS_MAX_BYTES / 4 + MENTION_SHORTENED_NOTICE.len(); 4]);
+        let total: usize = bodies.iter().map(|len| len - MENTION_SHORTENED_NOTICE.len()).sum();
         assert!(total <= NOTE_MENTIONS_MAX_BYTES);
 
         // A multi-byte body is cut on a character boundary.
         let wide = fixture.note("Wide", &"é".repeat(NOTE_MENTION_MAX_BYTES));
         let expanded = fixture.orchestrator.expand_item_mentions(&UserMessage { parts: vec![mention(wide.summary.id)] }).unwrap();
         let ContentPart::Text { text } = &expanded.parts[0] else { panic!() };
-        assert!(text.ends_with("\n[truncated]") || text.len() <= NOTE_MENTION_MAX_BYTES + 64);
+        assert!(text.ends_with(MENTION_SHORTENED_NOTICE) && text.len() <= NOTE_MENTION_MAX_BYTES + MENTION_SHORTENED_NOTICE.len());
+    }
+
+    #[test]
+    fn mention_budget_shortens_the_longest_and_leaves_short_blocks_whole() {
+        assert_eq!(mention_budget(&[100, 10, 50], 90), vec![40, 10, 40]);
+        assert_eq!(mention_budget(&[1000, 1000], 100), vec![50, 50]);
+        assert_eq!(mention_budget(&[5, 7], 100), vec![5, 7], "under budget, nothing is cut");
+        assert_eq!(mention_budget(&[0, 100], 10), vec![0, 10]);
+    }
+
+    #[test]
+    fn a_mentioned_note_reads_as_of_send_time() {
+        let fixture = Fixture::new();
+        let note = fixture.note("Plan", "first draft");
+        let mention = ContentPart::Mention {
+            name: "Plan".into(),
+            path: format!("{NOTE_MENTION_PREFIX}{}", note.summary.id),
+            display_name: Some("Plan".into()),
+        };
+        let message = UserMessage { parts: vec![ContentPart::Text { text: "Use this".into() }, mention] };
+        // Edited after the chip was picked, before sending: the edit is what sends.
+        fixture
+            .orchestrator
+            .note_update(NotesUpdateParams {
+                id: Some(note.summary.id),
+                thread_id: None,
+                expected_revision: note.summary.revision,
+                title: None,
+                body: Some("revised before sending".into()),
+                category: None,
+                clear_category: false,
+            })
+            .unwrap();
+        let expanded = fixture.orchestrator.expand_item_mentions(&message).unwrap();
+        assert_eq!(expanded.parts[1], ContentPart::Text { text: "Note: Plan\n\nrevised before sending".into() });
+        // Deleted after the chip was picked: it contributes nothing.
+        fixture.orchestrator.note_delete(note.summary.id).unwrap();
+        let expanded = fixture.orchestrator.expand_item_mentions(&message).unwrap();
+        assert_eq!(expanded.parts[1], ContentPart::Text { text: String::new() });
+        assert_eq!(expanded.parts[0], ContentPart::Text { text: "Use this".into() });
+
+        // A short note beside three huge ones keeps every word; the huge ones
+        // share what is left and each says it was shortened.
+        let short = fixture.note("Short", "keep me whole");
+        let big = fixture.note("Big", &"x".repeat(NOTE_MENTION_MAX_BYTES));
+        let mention_of =
+            |id: NoteId| ContentPart::Mention { name: "n".into(), path: format!("{NOTE_MENTION_PREFIX}{id}"), display_name: None };
+        let message = UserMessage {
+            parts: vec![mention_of(short.summary.id), mention_of(big.summary.id), mention_of(big.summary.id), mention_of(big.summary.id)],
+        };
+        let expanded = fixture.orchestrator.expand_item_mentions(&message).unwrap();
+        let texts: Vec<&str> = expanded
+            .parts
+            .iter()
+            .map(|part| match part {
+                ContentPart::Text { text } => text.as_str(),
+                other => panic!("expected text, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(texts[0], "Note: Short\n\nkeep me whole");
+        for text in &texts[1..] {
+            assert!(text.ends_with(MENTION_SHORTENED_NOTICE), "each shortened note says so");
+            assert!(text.len() < NOTE_MENTION_MAX_BYTES + MENTION_SHORTENED_NOTICE.len());
+        }
+        let spread = texts[1..].iter().map(|text| text.len()).max().unwrap() - texts[1..].iter().map(|text| text.len()).min().unwrap();
+        assert!(spread <= 1, "the huge notes are shortened evenly, spread {spread}");
     }
 
     #[test]
@@ -2679,10 +2798,8 @@ mod tests {
                 _ => 0,
             })
             .collect();
-        let marker = "\n[truncated]".len();
-        assert_eq!(lengths[..2], [NOTE_MENTION_MAX_BYTES + marker; 2]);
-        assert_eq!(lengths[2], "Note: Big\n\n".len() + NOTE_MENTION_MAX_BYTES + marker);
-        assert_eq!(lengths[3], "Note: Big\n\n".len() + marker, "the shared 48 KiB is spent");
+        // Two long tasks and two big notes share 48 KiB evenly, each marked shortened.
+        assert_eq!(lengths, [NOTE_MENTIONS_MAX_BYTES / 4 + MENTION_SHORTENED_NOTICE.len(); 4]);
     }
 
     #[tokio::test]
