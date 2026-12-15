@@ -7,7 +7,8 @@
 //! `title` and `hint` are only a fallback.
 //!
 //! Subjects: a harness's short tool name (`claude`, `codex`, `cursor`, ...) for a signed-out, missing or
-//! outdated agent, `rate_limit` for a usage limit and `network` for a connection that failed.
+//! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
+//! `request_too_large` for a request the provider refused for its size.
 
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use koko_protocol::{DelegationTerminalReason, ProviderKind};
@@ -58,6 +59,9 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
     let lower = text.to_ascii_lowercase();
     if signed_out(kind, text, &lower) {
         return Some(signed_out_problem(kind, text));
+    }
+    if is_request_too_large(text) {
+        return Some(request_too_large_problem(text));
     }
     if rate_limited(&lower) {
         return Some(rate_limited_problem_at(kind, text, now));
@@ -129,6 +133,7 @@ fn codex_info_problem(info: &serde_json::Value, text: &str) -> Option<Option<Pro
     Some(match (code, status) {
         ("other", _) => return None,
         ("unauthorized", _) | (_, Some(401)) => Some(signed_out_problem(kind, text)),
+        (_, Some(413)) => Some(request_too_large_problem(text)),
         ("usageLimitExceeded" | "rateLimitExceeded", _) | (_, Some(429)) => Some(rate_limited_problem(kind, text)),
         (
             "httpConnectionFailed"
@@ -237,6 +242,39 @@ pub fn update_needed_problem(kind: ProviderKind, detail: &str) -> Problem {
 /// Whether `text` names a sign-in failure for `kind`.
 pub fn is_signed_out(kind: ProviderKind, text: &str) -> bool {
     signed_out(kind, text, &text.to_ascii_lowercase())
+}
+
+/// Whether `text` is a provider refusing a request for its size (HTTP 413 and
+/// its wordings), as after several large images entered the history. Only an
+/// explicit size refusal counts: a too-long context is compaction's, a single
+/// oversized image is the attachment's, and an unrelated "too large" or a bare
+/// 413 in other words must not move a thread to a fresh session.
+pub fn is_request_too_large(text: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "request_too_large",
+        "request-too-large",
+        "request too large",
+        "request entity too large",
+        "payload too large",
+        "request body too large",
+        "api error: 413",
+        "status code 413",
+        "status 413",
+        "http 413",
+        "error 413",
+        "(413)",
+        "413 payload",
+        "413 request",
+    ];
+    let lower = text.to_ascii_lowercase();
+    NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
+fn request_too_large_problem(detail: &str) -> Problem {
+    Problem::new(ProblemKind::InvalidInput, detail).with_subject("request_too_large").with_copy(
+        "The request was too large",
+        "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
+    )
 }
 
 fn signed_out(kind: ProviderKind, text: &str, lower: &str) -> bool {
@@ -660,6 +698,37 @@ mod tests {
         assert_eq!(kind_of(ProviderKind::Cursor, "[resource_exhausted] Rate limit exceeded"), limit);
         assert_eq!(kind_of(ProviderKind::Opencode, "APIError: 429 Too Many Requests"), limit);
         assert_eq!(kind_of(ProviderKind::GrokBuild, "Too many requests"), limit);
+    }
+
+    #[test]
+    fn a_request_refused_for_its_size_is_named_and_nothing_else_is() {
+        let too_large = Some((ProblemKind::InvalidInput, Some("request_too_large".to_string())));
+        for text in [
+            "API Error: 413 {\"error\":{\"type\":\"request_too_large\",\"message\":\"Request too large\"}}",
+            "413 Payload Too Large",
+            "Request entity too large",
+            "request body too large",
+            "provider exited before finishing the turn: HTTP 413",
+        ] {
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), too_large, "{text}");
+            assert!(is_request_too_large(text), "{text}");
+        }
+        // A too-long context, one oversized image and a bare 413 are not a size refusal of the request.
+        for text in [
+            "prompt is too long: 213462 tokens > 200000 maximum",
+            "context window exceeded",
+            "image exceeds the maximum size of 5 MB",
+            "the file is too large to import",
+            "test 413 passed",
+            "exit code 4130",
+        ] {
+            assert!(!is_request_too_large(text), "{text}");
+        }
+        let problem = classify(ProviderKind::Codex, "413 Payload Too Large").unwrap();
+        assert!(!problem.retryable, "sending the same request again cannot work");
+        assert!(problem.action.is_none(), "no retry button resends the oversized request");
+        let codex = classify_codex(Some(&json!({ "responseStreamConnectionFailed": { "httpStatusCode": 413 } })), "stream failed").unwrap();
+        assert_eq!(codex.subject.as_deref(), Some("request_too_large"));
     }
 
     #[test]

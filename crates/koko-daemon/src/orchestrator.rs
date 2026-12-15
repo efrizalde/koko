@@ -65,6 +65,7 @@ mod note_tidy;
 mod notes;
 mod older;
 mod omp_recovery;
+mod oversized;
 mod pick_request;
 mod picker_refusals;
 mod pins;
@@ -1552,6 +1553,16 @@ fn resumes_settled_turns(kind: ProviderKind) -> bool {
 /// Harnesses with no system channel: Koko's instructions block is the start of the first prompt.
 fn carries_instructions_in_conversation(kind: ProviderKind) -> bool {
     matches!(kind, ProviderKind::Cursor | ProviderKind::Antigravity | ProviderKind::GrokBuild)
+}
+
+/// How a send is taken: queued behind a running turn or started now, whether
+/// its id may replay, an interaction mode for this turn only, and whether a
+/// request-too-large rejection continues as a handoff (`oversized.rs`).
+struct SendOptions {
+    queued: bool,
+    retryable: bool,
+    interaction_override: Option<InteractionMode>,
+    recover_oversized: bool,
 }
 
 /// How `send_with_id` took a message.
@@ -3143,15 +3154,38 @@ impl Orchestrator {
     }
 
     /// Returns the turn the message started (nil when it was queued) and how it was taken.
+    /// An ordinary message: after a request-too-large rejection it continues on a
+    /// fresh session with a text handoff instead of resending the oversized
+    /// history (`oversized.rs`).
     async fn send_with_id(
         &self,
         thread_id: ThreadId,
         message_id: MessageId,
-        mut message: UserMessage,
+        message: UserMessage,
         queued: bool,
         retryable: bool,
         interaction_override: Option<InteractionMode>,
     ) -> Result<(TurnId, MessageId, Admission)> {
+        self.send_with_id_recovering(
+            thread_id,
+            message_id,
+            message,
+            SendOptions { queued, retryable, interaction_override, recover_oversized: true },
+        )
+        .await
+    }
+
+    /// `send_with_id`, with `recover_oversized` off for an explicit retry of
+    /// the same turn (`regenerate`), which keeps its existing meaning and is
+    /// never silently converted into a handoff.
+    async fn send_with_id_recovering(
+        &self,
+        thread_id: ThreadId,
+        message_id: MessageId,
+        mut message: UserMessage,
+        options: SendOptions,
+    ) -> Result<(TurnId, MessageId, Admission)> {
+        let SendOptions { queued, retryable, interaction_override, recover_oversized } = options;
         // Drain epoch (#305): captured as the send arrives and checked where
         // work is created, so a send admitted before a drain cannot create
         // work after it starts. Queued dispatch is the daemon's own work: it
@@ -3495,7 +3529,7 @@ impl Orchestrator {
         // more; that runs in the background and reports failures as events.
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started).await {
+            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized).await {
                 tracing::warn!(turn_id = %turn_id, error = %e, "failed to start turn");
             }
         });
@@ -4314,7 +4348,12 @@ impl Orchestrator {
         message_id: MessageId,
         message: UserMessage,
         startup_started: std::time::Instant,
+        recover_oversized: bool,
     ) -> Result<()> {
+        // A compact request is not an ordinary message: it works on the
+        // session that holds the history, oversized or not.
+        let thread =
+            if recover_oversized && !is_compact_message(&message) { self.recover_oversized_history(thread, turn_id).await } else { thread };
         self.start_turn_with(thread, turn_id, message_id, message, startup_started, None).await
     }
 
@@ -6159,7 +6198,16 @@ impl Orchestrator {
                 },
             )?;
         }
-        let (turn_id, message_id, admission) = self.send_with_id(thread_id, Uuid::now_v7(), message, false, false, None).await?;
+        // An explicit retry sends the same turn again as it was: even after a
+        // request-too-large rejection it is not converted into a handoff.
+        let (turn_id, message_id, admission) = self
+            .send_with_id_recovering(
+                thread_id,
+                Uuid::now_v7(),
+                message,
+                SendOptions { queued: false, retryable: false, interaction_override: None, recover_oversized: false },
+            )
+            .await?;
         if admission == Admission::Started {
             self.inner.regenerating.lock().await.insert(thread_id, (turn_id, message_id, session_restarted));
         }
@@ -14707,6 +14755,7 @@ for line in sys.stdin:
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/expired_login_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
+    include!("orchestrator/oversized_tests.rs");
     include!("orchestrator/rewind_tests.rs");
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");

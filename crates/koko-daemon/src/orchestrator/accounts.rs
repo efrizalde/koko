@@ -1018,7 +1018,7 @@ pub(super) fn quota_failure(error: &str) -> bool {
 /// it back, since the receiving harness keeps no copy of the earlier conversation.
 fn bounded_context(thread_id: ThreadId, through: EventSeq, items: &[(EventSeq, String)], cap: usize) -> String {
     let header = format!(
-        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, and old attachments were not transferred; activity outcomes are summarized inline. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
+        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, and old attachments were not transferred; activity outcomes are summarized inline and show work already done, so do not redo or roll back completed work. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
     );
     let mut budget = cap.saturating_sub(header.len() + 256);
     let mut selected = vec![false; items.len()];
