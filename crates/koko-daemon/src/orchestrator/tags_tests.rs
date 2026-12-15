@@ -13,6 +13,8 @@ fn tags_update(thread: &Thread, tags: Option<Vec<String>>) -> methods::ThreadsUp
         settle: false,
         diff_layout: None,
         tags,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         interaction_mode: None,
     }
 }

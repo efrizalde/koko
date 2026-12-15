@@ -13,22 +13,23 @@ import { errorText, mutate, rpc } from "../state/runtime";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
+import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
 
 /** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
-export async function archiveThread(threadId: string) {
+export async function archiveThread(threadId: string, updatedAt?: string) {
   await mutate("threads.archive", { thread_id: threadId });
-  showArchivedToast(threadId);
+  showArchivedToast(threadId, updatedAt);
 }
 
-/** "Thread archived · Undo": Undo brings the thread back. */
-export function showArchivedToast(threadId: string) {
-  showToast("Thread archived", { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId) }, 5000);
+/** "Thread archived · Undo": Undo brings the thread back to its exact prior place. */
+export function showArchivedToast(threadId: string, updatedAt?: string) {
+  showToast("Thread archived", { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
 }
 
-/** Bring an archived thread back as idle. A failure is a toast with Try again; resolves false then. */
-export async function unarchiveThread(threadId: string): Promise<boolean> {
+/** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */
+export async function unarchiveThread(threadId: string, updatedAt?: string): Promise<boolean> {
   try {
-    await mutate("threads.unarchive", { thread_id: threadId });
+    await mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) });
     return true;
   } catch (e) {
     failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId) });
@@ -61,6 +62,56 @@ export async function exportThread(thread: Thread) {
   }
 }
 
+/** Pin or unpin with a five-second Undo toast (#47). */
+export async function togglePinThread(thread: Thread) {
+  const pinned = !thread.pinned;
+  await mutate("threads.update", { thread_id: thread.id, pinned });
+  showToast(pinned ? "Thread pinned" : "Thread unpinned", {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, pinned: !pinned }).catch(() => {}),
+  }, 5000);
+}
+
+const priorSnoozePatch = (thread: Thread) =>
+  thread.snoozed_indefinitely ? { snooze_indefinitely: true }
+  : thread.snoozed_until && isSnoozed(thread) ? { snoozed_until: thread.snoozed_until }
+  : { ...WAKE_PATCH };
+
+/** Snooze with a five-second Undo toast restoring the prior snooze state. */
+export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
+  const prior = priorSnoozePatch(thread);
+  await mutate("threads.update", { thread_id: thread.id, ...snoozePatch(choice) });
+  const label = "indefinitely" in choice ? "Snoozed indefinitely" : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`;
+  showToast(label, {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...prior }).catch(() => {}),
+  }, 5000);
+}
+
+/** Wake a snoozed thread now, with Undo back to its prior snooze. */
+export async function wakeThread(thread: Thread) {
+  const prior = priorSnoozePatch(thread);
+  await mutate("threads.update", { thread_id: thread.id, ...WAKE_PATCH });
+  showToast("Thread woken", {
+    title: "Undo", icon: "arrow.uturn.backward",
+    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...prior }).catch(() => {}),
+  }, 5000);
+}
+
+/** The Snooze / Wake menu items: presets and indefinite (custom times are desktop for now). */
+export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e: unknown) => void): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (isSnoozed(thread))
+    items.push({ title: `Wake (snoozed ${wakeLabel(thread)})`, icon: "bell", onPress: () => void wakeThread(thread).then(refresh).catch(fail) });
+  for (const preset of SNOOZE_PRESETS)
+    items.push({
+      title: `Snooze ${preset.label.toLowerCase()}`,
+      icon: "moon",
+      onPress: () => void snoozeThread(thread, preset.choice(new Date())).then(refresh).catch(fail),
+    });
+  return items;
+}
+
 /** The actions behind a thread row's long-press (Threads list, iPad sidebar). */
 export function threadMenuItems(
   thread: Thread,
@@ -72,7 +123,7 @@ export function threadMenuItems(
   },
 ): MenuItem[] {
   const fail = (e: unknown) => options.onError?.(errorText(e, "change the thread"));
-  const update = (patch: { pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean }) => {
+  const update = (patch: { pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; snoozed_until?: string | null; snooze_indefinitely?: boolean }) => {
     void rpc("threads.update", { thread_id: thread.id, ...patch })
       .then(options.refresh)
       .catch(fail);
@@ -82,9 +133,10 @@ export function threadMenuItems(
     {
       title: thread.pinned ? "Unpin thread" : "Pin thread",
       icon: thread.pinned ? "pin.fill" : "pin",
-      onPress: () => update({ pinned: !thread.pinned }),
+      onPress: () => void togglePinThread(thread).then(options.refresh).catch(fail),
     },
   ];
+  if (!archived) items.push(...snoozeMenuItems(thread, options.refresh, fail));
   if (!archived && thread.older_at)
     items.push({ title: "Reopen thread", icon: "arrow.up", onPress: () => update({ move_out_of_older: true }) });
   else if (
@@ -122,7 +174,7 @@ export function threadMenuItems(
   items.push(
     archived
       ? { title: "Unarchive thread", icon: "tray.and.arrow.up", onPress: () => void unarchiveThread(thread.id) }
-      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id).catch(fail) },
+      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, thread.updated_at).catch(fail) },
   );
   return items;
 }

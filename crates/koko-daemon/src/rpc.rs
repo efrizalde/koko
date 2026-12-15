@@ -772,7 +772,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsUnarchive::NAME => {
             let p: ThreadsUnarchiveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.unarchive_thread(p.thread_id).map_err(bad)?)
+            ok(state.orchestrator.unarchive_thread_restoring(p.thread_id, p.restore_updated_at).map_err(bad)?)
         }
         ThreadsSend::NAME => {
             let p: ThreadsSendParams = parse(params)?;
@@ -1444,6 +1444,8 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     keep_out_of_older: None,
                     diff_layout: None,
                     tags: None,
+                    snoozed_until: None,
+                    snooze_indefinitely: None,
                     move_out_of_older: false,
                     settle: false,
                     interaction_mode: None,

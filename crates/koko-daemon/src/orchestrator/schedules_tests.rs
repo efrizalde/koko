@@ -392,6 +392,8 @@ mod schedule_tests {
             tags: None,
             settle: false,
             interaction_mode: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
         };
         t.fixture.orchestrator.update_thread_fields(pin(true)).unwrap();
         agent.finish("").await;

@@ -233,6 +233,14 @@ describe('the Older group and the Archived row', () => {
     expect(rows.some((row) => row.kind === 'older')).toBe(false)
   })
 
+  test('snoozed threads leave the active list for their own group and Activity section', () => {
+    const snoozed = (id: string, extra: Partial<Thread> = {}) => thread(id, { snoozed_until: '2026-10-21T09:00:00Z', ...extra })
+    expect(keys(buildRows(input([thread('a'), snoozed('b'), thread('c')])))).toEqual(['a', 'c', 'p:snoozed'])
+    expect(keys(buildRows(input([thread('a'), snoozed('b')], { nav: { ...nav, snoozedOpen: { p: true } } })))).toEqual(['a', 'p:snoozed', 'b'])
+    const rows = buildRows(input([thread('a'), snoozed('b', { pinned: true }), snoozed('ask', { status: 'awaiting-approval' })], { nav: activity }))
+    expect(keys(rows)).toEqual(['activity:active', 'a', 'ask', 'activity:snoozed', 'b'])
+  })
+
   test('a project with archived threads ends with its Archived row', () => {
     expect(keys(buildRows(input([thread('a'), old('b')], { archivedCounts: { p: 2 } })))).toEqual(['a', 'p:older', 'p:archived'])
     expect(keys(buildRows(input([], { archivedCounts: { p: 1 } })))).toEqual(['p:empty', 'p:archived'])

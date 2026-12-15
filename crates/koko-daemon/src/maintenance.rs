@@ -143,6 +143,11 @@ pub async fn sweep(state: &AppState, policy: &BackgroundSettings, allow_idle_exi
     if let Err(error) = state.orchestrator.sweep_older().await {
         tracing::warn!(%error, "could not move inactive threads to Older");
     }
+    // Snooze deadlines wake here, at most one sweep late; a daemon asleep at
+    // wake time surfaces the thread on the first pass after it starts.
+    if let Err(error) = state.orchestrator.sweep_snoozed() {
+        tracing::warn!(%error, "could not wake snoozed threads");
+    }
     crate::settle::sweep(state).await;
 
     let activity = activity(state).await?;
