@@ -517,6 +517,12 @@ export interface Thread {
    * over. Only the daemon sets it; the source thread is never changed.
    */
   forked_from?: ForkLineage | null;
+  /**
+   * Set when this thread is one run of a model comparison (#42): siblings
+   * started from the same prompt share the id, for cross-linking. Written
+   * once at creation; archiving one sibling never affects the others.
+   */
+  comparison_group_id?: string | null;
 }
 
 /** Where a thread started from a quoted selection came from (#290). */
@@ -2557,6 +2563,8 @@ export interface ThreadsCreateParams {
   base_branches?: Record<string, string>;
   /** The selection this chat was started from (#290); the quoted text travels in `message`. */
   quoted_from?: QuotedFrom;
+  /** The model-comparison group this run belongs to (#42); recorded on the thread. */
+  comparison_group_id?: string;
 }
 
 export interface ThreadsGetParams {

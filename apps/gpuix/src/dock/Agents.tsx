@@ -102,7 +102,7 @@ export function Agents({ thread, runtime }: { thread: Thread; runtime: Runtime }
 
 function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; projectId: string; choiceKey: string; runtime: Runtime }) {
   const workflow = useSyncExternalStore(subscribeView, () => initialChoices(choiceKey).workflow ?? false)
-  const { ancestors, branches, agents, client, loaded, error: loadError, retry } = useLineage(owner.id, projectId, owner.machineId)
+  const { ancestors, branches, siblings, agents, client, loaded, error: loadError, retry } = useLineage(owner.id, projectId, owner.machineId)
   const [error, setError] = useState<Failure | null>(null)
   const [tree, setTree] = useState(() => initialChoices(choiceKey).tree)
   const [detail, setDetail] = useState(() => initialChoices(choiceKey).detail)
@@ -139,7 +139,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
 
   if (!client) return <DockEmpty lineage instant={dockInstant} icon={N.laptop} title="Machine offline" body="Reconnect to see related threads." />
   if (!loaded) return <LoadingLines testId="dock-lineage-loading" />
-  const empty = !ancestors.length && !branches.length && !rows.length
+  const empty = !ancestors.length && !branches.length && !siblings.length && !rows.length
   return <>
     <ErrorLine error={loadError} action="load related threads" retry={retry} projectId={projectId} />
     {error?.action === 'remove the worktree' ? <div style={{ padding: 8 }}><WorktreeProblem error={error.error} action={error.action} /></div> : <ErrorLine error={error?.error} action={error?.action} projectId={projectId} />}
@@ -154,6 +154,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
         <virtual-list testId="dock-agents-list" style={{ width: '100%', height: '100%' }}>
           {ancestors.map((thread, i) => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={i === 0 ? 'Parent' : 'Ancestor'} />)}
           {branches.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={thread.forked_from ? 'Fork' : 'From a quote'} />)}
+          {siblings.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation="Compare" />)}
           {rows.length > 0 && <Section label={`Agents · ${lineageSummary(counts) || counts.total}`}>
             {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => client.call('threads.interrupt', { thread_id: th.id }))))}>Stop all</Button>}
           </Section>}

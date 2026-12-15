@@ -2914,7 +2914,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3074,6 +3074,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(35)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         branch: r.get(31)?,
+        comparison_group_id: r.get(36)?,
         // A stored list this build cannot read is no tags, never a lost row.
         tags: r
             .get::<_, Option<String>>(30)?
@@ -3276,8 +3277,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode, comparison_group_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -3293,7 +3294,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
                     inbound = COALESCE(threads.inbound, excluded.inbound),
                     forked_from = COALESCE(excluded.forked_from, threads.forked_from),
                     quoted_from = COALESCE(threads.quoted_from, excluded.quoted_from),
-                    branch = COALESCE(excluded.branch, threads.branch)",
+                    branch = COALESCE(excluded.branch, threads.branch),
+                    comparison_group_id = COALESCE(threads.comparison_group_id, excluded.comparison_group_id)",
         params![
             t.id.to_string(),
             t.project_id.to_string(),
@@ -3323,6 +3325,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.quoted_from.as_ref().map(serde_json::to_string).transpose()?,
             t.branch,
             (!t.interaction_mode.is_default()).then(|| t.interaction_mode.as_str()),
+            t.comparison_group_id,
         ],
     )?;
     Ok(())
@@ -3747,6 +3750,7 @@ mod tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3830,6 +3834,7 @@ mod tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3975,6 +3980,7 @@ mod tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -4103,6 +4109,7 @@ mod tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -4942,6 +4949,7 @@ mod orchestration_tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation,
@@ -5720,6 +5728,7 @@ mod coordinator_upgrade_tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,

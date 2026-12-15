@@ -1053,6 +1053,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
     COMMIT;
     ",
+    // The model-comparison group a thread belongs to (#42): siblings started
+    // from one prompt on several models share the id. NULL for ordinary threads.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN comparison_group_id TEXT;
+    COMMIT;
+    ",
     // Manual settling (#1): 1 while `older_at` was set by the person settling
     // the thread, so the auto-settle sweep keeps it settled whatever the
     // inactivity setting says. A new turn, reopening, unarchiving and the

@@ -141,6 +141,7 @@ import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
+import { normalizeCompare, resolveCompareRun, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
@@ -442,6 +443,19 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   useLayoutEffect(() => {
     if (!pane.frozen && chosenMachine) return registerDraftSessionScope(pane.id, projectId, chosenMachine)
   }, [pane.frozen, pane.id, projectId, chosenMachine])
+  // Model comparison (#42): git projects only, never a task run or the Coordinator. The routes live
+  // on the draft, so moving it to another machine's project keeps the set.
+  const compareEnabled = !!projectId && !coordinator && !extras.task && !!(project?.is_git || (project && isGroupProject(project)))
+  const compareSelections = useMemo(() => normalizeCompare(draft.compare), [draft.compare])
+  const currentRoute: CompareSelection = {
+    provider: provider ?? { kind: 'claude-code', instance: 'default' },
+    ...(accounts.find((a) => provider && a.provider.kind === provider.kind && a.provider.instance === provider.instance)?.key
+      ? { accountKey: accounts.find((a) => provider && a.provider.kind === provider.kind && a.provider.instance === provider.instance)!.key! }
+      : {}),
+    pinAccount,
+    model: choice?.model,
+    effort: choice?.effort,
+  }
 
   return (
     <ComposerView
@@ -487,9 +501,14 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       agentsOn={machine.remote ? machine.chosen?.name : undefined}
       remoteMachineName={machine.remote ? machine.chosen?.name ?? 'another machine' : undefined}
       listsOn={listsOn}
-      sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId)}
-      sendDisabledReason={groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
+      sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId) || (compareSelections.length > 1 && !compareEnabled)}
+      sendDisabledReason={compareSelections.length > 1 && !compareEnabled ? 'Comparing models needs a git project. Clear the comparison in the model picker or pick a git project.' : groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
       advanceHint={coordinator || extras.task ? undefined : `Start in background ${advanceChordLabel()}`}
+      compare={compareEnabled || compareSelections.length > 1 ? {
+        selected: compareSelections,
+        onToggle: (clicked) => patchDraft({ compare: toggleCompare(compareSelections, currentRoute, clicked) }, pane.id),
+        onClear: () => patchDraft({ compare: null }, pane.id),
+      } : undefined}
       onAdvance={() => backgroundNote.current}
       onSend={async (message, _delivery, snapshot, advance) => {
         backgroundNote.current = undefined
@@ -626,6 +645,64 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             if (task && live()) extras.onTaskSent?.()
             if (live() && getPane(pane.id)?.selectedId === threadId) void selectPaneThread(pane.id, result.thread.id)
           }, sent)
+          return
+        }
+        // Model comparison (#42): one prompt, one thread and worktree per selected route, linked by a
+        // shared group id. Each run launches on its own, so a failure lands on that run's thread as its
+        // "Not sent" bubble and never cancels the others. Git projects only (the picker only offers it
+        // there); a draft that moved to a non-git or free chat keeps its routes but cannot fan out.
+        if (compareSelections.length > 1) {
+          if (!compareEnabled || !projectId) throw new Error('Comparing models needs a git project, so each run gets its own worktree. Clear the comparison or pick a git project.')
+          const unavailable = unavailableCompareKind(compareSelections, providers)
+          if (unavailable) throw new Error(`${PROVIDER_LABEL[unavailable]} is not available ${target ? `on ${target.name}` : 'here'}, so its comparison run cannot start. Clear it or pick another model.`)
+          const groupId = uuidv7()
+          const runs = compareSelections.map((selection) => resolveCompareRun(selection, accounts))
+          patchDraft({ compare: null, ...(draft.quotedFrom ? { quotedFrom: null } : {}) }, pane.id)
+          drafts.drop(`${pane.id}:project:${projectId}`)
+          runs.forEach((run, index) => {
+            const runThreadId = uuidv7()
+            const runStatus = providers.find((item) => item.kind === run.provider.kind)
+            const runMode: PermissionMode = onlyFullAccess(runStatus ?? run.provider.kind)
+              ? 'full-access'
+              : runStatus && !runStatus.supported_permission_modes.includes(mode)
+                ? runStatus.supported_permission_modes[0] ?? mode
+                : mode
+            const optimistic = optimisticThread({
+              id: runThreadId, provider: run.provider, model: run.model, effort: run.effort,
+              permissionMode: runMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
+              comparisonGroupId: groupId,
+            })
+            const thread: StateThread = target
+              ? { ...optimistic, machineId: target.machineId, ...(target.projectId ? { ownProjectId: target.projectId } : {}), ...(target.state === 'online' ? {} : { offline: true }) }
+              : optimistic
+            const params = {
+              provider: run.provider,
+              pin_account: run.pinAccount,
+              permission_mode: runMode,
+              model: run.model,
+              effort: run.effort,
+              use_worktree: true,
+              ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+              ...(project && isGroupProject(project)
+                ? groupCreateParams(project, target
+                    ? mappedGroupChoice(draft.group, projectId, draft.groupPaths?.[groupPathsKey(machine.key, projectId, target.machineId)])
+                    : choiceFor(draft.group, project.id), true)
+                : {}),
+              ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
+              comparison_group_id: groupId,
+              message,
+            }
+            if (index === 0 && !background) extras.onLaunch?.(runThreadId, snapshot)
+            launchNewChat({
+              paneId: pane.id, threadId: runThreadId, thread, message, worktree: true,
+              select: index === 0 && !background,
+              ...(target ? { machine: { id: target.machineId, name: target.name } } : {}),
+              create: (_first, messageId) => target
+                ? createOnMachine(target, { ...(target.projectId ? { project_id: target.projectId } : {}), ...params, message: _first, thread_id: runThreadId, message_id: messageId })
+                : client.call('threads.create', { project_id: projectId, ...params, message: _first, thread_id: runThreadId, message_id: messageId }),
+            })
+          })
+          if (background) backgroundNote.current = `${runs.length} comparison runs started in the background, each in its own worktree`
           return
         }
         const freeChat = !projectId
@@ -791,6 +868,12 @@ export interface ComposerViewProps {
   /** The machine this chat runs on when it is not this computer, by name. A folder dropped here cannot be a path
    *  reference then (`composer/folderDrop.ts`); unset means this computer, where it can. */
   remoteMachineName?: string
+  /** Model comparison (#42): shift-click routes in the new-thread picker; the footer shows the run count. */
+  compare?: {
+    selected: readonly CompareSelection[]
+    onToggle: (selection: CompareSelection) => void
+    onClear: () => void
+  }
 }
 
 /** Where the prompt was when Send was pressed (window coordinates; `ComposerViewProps.launch`). */
@@ -2170,6 +2253,7 @@ export function ComposerView(input: ComposerViewProps) {
           canSend={canSend}
           disabledReason={disabledReason}
           advanceHint={props.advanceHint}
+          compare={props.compare}
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
@@ -2249,6 +2333,7 @@ const ComposerFooter = memo(function ComposerFooter({
   canSend,
   disabledReason,
   advanceHint,
+  compare,
   modeRefusals,
   actionsRef,
 }: {
@@ -2295,6 +2380,7 @@ const ComposerFooter = memo(function ComposerFooter({
   canSend: boolean
   disabledReason: string | null
   advanceHint?: string
+  compare?: ComposerViewProps['compare']
   modeRefusals: import('../../../packages/koko-client/src/types.ts').PickerRefusals
   actionsRef: { current: ComposerFooterActions }
 }) {
@@ -2382,6 +2468,7 @@ const ComposerFooter = memo(function ComposerFooter({
             onProviderChange={(next, choice) => actionsRef.current.providerChange(next, choice)}
             onBrowseCatalog={hasBrowseCatalog ? (next, force) => actionsRef.current.browseCatalog!(next, force) : undefined}
             onReload={() => actionsRef.current.reload()}
+            compare={compare}
             lead={accountLead(provider.kind, triggerAccount)}
             label={() => (
               <ModelTriggerLabel
@@ -2405,6 +2492,13 @@ const ComposerFooter = memo(function ComposerFooter({
             onModeChange={(m) => actionsRef.current.changeDelivery(m)}
             onSubmit={(steer) => actionsRef.current.submit(steer ? 'steer' : 'queue')}
           />
+        )}
+        {compare && compare.selected.length > 1 && (
+          <Tip label={`${compare.selected.length} runs will start, each in its own worktree`}>
+            <div testId="composer-compare-count" style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 7, paddingRight: 7, borderRadius: 11, backgroundColor: t.buttonSecondary, flexShrink: 0 }}>
+              <Label color={t.text} size={12} weight={500}>{`×${compare.selected.length}`}</Label>
+            </div>
+          </Tip>
         )}
         <SendButton running={running && !starting} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
       </div>

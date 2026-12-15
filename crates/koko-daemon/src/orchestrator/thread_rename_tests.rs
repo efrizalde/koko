@@ -184,6 +184,7 @@ async fn a_forwarded_rename_needs_a_thread_id_and_follows_the_fence() {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
