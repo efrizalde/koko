@@ -12,6 +12,10 @@ import { recordRecent, recentsKeyForThread } from './recents.ts'
 import { currentAddress, reloadAddress } from './address.ts'
 import { DeviceRails } from './DeviceRails.tsx'
 import { applyPreviewControls } from './controls.ts'
+import { crashReloadDelay, createDebounced, effectiveMuted, watchableLocalFile, watchedFilePath } from './polish.ts'
+import { activeEnvironment } from '../shell/environment.ts'
+import { watch } from 'node:fs'
+import path from 'node:path'
 import { webDocumentEnter } from '../motion/kit.tsx'
 
 type Slot = { kind: 'dock' | 'mini'; bounds: ElementBoundsEvent }
@@ -45,10 +49,20 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
   const live = useRef(s), ready = useRef(false)
   const hiddenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), suspended = useRef<Entry | null>(null)
   const visibility = useRef<(visible: boolean) => void>(() => {})
+  const shown = useRef(true)
+  // Automatic crash reloads for the current entry (`polish.ts` bounds them);
+  // a new entry (a manual retry, another page) starts with a fresh budget.
+  const crashAttempts = useRef<{ entry: Entry | undefined; at: number[] }>({ entry: undefined, at: [] })
+  const crashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   live.current = s
-  useEffect(() => { if (ready.current) webHost.mute(id, !!s.muted) }, [id, s.muted])
+  useEffect(() => { if (ready.current) webHost.mute(id, effectiveMuted(s.muted, shown.current)) }, [id, s.muted])
   useEffect(() => {
     visibility.current = visible => {
+      // Hidden pages are silenced; returning restores sound unless the
+      // person muted the page (`polish.ts`). The native hosts enforce the
+      // same rule, so this holds even between placements.
+      shown.current = visible || live.current.floating
+      if (ready.current) webHost.mute(id, effectiveMuted(live.current.muted, shown.current))
       if (visible || live.current.floating) { clearTimeout(hiddenTimer.current); hiddenTimer.current = undefined; return }
       if (hiddenTimer.current || !ready.current) return
       hiddenTimer.current = setTimeout(() => {
@@ -85,9 +99,27 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
     let alive = true, generation = 0
     const stop = webHost.subscribe(event => {
       if (event.id !== id || !alive || (event.generation !== undefined && event.generation !== generation)) return
-      if (event.type === 'created') { webHost.mute(id, !!live.current.muted); webDocumentEnter(id, webHost.present) }
+      if (event.type === 'created') { webHost.mute(id, effectiveMuted(live.current.muted, shown.current)); webDocumentEnter(id, webHost.present) }
       if (event.type === 'created' || event.type === 'loaded') { ready.current = true; placements.get(threadId)?.(); webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }); applyPreviewControls(threadId) }
-      if (event.type === 'failed' || event.type === 'terminated') setPreview(threadId, { loading: false, load: { phase: 'error', message: event.message ?? 'The page stopped responding. Reload to try again.' } })
+      if (event.type === 'failed') setPreview(threadId, { loading: false, load: { phase: 'error', message: event.message ?? 'The page stopped responding. Reload to try again.' } })
+      if (event.type === 'terminated') {
+        // A crashed renderer reloads itself a bounded number of times with
+        // growing delay (`polish.ts`); past that, an honest error state
+        // with manual retry instead of an unbounded reload loop.
+        if (crashAttempts.current.entry !== entry) crashAttempts.current = { entry, at: [] }
+        const now = Date.now(), delay = crashReloadDelay(crashAttempts.current.at, now)
+        if (delay === null) {
+          setPreview(threadId, { loading: false, load: { phase: 'error', message: 'This page keeps crashing, so Koko stopped reloading it. Try again when you are ready.' } })
+        } else {
+          crashAttempts.current.at.push(now)
+          setPreview(threadId, { loading: true })
+          clearTimeout(crashTimer.current)
+          crashTimer.current = setTimeout(() => {
+            crashTimer.current = undefined
+            if (alive && live.current.entries[live.current.index] === entry) previewCommand(threadId, 'reload')
+          }, delay)
+        }
+      }
       if (event.type === 'navigation') { setPreview(threadId, { loading: false, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) }); applyPreviewControls(threadId) }
       if (event.type === 'visibility') visibility.current(!!event.visible)
       if (event.type === 'externalNavigation') setPreview(threadId, { error: 'This link opens outside the preview. Use Open in browser to continue.' })
@@ -103,8 +135,32 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
     })
     try { generation = webHost.create(id, entry.frameUrl ?? entry.url, entry.kind, entry.trust) }
     catch (error) { setPreview(threadId, { error: problemSentence(error, { action: 'show the page' }) }) }
-    return () => { alive = false; ready.current = false; clearTimeout(hiddenTimer.current); hiddenTimer.current = undefined; stop(); webHost.destroy(id); releasePreviewEntry(entry) }
+    return () => { alive = false; ready.current = false; clearTimeout(hiddenTimer.current); hiddenTimer.current = undefined; clearTimeout(crashTimer.current); crashTimer.current = undefined; stop(); webHost.destroy(id); releasePreviewEntry(entry) }
   }, [id, threadId, entry])
+  // A local HTML file reloads itself when it is saved (`polish.ts` decides
+  // what may be watched; remote sessions never watch the filesystem). The
+  // folder is watched, not the file, so an editor's write-and-rename save
+  // is seen too, and a burst of writes coalesces into one reload.
+  useEffect(() => {
+    if (!watchableLocalFile(entry, activeEnvironment().local) || s.load.phase !== 'ready') return
+    const file = watchedFilePath(entry!, s.pagePath)
+    if (!file) return
+    const reload = createDebounced(() => {
+      const current = live.current
+      if (current.entries[current.index] !== entry || current.busy) return
+      if (current.loading) { reload.poke(); return }
+      previewCommand(threadId, 'reload')
+    }, 250)
+    let watcher: ReturnType<typeof watch> | undefined
+    try {
+      watcher = watch(path.dirname(file), (_event, filename) => {
+        if (filename && filename.toString() !== path.basename(file)) return
+        reload.poke()
+      })
+      watcher.on('error', () => {})
+    } catch { /* the folder is gone; the page's own error state says so */ }
+    return () => { reload.cancel(); watcher?.close() }
+  }, [threadId, entry, s.pagePath, s.load.phase])
   useEffect(() => { placements.get(threadId)?.() }, [s.floating, s.device, s.width, s.height, s.busy, s.load.phase])
   useEffect(() => { if (ready.current) webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }) }, [id, t])
   useEffect(() => {

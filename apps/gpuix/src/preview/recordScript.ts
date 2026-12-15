@@ -18,7 +18,7 @@
 export const RECORDER_SOURCE = String.raw`(function () {
   var KEY = '__kokoRecorder';
   if (window[KEY]) return 'ready';
-  var epoch = 0, opts = { cursor: true, rings: true, keys: true, mac: true };
+  var epoch = 0, opts = { cursor: true, rings: true, keys: false, mac: true };
   var host = null, root = null, cursorEl = null, chipsEl = null;
   var easeEnd = 0, lastMovePost = 0, lastWheelPost = 0, lastScrollPost = 0, lastMaskedChip = 0;
   var lastPath = '', pathTimer = 0, recording = false;
@@ -45,6 +45,22 @@ export const RECORDER_SOURCE = String.raw`(function () {
     if (!el) return null;
     if (el.closest) { var found = el.closest('input,textarea,select,[contenteditable]'); if (found) return found; }
     return el;
+  }
+  // Focus whose field type cannot be checked stays hidden, like a password
+  // field: a custom element (its inner field is retargeted away), an
+  // embedded frame, or shadow-DOM internals that are not a plain field.
+  function unknownField(event, field) {
+    var tag = String(field && field.localName || '').toLowerCase();
+    if (tag.indexOf('-') !== -1 || tag === 'iframe' || tag === 'frame' || tag === 'embed' || tag === 'object') return true;
+    try {
+      var path = event.composedPath ? event.composedPath() : [];
+      var inner = path && path[0];
+      if (inner && inner !== event.target) {
+        var innerTag = String(inner.localName || '').toLowerCase();
+        if (innerTag !== 'input' && innerTag !== 'textarea' && innerTag !== 'select') return true;
+      }
+    } catch (error) { return true; }
+    return false;
   }
   function keyLabel(event) {
     var key = event.key || '';
@@ -137,9 +153,9 @@ export const RECORDER_SOURCE = String.raw`(function () {
     if (t - lastScrollPost >= 100) { lastScrollPost = t; post({ t: t, kind: 'scroll', x: window.scrollX || 0, y: window.scrollY || 0 }); }
   }
   function onKey(event) {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || !opts.keys) return;
     var field = fieldOf(event.target);
-    if (secretField(field)) {
+    if (secretField(field) || unknownField(event, field)) {
       post({ t: now(), kind: 'key', label: '', masked: true });
       var t = performance.now();
       if (t - lastMaskedChip >= 800) { lastMaskedChip = t; chip('•••'); }
@@ -159,7 +175,7 @@ export const RECORDER_SOURCE = String.raw`(function () {
   var api = {
     start: function (config) {
       epoch = config && config.epoch ? config.epoch : Date.now();
-      if (config) { opts.cursor = config.cursor !== false; opts.rings = config.rings !== false; opts.keys = config.keys !== false; opts.mac = config.mac !== false; }
+      if (config) { opts.cursor = config.cursor !== false; opts.rings = config.rings !== false; opts.keys = config.keys === true; opts.mac = config.mac !== false; }
       if (recording) return 'ready';
       recording = true;
       buildOverlay();
