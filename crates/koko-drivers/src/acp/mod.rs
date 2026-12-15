@@ -164,6 +164,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// the agent's reply to it closes, and a reply it starts with no prompt open is a turn of its own
     /// (`ResponseStarted`), ended the same way. Every reply of such an agent ends with `usage_update`.
     const BACKGROUND_REPLIES: bool = false;
+    /// On V1, keep consecutive named chunks in one message run unless a tool call intervened
+    /// (for agents such as `agy acp` that assign a new `messageId` per internal step without
+    /// `whole` messages). Other flavors keep each agent `messageId` as its own block (T3 Code's
+    /// `appendText`).
+    const MERGE_CONSECUTIVE_V1_MESSAGES: bool = false;
     /// Fail a prompt whose agent says nothing, runs no tool and asks nothing for this long.
     const INACTIVITY_LIMIT: Option<Duration> = None;
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
@@ -550,13 +555,13 @@ struct Connection<F> {
     stderr_closed: tokio::sync::watch::Sender<bool>,
 }
 
-/// Synthetic message ids: one per contiguous run of agent chunks. On V2 a run ends where the
+/// Synthetic message ids: one per contiguous run of agent chunks. By default a run ends where the
 /// agent's own message id changes (T3 Code's `appendText`), keeping what it streamed so a V2 whole
-/// message can replace it (T3 Code's `replaceText`). On V1 an agent that reports per-step message
-/// ids without `whole` messages (e.g. `agy acp`) stays in one run across consecutive prose/thinking
-/// steps when no tool call intervened, splitting only after a tool call (`saw_tool`). When a split
-/// does occur, the session marks it with [`DriverEvent::ResponseBoundary`] so the daemon opens a new
-/// message for it.
+/// message can replace it (T3 Code's `replaceText`). When `merge_without_tool` is set (for V1
+/// flavors such as `agy acp` that emit per-step message ids without `whole` messages), consecutive
+/// prose/thinking steps stay in one run when no tool call intervened, splitting only after a tool
+/// call (`saw_tool`). When a split does occur, the session marks it with [`DriverEvent::ResponseBoundary`]
+/// so the daemon opens a new message for it.
 #[derive(Default)]
 struct MessageIds {
     count: u64,
@@ -604,18 +609,19 @@ impl MessageIds {
     }
 
     /// The run a chunk of `part` belongs to, with `delta` added (possibly prefixed with a paragraph
-    /// break on V1 when joining consecutive named steps). On V2, a new `source` always starts a new
-    /// run; on V1, a new `source` splits only if a tool call started since the run opened.
-    fn chunk(&mut self, part: Part, source: Option<&str>, delta: &str, v2: bool) -> (String, String) {
+    /// break when joining consecutive named steps). When `merge_without_tool` is false (default V1 and
+    /// all V2), a new `source` always starts a new run; when true, a new `source` splits only if a
+    /// tool call started since the run opened.
+    fn chunk(&mut self, part: Part, source: Option<&str>, delta: &str, merge_without_tool: bool) -> (String, String) {
         let slot = part as usize;
         let slot_changed = matches!((source, &self.sources[slot]), (Some(source), Some(last)) if source != last);
         let any_changed = source.is_some_and(|source| self.sources.iter().flatten().any(|last| last != source));
-        let should_split = if v2 { slot_changed } else { self.saw_tool && any_changed };
+        let should_split = if merge_without_tool { self.saw_tool && any_changed } else { slot_changed };
         if should_split {
             self.split = true;
             self.close();
         }
-        let continued_new_source = !should_split && !v2 && slot_changed;
+        let continued_new_source = !should_split && merge_without_tool && slot_changed;
         let id = self.current();
         if let Some(source) = source {
             self.sources[slot] = Some(source.to_owned());
@@ -643,7 +649,7 @@ impl MessageIds {
         }
         self.split |= self.open;
         self.close();
-        let (message_id, delta) = self.chunk(part, source, &text, true);
+        let (message_id, delta) = self.chunk(part, source, &text, false);
         match part {
             Part::Text => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
             Part::Thinking => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta },
@@ -1006,6 +1012,7 @@ impl<F: AcpFlavor> Connection<F> {
                 if F::BACKGROUND_REPLIES && output && shared.open_background_turn() {
                     events.emit(DriverEvent::ResponseStarted);
                 }
+                let merge_without_tool = F::MERGE_CONSECUTIVE_V1_MESSAGES && !v2;
                 let event = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => {
                         if F::AGENT_IMAGES
@@ -1025,7 +1032,8 @@ impl<F: AcpFlavor> Connection<F> {
                             Some(messages.lock().await.whole(Part::Text, source.as_deref(), wire::chunk_text(&c.content)))
                         } else {
                             let delta = wire::chunk_text(&c.content);
-                            let (message_id, delta) = messages.lock().await.chunk(Part::Text, source.as_deref(), &delta, v2);
+                            let (message_id, delta) =
+                                messages.lock().await.chunk(Part::Text, source.as_deref(), &delta, merge_without_tool);
                             Some(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
@@ -1035,7 +1043,8 @@ impl<F: AcpFlavor> Connection<F> {
                         if whole {
                             Some(messages.lock().await.whole(Part::Thinking, source.as_deref(), text))
                         } else {
-                            let (message_id, delta) = messages.lock().await.chunk(Part::Thinking, source.as_deref(), &text, v2);
+                            let (message_id, delta) =
+                                messages.lock().await.chunk(Part::Thinking, source.as_deref(), &text, merge_without_tool);
                             Some(DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
@@ -1664,21 +1673,21 @@ mod message_ids_tests {
     #[test]
     fn v1_consecutive_named_text_messages_without_a_tool_stay_in_one_message() {
         let mut ids = MessageIds::default();
-        let (first, d1) = ids.chunk(Part::Text, Some("step-76"), "Inspected production.", false);
+        let (first, d1) = ids.chunk(Part::Text, Some("step-76"), "Inspected production.", true);
         assert_eq!(d1, "Inspected production.");
         assert!(!ids.take_split());
 
         // Second step already starts with "\n\n" (as agy acp emits after a background wakeup).
-        let (second, d2) = ids.chunk(Part::Text, Some("step-78"), "\n\nBackground check finished.", false);
+        let (second, d2) = ids.chunk(Part::Text, Some("step-78"), "\n\nBackground check finished.", true);
         assert_eq!(second, first);
         assert_eq!(d2, "\n\nBackground check finished.");
         assert!(!ids.take_split());
 
         // Second step without a leading newline gets a paragraph break once, not on later chunks.
         let mut ids = MessageIds::default();
-        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", false);
-        let (cont_id, cont_d1) = ids.chunk(Part::Text, Some("step-2"), "Second part", false);
-        let (cont_id2, cont_d2) = ids.chunk(Part::Text, Some("step-2"), " continues.", false);
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", true);
+        let (cont_id, cont_d1) = ids.chunk(Part::Text, Some("step-2"), "Second part", true);
+        let (cont_id2, cont_d2) = ids.chunk(Part::Text, Some("step-2"), " continues.", true);
         assert_eq!(cont_id, first);
         assert_eq!(cont_id2, first);
         assert_eq!(cont_d1, "\n\nSecond part");
@@ -1689,9 +1698,9 @@ mod message_ids_tests {
     #[test]
     fn v1_named_text_followed_by_thinking_and_text_without_a_tool_stays_in_one_message() {
         let mut ids = MessageIds::default();
-        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", false);
-        let (think_id, think_d) = ids.chunk(Part::Thinking, Some("step-2"), "Processing wakeup.", false);
-        let (text_id, text_d) = ids.chunk(Part::Text, Some("step-2"), "Second part.", false);
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", true);
+        let (think_id, think_d) = ids.chunk(Part::Thinking, Some("step-2"), "Processing wakeup.", true);
+        let (text_id, text_d) = ids.chunk(Part::Text, Some("step-2"), "Second part.", true);
         assert_eq!(think_id, first);
         assert_eq!(text_id, first);
         assert_eq!(think_d, "Processing wakeup.");
@@ -1702,30 +1711,31 @@ mod message_ids_tests {
     #[test]
     fn v1_named_messages_split_when_a_tool_call_intervenes() {
         let mut ids = MessageIds::default();
-        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", false);
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", true);
         ids.tool_started();
-        let (second, d2) = ids.chunk(Part::Text, Some("step-2"), "Found it.", false);
+        let (second, d2) = ids.chunk(Part::Text, Some("step-2"), "Found it.", true);
         assert_ne!(second, first);
         assert_eq!(d2, "Found it.");
         assert!(ids.take_split());
 
         // Thinking first after a tool call also splits.
         let mut ids = MessageIds::default();
-        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", false);
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", true);
         ids.tool_started();
-        let (think_id, _) = ids.chunk(Part::Thinking, Some("step-2"), "Analyzing output.", false);
+        let (think_id, _) = ids.chunk(Part::Thinking, Some("step-2"), "Analyzing output.", true);
         assert_ne!(think_id, first);
         assert!(ids.take_split());
-        let (text_id, _) = ids.chunk(Part::Text, Some("step-2"), "Found it.", false);
+        let (text_id, _) = ids.chunk(Part::Text, Some("step-2"), "Found it.", true);
         assert_eq!(text_id, think_id);
         assert!(!ids.take_split());
     }
 
     #[test]
     fn v2_different_named_messages_still_split_without_a_tool() {
+        // Applies to both default ACP V1 (`MERGE_CONSECUTIVE_V1_MESSAGES = false`) and ACP V2.
         let mut ids = MessageIds::default();
-        let (first, _) = ids.chunk(Part::Text, Some("m1"), "First.", true);
-        let (second, d2) = ids.chunk(Part::Text, Some("m2"), "Second.", true);
+        let (first, _) = ids.chunk(Part::Text, Some("m1"), "First.", false);
+        let (second, d2) = ids.chunk(Part::Text, Some("m2"), "Second.", false);
         assert_ne!(second, first);
         assert_eq!(d2, "Second.");
         assert!(ids.take_split());
