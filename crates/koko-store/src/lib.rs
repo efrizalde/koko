@@ -1209,13 +1209,14 @@ impl Store {
         })
     }
 
-    /// Archived top-level threads per project (of one project when given), the ones a person can bring back.
+    /// Archived threads per project (of one project when given): top-level threads a person can bring
+    /// back, plus finished children archived with a parent (#457), which fold into the parent's row.
     pub fn archived_thread_counts(&self, project_id: Option<ProjectId>) -> Result<Vec<(ProjectId, u32)>> {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT project_id, COUNT(*) FROM threads
-                 WHERE status = 'archived' AND parent_thread_id IS NULL AND subagent IS NULL AND delegation IS NULL
-                   AND inbound IS NULL AND (?1 IS NULL OR project_id = ?1)
+                 WHERE status = 'archived' AND inbound IS NULL AND (?1 IS NULL OR project_id = ?1)
+                   AND ((parent_thread_id IS NULL AND subagent IS NULL AND delegation IS NULL) OR archived_with IS NOT NULL)
                  GROUP BY project_id ORDER BY project_id",
             )?;
             let rows = st.query_map([project_id.map(|id| id.to_string())], |r| Ok((parse_uuid(r.get::<_, String>(0)?)?, r.get(1)?)))?;
@@ -1369,9 +1370,30 @@ impl Store {
     pub fn thread_unarchive(&self, id: ThreadId, now: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET status = 'idle', older_at = NULL, settled_manually = 0, older_reset_at = ?2 WHERE id = ?1 AND status = 'archived'",
+                "UPDATE threads SET status = 'idle', older_at = NULL, settled_manually = 0, older_reset_at = ?2, archived_with = NULL WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339()],
             )? > 0)
+        })
+    }
+
+    /// Mark (or clear) the thread this one was archived with (#457). Only the
+    /// archive cascade and a single-thread archive write it.
+    pub fn thread_set_archived_with(&self, id: ThreadId, archived_with: Option<ThreadId>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET archived_with = ?2 WHERE id = ?1",
+                params![id.to_string(), archived_with.map(|id| id.to_string())],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The archived children that went with `parent` in one archive batch
+    /// (#457), oldest first: exactly the set restoring it brings back.
+    pub fn threads_archived_with(&self, parent: ThreadId) -> Result<Vec<Thread>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE archived_with = ?1 AND status = 'archived' ORDER BY created_at, id"))?;
+            Ok(known_threads(st.query_map([parent.to_string()], row_to_thread)?)?)
         })
     }
 
@@ -1381,8 +1403,8 @@ impl Store {
     pub fn thread_unarchive_restoring_place(&self, id: ThreadId, now: DateTime<Utc>, updated_at: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2, updated_at = ?3,
-                    snoozed_until = NULL, snoozed_indefinitely = 0
+                "UPDATE threads SET status = 'idle', older_at = NULL, settled_manually = 0, older_reset_at = ?2, updated_at = ?3,
+                    snoozed_until = NULL, snoozed_indefinitely = 0, archived_with = NULL
                  WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339(), updated_at.to_rfc3339()],
             )? > 0)
@@ -2914,7 +2936,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3075,6 +3097,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         branch: r.get(31)?,
         comparison_group_id: r.get(36)?,
+        archived_with: r.get::<_, Option<String>>(37)?.map(parse_uuid).transpose()?,
         // A stored list this build cannot read is no tags, never a lost row.
         tags: r
             .get::<_, Option<String>>(30)?
@@ -3277,8 +3300,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode, comparison_group_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode, comparison_group_id, archived_with)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -3326,6 +3349,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.branch,
             (!t.interaction_mode.is_default()).then(|| t.interaction_mode.as_str()),
             t.comparison_group_id,
+            t.archived_with.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -3744,6 +3768,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -3828,6 +3853,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -3974,6 +4000,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -4103,6 +4130,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -4943,6 +4971,7 @@ mod orchestration_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -5722,6 +5751,7 @@ mod coordinator_upgrade_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,

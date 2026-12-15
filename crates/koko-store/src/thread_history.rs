@@ -151,8 +151,8 @@ impl Store {
             })?;
             let mut found = Vec::with_capacity(limit as usize + 1);
             while let Some(row) = rows.next()? {
-                // The thread columns end at comparison_group_id (36); the search rank and snapshot second follow it.
-                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(37)?, created_second: row.get(38)? });
+                // The thread columns end at archived_with (37); the search rank and snapshot second follow it.
+                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(38)?, created_second: row.get(39)? });
             }
             let has_more = found.len() > limit as usize;
             found.truncate(limit as usize);
@@ -281,7 +281,7 @@ fn search_sql() -> String {
          )
          SELECT id,project_id,title,provider_kind,provider_instance,model,effort,permission_mode,status,
                 worktree_path,worktree_branch,cwd,provider_session_id,pinned,created_at,updated_at,last_seq,
-                parent_thread_id,coordinator_project_id,subagent,delegation,members,origin,inbound,moved,older_at,keep_out_of_older,forked_from,diff_layout,quoted_from,tags,branch,snoozed_until,snoozed_indefinitely,snooze_woke_at,interaction_mode,comparison_group_id,preference_rank,created_second
+                parent_thread_id,coordinator_project_id,subagent,delegation,members,origin,inbound,moved,older_at,keep_out_of_older,forked_from,diff_layout,quoted_from,tags,branch,snoozed_until,snoozed_indefinitely,snooze_woke_at,interaction_mode,comparison_group_id,archived_with,preference_rank,created_second
          FROM candidates
          WHERE (created_second<:snapshot_second OR (created_second=:snapshot_second AND id<=:snapshot_id))
            AND (:cursor_rank IS NULL OR preference_rank>:cursor_rank
@@ -620,6 +620,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,

@@ -758,6 +758,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,

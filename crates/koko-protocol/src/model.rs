@@ -826,6 +826,13 @@ pub struct Thread {
     /// never clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Set while this thread is archived because the thread named here was
+    /// archived and this finished child went with it (#457). Restoring that
+    /// thread brings back exactly the children carrying its id; archiving or
+    /// restoring this thread on its own clears it. Only the archive cascade
+    /// writes it; a thread upsert never touches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_with: Option<ThreadId>,
     /// The person's own labels for organizing the sidebar (urgent, waiting,
     /// experiment). Only `threads.update` writes them; they never reach the
     /// agent. Bounded by [`normalize_thread_tags`].

@@ -225,7 +225,7 @@ impl Orchestrator {
     /// until that thread goes too.
     pub(crate) async fn delete_thread(&self, thread_id: ThreadId) -> Result<()> {
         let thread = self.inner.store.thread_get(thread_id)?;
-        self.archive_thread(thread_id).await?;
+        self.archive_thread_for_cleanup(thread_id).await?;
         self.inner.store.thread_delete(thread_id)?;
         if let Some(thread) = thread
             && is_free_chat_project(thread.project_id)

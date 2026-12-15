@@ -17,13 +17,14 @@ import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type Sno
 
 /** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
 export async function archiveThread(threadId: string, updatedAt?: string) {
-  await mutate("threads.archive", { thread_id: threadId });
-  showArchivedToast(threadId, updatedAt);
+  const result = await mutate("threads.archive", { thread_id: threadId });
+  showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
 }
 
-/** "Thread archived · Undo": Undo brings the thread back to its exact prior place. */
-export function showArchivedToast(threadId: string, updatedAt?: string) {
-  showToast("Thread archived", { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
+/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place. */
+export function showArchivedToast(threadId: string, updatedAt?: string, archivedChildren = 0) {
+  const label = archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? "" : "s"}` : "Thread archived";
+  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
 }
 
 /** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */

@@ -2369,11 +2369,33 @@ method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), Thre
 pub struct ThreadsArchiveParams {
     pub thread_id: ThreadId,
 }
-method!(ThreadsArchive, "threads.archive", Some(Scope::OrchestrationOperate), ThreadsArchiveParams, Empty);
+/// What one archive took with it: the finished child threads archived in the
+/// same batch (#457), so a confirmation or Undo toast can name the count.
+/// Empty when only the named thread went (or it was already archived).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsArchiveResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_child_thread_ids: Vec<ThreadId>,
+}
+method!(ThreadsArchive, "threads.archive", Some(Scope::OrchestrationOperate), ThreadsArchiveParams, ThreadsArchiveResult);
+
+/// What archiving this thread would take with it (#457), without archiving
+/// anything: a confirmation names the count before the person commits.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsArchivePreviewParams {
+    pub thread_id: ThreadId,
+}
+method!(
+    ThreadsArchivePreview,
+    "threads.archive_preview",
+    Some(Scope::OrchestrationOperate),
+    ThreadsArchivePreviewParams,
+    ThreadsArchiveResult
+);
 
 /// Bring an archived thread back: it is idle again, at the top of its project's list, and can be continued.
-/// A worktree that cleanup removed comes back with the next message. Delegated agents and subagent threads it
-/// had stay archived.
+/// A worktree that cleanup removed comes back with the next message. Finished delegated children archived with it come back with it (#457); children archived
+/// separately, still-active children and subagent threads stay as they are.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsUnarchiveParams {
     pub thread_id: ThreadId,
@@ -7986,6 +8008,7 @@ registry!(
     ThreadsRecoverOmpAnswer,
     ThreadsUpdate,
     ThreadsArchive,
+    ThreadsArchivePreview,
     ThreadsUnarchive,
     ThreadsSend,
     ThreadsSteer,

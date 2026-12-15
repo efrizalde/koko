@@ -506,6 +506,12 @@ export interface Thread {
    */
   branch?: string | null;
   /**
+   * Set while this thread is archived because the thread named here was
+   * archived and this finished child went with it (#457). Restoring that
+   * thread brings back exactly the children carrying its id.
+   */
+  archived_with?: ThreadId | null;
+  /**
    * The person's own labels for organizing the sidebar (#307). Absent when
    * untagged; only `threads.update` writes them and they never reach the
    * agent. At most 8 tags of 24 characters (`threadTags.ts`).
@@ -3401,7 +3407,16 @@ export interface ThreadsArchiveParams {
   thread_id: ThreadId;
 }
 
-/** Bring an archived thread back as idle; its worktree returns with the next message. Children stay archived. */
+/** The finished child threads archived in the same batch (#457), for naming the count. */
+export interface ThreadsArchiveResult {
+  archived_child_thread_ids?: ThreadId[];
+}
+
+export interface ThreadsArchivePreviewParams {
+  thread_id: ThreadId;
+}
+
+/** Bring an archived thread back as idle; its worktree returns with the next message. Children archived with it return too; separately archived children stay. */
 export interface ThreadsUnarchiveParams {
   thread_id: ThreadId;
   /** Archive Undo: restore this pre-archive `updated_at` so the thread keeps its exact place. */
@@ -6971,7 +6986,8 @@ export interface Methods {
   "threads.find": [ThreadsFindParams, ThreadsFindResult];
   "threads.export": [ThreadsExportParams, ThreadsExportResult];
   "threads.update": [ThreadsUpdateParams, Thread];
-  "threads.archive": [ThreadsArchiveParams, Empty];
+  "threads.archive": [ThreadsArchiveParams, ThreadsArchiveResult];
+  "threads.archive_preview": [ThreadsArchivePreviewParams, ThreadsArchiveResult];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
   "threads.send": [ThreadsSendParams, ThreadsSendResult];
   "threads.release": [ThreadsInterruptParams, Empty];
