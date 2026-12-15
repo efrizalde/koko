@@ -564,12 +564,12 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
     })
   }
   if (problem.kind === "invalid_input" && problem.subject === REQUEST_TOO_LARGE_SUBJECT) {
-    return {
+    return view({
       title: "The request was too large",
       body: "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
       secondary: copyDetail,
       retryable: false,
-    }
+    })
   }
   if (problem.kind === "offline" && problem.subject === "network") {
     return view({
