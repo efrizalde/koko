@@ -2965,6 +2965,15 @@ export type ScheduleMachine =
   | { kind: "any" };
 
 export type ScheduleThreadPolicy = "continue" | "new_each" | "fresh_session";
+/** What deleting a schedule does with the threads its runs started (#301). The default keeps them. */
+export type ScheduleSessionsOnDelete = "keep" | "archive" | "delete";
+export interface SchedulesDeleteResult {
+  stopped?: number;
+  archived?: number;
+  deleted?: number;
+  /** Machines whose in-progress run could not be stopped, by name. Only with `keep`. */
+  unreachable?: string[];
+}
 export type ScheduleMissed = "run_once" | "skip";
 
 export interface ScheduleDraft {
@@ -5213,6 +5222,8 @@ export const NETWORK_FEATURES = {
   relayPage: "relay.page.v1",
   /** The machine keeps the schedules that run on it (`schedules.move`, `peer.schedules.adopt`); older ones are asked to start runs. */
   schedulesHome: "schedules.home.v1",
+  /** The home machine can ask this machine to stop, archive or delete a schedule's session threads (#301). */
+  schedulesSessions: "schedules.sessions.v1",
 } as const;
 
 /** Scopes only a daemon-to-daemon grant carries, never a device token. */
@@ -6320,7 +6331,7 @@ export interface Methods {
   "schedules.set_enabled": [{ id: ScheduleId; enabled: boolean }, Schedule];
   /** Point a schedule that keeps its thread at another thread, or at none for a new kept thread. */
   "schedules.keep_thread": [{ id: ScheduleId; thread_id?: ThreadId | null; machine_id?: string }, Schedule];
-  "schedules.delete": [{ id: ScheduleId }, Empty];
+  "schedules.delete": [{ id: ScheduleId; sessions?: ScheduleSessionsOnDelete }, SchedulesDeleteResult];
   "schedules.run": [{ id: ScheduleId }, ScheduleRun];
   /** Hand a schedule, with its run history, to the machine that should keep it; the result is its copy there. */
   "schedules.move": [{ id: ScheduleId; machine_id: string; draft?: ScheduleDraft | null }, Schedule];

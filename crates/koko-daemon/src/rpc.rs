@@ -1097,7 +1097,7 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            let schedule = state.orchestrator.schedule_set_enabled(p).map_err(schedule_err)?;
+            let schedule = state.orchestrator.schedule_set_enabled(p).await.map_err(schedule_err)?;
             ok(state.orchestrator.stamp(schedule))
         }
         SchedulesKeepThread::NAME => {
@@ -1109,12 +1109,11 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.stamp(schedule))
         }
         SchedulesDelete::NAME => {
-            let p: ScheduleRef = parse(params)?;
+            let p: SchedulesDeleteParams = parse(params)?;
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            state.orchestrator.schedule_delete(p.id).map_err(schedule_err)?;
-            ok(Empty {})
+            ok(state.orchestrator.schedule_delete(p).await.map_err(schedule_err)?)
         }
         SchedulesRun::NAME => {
             let p: ScheduleRef = parse(params)?;

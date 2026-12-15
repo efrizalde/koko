@@ -638,6 +638,8 @@ expression: scopes
   - "orchestration:operate"
 - - peer.schedules.adopt
   - "machine:delegate"
+- - peer.schedules.sessions
+  - "machine:delegate"
 - - schedules.approve
   - "orchestration:operate"
 - - schedules.share

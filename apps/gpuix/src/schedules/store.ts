@@ -14,6 +14,7 @@ import type {
   Schedule,
   ScheduleDraft,
   ScheduleRun,
+  ScheduleSessionsOnDelete,
   ScheduleTiming,
   SchedulesChangedNotification,
   Thread,
@@ -57,9 +58,51 @@ interface State {
   deleting: string | null
   /** This computer's projects whose `.koko/schedules.json` can't be read as a whole (#300). */
   repoProblems: RepoScheduleProblem[]
+  /** Suggested automations (#301) dismissed for good, by template id. Saved on this computer. */
+  dismissedSuggestions: string[]
+  /** "Not now" on the Suggested section: hidden until the app restarts. */
+  suggestionsHidden: boolean
 }
 
-let state: State = { schedules: {}, loaded: false, error: null, holderErrors: {}, timeZone: '', openId: null, creating: null, deleting: null, repoProblems: [] }
+const suggestionsFile = () => path.join(configDir(), 'schedules-suggestions.json')
+function loadDismissed(): string[] {
+  try {
+    const saved = JSON.parse(readFileSync(suggestionsFile(), 'utf8')) as { dismissed?: unknown }
+    return Array.isArray(saved.dismissed) ? saved.dismissed.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+let state: State = {
+  schedules: {},
+  loaded: false,
+  error: null,
+  holderErrors: {},
+  timeZone: '',
+  openId: null,
+  creating: null,
+  deleting: null,
+  repoProblems: [],
+  dismissedSuggestions: loadDismissed(),
+  suggestionsHidden: false,
+}
+
+/** Dismiss a suggested automation for good (#301); "Not now" only hides the section for this run. */
+export function dismissSuggestion(id: string) {
+  const dismissedSuggestions = [...new Set([...state.dismissedSuggestions, id])]
+  setSchedules({ dismissedSuggestions })
+  try {
+    mkdirSync(configDir(), { recursive: true })
+    const file = suggestionsFile()
+    writeFileSync(`${file}.tmp`, JSON.stringify({ dismissed: dismissedSuggestions }))
+    renameSync(`${file}.tmp`, file)
+  } catch {}
+}
+
+export function hideSuggestions() {
+  setSchedules({ suggestionsHidden: true })
+}
 const listeners = new Set<() => void>()
 export const scheduleState = () => state
 export function setSchedules(patch: Partial<State>) {
@@ -388,16 +431,30 @@ export async function shareSchedule(schedule: ListedSchedule) {
   }
 }
 
-export async function deleteSchedule(key: string) {
+/**
+ * Delete a schedule, doing `sessions` with the threads its runs started (#301; default keep, the dialog's
+ * preselected choice). Returns whether it was deleted: archiving or deleting sessions on a machine that
+ * can't be reached refuses and keeps the schedule, so the dialog stays open for another choice.
+ */
+export async function deleteSchedule(key: string, sessions: ScheduleSessionsOnDelete = 'keep'): Promise<boolean> {
   const schedule = state.schedules[key]
-  if (!schedule) return
+  if (!schedule) return false
   try {
-    await holderClient(schedule.holder).call('schedules.delete', { id: schedule.id })
+    const result = await holderClient(schedule.holder).call('schedules.delete', { id: schedule.id, sessions })
     dropFrom(schedule.holder, schedule.id)
     publish({ openId: state.openId === key ? null : state.openId })
-    toast(`${schedule.name} deleted`)
+    const done =
+      sessions === 'archive' && result.archived
+        ? `, ${result.archived} session${result.archived === 1 ? '' : 's'} archived`
+        : sessions === 'delete' && result.deleted
+          ? `, ${result.deleted} session${result.deleted === 1 ? '' : 's'} deleted`
+          : ''
+    toast(`${schedule.name} deleted${done}`)
+    if (result.unreachable?.length) toast(`Its run on ${result.unreachable.join(', ')} could not be stopped`)
+    return true
   } catch (error) {
     toastProblem(error, { action: 'delete the schedule' })
+    return false
   }
 }
 

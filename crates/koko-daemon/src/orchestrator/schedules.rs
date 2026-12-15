@@ -166,6 +166,16 @@ pub(super) enum Placement {
     Peer { id: String, name: String },
 }
 
+/// One thread a schedule's runs started, as `schedule_session_threads` reads it (#301).
+#[derive(Debug, Clone)]
+struct SessionThread {
+    thread_id: ThreadId,
+    /// Empty: this machine.
+    machine_id: String,
+    machine_name: String,
+    in_progress: bool,
+}
+
 fn first_line(prompt: &str) -> String {
     let line = prompt.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("Schedule");
     let mut name: String = line.chars().take(NAME_MAX_CHARS).collect();
@@ -702,11 +712,18 @@ impl Orchestrator {
         self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
     }
 
-    pub fn schedule_set_enabled(&self, params: SchedulesSetEnabledParams) -> Result<Schedule> {
+    /// `schedules.set_enabled`. Pausing also stops a run still in progress (#301): the pause lands first,
+    /// so no new run can claim while the current one is being stopped. A run on a machine that cannot be
+    /// reached keeps going there; the pause itself still applies.
+    pub async fn schedule_set_enabled(&self, params: SchedulesSetEnabledParams) -> Result<Schedule> {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         // A shared schedule is checked first: one that says it's on but isn't approved can't be confirmed on.
         if let Some(repo) = &schedule.repo {
-            return self.shared_set_enabled(schedule.clone(), repo.clone(), params.enabled);
+            let updated = self.shared_set_enabled(schedule.clone(), repo.clone(), params.enabled)?;
+            if !params.enabled {
+                self.schedule_stop_in_progress(&updated).await;
+            }
+            return Ok(updated);
         }
         if schedule.enabled == params.enabled {
             return Ok(schedule);
@@ -720,7 +737,215 @@ impl Orchestrator {
         {
             return Err(ScheduleError::Invalid("Its time has passed. Pick a new time, then resume it.".into()).into());
         }
-        self.schedule_update(SchedulesUpdateParams { id: params.id, draft })
+        let updated = self.schedule_update(SchedulesUpdateParams { id: params.id, draft })?;
+        if !params.enabled {
+            self.schedule_stop_in_progress(&updated).await;
+        }
+        Ok(updated)
+    }
+
+    /// The threads this schedule's runs started, each once, with the machine it is on (empty: here) and
+    /// whether a run in it is still in progress. The kept thread counts even when no run records it yet.
+    fn schedule_session_threads(&self, schedule: &Schedule) -> Result<Vec<SessionThread>> {
+        let mut out: Vec<SessionThread> = Vec::new();
+        let mut push = |thread_id: ThreadId, machine_id: &str, machine_name: &str, in_progress: bool| match out
+            .iter_mut()
+            .find(|row| row.thread_id == thread_id && row.machine_id == machine_id)
+        {
+            Some(row) => row.in_progress |= in_progress,
+            None => out.push(SessionThread {
+                thread_id,
+                machine_id: machine_id.to_string(),
+                machine_name: machine_name.to_string(),
+                in_progress,
+            }),
+        };
+        for run in self.inner.store.schedule_runs(schedule.id, u32::MAX)? {
+            if let Some(thread_id) = run.thread_id {
+                let in_progress =
+                    run.ended_at.is_none() && matches!(run.outcome, ScheduleRunOutcome::Started | ScheduleRunOutcome::Starting);
+                push(thread_id, &run.machine_id, &run.machine_name, in_progress);
+            }
+        }
+        if let Some(thread_id) = schedule.thread_id {
+            push(thread_id, &schedule.thread_machine_id, "", false);
+        }
+        Ok(out)
+    }
+
+    /// Stop the runs of this schedule still in progress, here and on the machines they started on.
+    /// Returns how many were stopped and the names of machines that could not be asked.
+    async fn schedule_stop_in_progress(&self, schedule: &Schedule) -> (u32, Vec<String>) {
+        let rows = match self.schedule_session_threads(schedule) {
+            Ok(rows) => rows.into_iter().filter(|row| row.in_progress).collect::<Vec<_>>(),
+            Err(error) => {
+                tracing::warn!(schedule = %schedule.id, %error, "could not read a schedule's runs to stop them");
+                return (0, Vec::new());
+            }
+        };
+        self.schedule_sessions_act(schedule, &rows, ScheduleSessionAction::Stop).await
+    }
+
+    /// Do `action` to `rows` (this schedule's session threads): the ones here directly, the rest by asking
+    /// their machine (`peer.schedules.sessions`, only where it lists `schedules.sessions.v1`). Returns how
+    /// many threads it reached and the names of machines it could not reach or that refused some.
+    async fn schedule_sessions_act(
+        &self,
+        schedule: &Schedule,
+        rows: &[SessionThread],
+        action: ScheduleSessionAction,
+    ) -> (u32, Vec<String>) {
+        let mut touched = 0u32;
+        let mut unreachable: Vec<String> = Vec::new();
+        let mut by_machine: Vec<(String, String, Vec<ThreadId>)> = Vec::new();
+        for row in rows {
+            match by_machine.iter_mut().find(|(id, _, _)| *id == row.machine_id) {
+                Some((_, _, ids)) => ids.push(row.thread_id),
+                None => by_machine.push((row.machine_id.clone(), row.machine_name.clone(), vec![row.thread_id])),
+            }
+        }
+        for (machine_id, machine_name, thread_ids) in by_machine {
+            let here = machine_id.is_empty() || self.remote_hub().is_some_and(|hub| hub.self_id() == machine_id);
+            if here {
+                for thread_id in thread_ids {
+                    match self.schedule_session_act_here(thread_id, action).await {
+                        Ok(true) => touched += 1,
+                        Ok(false) => {}
+                        Err(error) => tracing::warn!(%thread_id, %error, "could not settle a schedule's session thread"),
+                    }
+                }
+                continue;
+            }
+            let name = self
+                .remote_hub()
+                .and_then(|hub| hub.target(&machine_id))
+                .map(|target| target.name)
+                .unwrap_or_else(|| machine_label(&machine_name).to_string());
+            match self.schedule_sessions_peer(schedule.id, &machine_id, thread_ids.clone(), action).await {
+                Some(reached) => {
+                    touched += reached;
+                    if (reached as usize) < thread_ids.len() {
+                        unreachable.push(name);
+                    }
+                }
+                None => unreachable.push(name),
+            }
+        }
+        (touched, unreachable)
+    }
+
+    /// Ask one machine to settle some of this schedule's session threads. `None`: it cannot be asked
+    /// (offline, gone, or too old to list `schedules.sessions.v1`).
+    async fn schedule_sessions_peer(
+        &self,
+        schedule_id: ScheduleId,
+        machine_id: &str,
+        thread_ids: Vec<ThreadId>,
+        action: ScheduleSessionAction,
+    ) -> Option<u32> {
+        let hub = self.remote_hub()?;
+        let target = hub.target(machine_id)?;
+        if !target.online || target.paused || !has_feature(&target, features::SCHEDULES_SESSIONS_V1) {
+            return None;
+        }
+        let params = PeerSchedulesSessionsParams { schedule_id, thread_ids, action };
+        let value = serde_json::to_value(params).ok()?;
+        match hub.call(machine_id, methods::PeerSchedulesSessions::NAME, value).await {
+            Ok(value) => serde_json::from_value::<PeerSchedulesSessionsResult>(value).ok().map(|result| result.touched),
+            Err(error) => {
+                tracing::warn!(machine = %target.name, ?error, "could not settle a schedule's sessions there");
+                None
+            }
+        }
+    }
+
+    /// One session thread on this machine. `false`: it was already gone (for stop), or is not this
+    /// schedule's to touch when a peer asked (checked by the caller).
+    async fn schedule_session_act_here(&self, thread_id: ThreadId, action: ScheduleSessionAction) -> Result<bool> {
+        match action {
+            ScheduleSessionAction::Stop => {
+                let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(false) };
+                if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                    // A run that just started may not have its agent session up yet; pausing or
+                    // deleting right then must still stop it, so wait for the session to appear.
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        match self.stop_thread(thread_id, "the schedule was paused or deleted").await {
+                            Ok(()) => break,
+                            Err(error)
+                                if error.to_string().contains("no live session")
+                                    && tokio::time::Instant::now() < deadline
+                                    && self.inner.store.thread_get(thread_id)?.is_some_and(|thread| {
+                                        matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+                                    }) =>
+                            {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            ScheduleSessionAction::Archive => {
+                if self.inner.store.thread_get(thread_id)?.is_none() {
+                    return Ok(true);
+                }
+                self.archive_thread(thread_id).await?;
+                Ok(true)
+            }
+            ScheduleSessionAction::Delete => {
+                if self.inner.store.thread_get(thread_id)?.is_none() {
+                    return Ok(true);
+                }
+                // Archiving first stops the turn, closes the session, cleans worktrees and tells clients
+                // the thread left their lists; the row and its history go after.
+                self.archive_thread(thread_id).await?;
+                self.inner.store.thread_delete(thread_id)?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// `peer.schedules.sessions`: the home machine settles the threads this schedule's runs started here.
+    /// Each thread must carry the schedule's own row, so a member cannot name arbitrary threads.
+    pub(super) async fn peer_schedules_sessions(
+        &self,
+        params: PeerSchedulesSessionsParams,
+    ) -> Result<PeerSchedulesSessionsResult, RpcError> {
+        if params.thread_ids.len() > 1000 {
+            return Err(RpcError::invalid_params("at most 1000 session threads at a time"));
+        }
+        let internal = super::remote_delegation::internal;
+        let mut touched = 0u32;
+        for thread_id in params.thread_ids {
+            if self.inner.store.thread_get(thread_id).map_err(internal)?.is_none() {
+                // Already gone is the state archive and delete ask for; for stop there is nothing to stop.
+                if params.action != ScheduleSessionAction::Stop {
+                    touched += 1;
+                }
+                continue;
+            }
+            if !self.thread_started_by_schedule(thread_id, params.schedule_id).map_err(internal)? {
+                continue;
+            }
+            if self.schedule_session_act_here(thread_id, params.action).await.map_err(internal)? {
+                touched += 1;
+            }
+        }
+        Ok(PeerSchedulesSessionsResult { touched })
+    }
+
+    /// Whether this thread's first turns carry the schedule's row: it is a session that schedule started.
+    fn thread_started_by_schedule(&self, thread_id: ThreadId, schedule_id: ScheduleId) -> Result<bool> {
+        Ok(self.inner.store.events_for_thread(thread_id)?.iter().take(100).any(|event| {
+            match &event.payload {
+            EventPayload::TurnStarted { message, .. } => message.parts.iter().any(|part| {
+                matches!(part, ContentPart::SystemRow { kind: SystemRowKind::Schedule, schedule_id: Some(id), .. } if *id == schedule_id)
+            }),
+            _ => false,
+        }
+        }))
     }
 
     /// `schedules.keep_thread`: point the kept thread at another thread, or at none for a new one. The
@@ -767,21 +992,66 @@ impl Orchestrator {
         self.inner.store.schedule_get(params.id)?.ok_or_else(|| ScheduleError::NotFound.into())
     }
 
-    pub fn schedule_delete(&self, id: ScheduleId) -> Result<()> {
-        if let Some(schedule) = self.inner.store.schedule_get(id)?
-            && schedule.repo.as_ref().is_some_and(|repo| repo.retired_at.is_none())
-        {
+    /// `schedules.delete` (#301): stop a run still in progress, do what was chosen with the threads its
+    /// runs started, then remove the schedule and its run history. The schedule is paused first so no new
+    /// run claims while its sessions are being settled; when archiving or deleting them cannot reach a
+    /// machine that holds some, the schedule stays (paused) and the error says why.
+    pub async fn schedule_delete(&self, params: SchedulesDeleteParams) -> Result<SchedulesDeleteResult> {
+        let Some(schedule) = self.inner.store.schedule_get(params.id)? else {
+            return Err(ScheduleError::NotFound.into());
+        };
+        if schedule.repo.as_ref().is_some_and(|repo| repo.retired_at.is_none()) {
             return Err(ScheduleError::Invalid(
                 "This schedule comes from the repository. Remove it from .koko/schedules.json; its run history stays here until you delete it."
                     .into(),
             )
             .into());
         }
-        if !self.inner.store.schedule_delete(id)? {
+        if schedule.enabled {
+            let mut paused = schedule.clone();
+            paused.enabled = false;
+            paused.next_run_at = None;
+            paused.updated_at = Utc::now();
+            self.inner.store.schedule_save(&paused)?;
+            self.publish_schedule(params.id);
+        }
+        let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        let rows = self.schedule_session_threads(&schedule)?;
+        let mut result = SchedulesDeleteResult::default();
+        match params.sessions {
+            ScheduleSessionsOnDelete::Keep => {
+                let in_progress: Vec<_> = rows.iter().filter(|row| row.in_progress).cloned().collect();
+                let (stopped, unreachable) = self.schedule_sessions_act(&schedule, &in_progress, ScheduleSessionAction::Stop).await;
+                result.stopped = stopped;
+                result.unreachable = unreachable;
+            }
+            ScheduleSessionsOnDelete::Archive | ScheduleSessionsOnDelete::Delete => {
+                let action = if params.sessions == ScheduleSessionsOnDelete::Archive {
+                    ScheduleSessionAction::Archive
+                } else {
+                    ScheduleSessionAction::Delete
+                };
+                let (touched, unreachable) = self.schedule_sessions_act(&schedule, &rows, action).await;
+                if !unreachable.is_empty() {
+                    let verb = if action == ScheduleSessionAction::Archive { "archive" } else { "delete" };
+                    return Err(ScheduleError::Invalid(format!(
+                        "Some of this schedule's sessions are on {}, which can't be reached to {verb} them. The schedule is kept, paused. Bring that computer online and try again, or delete the schedule and keep its sessions.",
+                        unreachable.join(", ")
+                    ))
+                    .into());
+                }
+                if action == ScheduleSessionAction::Archive {
+                    result.archived = touched;
+                } else {
+                    result.deleted = touched;
+                }
+            }
+        }
+        if !self.inner.store.schedule_delete(params.id)? {
             return Err(ScheduleError::NotFound.into());
         }
-        self.publish_schedule(id);
-        Ok(())
+        self.publish_schedule(params.id);
+        Ok(result)
     }
 
     pub fn schedule_preview(&self, params: SchedulesPreviewParams) -> SchedulesPreviewResult {

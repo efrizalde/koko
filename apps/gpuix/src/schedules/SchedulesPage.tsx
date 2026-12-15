@@ -13,7 +13,9 @@ import { Icon, ICONS } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { timingShort } from './format.ts'
-import { REPO_SCHEDULES_FILE, scheduleRepoState, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
+import { SCHEDULE_TEMPLATES, templatePrefill } from './templates.ts'
+import { RadioRow } from '../kit/RadioRow.tsx'
+import { REPO_SCHEDULES_FILE, scheduleRepoState, type ScheduleSessionsOnDelete } from '../../../../packages/koko-client/src/types.ts'
 import { N } from '../nav/glyphs.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { ScheduleEditor } from './ScheduleEditor.tsx'
@@ -59,7 +61,7 @@ export function SchedulesPage({ width }: { width?: number }) {
         </EmptyHeader>
         <EmptyContent>
           <Button testId="schedules-create" variant="primary" icon="plus" onClick={() => newSchedule()}>New schedule</Button>
-          {empty && <Examples />}
+          {!openId && <Templates />}
         </EmptyContent>
       </Empty>
     )
@@ -76,36 +78,36 @@ export function SchedulesPage({ width }: { width?: number }) {
   )
 }
 
-/** Three ready-made schedules under "No schedules yet": each opens a new schedule with its name, prompt and timing filled in. */
-const EXAMPLES: { name: string; prompt: string; timing: ScheduleTiming; icon: string }[] = [
-  { name: 'Morning CI check', prompt: 'Check last night’s CI runs and open an issue for each new failure.', timing: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' }, icon: N.alert },
-  { name: 'Dependency updates', prompt: 'Update outdated dependencies, run the tests, and open a pull request if they pass.', timing: { kind: 'weekly', days: [1], time: '07:30' }, icon: N.refresh },
-  { name: 'Triage new issues', prompt: 'Label new issues, close duplicates, and tell me about anything urgent.', timing: { kind: 'every_hours', hours: 4, from: new Date().toISOString() }, icon: N.filter },
-]
-
-function Examples() {
+/** Starter templates (#301): each opens a new schedule with its name, prompt and timing filled in, unsaved. */
+function Templates() {
   const t = useTheme()
   const c = useControls()
   const card = { ...settingsCardStyle(t, useGlass()), borderRadius: 12 }
+  const start = (index: number) => {
+    const prefill = templatePrefill(SCHEDULE_TEMPLATES[index]!)
+    newSchedule(prefill.prompt, null, { name: prefill.name, timing: prefill.timing })
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, paddingTop: 28, width: 560 }}>
-      <Label color={t.textSecondary} size={12} lineHeight={16}>Start from an example</Label>
+      <Label color={t.textSecondary} size={12} lineHeight={16}>Start from a template</Label>
       <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-        {EXAMPLES.map((example, i) => (
+        {SCHEDULE_TEMPLATES.map((template, i) => (
           <div
-            key={example.name}
-            testId={`schedules-example-${i}`}
+            key={template.id}
+            testId={`schedules-template-${template.id}`}
             role="button"
             tabIndex={0}
-            onClick={() => newSchedule(example.prompt, null, { name: example.name, timing: { ...example.timing, ...(example.timing.kind === 'every_hours' ? { from: new Date().toISOString() } : {}) } as ScheduleTiming })}
-            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') newSchedule(example.prompt, null, { name: example.name, timing: example.timing }) }}
+            aria-label={`New schedule from template: ${template.name}`}
+            onClick={() => start(i)}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') start(i) }}
             style={{ ...card, display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexBasis: 0, minWidth: 0, padding: 11, cursor: 'pointer', hover: { borderColor: c.acc(0.35) }, focusVisible: { borderColor: c.focus } }}
           >
             <div style={{ display: 'flex', width: 26, height: 26, marginBottom: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: c.chip.bg, pointerEvents: 'none' }}>
-              <Icon source={example.icon} size={14} color={t.textSecondary} />
+              <Icon source={N[template.icon]} size={14} color={t.textSecondary} />
             </div>
-            <Label color={t.text} size={13} lineHeight={18} weight={600} truncate style={{ pointerEvents: 'none' }}>{example.name}</Label>
-            <Label color={t.textSecondary} size={12} lineHeight={16} truncate style={{ pointerEvents: 'none' }}>{timingShort(example.timing)}</Label>
+            <Label color={t.text} size={13} lineHeight={18} weight={600} style={{ pointerEvents: 'none' }}>{template.name}</Label>
+            <Label color={t.textSecondary} size={12} lineHeight={16} style={{ pointerEvents: 'none' }}>{template.blurb}</Label>
+            <Label color={t.textTertiary} size={12} lineHeight={16} truncate style={{ pointerEvents: 'none' }}>{timingShort(template.timing)}</Label>
           </div>
         ))}
       </div>
@@ -154,6 +156,12 @@ export function SchedulesBar() {
   )
 }
 
+const SESSION_CHOICES: { value: ScheduleSessionsOnDelete; title: string; description: string }[] = [
+  { value: 'keep', title: 'Keep its sessions', description: 'The threads its runs started stay as they are.' },
+  { value: 'archive', title: 'Archive its sessions', description: 'Only the threads this schedule started are archived.' },
+  { value: 'delete', title: 'Delete its sessions', description: 'Only those threads are deleted, history included. This cannot be undone.' },
+]
+
 function DeleteSchedule() {
   const id = useSchedules((s) => s.deleting)
   const schedules = useSchedules((s) => s.schedules)
@@ -161,16 +169,49 @@ function DeleteSchedule() {
   const [shown, setShown] = useState<string | null>(null)
   if (id && id !== shown) setShown(id)
   const schedule = schedules[id ?? shown ?? '']
+  // Keep is the preselected choice, every time the dialog opens for a schedule.
+  const [sessions, setSessions] = useState<ScheduleSessionsOnDelete>('keep')
+  const [forId, setForId] = useState<string | null>(null)
+  if (id && id !== forId) {
+    setForId(id)
+    setSessions('keep')
+  }
+  const [deleting, setDeleting] = useState(false)
   if (!schedule) return null
+  const confirm = async () => {
+    if (deleting) return
+    setDeleting(true)
+    try {
+      // A refusal (sessions on a machine that can't be reached) keeps the dialog open for another choice.
+      if (await deleteSchedule(listKey(schedule.holder, schedule.id), sessions)) {
+        setSchedules({ deleting: null })
+        openSchedule(null)
+      }
+    } finally {
+      setDeleting(false)
+    }
+  }
   return (
     <AlertDialog open={!!id} onOpenChange={(open) => { if (!open) setSchedules({ deleting: null }) }} width={448} testId="delete-schedule">
       <AlertDialogHeader>
         <AlertDialogTitle>{`Delete “${schedule.name}”?`}</AlertDialogTitle>
-        <AlertDialogDescription>It stops running and its run history is removed. The threads it started stay.</AlertDialogDescription>
+        <AlertDialogDescription>It stops running, a run in progress is stopped, and its run history is removed.</AlertDialogDescription>
       </AlertDialogHeader>
+      <div role="radiogroup" aria-label="Sessions this schedule started" style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 8, paddingRight: 8 }}>
+        {SESSION_CHOICES.map((choice) => (
+          <RadioRow
+            key={choice.value}
+            testId={`delete-schedule-sessions-${choice.value}`}
+            checked={sessions === choice.value}
+            title={choice.title}
+            description={choice.description}
+            onSelect={() => setSessions(choice.value)}
+          />
+        ))}
+      </div>
       <AlertDialogFooter>
         <AlertDialogClose variant="outline" testId="delete-schedule-cancel">Cancel</AlertDialogClose>
-        <AlertDialogClose variant="destructive" testId="delete-schedule-confirm" onClick={() => { void deleteSchedule(listKey(schedule.holder, schedule.id)); openSchedule(null) }}>Delete schedule</AlertDialogClose>
+        <Button variant="destructive" testId="delete-schedule-confirm" busy={deleting} onClick={() => void confirm()}>Delete schedule</Button>
       </AlertDialogFooter>
     </AlertDialog>
   )
