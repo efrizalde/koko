@@ -388,7 +388,7 @@ mod schedule_tests {
         assert!(!restarted.schedule.enabled && restarted.schedule.paused_reason.is_some());
 
         // Resuming without re-pointing re-checks the thread: the next run skips and pauses again.
-        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let resumed = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
         assert!(resumed.enabled && resumed.paused_reason.is_none() && resumed.moved_thread.is_none());
         let skipped = fire_at(&t, schedule.id, utc("2026-11-29T10:00:00Z")).await;
@@ -418,7 +418,7 @@ mod schedule_tests {
         let pointed = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
         assert_eq!((pointed.thread_id, pointed.paused_reason.clone()), (None, None));
         assert!(!pointed.enabled, "re-pointing alone does not resume");
-        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!(run.outcome, ScheduleRunOutcome::Started);
         assert_ne!(run.thread_id, Some(kept));
@@ -474,7 +474,7 @@ mod schedule_tests {
             .orchestrator
             .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(arrived), machine_id: String::new() })
             .unwrap();
-        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!((run.outcome, run.thread_id), (ScheduleRunOutcome::Started, Some(arrived)));
         eventually(|| async { (t.turns_started(arrived) == 2).then_some(()) }).await;
@@ -683,11 +683,11 @@ mod schedule_tests {
         assert!(refusal(t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap_err()).contains("approve"));
         let resume = SchedulesSetEnabledParams { id: schedule.id, enabled: true };
         t.fixture.store.schedule_save(&Schedule { enabled: false, next_run_at: None, ..schedule.clone() }).unwrap();
-        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).unwrap_err()).contains("approve"));
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).await.unwrap_err()).contains("approve"));
         // Its settings are the file's.
         let edit = SchedulesUpdateParams { id: schedule.id, draft: ScheduleDraft { prompt: "rm -rf".into(), ..schedule.draft() } };
         assert!(refusal(t.fixture.orchestrator.schedule_update_routed(edit).await.unwrap_err()).contains(".koko/schedules.json"));
-        assert!(refusal(t.fixture.orchestrator.schedule_delete(schedule.id).unwrap_err()).contains(".koko/schedules.json"));
+        assert!(refusal(t.fixture.orchestrator.schedule_delete(SchedulesDeleteParams { id: schedule.id, sessions: ScheduleSessionsOnDelete::Keep }).await.unwrap_err()).contains(".koko/schedules.json"));
         assert!(t.threads().is_empty());
     }
 
@@ -728,7 +728,7 @@ mod schedule_tests {
         t.fixture.orchestrator.schedules_fire_due(later + chrono::Duration::seconds(2)).await.unwrap();
         assert_eq!(t.runs(changed.id).len(), 1, "no run for the unapproved content");
         let resume = SchedulesSetEnabledParams { id: changed.id, enabled: true };
-        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).unwrap_err()).contains("approve it again"));
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).await.unwrap_err()).contains("approve it again"));
 
         // A file that can't be read holds the schedule; it doesn't retire it.
         t.write_shared("{ not json");
@@ -776,7 +776,7 @@ mod schedule_tests {
         // An entry that leaves a file that stays retires the same way; a retired schedule can then be deleted.
         t.write_shared(r#"{ "schedules": {} }"#);
         assert_eq!(t.shared().repo.unwrap().state(), ScheduleRepoState::Retired);
-        t.fixture.orchestrator.schedule_delete(retired.id).unwrap();
+        t.fixture.orchestrator.schedule_delete(SchedulesDeleteParams { id: retired.id, sessions: ScheduleSessionsOnDelete::Keep }).await.unwrap();
         assert!(t.listed().schedules.is_empty());
     }
 
@@ -849,6 +849,237 @@ mod schedule_tests {
         assert_eq!(runs[0].trigger, ScheduleRunTrigger::CatchUp);
         assert!(runs[0].reason.as_deref().is_some_and(|reason| reason.contains("confirmed wake") && reason.contains("unlocked")), "{:?}", runs[0].reason);
         let detail = orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
+        assert_eq!(detail.schedule.waiting_reason, None, "the wait is over");
+    }
+
+    #[tokio::test]
+    async fn pausing_stops_the_run_in_progress_and_deleting_can_archive_only_its_sessions() {
+        let t = Scheduled::new();
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let other = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        let second = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        let theirs = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        let status = |id| t.fixture.store.thread_get(id).unwrap().unwrap().status;
+        assert_eq!(status(first), ThreadStatus::Running);
+
+        // Pausing stops this schedule's runs in progress; the other schedule's run keeps going.
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: false }).await.unwrap();
+        eventually(|| async { (status(first) == ThreadStatus::Idle && status(second) == ThreadStatus::Idle).then_some(()) }).await;
+        assert_eq!(status(theirs), ThreadStatus::Running, "another schedule's session is untouched");
+
+        // Deleting with archive archives exactly its sessions.
+        let result = t
+            .fixture
+            .orchestrator
+            .schedule_delete(SchedulesDeleteParams { id: schedule.id, sessions: ScheduleSessionsOnDelete::Archive })
+            .await
+            .unwrap();
+        assert_eq!(result.archived, 2);
+        assert!(t.fixture.store.schedule_get(schedule.id).unwrap().is_none());
+        assert_eq!(status(first), ThreadStatus::Archived);
+        assert_eq!(status(second), ThreadStatus::Archived);
+        assert_eq!(status(theirs), ThreadStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn deleting_can_keep_or_delete_its_sessions_and_a_peer_cannot_name_other_threads() {
+        let t = Scheduled::new();
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let other = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let mine = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        eventually(|| async { (t.drivers.lock().unwrap().len() == 1).then_some(()) }).await;
+        t.finish_turn().await;
+        let theirs = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        // finish_turn ends the last agent's turn, so wait for this run's agent to exist first.
+        eventually(|| async { (t.drivers.lock().unwrap().len() == 2).then_some(()) }).await;
+        t.finish_turn().await;
+
+        // A peer asking to delete a thread this schedule did not start touches nothing.
+        let refused = t
+            .fixture
+            .orchestrator
+            .peer_schedules_sessions(PeerSchedulesSessionsParams {
+                schedule_id: schedule.id,
+                thread_ids: vec![theirs],
+                action: ScheduleSessionAction::Delete,
+            })
+            .await
+            .unwrap();
+        assert_eq!(refused.touched, 0);
+        assert!(t.fixture.store.thread_get(theirs).unwrap().is_some());
+
+        // Deleting with delete removes its session and its history; the other schedule's stays.
+        let result = t
+            .fixture
+            .orchestrator
+            .schedule_delete(SchedulesDeleteParams { id: schedule.id, sessions: ScheduleSessionsOnDelete::Delete })
+            .await
+            .unwrap();
+        assert_eq!(result.deleted, 1);
+        assert!(t.fixture.store.thread_get(mine).unwrap().is_none());
+        assert!(t.fixture.store.events_for_thread(mine).unwrap().is_empty());
+        assert!(t.fixture.store.thread_get(theirs).unwrap().is_some());
+
+        // Keep is the default: a run in progress is stopped, its thread stays.
+        let again = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        assert_eq!(t.fixture.store.thread_get(again).unwrap().unwrap().status, ThreadStatus::Running);
+        let kept = t
+            .fixture
+            .orchestrator
+            .schedule_delete(SchedulesDeleteParams { id: other.id, sessions: ScheduleSessionsOnDelete::Keep })
+            .await
+            .unwrap();
+        assert_eq!(kept.stopped, 1);
+        eventually(|| async {
+            (t.fixture.store.thread_get(again).unwrap().unwrap().status == ThreadStatus::Idle).then_some(())
+        })
+        .await;
+        assert!(t.fixture.store.thread_get(theirs).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn after_finish_counts_from_the_run_end_and_missed_rules_never_double_fire() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::AfterFinish { minutes: 30 };
+        let due = Utc::now() - chrono::Duration::minutes(1);
+        let schedule = t.due_at(t.draft(timing.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), due);
+        t.fixture.orchestrator.schedules_fire_due(Utc::now()).await.unwrap();
+        let runs = t.settled(schedule.id).await;
+        assert_eq!((runs.len(), runs[0].outcome, runs[0].occurrences), (1, ScheduleRunOutcome::Started, 1));
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, None, "no due time while it runs");
+        t.finish_turn().await;
+        let ended = eventually(|| async { t.runs(schedule.id)[0].ended_at }).await;
+        // Stored due times keep millisecond precision; the run's end keeps more.
+        assert_eq!(
+            t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at.map(|next| next.timestamp_millis()),
+            Some((ended + chrono::Duration::minutes(30)).timestamp_millis()),
+            "the interval counts from the run's end"
+        );
+
+        // Missed while off, with skip: one skipped run, and the interval counts from the skip.
+        let skipped = t.due_at(
+            t.draft(timing.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::Skip),
+            Utc::now() - chrono::Duration::hours(5),
+        );
+        let now = Utc::now();
+        t.fixture.orchestrator.schedules_fire_due(now).await.unwrap();
+        let runs = t.runs(skipped.id);
+        assert_eq!((runs.len(), runs[0].outcome, runs[0].occurrences, runs[0].ended_at), (1, ScheduleRunOutcome::Skipped, 1, Some(now)));
+        assert_eq!(
+            t.fixture.store.schedule_get(skipped.id).unwrap().unwrap().next_run_at.map(|next| next.timestamp_millis()),
+            Some((now + chrono::Duration::minutes(30)).timestamp_millis())
+        );
+
+        // Missed while off, run once: exactly one catch-up run, however long the gap.
+        let late = t.due_at(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), Utc::now() - chrono::Duration::days(2));
+        t.fixture.orchestrator.schedules_fire_due(Utc::now()).await.unwrap();
+        let runs = t.settled(late.id).await;
+        assert_eq!((runs.len(), runs[0].trigger, runs[0].occurrences), (1, ScheduleRunTrigger::CatchUp, 1));
+    }
+
+    #[tokio::test]
+    async fn an_unaccepted_after_finish_launch_is_restored_after_a_restart() {
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let schedule = t.due_at(
+            t.draft(ScheduleTiming::AfterFinish { minutes: 30 }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        // Claimed and marked running just before shutdown; no launch was ever accepted.
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: Some(Uuid::now_v7()),
+            outcome: ScheduleRunOutcome::Starting,
+            reason: None,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: None, message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        let after = t.restarted();
+        after.schedules_recover().await;
+        assert!(t.runs(schedule.id).is_empty(), "the unaccepted launch does not count as an attempt");
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(due), "the saved due time is back");
+        // Normal scheduling then runs it, once.
+        after.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
+        after.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
+        let runs = eventually(|| async {
+            let runs = t.runs(schedule.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!(runs[0].due_at, Some(due));
+    }
+
+    #[tokio::test]
+    async fn due_runs_wait_for_a_slot_in_due_order_and_pause_stops_the_wait() {
+        let t = Scheduled::new();
+        let orchestrator = &t.fixture.orchestrator;
+        // Seven runs already going, claimed directly: one slot is free.
+        let mut busy = Vec::new();
+        for _ in 0..7 {
+            let due = Utc::now() - chrono::Duration::minutes(1);
+            let schedule = t.due_at(t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), due);
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: Some(due),
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Scheduled,
+                started_at: due,
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: ScheduleRunOutcome::Started,
+                reason: None,
+                ended_at: None,
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(due + chrono::Duration::days(1)), message_id: Uuid::now_v7() };
+            assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+            busy.push(run);
+        }
+        // Three due schedules, earliest first in creation order reversed by due time.
+        let base = Utc::now();
+        let mut due_schedules = Vec::new();
+        for minutes_ago in [3, 1, 2] {
+            due_schedules.push(t.due_at(
+                t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+                base - chrono::Duration::minutes(minutes_ago),
+            ));
+        }
+        orchestrator.schedules_fire_due(base).await.unwrap();
+        // The earliest due claimed the slot; the other two wait, visibly, unclaimed.
+        assert_eq!(t.settled(due_schedules[0].id).await.len(), 1);
+        for waiting in &due_schedules[1..] {
+            assert!(t.runs(waiting.id).is_empty(), "a waiting run is not claimed");
+            let detail = orchestrator.schedule_detail(SchedulesGetParams { id: waiting.id, run_limit: None }).unwrap();
+            assert!(detail.schedule.waiting_reason.as_deref().is_some_and(|reason| reason.starts_with("Waiting for a slot")), "{:?}", detail.schedule.waiting_reason);
+        }
+        // Pausing a waiting schedule stops its waiting run.
+        orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: due_schedules[1].id, enabled: false }).await.unwrap();
+        let detail = orchestrator.schedule_detail(SchedulesGetParams { id: due_schedules[1].id, run_limit: None }).unwrap();
+        assert_eq!(detail.schedule.waiting_reason, None);
+        // A busy run ends: the next due in order takes the slot, nothing lost or doubled.
+        let mut ended = busy[0].clone();
+        ended.ended_at = Some(Utc::now());
+        t.fixture.store.schedule_run_update(&ended).unwrap();
+        orchestrator.schedules_fire_due(Utc::now()).await.unwrap();
+        assert_eq!(t.settled(due_schedules[2].id).await.len(), 1);
+        assert!(t.runs(due_schedules[1].id).is_empty(), "the paused schedule never ran");
+        let detail = orchestrator.schedule_detail(SchedulesGetParams { id: due_schedules[2].id, run_limit: None }).unwrap();
         assert_eq!(detail.schedule.waiting_reason, None, "the wait is over");
     }
 

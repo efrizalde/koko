@@ -44,10 +44,11 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, repoReview, summaryParts, type Preset } from './format.ts'
+import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
+import { agentLabel, modelAfterAgentPick } from './templates.ts'
 
 type Kind = ScheduleTiming['kind']
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
@@ -85,7 +86,9 @@ function timingFor(preset: Preset, from: ScheduleTiming): ScheduleTiming {
       return { kind: 'once', at: at.toISOString() }
     }
     case 'every_hours':
-      return { kind: 'every_hours', hours: from.kind === 'every_hours' ? from.hours : 1, from: new Date().toISOString() }
+      return { kind: 'every_hours', hours: from.kind === 'every_hours' ? from.hours : from.kind === 'after_finish' ? Math.max(1, Math.round(from.minutes / 60)) : 1, from: new Date().toISOString() }
+    case 'after_finish':
+      return { kind: 'after_finish', minutes: from.kind === 'after_finish' ? from.minutes : from.kind === 'every_hours' ? from.hours * 60 : 30 }
     case 'daily':
       return { kind: 'daily', time }
     case 'weekdays':
@@ -244,6 +247,10 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const traits = triggerTraits(current, draft.model ?? undefined)
   const effortLabel = draft.effort ?? selectorEffort(current, draft.model ?? undefined) ?? current?.default_effort ?? null
   const account = draft.provider.instance !== 'default' ? accounts.find((a) => a.provider.kind === draft.provider.kind && a.provider.instance === draft.provider.instance) ?? null : null
+  // Agent and model are picked from lists, never typed (#301). A saved value the lists no longer know
+  // (an agent removed, a model renamed) stays visible by its saved name instead of blanking.
+  const agentName = agentLabel(draft.provider.kind, PROVIDER_LABEL[draft.provider.kind], draft.provider.kind)
+  const modelName = agentLabel(draft.model, current?.display_name, agentName)
   const permission: PermissionMode = onlyFullAccess(status ?? draft.provider.kind) ? 'full-access' : draft.permission_mode ?? 'supervised'
 
   const save = async () => {
@@ -317,7 +324,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     }
   }
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
-  const review = schedule ? repoReview(schedule, `${PROVIDER_LABEL[draft.provider.kind]}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
+  const review = schedule ? repoReview(schedule, `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
   const [approving, setApproving] = useState(false)
   // Approves the content this page shows: the hash it was read with. A newer edit to the file is refused by the daemon.
   const approve = async () => {
@@ -378,7 +385,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       )}
       {schedule?.waiting_reason && !schedule.unavailable && (
         <div style={{ paddingTop: 10 }}>
-          <ProblemRow testId="schedule-waiting-wake" tone="info" icon={N.clock} title="Waiting for this computer to wake" body={schedule.waiting_reason} />
+          <ProblemRow testId="schedule-waiting" tone="info" icon={N.clock} title={waitingTitle(schedule.waiting_reason)} body={schedule.waiting_reason} />
         </div>
       )}
       {schedule?.paused_reason && !schedule.unavailable && (
@@ -443,7 +450,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             <Label color={t.text} size={13} lineHeight={18}>{machineName}</Label>
           </CardRow>
           <CardRow lead={<ProviderMark kind={draft.provider.kind} size={15} />} label="Agent" divided>
-            <Label color={t.text} size={13} lineHeight={18}>{`${draft.model || PROVIDER_LABEL[draft.provider.kind]} · ${draft.permission_mode}`}</Label>
+            <Label color={t.text} size={13} lineHeight={18}>{`${modelName} · ${draft.permission_mode}`}</Label>
           </CardRow>
         </> : <>
         <CardRow icon={N.laptop} label="Computer" testId="schedule-runs-on">
@@ -468,14 +475,20 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             onAccountChange={async (instance) => { patch({ provider: { ...draft.provider, instance: instance ?? 'default' } }); return true }}
             onModelChange={async (model, effort) => { patch({ model: model || null, effort: effort ?? null }); return true }}
             onEffortChange={async (effort) => { patch({ effort }); return true }}
-            onProviderChange={async (provider: ProviderInstance, choice) => { patch({ provider, model: choice?.model ?? null, effort: choice?.effort ?? null }); return true }}
+            onProviderChange={async (provider: ProviderInstance, choice) => {
+              // A different agent clears the model (a model picked from its own list is kept): a name
+              // carried over from another agent would be a broken automation.
+              const model = modelAfterAgentPick(draft.provider.kind, provider.kind, draft.model ?? null, choice?.model)
+              patch({ provider, model, effort: model ? (choice?.effort ?? draft.effort) : null })
+              return true
+            }}
             onReload={() => void loadProviders(true, draft.project_id || undefined)}
             side="bottom"
             lead={accountLead(draft.provider.kind, account)}
             label={() => (
               <ModelTriggerLabel
                 account={account}
-                model={current?.display_name ?? draft.model ?? PROVIDER_LABEL[draft.provider.kind]}
+                model={modelName}
                 qualifier={modelQualifier(models, current)}
                 fast={traits.fast}
                 effort={effortLabel ? formatEffort(effortLabel) : null}
@@ -516,7 +529,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         {!target && <FormRow label="Permissions">
           <PermissionPicker mode={permission} kind={draft.provider.kind} status={status} onChange={(mode) => patch({ permission_mode: mode })} />
         </FormRow>}
-        {(draft.time_zone || timeZone) && draft.timing.kind !== 'every_hours' && (
+        {(draft.time_zone || timeZone) && draft.timing.kind !== 'every_hours' && draft.timing.kind !== 'after_finish' && (
           <FormRow label="Time zone">
             <Label color={t.textSecondary} size={13} lineHeight={18}>{draft.time_zone || timeZone}</Label>
           </FormRow>
@@ -672,10 +685,10 @@ function MenuChip({ value, options, onChange, label, testId, shown }: { value: s
 type Segment = 'days' | 'hours' | 'once'
 const SEGMENTS: { value: Segment; label: string }[] = [
   { value: 'days', label: 'Days of the week' },
-  { value: 'hours', label: 'Every few hours' },
+  { value: 'hours', label: 'On an interval' },
   { value: 'once', label: 'Once' },
 ]
-const segmentOf = (preset: Preset): Segment => (preset === 'every_hours' ? 'hours' : preset === 'once' ? 'once' : 'days')
+const segmentOf = (preset: Preset): Segment => (preset === 'every_hours' || preset === 'after_finish' ? 'hours' : preset === 'once' ? 'once' : 'days')
 
 /**
  * When it runs, as something to look at: the kind of repeat, the time of day as the largest thing on the page, the days as pills
@@ -694,9 +707,9 @@ function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming }: 
       ) : (
         <>
           <div style={{ display: 'flex' }}>
-            <Segmented testId="schedule-preset" aria-label="Repeat" options={SEGMENTS} value={segmentOf(preset)} onChange={(value) => onPreset(value === 'hours' ? 'every_hours' : value === 'once' ? 'once' : 'weekdays')} />
+            <Segmented testId="schedule-preset" aria-label="Repeat" options={SEGMENTS} value={segmentOf(preset)} onChange={(value) => onPreset(value === 'hours' ? (preset === 'after_finish' ? 'after_finish' : 'every_hours') : value === 'once' ? 'once' : 'weekdays')} />
           </div>
-          <TimingControls timing={timing} onChange={onTiming} />
+          <TimingControls timing={timing} onChange={onTiming} onPreset={onPreset} />
         </>
       )}
       <div style={{ height: 1, marginLeft: -14, marginRight: -14, backgroundColor: t.cardEdge }} />
@@ -712,7 +725,7 @@ function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming }: 
 }
 
 /** What a repeat needs besides itself: the time and days, the hours between runs, or the date and time. */
-function TimingControls({ timing, onChange }: { timing: ScheduleTiming; onChange: (timing: ScheduleTiming) => void }) {
+function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming; onChange: (timing: ScheduleTiming) => void; onPreset: (preset: Preset) => void }) {
   const t = useTheme()
   switch (timing.kind) {
     case 'once': {
@@ -730,12 +743,26 @@ function TimingControls({ timing, onChange }: { timing: ScheduleTiming; onChange
       )
     }
     case 'every_hours':
+    case 'after_finish': {
+      const afterFinish = timing.kind === 'after_finish'
       return (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Label color={t.text} size={15} lineHeight={20} weight={500}>Every</Label>
-          <NumberField testId="schedule-hours" label="Hours between runs" value={timing.hours} min={1} max={168} unit={timing.hours === 1 ? 'hour' : 'hours'} onCommit={(hours) => onChange({ ...timing, hours })} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Label color={t.text} size={15} lineHeight={20} weight={500}>Every</Label>
+            {timing.kind === 'every_hours' ? (
+              <NumberField testId="schedule-hours" label="Hours between runs" value={timing.hours} min={1} max={168} unit={timing.hours === 1 ? 'hour' : 'hours'} onCommit={(hours) => onChange({ ...timing, hours })} />
+            ) : (
+              <NumberField testId="schedule-after-finish-minutes" label="Minutes after the previous run finishes" value={timing.minutes} min={1} max={10080} unit={timing.minutes === 1 ? 'minute' : 'minutes'} onCommit={(minutes) => onChange({ ...timing, minutes })} />
+            )}
+            {afterFinish && <Label color={t.textSecondary} size={13} lineHeight={18}>after the previous run finishes</Label>}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Switch aria-label="Count from when the previous run finishes" testId="schedule-after-finish" checked={afterFinish} onCheckedChange={(on) => onPreset(on ? 'after_finish' : 'every_hours')} />
+            <Label color={t.textTertiary} size={12} lineHeight={16}>Count from when the previous run finishes, so a long run pushes the next one out.</Label>
+          </div>
         </div>
       )
+    }
     case 'daily':
     case 'weekly': {
       const days = timing.kind === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : timing.days

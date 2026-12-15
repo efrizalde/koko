@@ -126,7 +126,7 @@ expression: schema_for!(Schedule)
       ]
     },
     "waiting_reason": {
-      "description": "Why a due run is waiting before it starts (a confirmed wake after sleep, #419), worded for a\nperson. Set by the home daemon while the wait lasts; never stored.",
+      "description": "Why a due run is waiting before it starts (a confirmed wake after sleep, #419, or a free run slot,\n#299), worded for a person. Set by the home daemon while the wait lasts; never stored.",
       "type": [
         "string",
         "null"
@@ -322,6 +322,25 @@ expression: schema_for!(Schedule)
             "kind",
             "hours",
             "from"
+          ]
+        },
+        {
+          "description": "`minutes` after the previous run finishes (#299): the next due time is computed from that run's end,\nhowever it ended, so a long run pushes the next one out instead of overlapping it. The first run is\n`minutes` after the schedule is created or resumed.",
+          "type": "object",
+          "properties": {
+            "minutes": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "after_finish"
+            }
+          },
+          "required": [
+            "kind",
+            "minutes"
           ]
         },
         {

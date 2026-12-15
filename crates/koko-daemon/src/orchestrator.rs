@@ -723,6 +723,8 @@ struct Inner {
     /// Probes, waits and automatic switches for threads that ran out of limit.
     account_switch: account_switch::SwitchState,
     schedules: schedules::ScheduleState,
+    /// Admission gate for draining in-flight work before a restart or update (#305).
+    drain: crate::drain::DrainGate,
 }
 
 struct LiveSession {
@@ -1689,6 +1691,7 @@ impl Orchestrator {
                 resends: Default::default(),
                 account_switch: Default::default(),
                 schedules: schedules::ScheduleState::new(),
+                drain: crate::drain::DrainGate::new(),
             }),
         }
     }
@@ -1743,6 +1746,16 @@ impl Orchestrator {
         if let Some(gateway) = &self.inner.native_tools {
             gateway.revoke(live.session_instance_id);
         }
+    }
+
+    /// The drain admission gate (#305), shared with the daemon state.
+    pub fn drain_gate(&self) -> crate::drain::DrainGate {
+        self.inner.drain.clone()
+    }
+
+    /// Schedule runs being started right now, for the drain blocker report.
+    pub fn schedule_launching(&self) -> usize {
+        self.inner.schedules.launching.lock().map(|launching| launching.len()).unwrap_or(0)
     }
 
     /// Resolves the next time a queued follow-up may be ready to dispatch.
@@ -2984,6 +2997,11 @@ impl Orchestrator {
         queued: bool,
         retryable: bool,
     ) -> Result<(TurnId, MessageId, Admission)> {
+        // Drain epoch (#305): captured as the send arrives and checked where
+        // work is created, so a send admitted before a drain cannot create
+        // work after it starts. Queued dispatch is the daemon's own work: it
+        // checks admission is open instead, and holds while draining.
+        let drain_epoch = self.inner.drain.epoch();
         // The daemon-wide workspace lock serializes worktree and checkout operations across threads. A send needs it only
         // when it may restore or work inside a managed worktree, or apply a permission change; otherwise another thread's
         // worktree removal or PR checkout would hold this message back for its whole git run. The thread's own admission
@@ -3167,6 +3185,13 @@ impl Orchestrator {
             if self.inner.store.queue_is_pending(message_id)? {
                 return Ok((Uuid::nil(), message_id, Admission::Queued));
             }
+        }
+        // The drain epoch check, under the command gate and before any queue
+        // row or turn is created. Replays above create nothing and pass.
+        if queued {
+            self.inner.drain.refuse_if_closed()?;
+        } else {
+            self.inner.drain.admit(drain_epoch)?;
         }
         // While a Coordinator's context is refreshed, a message waits in its
         // queue and starts the first turn of the fresh session.
@@ -3463,6 +3488,9 @@ impl Orchestrator {
     /// Deliver new user input within the current native turn. The turn gate also
     /// serializes retries, so a lost RPC reply does not send the prompt twice.
     pub async fn steer(&self, params: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
+        // A steer is new input: during a drain it is refused retryably while
+        // the turn it would steer finishes (#305).
+        self.inner.drain.refuse_if_closed()?;
         self.ensure_attachments_here(&params.message)?;
         self.steer_from(params, SteerSource::Client).await
     }
@@ -4022,6 +4050,11 @@ impl Orchestrator {
     }
 
     pub async fn drain_queues(&self) -> Result<bool> {
+        // During a drain queued follow-ups hold in place (#305): they are a
+        // blocker category, and deferral or the restart resumes them intact.
+        if self.inner.drain.is_draining() {
+            return Ok(!self.inner.store.queue_list(None)?.is_empty());
+        }
         let mut waiting = false;
         for queued in self.inner.store.queue_list(None)? {
             let Some(thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
@@ -4590,6 +4623,9 @@ impl Orchestrator {
     /// Async questions are ordinary user input, not provider permission responses.
     /// Serialize submissions so two clients cannot answer the same question twice.
     pub async fn answer_questions(&self, params: methods::ThreadsAnswerParams) -> Result<()> {
+        // A person answering cancels a running drain (#305): someone is here,
+        // so the restart or update waits and admission resumes.
+        self.inner.drain.cancel_for_interaction();
         self.ensure_not_subagent(params.thread_id)?;
         let _answer = self.inner.question_answers.lock().await;
         let events = self.inner.store.events_for_thread(params.thread_id)?;
@@ -4799,6 +4835,10 @@ impl Orchestrator {
         decision: ApprovalDecision,
         answered_by: Option<RequestAnswerer>,
     ) -> Result<()> {
+        if answered_by.is_none() {
+            // A person answering cancels a running drain (#305).
+            self.inner.drain.cancel_for_interaction();
+        }
         let (approval, resolved) = self.inner.store.approval_get(approval_id)?.ok_or_else(|| anyhow!("approval not found"))?;
         if resolved {
             return Err(anyhow!("This request was already answered."));
@@ -8050,6 +8090,67 @@ mod tests {
         fixture.orchestrator.inner.provider_catalogs.get_or_refresh(cache_key, true, || async { vec![legacy.clone()] }).await;
         assert!(validate("p/m-without", Some("high")).await.is_ok());
         assert!(validate("p/m-without", Some("low")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_drain_refuses_new_sends_and_holds_the_queue_until_it_defers() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        fixture.store.thread_upsert(&thread).unwrap();
+        let queued = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued before") };
+        fixture.orchestrator.enqueue(queued.clone()).unwrap();
+
+        // The drain closes admission: a new send is refused retryably and
+        // creates neither a turn nor a queue row, and the queued follow-up
+        // holds instead of dispatching.
+        let gate = fixture.orchestrator.drain_gate();
+        let epoch = gate.begin("an update");
+        let message_id = Uuid::now_v7();
+        let send = || {
+            fixture.orchestrator.send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message: UserMessage::text("during the drain"),
+                message_id: Some(message_id),
+            })
+        };
+        let error = send().await.unwrap_err();
+        assert!(error.downcast_ref::<crate::drain::DrainRefused>().is_some(), "{error:#}");
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "the held queue reports waiting");
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1, "nothing lost, nothing added");
+        assert!(
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. })),
+            "no turn started during the drain"
+        );
+
+        // Deferral resumes admission: the queue dispatches and the refused
+        // send retries under its id exactly once.
+        gate.defer(epoch);
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "the held follow-up dispatched after deferral");
+        for _ in 0..100 {
+            if fixture.store.thread_get(thread.id).unwrap().unwrap().status != ThreadStatus::Running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut idle = fixture.store.thread_get(thread.id).unwrap().unwrap();
+        idle.status = ThreadStatus::Idle;
+        fixture.store.thread_upsert(&idle).unwrap();
+        send().await.unwrap();
+        send().await.unwrap();
+        let started = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event.payload, EventPayload::TurnStarted { message_id: started_id, .. } if started_id == message_id))
+            .count();
+        assert_eq!(started, 1, "the retry created the turn once, its repeat replayed");
     }
 
     #[tokio::test]

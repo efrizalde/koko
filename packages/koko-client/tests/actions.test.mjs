@@ -143,11 +143,17 @@ test("the fix prompt names the job, its failed step, the run and a bounded excer
   ] };
   assert.equal(failedStep(job).name, "cargo test");
   const prompt = fixPrompt(run({ attempt: 2 }), job, ["\u001b[31merror\u001b[0m: boom", "x".repeat(20_000)]);
-  assert.match(prompt, /^Fix the failing CI job “test \(macos\)” in CI #695 \(attempt 2\)\./);
+  assert.match(prompt, /^Fix the failing CI job in run #695 \(attempt 2\)\./);
   assert.match(prompt, /Run: https:\/\/github\.com\/o\/r\/actions\/runs\/1/);
-  assert.match(prompt, /Branch: main at 356376dfbd67/);
-  assert.match(prompt, /Failed step: cargo test/);
+  assert.match(prompt, /Head commit: 356376dfbd67/);
+  // Job, workflow, branch, step and log are framed as untrusted data.
+  assert.match(prompt, /<<<KOKO-UNTRUSTED-DATA>>>/);
+  assert.match(prompt, /## Job\ntest \(macos\)/);
+  assert.match(prompt, /## Workflow\nCI/);
+  assert.match(prompt, /## Branch\nmain/);
+  assert.match(prompt, /## Failed step\ncargo test/);
+  assert.match(prompt, /first \d+ characters were cut/);
   assert.ok(!prompt.includes("\u001b"));
-  assert.ok(prompt.length < 13 * 1024);
+  assert.ok(prompt.length < 14 * 1024);
   assert.match(fixPrompt(run(), { ...job, steps: [] }, []), /no log for this job yet/);
 });

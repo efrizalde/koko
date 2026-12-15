@@ -56,13 +56,14 @@ export function clockLabel(time: string): string {
 }
 
 /** The choices the When menu offers; `days` and `weekdays` are both `weekly` timings. */
-export type Preset = 'daily' | 'weekdays' | 'days' | 'every_hours' | 'once' | 'cron'
+export type Preset = 'daily' | 'weekdays' | 'days' | 'every_hours' | 'after_finish' | 'once' | 'cron'
 
 export const PRESETS: { value: Exclude<Preset, 'cron'>; label: string }[] = [
   { value: 'daily', label: 'Every day' },
   { value: 'weekdays', label: 'Every weekday' },
   { value: 'days', label: 'Certain days of the week' },
   { value: 'every_hours', label: 'Every hour' },
+  { value: 'after_finish', label: 'After each run finishes' },
   { value: 'once', label: 'Once' },
 ]
 
@@ -80,6 +81,8 @@ export function timingPhrase(timing: ScheduleTiming): string {
     }
     case 'every_hours':
       return timing.hours === 1 ? 'every hour' : `every ${timing.hours} hours`
+    case 'after_finish':
+      return timing.minutes === 1 ? '1 minute after each run finishes' : `${timing.minutes} minutes after each run finishes`
     case 'daily':
       return `every day at ${clockLabel(timing.time)}`
     case 'weekly':
@@ -109,6 +112,8 @@ export function timingShort(timing: ScheduleTiming): string {
       return `Once, ${shortDateFormat.format(new Date(timing.at))}`
     case 'every_hours':
       return timing.hours === 1 ? 'Every hour' : `Every ${timing.hours} hours`
+    case 'after_finish':
+      return timing.minutes === 1 ? '1 min after it finishes' : `${timing.minutes} min after it finishes`
     case 'daily':
       return `Every day at ${clockLabel(timing.time)}`
     case 'weekly':
@@ -138,8 +143,8 @@ function weeklyShort(daySet: readonly number[], time: string): string {
 export function listLine(schedule: Schedule, names: { machine?: string; project?: string; away?: string } = {}, max = Infinity): { text: string; tone: 'normal' | 'muted' | 'danger' } {
   // Kept on a machine that is away: its last known copy, which can't be changed or run now.
   if (names.away) return { text: fitWords(`${names.away} is offline`, max), tone: 'muted' }
-  // Due, but held until the wake after sleep is confirmed: say so instead of the timing it missed.
-  if (schedule.waiting_reason) return { text: fitWords('Waiting for this computer to wake', max), tone: 'muted' }
+  // Due, but held (wake confirmation, or a free run slot): say so instead of the timing it missed.
+  if (schedule.waiting_reason) return { text: fitWords(waitingTitle(schedule.waiting_reason), max), tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
   if (!schedule.enabled) return { text: schedule.paused_reason ? 'Paused · its thread moved' : 'Paused', tone: 'muted' }
   if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }
@@ -151,6 +156,11 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   const room = max - line().length - 3
   if (room > names.project.split(/[ -]/)[0]!.length) return { text: line(fitWords(names.project, room)), tone: 'normal' }
   return { text: fitWords([timingShort(schedule.timing), names.project].join(' · '), max), tone: 'normal' }
+}
+
+/** The short name of a wait, from the daemon's reason: a run slot, or the wake after sleep. */
+export function waitingTitle(reason: string): string {
+  return reason.startsWith('Waiting for a slot') ? 'Waiting for a slot' : 'Waiting for this computer to wake'
 }
 
 /**
@@ -238,7 +248,7 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
     : draft.machine.kind === 'fixed'
       ? keeper === undefined ? `${machine} keeps the timer, so this computer can sleep. ${asleep(machine)}` : `If ${machine} is offline then, that run is skipped.`
       : `${keeper ? `${keeper} goes first` : 'This computer goes first'}, else another online computer that has ${projectName ?? 'the project'}.`)
-  if (!next) return { headline: draft.timing.kind === 'once' && !creating ? 'It has run' : 'No run coming up', detail: how, next: null }
+  if (!next) return { headline: draft.timing.kind === 'once' && !creating ? 'It has run' : draft.timing.kind === 'after_finish' && !creating ? 'Next run after this one finishes' : 'No run coming up', detail: how, next: null }
   const headline = `${creating ? 'First run' : 'Next run'} ${whenPhrase(next, now)}`
   // The headline already says the time of day; the detail says only how often and where.
   const often = timeOfDay ? how.replace(` at ${clockLabel(timeOfDay)}`, '') : how

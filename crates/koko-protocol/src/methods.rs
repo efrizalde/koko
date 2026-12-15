@@ -127,6 +127,67 @@ pub enum KeepAwakeStatus {
 }
 method!(DaemonActivityMethod, "daemon.activity", Some(Scope::OrchestrationRead), Empty, DaemonActivity);
 
+// ---- daemon drain (issue #305) ----
+
+/// One category of in-flight work that can hold a restart or update back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonDrainCategory {
+    /// Turns running or waiting on an approval.
+    Turns,
+    /// Follow-ups waiting in a thread queue.
+    QueueWrites,
+    /// Approvals and questions waiting for a person.
+    Interactions,
+    /// Schedule runs being started.
+    Scheduler,
+    /// Live terminals.
+    Terminals,
+    /// Sign-ins, session imports, and agent updates in progress.
+    Background,
+    /// Work owed to or running on other machines.
+    Remote,
+}
+
+/// How much of one category is still in flight. `count` is absent when the
+/// daemon could not read that category: unknown is never reported as zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonDrainBlocker {
+    pub category: DaemonDrainCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// What the count is made of, for the person reading the report.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonDrainParams {
+    /// How long to wait for in-flight work to settle before deferring.
+    /// Absent takes the daemon default; 0 only reports. The daemon clamps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    /// Why the drain is happening ("update", "restart"), named in refusals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The outcome of a drain. Exactly one of `settled`, `deferred`, and
+/// `cancelled` holds: settled means admission stays closed so the caller may
+/// restart or update; deferred and cancelled mean admission has resumed and
+/// nothing was lost or duplicated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonDrainReport {
+    /// The drain epoch. Sends admitted before it cannot create work after it.
+    pub epoch: u64,
+    pub settled: bool,
+    pub deferred: bool,
+    pub cancelled: bool,
+    /// Every category, with its count at the end of the wait.
+    pub blockers: Vec<DaemonDrainBlocker>,
+}
+method!(DaemonDrain, "daemon.drain", Some(Scope::AccessWrite), DaemonDrainParams, DaemonDrainReport);
+method!(DaemonDrainCancel, "daemon.drain_cancel", Some(Scope::AccessWrite), Empty, DaemonDrainReport);
+
 // ---- storage (issue #298) ----
 
 fn is_zero_u64(value: &u64) -> bool {
@@ -4306,6 +4367,21 @@ pub struct GitStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub dirty_files: u32,
+    /// Files with staged changes (index differs from HEAD).
+    #[serde(default)]
+    pub staged_files: u32,
+    /// Files with unstaged or untracked changes.
+    #[serde(default)]
+    pub unstaged_files: u32,
+    /// Files with merge conflicts.
+    #[serde(default)]
+    pub conflicted_files: u32,
+    /// A git operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `bisect`); writes pause while one runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// The remote a push goes to (`origin` when present, else the first remote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     pub ahead: u32,
     pub behind: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4401,9 +4477,12 @@ method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranches
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitParams {
     pub thread_id: ThreadId,
-    /// Omit to generate a message from the diff.
+    /// Omit to generate a message from the diff. A given message is committed exactly as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Stage every change first. Omit (older clients) or `true`: all changes; `false`: staged changes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unstaged: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitResult {
@@ -4413,6 +4492,10 @@ pub struct GitCommitResult {
     /// Group threads: every member committed, in project order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<RepoCommit>,
+    /// Commits on HEAD that no remote branch has yet (the primary's, for a group), so a
+    /// commit without a push can say how far ahead it left the branch.
+    #[serde(default)]
+    pub ahead: u32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RepoCommit {
@@ -4421,6 +4504,52 @@ pub struct RepoCommit {
     pub message: String,
 }
 method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitParams, GitCommitResult);
+
+/// The generated draft a commit form prefills, editable before anything is committed.
+/// Group threads return an empty message: each member generates its own at commit time.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitCommitDraftParams {
+    pub thread_id: ThreadId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitCommitDraftResult {
+    pub message: String,
+}
+method!(GitCommitDraft, "git.commit_draft", Some(Scope::OrchestrationOperate), GitCommitDraftParams, GitCommitDraftResult);
+
+/// Push the current branch on its own, separate from committing. A force push
+/// (`--force-with-lease`) needs `confirm_branch` and `confirm_remote` to name
+/// exactly the branch and remote being overwritten.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_remote: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushResult {
+    pub branch: String,
+    pub remote: String,
+    /// Commits still not on any remote branch after the push (normally 0).
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+    /// Group threads: every member pushed, in project order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoPush>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoPush {
+    pub repo: String,
+    pub branch: String,
+    pub remote: String,
+}
+method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PullRequest {
@@ -6755,7 +6884,7 @@ method!(SchedulesUpdate, "schedules.update", Some(Scope::OrchestrationOperate), 
 method!(SchedulesSetEnabled, "schedules.set_enabled", Some(Scope::OrchestrationOperate), SchedulesSetEnabledParams, Schedule);
 // Point a schedule that keeps its thread at the thread it became after a move, or at none for a new kept thread.
 method!(SchedulesKeepThread, "schedules.keep_thread", Some(Scope::OrchestrationOperate), SchedulesKeepThreadParams, Schedule);
-method!(SchedulesDelete, "schedules.delete", Some(Scope::OrchestrationOperate), ScheduleRef, Empty);
+method!(SchedulesDelete, "schedules.delete", Some(Scope::OrchestrationOperate), SchedulesDeleteParams, SchedulesDeleteResult);
 // Run now: one run outside the timing, recorded like the others. The next due time does not move.
 method!(SchedulesRun, "schedules.run", Some(Scope::OrchestrationOperate), ScheduleRef, ScheduleRun);
 // The next few times a timing runs, or why it is not valid; for the editor as the person types.
@@ -6766,6 +6895,15 @@ method!(PeerSchedulesReport, "peer.schedules.report", Some(Scope::MachineDelegat
 // Hand a schedule to the machine it runs on (`schedules.home.v1`), with its run history.
 method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), SchedulesMoveParams, Schedule);
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
+// The home machine asks the machine a run started on to stop, archive or delete that run's thread (#301;
+// `schedules.sessions.v1`).
+method!(
+    PeerSchedulesSessions,
+    "peer.schedules.sessions",
+    Some(Scope::MachineDelegate),
+    PeerSchedulesSessionsParams,
+    PeerSchedulesSessionsResult
+);
 // Shared schedules (#300): approve a repository's schedule on this machine, or write one made here into the repository.
 method!(SchedulesApprove, "schedules.approve", Some(Scope::OrchestrationOperate), SchedulesApproveParams, Schedule);
 method!(SchedulesShare, "schedules.share", Some(Scope::OrchestrationOperate), SchedulesShareParams, Schedule);
@@ -7431,6 +7569,8 @@ registry!(
     DaemonInfoMethod,
     DaemonShutdown,
     DaemonActivityMethod,
+    DaemonDrain,
+    DaemonDrainCancel,
     StorageStatsGet,
     StorageReclaim,
     SessionsList,
@@ -7627,6 +7767,8 @@ registry!(
     GitLog,
     GitBranches,
     GitCommit,
+    GitCommitDraft,
+    GitPush,
     PrCreate,
     PrCreateGroup,
     PrList,
@@ -7746,6 +7888,7 @@ registry!(
     PeerSchedulesReport,
     SchedulesMove,
     PeerSchedulesAdopt,
+    PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,
     ThreadsForkNote,
