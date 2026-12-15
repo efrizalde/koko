@@ -99,6 +99,8 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {!editing && entry?.machine && <Label color={t.textSecondary} size={10}>{[`on ${entry.machine.name}`, routeText(forwardOf(ports.forwards, entry.machine))].filter(Boolean).join(' ')}</Label>}
       {/* Fast mode (HTTP/2 over Koko's own certificate): on, it says so here and one click goes back to plain HTTP. */}
       {!editing && entry?.fast?.on && <Tip label={`Loading over HTTP/2${entry.fast.rttMs !== undefined ? ` · ${entry.fast.rttMs} ms to ${entry.machine?.name ?? 'the machine'}` : ''}. Click to use plain HTTP.`}><div><Badge testId="preview-fast" variant="info" size="sm" icon={fastIcon} onClick={() => setPreviewFast(threadId, false)}>Fast</Badge></div></Tip>}
+      {/* A user-muted page says so at rest; hidden pages are silenced on their own and restore on return. */}
+      {!editing && s.muted && <Tip label="This page is muted. Click to unmute."><div><Badge testId="preview-muted" variant="secondary" size="sm" onClick={() => setPreview(threadId, { muted: false })}>Muted</Badge></div></Tip>}
       {editing ? <TextField bare mono size="sm" ref={input} testId="preview-address" label="Address" value={draft} placeholder="Enter a URL or file path" onChange={setDraft} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} shell={{ flexGrow: 1, height: 26 }} style={{ fontSize: 12 }} />
       : <div testId="preview-address-rest" role="button" aria-label="Address" tabIndex={0} onClick={start} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') start() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, overflow: 'hidden', alignItems: 'center', cursor: 'text' }}>
         {address?.segments.length ? address.segments.map((part, i) => <Label key={i} color={part.emphasis && !s.navigatedAway ? t.text : t.textSecondary} size={12} truncate style={{ flexShrink: part.emphasis ? 0 : 1, pointerEvents: 'none' }}>{part.text}</Label>) : <Label color={t.textSecondary} size={12} truncate>Enter a URL or file path</Label>}
@@ -114,6 +116,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
         {entry && embedded && entry.kind !== 'external' && <RecordMenuItems threadId={threadId} />}
         {/* Page controls (#439): disabled, menu still readable, when no page is open or it lives in the browser. */}
         <MenuItem id="find" testId="preview-find" label="Find on page" icon={N.search} shortcut="⌘F" disabled={!pageControls} onSelect={() => openPreviewFind(threadId)} />
+        <MenuItem id="mute" testId="preview-mute" label="Mute page" checked={!!s.muted} disabled={!pageControls} onSelect={() => setPreview(threadId, { muted: !s.muted })} />
         <MenuSub id="appearance" testId="preview-appearance" label="Appearance" icon={s.appearance === 'dark' ? N.moon : N.sun} hint={APPEARANCES.find(a => a.id === (s.appearance ?? 'system'))?.label} disabled={!pageControls}>
           {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
         </MenuSub>
