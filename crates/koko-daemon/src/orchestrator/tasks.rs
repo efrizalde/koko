@@ -1807,7 +1807,14 @@ mod tests {
     }
 
     fn turn_completed(stop_reason: StopReason) -> EventPayload {
-        EventPayload::TurnCompleted { stop_reason, usage: Usage::default(), cost_usd: None, duration_ms: 1, terminal_message_id: None, quiet: false }
+        EventPayload::TurnCompleted {
+            stop_reason,
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 1,
+            terminal_message_id: None,
+            quiet: false,
+        }
     }
 
     fn tool(name: &str, input: serde_json::Value) -> EventPayload {

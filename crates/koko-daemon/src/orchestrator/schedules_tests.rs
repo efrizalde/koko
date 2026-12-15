@@ -284,7 +284,7 @@ mod schedule_tests {
         t.finish_turn_with("").await;
         let settled = t.fixture.store.thread_get(thread_id).unwrap().unwrap();
         assert!(settled.older_at.is_some(), "a no-reply check settles");
-        assert_eq!(settled.updated_at, before, "and keeps its place in the list");
+        assert!(settled.updated_at < before, "and keeps its pre-turn place in the list, not the turn-start bump");
         assert_eq!(quiet_of(thread_id), Some(true));
         assert_eq!(t.fixture.orchestrator.apply_older(Some(chrono::Duration::days(7)), Utc::now()).unwrap(), 0, "the sweep leaves it settled");
         assert!(t.fixture.store.thread_get(thread_id).unwrap().unwrap().older_at.is_some());
