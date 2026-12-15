@@ -1,10 +1,10 @@
-import { ghProblem } from '@/state/prReviewModel'
+import { useApp } from '../state.ts'
 import { ProblemRow, ProblemState } from '../kit/Problem.tsx'
 import { problemLook } from '../problems/props.ts'
 import { TerminalSheetView } from '../onboarding/TerminalSheet.tsx'
 import { closeGhSheet, GH_INSTALL_URL, ghSheet, ghSheetExited, installGh, signInGh } from './ghSetup.ts'
 import { usePullMachine } from './client.ts'
-import { partialCopy, problemCopy } from './problemCopy.ts'
+import { partialCopy, problemCopy, reviewProblem } from './problemCopy.ts'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -17,7 +17,11 @@ export function copy(text: string) { void writeClipboardText(text).catch(() => {
  * `data.problem` picks the recovery) or text. `projectId` names the machine an install or sign-in runs on.
  */
 export function Problem({ error, refresh, projectId, noun = 'pull requests' }: { error: unknown; refresh: () => void; projectId?: string; noun?: string }) {
-  const problem = ghProblem(error)
+  const remote = useApp(s => {
+    const project = s.projects.find(p => p.id === projectId)
+    return project?.kind === 'group' ? undefined : project?.repo?.remote
+  })
+  const problem = reviewProblem(error, remote)
   const copy = problemCopy(problem, noun)
   const machine = usePullMachine(projectId)
   const fix = copy.action === 'install-gh' ? () => projectId ? installGh(projectId, refresh, machine) : openUrl(GH_INSTALL_URL)

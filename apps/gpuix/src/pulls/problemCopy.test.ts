@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import { ghProblem } from '../../../../packages/koko-client/src/prReview.ts'
 import { GH_SIGN_IN, ghInstallCommand } from './ghSetup.ts'
-import { partialCopy, problemCopy } from './problemCopy.ts'
+import { partialCopy, problemCopy, reviewProblem } from './problemCopy.ts'
 
 const daemonError = (message: string, problem: object) => new RpcCallError({ code: -32003, message, data: { problem } })
 
@@ -73,4 +73,18 @@ describe('partial pull request lists', () => {
   test('nothing listed: says to try again, and caps the names', () => {
     expect(partialCopy(['a', 'b', 'c', 'd', 'e'], false)).toEqual({ title: 'Pull requests didn’t load', body: 'Couldn’t read a, b, c and 2 more. Try again in a moment.' })
   })
+})
+
+test('only a confirmed GitHub remote gets gh setup, even with a stale typed error', () => {
+  const missing = daemonError('run gh', { kind: 'tool_missing', subject: 'gh' })
+  const auth = daemonError('gh auth login', { kind: 'signed_out', subject: 'gh' })
+  for (const remote of [undefined, null, '', 'gitlab.com/acme/app', 'code.example.org/team/sub/app', 'bitbucket.org/acme/app', 'github.com.example.org/acme/app']) {
+    for (const error of [missing, auth, 'run gh', 'gh auth login', 'HTTP 401', 'program not found']) {
+      const copy = problemCopy(reviewProblem(error, remote), 'pull requests')
+      expect(copy.action).toBeNull()
+      expect(copy.title + copy.body).not.toMatch(/GitHub|\bgh\b/i)
+    }
+  }
+  expect(problemCopy(reviewProblem(auth, 'github.com/acme/app'), 'pull requests').action).toBe('sign-in-gh')
+  expect(problemCopy(reviewProblem(missing, 'git@github.com:acme/app.git'), 'pull requests').action).toBe('install-gh')
 })

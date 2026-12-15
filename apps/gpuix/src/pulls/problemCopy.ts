@@ -1,7 +1,19 @@
 // The words a pull request, Actions or review surface shows for a `Problem`. The copy itself lives in the shared
 // `describeProblem`; this maps its view onto the PR page's gh fixes (install or sign in through the terminal sheet).
+import { ghProblem } from '../../../../packages/koko-client/src/prReview.ts'
+import { githubRepo } from './tabTargets.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import type { Problem } from '../../../../packages/koko-client/src/types.ts'
+
+// Older daemons defaulted to gh even for non-GitHub repositories. Only offer
+// GitHub-specific recovery when the project's remote confirms that provider.
+export function reviewProblem(error: unknown, remote?: string | null): Problem {
+  const problem = ghProblem(error)
+  if ((problem.subject === 'gh' || problem.subject === 'github_remote') && !githubRepo(remote)) {
+    return { kind: 'internal', retryable: true, detail: problem.detail }
+  }
+  return problem
+}
 
 export interface ProblemCopy {
   title: string

@@ -118,6 +118,7 @@ impl Repo {
             mergeable: None,
             merge_state_status: None,
             auto_merge: None,
+            merge_queue: None,
             labels: vec![],
             checks_summary: None,
             repo: None,
@@ -188,11 +189,19 @@ impl Repo {
                 can_disable_auto_merge: false,
                 can_mark_ready: false,
                 merge_methods: vec![],
+                login: None,
+                is_author: false,
+                can_approve: false,
+                approval_counts: false,
+                review_state: None,
+                review_commit: None,
             }),
             behind_by: None,
             checks_truncated,
             timeline_counts: None,
             merge_blockers: vec![],
+            reviews_truncated: false,
+            merge_queue_required: false,
         })
     }
 
