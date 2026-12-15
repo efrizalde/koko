@@ -36,6 +36,7 @@ mod child_questions;
 mod claude_sessions;
 mod delegation;
 mod event_pump;
+mod expired_login;
 mod federated_tools;
 pub(crate) mod fork_machine;
 mod fork_turn;
@@ -1553,6 +1554,11 @@ struct ActiveTurn {
     /// The context-refresh seed this turn's message carried. It is cleared once the
     /// turn completes, so a provider that failed before reading it gets it again.
     rotation_seed: Option<rotation::RotationSeed>,
+    /// The turn waits for its expired login to refresh (`expired_login.rs`).
+    login_recovery: Option<expired_login::LoginRecoveryWait>,
+    /// This turn already recovered once from an expired login; a second
+    /// authentication failure surfaces instead of looping.
+    login_recovery_attempted: bool,
 }
 
 #[derive(Clone)]
@@ -3729,7 +3735,7 @@ impl Orchestrator {
             .ok_or_else(|| anyhow!("The agent is still starting. Try steering again in a moment, or queue this message."))?;
         let _steer_gate = live.steers.gate.lock().await;
         if !live.session.steer_may_pend() {
-            let turn = live.turn.lock().await;
+            let mut turn = live.turn.lock().await;
             if let Some(result) = receipt()? {
                 return Ok(result);
             }
@@ -3743,6 +3749,17 @@ impl Orchestrator {
             live.touch();
             let active_id = active.id;
             let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+            // The turn waits for its login to refresh (`expired_login.rs`): real input arriving now is
+            // held and sent in place of the synthetic continuation, never into the expired login.
+            if let Some(wait) = turn.as_mut().and_then(|turn| turn.login_recovery.as_mut()) {
+                wait.user_messages.push((params.id, params.message.clone(), provider_message));
+                self.emit(
+                    params.thread_id,
+                    Some(active_id),
+                    EventPayload::MessageSteered { message_id: params.id, message: params.message },
+                )?;
+                return Ok(methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false });
+            }
             match live.session.steer(&params.id.to_string(), &provider_message).await {
                 Ok(()) => {
                     self.emit(
@@ -4299,6 +4316,8 @@ impl Orchestrator {
                 pending_completion: None,
                 internal: None,
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             });
         }
         live.turn_ready.notify_one();
@@ -4550,6 +4569,11 @@ impl Orchestrator {
         }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         if self.stop_resend(thread_id) {
+            return Ok(());
+        }
+        // A turn waiting for its login to refresh (`expired_login.rs`) ends here too, settling the
+        // failed attempt's retained usage and cost.
+        if self.stop_login_recovery(thread_id).await {
             return Ok(());
         }
         let live = self.inner.sessions.lock().await.get(&thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
@@ -6878,7 +6902,7 @@ impl Orchestrator {
             // A handoff turn is invisible: its rotation goes on without a handoff.
             if let Some(internal) = turn.internal.as_mut() {
                 internal.finish(Err("The session exited before it wrote a handoff.".into()));
-            } else {
+            } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
                 self.fail_exited_turn(thread_id, &live, turn.id, exit_error.as_deref()).await;
             }
         } else if let Some(error) = exit_error.as_deref() {
@@ -7653,8 +7677,14 @@ impl Orchestrator {
                 self.schedule_idle_compaction(thread_id);
                 self.after_settled_turn(thread_id);
             }
-            DriverEvent::TurnFailed { error, problem } => {
+            DriverEvent::TurnFailed { error, problem, accounting } => {
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
+                // The turn's own stored login token may have expired: hold the turn open while Claude Code
+                // refreshes it, then continue in place once (`expired_login.rs`). A lent login is excluded
+                // there and recovered by the resend below instead.
+                if !retiring && self.plan_expired_login_recovery(thread_id, live, turn, &error, &problem, &accounting) {
+                    return Ok(());
+                }
                 // A login another machine lent was rejected (the broker rotated it): borrow again, resume and
                 // send the message once more instead of failing the turn. Or Claude Code no longer has the
                 // conversation this session resumed: continue on a fresh one. The resend is registered while
@@ -7674,6 +7704,8 @@ impl Orchestrator {
                     })
                     .flatten();
                 if let Some(plan) = resend {
+                    // The failed attempt's accounting settles now; the resent turn records its own.
+                    self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), accounting);
                     *turn_guard = None;
                     drop(turn_guard);
                     self.run_resend(thread_id, live, plan).await;
@@ -7681,6 +7713,7 @@ impl Orchestrator {
                 }
                 turn.completed = true;
                 let turn_id = turn.id;
+                let carried = turn.pending_completion.take();
                 *turn_guard = None;
                 drop(turn_guard);
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
@@ -7694,6 +7727,7 @@ impl Orchestrator {
                 }
                 self.spawn_pull_links(&t, turn_id);
                 if self.shutting_down() {
+                    self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                     tracing::info!(%thread_id, %error, "the daemon is stopping; the turn ends as interrupted");
                     self.emit(
                         thread_id,
@@ -7731,6 +7765,7 @@ impl Orchestrator {
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
                 let problem = problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error));
+                self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                 self.mcp_context_turn_ended(&t, live, false);
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem })?;
                 // A failed turn may have hit a plan limit.
@@ -9550,6 +9585,8 @@ mod tests {
                 pending_completion: None,
                 internal: None,
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             })),
             continuation: Mutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -13148,6 +13185,8 @@ mod tests {
             pending_completion: None,
             internal: None,
             rotation_seed: None,
+            login_recovery: None,
+            login_recovery_attempted: false,
         });
         fixture
             .orchestrator
@@ -13516,7 +13555,7 @@ mod tests {
         let raw = "Invalid API key · Please run /login".to_string();
         fixture
             .orchestrator
-            .handle_driver_event(thread.id, &live, DriverEvent::TurnFailed { error: raw.clone(), problem: None })
+            .handle_driver_event(thread.id, &live, DriverEvent::TurnFailed { error: raw.clone(), problem: None, accounting: None })
             .await
             .unwrap();
         let events = fixture.store.events_for_thread(thread.id).unwrap();
@@ -13569,7 +13608,11 @@ mod tests {
         live.turn_ready.notified().await;
         fixture.orchestrator.begin_shutdown();
         let raw = "[ede_diagnostic] result_type=user stop_reason=tool_use".to_string();
-        fixture.orchestrator.handle_driver_event(thread.id, &live, DriverEvent::TurnFailed { error: raw, problem: None }).await.unwrap();
+        fixture
+            .orchestrator
+            .handle_driver_event(thread.id, &live, DriverEvent::TurnFailed { error: raw, problem: None, accounting: None })
+            .await
+            .unwrap();
         let events = fixture.store.events_for_thread(thread.id).unwrap();
         assert!(!events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })), "no raw failure");
         assert!(
@@ -13620,6 +13663,8 @@ mod tests {
             pending_completion: None,
             internal: None,
             rotation_seed: None,
+            login_recovery: None,
+            login_recovery_attempted: false,
         });
 
         let with_task = fixture.thread(ThreadStatus::Idle);
@@ -14359,6 +14404,7 @@ for line in sys.stdin:
     include!("orchestrator/rotation_tests.rs");
     include!("orchestrator/media_tests.rs");
     include!("orchestrator/claude_session_tests.rs");
+    include!("orchestrator/expired_login_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/rewind_tests.rs");
     include!("orchestrator/fork_turn_tests.rs");

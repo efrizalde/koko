@@ -791,6 +791,8 @@ impl Orchestrator {
                 pending_completion: None,
                 internal: None,
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             })),
             continuation: AsyncMutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
