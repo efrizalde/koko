@@ -329,6 +329,7 @@ mod tests {
                     commit: "abc".into(),
                     files_restored: true,
                     conversation: RewindConversation::Forked,
+                    removed_turn_ids: Vec::new(),
                 },
             )
             .unwrap();

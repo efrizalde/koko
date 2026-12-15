@@ -448,6 +448,12 @@ pub enum EventPayload {
         files_restored: bool,
         #[serde(default)]
         conversation: RewindConversation,
+        /// Every turn the rewind removed (the target and later live turns),
+        /// recorded in the same append as the rewind itself so a late delta
+        /// or completion for one of them can be recognised after a restart.
+        /// Absent on rewinds recorded before the ids were kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_turn_ids: Vec<TurnId>,
     },
     /// This thread forked from another thread: the copied history ends at
     /// `source_turn_id`, and this event is the visible boundary. Emitted
@@ -708,6 +714,7 @@ mod kind_tests {
                 commit: "abc".into(),
                 files_restored: true,
                 conversation: RewindConversation::Forked,
+                removed_turn_ids: Vec::new(),
             },
             EventPayload::OutsideRepoChanged {
                 repos: vec![OutsideRepoChange {

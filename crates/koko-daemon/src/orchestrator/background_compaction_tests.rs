@@ -305,6 +305,7 @@ fn every_unsafe_case_discards_the_copy() {
                         commit: "abc".into(),
                         files_restored: false,
                         conversation: RewindConversation::Forked,
+                        removed_turn_ids: Vec::new(),
                     },
                 )
             }),

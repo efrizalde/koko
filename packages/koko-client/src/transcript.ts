@@ -99,7 +99,7 @@ export type Block =
       /** What `error` means (signed out, rate limited, ...), when the daemon could tell. */
       problem?: Problem
     }
-  | { kind: "reverted"; id: string; turnId: TurnId; at: string; seq: number; commit: string; /** False for a conversation-only rewind: files stayed as they were. */ filesRestored: boolean; conversation: RewindConversation }
+  | { kind: "reverted"; id: string; turnId: TurnId; at: string; seq: number; commit: string; /** False for a conversation-only rewind: files stayed as they were. */ filesRestored: boolean; conversation: RewindConversation; /** Turns this rewind removed, when the daemon recorded them. */ removedTurnIds?: TurnId[] }
   | {
       /** A Coordinator context refresh: `pending` while the old session writes its handoff. */
       kind: "rotation"
@@ -317,7 +317,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       return noticeBlock(e.turn_id, e.at, e.seq ?? 0, e.level, e.text, e.data, e.problem)
     }
     case "reverted":
-      return { kind: "reverted", id: `revert:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, commit: e.commit, filesRestored: e.files_restored ?? true, conversation: e.conversation ?? "forked" }
+      return { kind: "reverted", id: `revert:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, commit: e.commit, filesRestored: e.files_restored ?? true, conversation: e.conversation ?? "forked", removedTurnIds: e.removed_turn_ids }
     case "rotation":
       return {
         kind: "rotation",
@@ -405,6 +405,19 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // turn id. Recover it onto the most recent turn instead of creating a second
   // anonymous "Worked" group.
   const turnId = ev.turn_id ?? (isAssistantEvent(ev) || ev.kind === "tool_call_started" ? latestTurnId(blocks) : "")
+  // Assistant output recorded after a rewind for a turn the rewind removed
+  // was still in flight when the rewind committed. Skip only that text and
+  // those completions (the cursor still advances): a rolled-back reply
+  // must not reappear, and a late completion must not empty a replacement
+  // reply that reused its message id. Output with no turn attribution once
+  // a replacement turn has started cannot be matched and is left as is.
+  if (
+    (isAssistantEvent(ev) || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered") &&
+    (!("origin" in ev) || !ev.origin || ev.origin.kind === "root") &&
+    removedTurnIdSet(blocks).has(turnId)
+  ) {
+    return { ...state, lastSeq: ev.seq }
+  }
   // Older daemons settled the foreground result and emitted later root
   // output without a turn id. Its terminal id is provisional, not the final
   // answer. Restrict this repair to those unscoped historical events.
@@ -458,7 +471,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       const origin = ev.origin ?? ROOT_ORIGIN
       if (origin.kind !== "root") break
       const messageId = ev.turn_id == null ? continuationMessageId(blocks, turnId, ev.message_id) : ev.message_id
-      const idx = findOpenAssistantSegment(blocks, messageId, origin)
+      const idx = findOpenAssistantSegment(blocks, turnId, messageId, origin)
       if (idx !== -1) {
         const b = blocks[idx]!
         if (b.kind === "assistant") blocks = replaceAt(blocks, idx, { ...b, text: b.text + ev.delta })
@@ -472,7 +485,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       const origin = ev.origin ?? ROOT_ORIGIN
       if (origin.kind !== "root") break
       const messageId = ev.turn_id == null ? continuationMessageId(blocks, turnId, ev.message_id) : ev.message_id
-      const idx = findOpenAssistantSegment(blocks, messageId, origin)
+      const idx = findOpenAssistantSegment(blocks, turnId, messageId, origin)
       if (idx !== -1) {
         const b = blocks[idx]!
         if (b.kind === "assistant") blocks = replaceAt(blocks, idx, { ...b, thinking: b.thinking + ev.delta, thinkingComplete: false })
@@ -487,7 +500,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       // ended the earlier segments.
       const origin = ev.origin ?? ROOT_ORIGIN
       if (origin.kind !== "root" || ev.turn_id == null) break
-      const idx = findOpenAssistantSegment(blocks, ev.message_id, origin)
+      const idx = findOpenAssistantSegment(blocks, turnId, ev.message_id, origin)
       const b = blocks[idx]
       if (b?.kind === "assistant" && b.thinking && !b.thinkingComplete) blocks = replaceAt(blocks, idx, { ...b, thinkingComplete: true })
       break
@@ -496,7 +509,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       const origin = ev.origin ?? ROOT_ORIGIN
       if (origin.kind !== "root") break
       const messageId = ev.turn_id == null ? continuationMessageId(blocks, turnId, ev.message_id) : ev.message_id
-      let indices = assistantSegmentIndices(blocks, messageId, origin)
+      let indices = assistantSegmentIndices(blocks, turnId, messageId, origin)
       if (indices.length === 0) {
         const segment = nextAssistantSegment(blocks, messageId, origin)
         blocks = [...blocks, { kind: "assistant", id: `${messageId}#${segment}`, turnId, at, seq: ev.seq, origin, messageId, segment, text: ev.text, thinking: ev.thinking ?? "", complete: true }]
@@ -753,7 +766,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     }
     case "workspace_reverted":
-      blocks = [...blocks, { kind: "reverted", id: `revert:${ev.seq}`, turnId, at, seq: ev.seq, commit: ev.commit, filesRestored: ev.files_restored ?? true, conversation: ev.conversation ?? "forked" }]
+      blocks = [...blocks, { kind: "reverted", id: `revert:${ev.seq}`, turnId, at, seq: ev.seq, commit: ev.commit, filesRestored: ev.files_restored ?? true, conversation: ev.conversation ?? "forked", removedTurnIds: ev.removed_turn_ids }]
       break
     case "outside_repo_changed": {
       // Recorded after the turn ends; it belongs to that turn.
@@ -1005,13 +1018,16 @@ function continuationMessageId(blocks: readonly Block[], turnId: TurnId, incomin
  * drawn, ignoring blocks hidden between text (`isHiddenBetweenText`). Anything
  * drawn after the segment closes it without changing its key.
  */
-function findOpenAssistantSegment(blocks: readonly Block[], messageId: string, origin: EventOrigin): number {
+// Segment identity is scoped by turn: a message id reused by a later turn
+// (a replacement reply after a rewind) is a different message and never
+// continues or reconciles the earlier turn's segments.
+function findOpenAssistantSegment(blocks: readonly Block[], turnId: TurnId, messageId: string, origin: EventOrigin): number {
   const hasTool = (id: string) => blocks.some((block) => block.kind === "tool" && block.call.id === id)
   const hasTask = (id: string) => blocks.some((block) => block.kind === "runtime_task" && block.task.id === id)
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index]!
     if (block.kind === "assistant") {
-      return !block.complete && block.messageId === messageId && sameOrigin(block.origin, origin) ? index : -1
+      return !block.complete && block.turnId === turnId && block.messageId === messageId && sameOrigin(block.origin, origin) ? index : -1
     }
     if (!isHiddenBetweenText(block, hasTool, hasTask)) return -1
   }
@@ -1080,9 +1096,9 @@ function nextAssistantSegment(blocks: readonly Block[], messageId: string, origi
   return max + 1
 }
 
-function assistantSegmentIndices(blocks: readonly Block[], messageId: string, origin: EventOrigin): number[] {
+function assistantSegmentIndices(blocks: readonly Block[], turnId: TurnId, messageId: string, origin: EventOrigin): number[] {
   return blocks.flatMap((block, index) =>
-    block.kind === "assistant" && block.messageId === messageId && sameOrigin(block.origin, origin) ? [index] : [],
+    block.kind === "assistant" && block.turnId === turnId && block.messageId === messageId && sameOrigin(block.origin, origin) ? [index] : [],
   )
 }
 
@@ -1694,6 +1710,26 @@ export function pullRequestBlockId(turnId: TurnId, link: Pick<PullRequestLink, "
  * marker itself never moves its target. With `filesOnly`, only rewinds that restored files count: those turns
  * also lost their workspace changes.
  */
+/**
+ * Every turn a rewind in `blocks` removed: the recorded ids when the daemon
+ * kept them, otherwise derived from turn order at the rewind point. A turn
+ * that started after a rewind is new work and is never included by it.
+ */
+function removedTurnIdSet(blocks: readonly Block[]): Set<TurnId> {
+  const removed = new Set<TurnId>()
+  let derived: Set<TurnId> | null = null
+  for (const block of blocks) {
+    if (block.kind !== "reverted") continue
+    if (block.removedTurnIds?.length) {
+      for (const turnId of block.removedTurnIds) removed.add(turnId)
+    } else {
+      derived ??= rewoundTurnIds(blocks)
+      for (const turnId of derived) removed.add(turnId)
+    }
+  }
+  return removed
+}
+
 export function rewoundTurnIds(blocks: readonly Block[], filesOnly = false): Set<TurnId> {
   const order: TurnId[] = []
   const startSeq = new Map<TurnId, number>()

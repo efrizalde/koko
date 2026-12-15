@@ -173,6 +173,41 @@ pub struct TranscriptFold {
     unscoped_assistant_message: Option<(TurnId, MessageId)>,
     roots: std::collections::HashSet<(ThreadId, String)>,
     streams: ToolStreams,
+    rewind: RewindState,
+}
+
+/// Turns a rewind removed, as the fold has seen them so far. Assistant text
+/// and completions recorded after the rewind for one of these turns are
+/// obsolete output that was still in flight when the rewind committed: the
+/// fold skips them, so a rolled-back reply cannot reappear on replay and a
+/// late completion cannot empty a replacement that reused its message id.
+/// Output recorded before the rewind stays: it is the rewound history.
+#[derive(Default, Clone)]
+struct RewindState {
+    /// Turn ids in first-start order, for deriving the removed set of a
+    /// rewind recorded before removed ids were kept on the event.
+    order: Vec<TurnId>,
+    removed: std::collections::HashSet<TurnId>,
+}
+impl RewindState {
+    /// Record a rewind and return the turns it removed: the recorded ids
+    /// when present, otherwise every turn that had started at or after the
+    /// target when the rewind was recorded.
+    fn record(&mut self, to_turn_id: TurnId, recorded: &[TurnId]) -> Vec<TurnId> {
+        let removed: Vec<TurnId> = if recorded.is_empty() {
+            match self.order.iter().position(|turn| *turn == to_turn_id) {
+                Some(position) => self.order[position..].to_vec(),
+                None => vec![to_turn_id],
+            }
+        } else {
+            recorded.to_vec()
+        };
+        self.removed.extend(removed.iter().copied());
+        removed
+    }
+    fn is_removed(&self, turn_id: Option<TurnId>, last_turn_id: Option<TurnId>) -> bool {
+        turn_id.or(last_turn_id).is_some_and(|turn| self.removed.contains(&turn))
+    }
 }
 
 /// Which tool invocations have a persisted output stream, kept by the fold so a
@@ -213,6 +248,7 @@ impl TranscriptFold {
             &mut self.last_turn_id,
             &mut self.unscoped_assistant_message,
             &mut self.roots,
+            &mut self.rewind,
             ev,
             &self.lookup,
         );
@@ -500,6 +536,7 @@ fn apply_transcript_event(
     last_turn_id: &mut Option<TurnId>,
     unscoped_assistant_message: &mut Option<(TurnId, MessageId)>,
     roots: &mut std::collections::HashSet<(ThreadId, String)>,
+    rewind: &mut RewindState,
     ev: &ThreadEvent,
     lookup: &TranscriptLookup,
 ) {
@@ -507,6 +544,27 @@ fn apply_transcript_event(
     let mut unscoped_assistant_message_value = *unscoped_assistant_message;
     for ev in std::iter::once(ev) {
         let turn_id = ev.turn_id;
+        if matches!(ev.payload, EventPayload::TurnStarted { .. })
+            && let Some(turn_id) = turn_id
+            && !rewind.order.contains(&turn_id)
+        {
+            rewind.order.push(turn_id);
+        }
+        // Obsolete assistant output for a rewound turn, recorded after the
+        // rewind: skip only the text and completions. Everything else (the
+        // rewind row, notices, task settlement) still folds, and a fresh
+        // reply on a new turn is untouched even if it reuses a message id.
+        if matches!(
+            ev.payload,
+            EventPayload::AssistantTextDelta { .. }
+                | EventPayload::AssistantThinkingDelta { .. }
+                | EventPayload::AssistantThinkingCompleted { .. }
+                | EventPayload::AssistantMessageCompleted { .. }
+                | EventPayload::AssistantMessageBlocksRecovered { .. }
+        ) && rewind.is_removed(turn_id, last_turn_id_value)
+        {
+            continue;
+        }
         if turn_id.is_none()
             && matches!(&ev.payload,
             EventPayload::AssistantTextDelta { origin, .. }
@@ -573,7 +631,7 @@ fn apply_transcript_event(
                 // presentation, open a new stable segment whenever a row-making
                 // event landed since the previous delta so tools and narration
                 // keep exact event order without fragmenting the live DOM node.
-                match tail_open_assistant(out, message_id, origin) {
+                match tail_open_assistant(out, turn_id, message_id, origin) {
                     Some(TranscriptEntry::Assistant { text, .. }) => text.push_str(delta),
                     _ => {
                         let segment = next_segment(out, message_id, origin, lookup);
@@ -601,7 +659,7 @@ fn apply_transcript_event(
                 else {
                     continue;
                 };
-                match tail_open_assistant(out, message_id, origin) {
+                match tail_open_assistant(out, turn_id, message_id, origin) {
                     Some(TranscriptEntry::Assistant { thinking, thinking_complete, .. }) => {
                         thinking.get_or_insert_with(String::new).push_str(delta);
                         *thinking_complete = false;
@@ -630,7 +688,7 @@ fn apply_transcript_event(
                 }
                 // Reasoning streams into the open tail segment. Anything later
                 // already opened a new segment, which ends the earlier one.
-                if let Some(TranscriptEntry::Assistant { thinking: Some(_), thinking_complete, .. }) = tail_open_assistant(out, *message_id, origin) {
+                if let Some(TranscriptEntry::Assistant { thinking: Some(_), thinking_complete, .. }) = tail_open_assistant(out, turn_id.unwrap_or_default(), *message_id, origin) {
                     *thinking_complete = true;
                 }
             }
@@ -643,7 +701,7 @@ fn apply_transcript_event(
                 else {
                     continue;
                 };
-                let mut segments = assistant_segment_indices(out, message_id, origin, lookup);
+                let mut segments = assistant_segment_indices(out, turn_id, message_id, origin, lookup);
                 if segments.is_empty() {
                     out.push(TranscriptEntry::Assistant {
                         id: message_id,
@@ -987,14 +1045,16 @@ fn apply_transcript_event(
                     problem: None,
                 });
             }
-            EventPayload::WorkspaceReverted { commit, files_restored, conversation, .. } => {
+            EventPayload::WorkspaceReverted { to_turn_id, commit, files_restored, conversation, removed_turn_ids } => {
                 let Some(turn_id) = turn_id else { continue };
+                let removed_turn_ids = rewind.record(*to_turn_id, removed_turn_ids);
                 out.push(TranscriptEntry::Reverted {
                     turn_id,
                     seq: ev.seq,
                     commit: commit.clone(),
                     files_restored: *files_restored,
                     conversation: *conversation,
+                    removed_turn_ids,
                     at: ev.at,
                 });
             }
@@ -1187,16 +1247,25 @@ fn only_hidden_after(out: &[TranscriptEntry], index: usize) -> bool {
 /// is drawn, ignoring rows that are hidden between text. A tool, notice,
 /// approval or other assistant message drawn after it closes it without
 /// changing its key.
-fn tail_open_assistant<'a>(out: &'a mut [TranscriptEntry], id: MessageId, origin: &EventOrigin) -> Option<&'a mut TranscriptEntry> {
+/// The open tail segment of one message in one turn. A message id reused
+/// by a later turn (a replacement reply after a rewind) is a different
+/// message: it never continues or reconciles the earlier turn's segments.
+fn tail_open_assistant<'a>(
+    out: &'a mut [TranscriptEntry],
+    turn_id: TurnId,
+    id: MessageId,
+    origin: &EventOrigin,
+) -> Option<&'a mut TranscriptEntry> {
     let index = (0..out.len()).rev().find(|&index| !hidden_between_text(out, index))?;
     let is_match = matches!(
         &out[index],
         TranscriptEntry::Assistant {
             id: candidate,
+            turn_id: candidate_turn,
             origin: candidate_origin,
             complete: false,
             ..
-        } if *candidate == id && candidate_origin == origin
+        } if *candidate == id && *candidate_turn == turn_id && candidate_origin == origin
     );
     if is_match { Some(&mut out[index]) } else { None }
 }
@@ -1220,14 +1289,23 @@ fn next_segment(out: &[TranscriptEntry], id: MessageId, origin: &EventOrigin, lo
         .map_or(0, |segment| segment + 1)
 }
 
-fn assistant_segment_indices(out: &[TranscriptEntry], id: MessageId, origin: &EventOrigin, lookup: &TranscriptLookup) -> Vec<usize> {
+fn assistant_segment_indices(
+    out: &[TranscriptEntry],
+    turn_id: TurnId,
+    id: MessageId,
+    origin: &EventOrigin,
+    lookup: &TranscriptLookup,
+) -> Vec<usize> {
     lookup
         .assistants
         .get(&id)
         .into_iter()
         .flatten()
         .copied()
-        .filter(|&index| matches!(&out[index], TranscriptEntry::Assistant { origin: candidate, .. } if candidate == origin))
+        .filter(|&index| {
+            matches!(&out[index], TranscriptEntry::Assistant { turn_id: candidate_turn, origin: candidate, .. }
+                if *candidate_turn == turn_id && candidate == origin)
+        })
         .collect()
 }
 

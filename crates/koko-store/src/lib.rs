@@ -1788,6 +1788,49 @@ impl Store {
         self.events_for_thread_through(thread_id, i64::MAX)
     }
 
+    /// Every turn this thread's rewinds removed, oldest rewind first. Only
+    /// turn starts and rewind payloads are read, never message text, so
+    /// seeding the daemon's recent-removed set at session spawn stays cheap
+    /// on a long thread. A rewind recorded before removed ids were kept
+    /// derives them from the turn order at its point in the log.
+    pub fn removed_turn_ids_for_thread(&self, thread_id: ThreadId) -> Result<Vec<TurnId>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT turn_id, kind, CASE WHEN kind='workspace_reverted' THEN payload END FROM events
+                 WHERE thread_id=?1 AND kind IN ('turn_started', 'workspace_reverted') ORDER BY seq",
+            )?;
+            let rows = statement
+                .query_map(params![thread_id.to_string()], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut order: Vec<TurnId> = Vec::new();
+            let mut removed: Vec<TurnId> = Vec::new();
+            for (turn_id, kind, payload) in rows {
+                if kind == "turn_started" {
+                    if let Some(turn_id) = turn_id.map(parse_uuid).transpose()?
+                        && !order.contains(&turn_id)
+                    {
+                        order.push(turn_id);
+                    }
+                    continue;
+                }
+                let Some(payload) = payload else { continue };
+                if let EventPayload::WorkspaceReverted { to_turn_id, removed_turn_ids, .. } = serde_json::from_str(&payload)? {
+                    if removed_turn_ids.is_empty() {
+                        match order.iter().position(|turn| *turn == to_turn_id) {
+                            Some(position) => removed.extend(order[position..].iter().copied()),
+                            None => removed.push(to_turn_id),
+                        }
+                    } else {
+                        removed.extend(removed_turn_ids);
+                    }
+                }
+            }
+            Ok(removed)
+        })
+    }
+
     /// Only evidence consumed by quota recovery, starting at the latest turn.
     /// Keep the range and kinds in SQL so target hydration never decodes message
     /// text or tool results from the rest of the conversation.
@@ -4710,6 +4753,83 @@ mod orchestration_tests {
         let conn = Connection::open_in_memory().unwrap();
         schema::migrate(&conn).unwrap();
         schema::migrate(&conn).unwrap();
+    }
+
+    #[test]
+    fn a_rewound_reply_does_not_return_after_close_and_reopen() {
+        // The stored sequence a late delta produces: output for the removed
+        // turn written after the rewind, then a replacement reply reusing
+        // the same message id, then the removed turn's late completion.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let thread_id = Uuid::now_v7();
+        let (t1, t2, t3) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let (m1, m2) = (Uuid::now_v7(), Uuid::now_v7());
+        let started = |text: &str| EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text) };
+        let delta = |message_id, text: &str| EventPayload::AssistantTextDelta { message_id, origin: EventOrigin::Root, delta: text.into() };
+        let completed = |message_id, text: &str| EventPayload::AssistantMessageCompleted {
+            message_id,
+            origin: EventOrigin::Root,
+            text: text.into(),
+            thinking: None,
+        };
+        let last_seq = {
+            let store = Store::open(&path).unwrap();
+            let now = Utc::now();
+            let project: Project = serde_json::from_value(serde_json::json!({
+                "id": Uuid::now_v7(), "name": "demo", "path": "/tmp/demo", "is_git": false,
+                "created_at": now, "updated_at": now
+            }))
+            .unwrap();
+            store.project_insert(&project).unwrap();
+            let thread: Thread = serde_json::from_value(serde_json::json!({
+                "id": thread_id, "project_id": project.id, "title": "rewind",
+                "provider": {"kind": "claude-code", "instance": "default"},
+                "permission_mode": "supervised", "status": "idle", "cwd": "/tmp/demo",
+                "pinned": false, "created_at": now, "updated_at": now, "last_seq": 0
+            }))
+            .unwrap();
+            store.thread_upsert(&thread).unwrap();
+            let mut seq = 0;
+            for (turn_id, payload) in [
+                (Some(t1), started("one")),
+                (Some(t1), completed(m1, "kept")),
+                (Some(t2), started("two")),
+                (Some(t2), delta(m2, "rolled back")),
+                (
+                    Some(t2),
+                    EventPayload::WorkspaceReverted {
+                        to_turn_id: t2,
+                        commit: String::new(),
+                        files_restored: false,
+                        conversation: RewindConversation::Forked,
+                        removed_turn_ids: vec![t2],
+                    },
+                ),
+                (Some(t2), delta(m2, " resurrect")),
+                (None, delta(m2, " unscoped")),
+                (Some(t3), started("two, edited")),
+                (Some(t3), delta(m2, "replacement")),
+                (Some(t2), completed(m2, "")),
+                (Some(t3), completed(m2, "replacement")),
+            ] {
+                seq = store.event_append(thread_id, turn_id, payload).unwrap().seq;
+            }
+            seq
+        };
+        // Reopen (a daemon restart) and fold the whole log again.
+        let store = Store::open(&path).unwrap();
+        let texts: Vec<(TurnId, String)> = store
+            .project_transcript_through(thread_id, last_seq)
+            .unwrap()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Assistant { turn_id, text, .. } => Some((turn_id, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, [(t1, "kept".into()), (t2, "rolled back".into()), (t3, "replacement".into())]);
+        assert_eq!(store.removed_turn_ids_for_thread(thread_id).unwrap(), [t2]);
     }
 
     #[test]

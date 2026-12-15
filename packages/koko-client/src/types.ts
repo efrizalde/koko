@@ -1415,6 +1415,8 @@ export type TranscriptEntry =
       /** False for a conversation-only rewind (files kept). Absent on entries from before the choice existed. */
       files_restored?: boolean;
       conversation?: RewindConversation;
+      /** Turns this rewind removed. Absent on entries from older rewinds. */
+      removed_turn_ids?: TurnId[];
       at: DateTime;
     }
   | {
@@ -1767,7 +1769,15 @@ export type EventPayload =
       problem?: Problem | null;
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
-  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
+  | {
+      kind: "workspace_reverted";
+      to_turn_id: TurnId;
+      commit: string;
+      files_restored?: boolean;
+      conversation?: RewindConversation;
+      /** Every turn the rewind removed, recorded with the rewind itself. Absent on older rewinds. */
+      removed_turn_ids?: TurnId[];
+    }
   /** This thread was forked from another thread after `source_turn_id`; earlier history is copied, later turns are the fork's own. */
   | {
       kind: "thread_forked";

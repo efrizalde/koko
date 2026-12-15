@@ -3193,6 +3193,10 @@ pub enum TranscriptEntry {
         files_restored: bool,
         #[serde(default)]
         conversation: RewindConversation,
+        /// Turns this rewind removed; see the rewind event. Absent on
+        /// entries projected from rewinds recorded before the ids were kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_turn_ids: Vec<TurnId>,
         at: DateTime<Utc>,
     },
     /// This thread forked from another thread after `source_turn_id`: the
