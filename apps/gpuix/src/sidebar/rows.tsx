@@ -1,6 +1,7 @@
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
@@ -992,6 +993,7 @@ function ThreadRowContextMenu({
   onRename: () => void
   onTags: () => void
 }) {
+  const pending = useNav((s) => s.pending)
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
       <MenuItem id="rename" icon={N.pencil} label="Rename thread" onSelect={onRename} />
@@ -1003,14 +1005,16 @@ function ThreadRowContextMenu({
         label={thread.pinned ? 'Unpin' : 'Pin'}
         onSelect={() => void updateThread(thread.id, { pinned: !thread.pinned })}
       />
-      <MenuItem
-        id="mark-unread"
-        testId="thread-menu-mark-unread"
-        icon={N.bell}
-        label="Mark unread"
-        disabled={unread}
-        onSelect={() => markThreadUnread(thread.id)}
-      />
+      {canMarkUnread(thread, { pending }) && (
+        <MenuItem
+          id="mark-unread"
+          testId="thread-menu-mark-unread"
+          icon={N.bell}
+          label="Mark unread"
+          disabled={unread}
+          onSelect={() => markThreadUnread(thread.id)}
+        />
+      )}
       {thread.older_at && !thread.pinned && (
         <MenuItem id="move-out-of-older" testId="thread-menu-move-out-of-older" icon={N.arrowUp} label="Move out of Older" onSelect={() => void updateThread(thread.id, { move_out_of_older: true }).catch((e) => toastProblem(e, { action: 'move the thread out of Older', projectId: thread.project_id }))} />
       )}

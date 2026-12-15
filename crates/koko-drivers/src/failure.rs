@@ -10,8 +10,8 @@
 //! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
 //! `request_too_large` for a request the provider refused for its size.
 
-use koko_protocol::ProviderKind;
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
+use koko_protocol::{DelegationTerminalReason, ProviderKind};
 use serde_json::json;
 
 use crate::DriverError;
@@ -70,6 +70,49 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
         return Some(network_problem(kind, text));
     }
     None
+}
+
+/// The named terminal reason a delegated child's failure is, when Koko can
+/// name it: its model could not be used, or its quota ran out. `None` for
+/// every other failure, so a receipt never claims a reason it does not know.
+/// A bare "unavailable" is a transport word, not a model one, and a sign-in
+/// failure is neither.
+pub fn terminal_reason(kind: ProviderKind, text: &str) -> Option<DelegationTerminalReason> {
+    let lower = text.to_ascii_lowercase();
+    if model_unavailable(&lower) {
+        return Some(DelegationTerminalReason::ModelUnavailable);
+    }
+    if rate_limited(&lower) && !signed_out(kind, text, &lower) {
+        return Some(DelegationTerminalReason::QuotaExhausted);
+    }
+    None
+}
+
+fn model_unavailable(lower: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "model not found",
+        "model_not_found",
+        "unknown model",
+        "invalid model",
+        "no such model",
+        "model does not exist",
+        "model doesn't exist",
+        "model unavailable",
+        "model is unavailable",
+        "model not available",
+        "model is not available",
+        "unsupported model",
+        "model not supported",
+        "model is not supported",
+        "no access to model",
+        "does not have access to model",
+        "do not have access to model",
+        "doesn't have access to model",
+        "don't have access to model",
+        "not authorized to use model",
+        "model access denied",
+    ];
+    NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
 /// What Codex's `codexErrorInfo` says about a failure, before its message text:
@@ -632,6 +675,37 @@ mod tests {
         assert!(problem.action.is_none(), "no retry button resends the oversized request");
         let codex = classify_codex(Some(&json!({ "responseStreamConnectionFailed": { "httpStatusCode": 413 } })), "stream failed").unwrap();
         assert_eq!(codex.subject.as_deref(), Some("request_too_large"));
+    }
+
+    #[test]
+    fn terminal_reasons_name_model_and_quota_endings_only() {
+        use DelegationTerminalReason::{ModelUnavailable, QuotaExhausted};
+        for text in [
+            "API Error: 404 model not found: gpt-9",
+            "Unknown model 'sonnet-9'. Check the model name.",
+            "The model is unavailable for your account.",
+            "invalid model identifier",
+            "You do not have access to model opus-9.",
+        ] {
+            assert_eq!(terminal_reason(ProviderKind::Codex, text), Some(ModelUnavailable), "{text}");
+        }
+        for text in [
+            "You've hit your usage limit for the 5-hour window.",
+            "Error 429, Message: Quota exhausted for test model.",
+            "rate limited",
+            "credit balance is too low",
+        ] {
+            assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), Some(QuotaExhausted), "{text}");
+        }
+        // Transport and sign-in words are not a model or quota ending.
+        for text in [
+            "service unavailable",
+            "Error: ConnectError: [unavailable] transport closed",
+            "Invalid API key. Please run /login",
+            "turn failed",
+        ] {
+            assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), None, "{text}");
+        }
     }
 
     #[test]

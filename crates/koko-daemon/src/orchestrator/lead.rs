@@ -177,7 +177,7 @@ impl Orchestrator {
                 && self.inner.store.turn_started_receipt(thread.id, message_id)?.is_none()
                 && let Some(message) = self.lead_opening(project.id, opening)?
             {
-                self.send_with_id(thread.id, message_id, message, false, true).await?;
+                self.send_with_id(thread.id, message_id, message, false, true, None).await?;
             }
             let thread = self.inner.store.thread_get(thread.id)?.unwrap_or(thread);
             return Ok(methods::CoordinatorOpenResult { thread, created: true });
@@ -226,7 +226,7 @@ impl Orchestrator {
         let current =
             self.coordinator_get(params.project_id)?.ok_or_else(|| anyhow!("Open the project's Coordinator before redoing its setup."))?;
         ensure!(matches!(current.status, ThreadStatus::Idle | ThreadStatus::Failed), "Wait for the Coordinator to finish, then try again.");
-        self.send_with_id(current.id, Uuid::now_v7(), setup_message(None), false, false).await.map_err(|error| {
+        self.send_with_id(current.id, Uuid::now_v7(), setup_message(None), false, false, None).await.map_err(|error| {
             if error.downcast_ref::<super::ThreadBusy>().is_some() {
                 anyhow!("Wait for the Coordinator to finish, then try again.")
             } else {
@@ -240,7 +240,7 @@ impl Orchestrator {
     /// opening words). A failure is logged: the thread exists either way, and
     /// "Redo setup" starts the interview again.
     async fn send_lead_message(&self, thread_id: ThreadId, message_id: MessageId, message: UserMessage) {
-        if let Err(error) = self.send_with_id(thread_id, message_id, message, false, false).await {
+        if let Err(error) = self.send_with_id(thread_id, message_id, message, false, false, None).await {
             tracing::warn!(%thread_id, %error, "could not start the Coordinator's first turn");
         }
     }

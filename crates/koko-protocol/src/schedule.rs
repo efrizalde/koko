@@ -185,8 +185,9 @@ pub struct Schedule {
     /// Empty from a daemon outside a network or from before `schedules.home.v1`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub home_machine_id: String,
-    /// Why the daemon paused this schedule on its own (the kept thread moved to another machine), worded
-    /// for a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.
+    /// Why the daemon paused this schedule on its own (the kept thread moved to another machine, or two
+    /// scheduled runs in a row needed permission nobody answered, #460), worded for a person. Set only
+    /// while `enabled` is false for that reason; resuming or re-pointing clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
     /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419, or a free run slot,
@@ -555,6 +556,10 @@ pub struct SchedulesChangedNotification {
     /// Set instead of `schedule` when one was deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_id: Option<ScheduleId>,
+    /// A block or pause a person must see even when the schedule is otherwise quiet (#460): clients
+    /// surface it at once (a toast), not only on the schedule's page. Absent for ordinary changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
 }
 
 /// `peer.schedules.start`: the home machine asks another member to start one run. The target finds its
@@ -606,6 +611,11 @@ pub struct ScheduleLaunch {
     /// to a machine that lists `schedules.report.v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<ScheduleRunId>,
+    /// This run fired on its timer, not by Run now (#460): a permission request nobody answers fails it
+    /// fast instead of waiting. Sent only to a machine that lists `schedules.permission_block.v1`; an
+    /// older machine never sees it and keeps waiting as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// `peer.schedules.report`: the machine that ran a run tells its home machine how the run's turn ended. Queued in

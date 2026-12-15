@@ -30,6 +30,7 @@ import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from 
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
+import { setOpenAtLastMessage, useOpenAtLastMessage } from '../transcript/openAtLast.ts'
 import { setProactivePanels, useProactivePanels } from '../dock/proactive.ts'
 import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
 import { AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
@@ -254,9 +255,13 @@ function TranscriptDensitySetting() {
 /** Math typesetting (#75): display formulas in replies and Markdown previews render as math; off keeps the plain text. */
 function MathSection() {
   const mathOn = useMathEnabled()
+  const openAtLast = useOpenAtLastMessage()
   return <Section id="reading" title="Reading">
     <Row title="Typeset math" description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
       <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
+    </Row>
+    <Row title="Open at your last message" description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
+      <Switch aria-label="Open at your last message" testId="settings-open-at-last" checked={openAtLast} onCheckedChange={setOpenAtLastMessage} />
     </Row>
   </Section>
 }

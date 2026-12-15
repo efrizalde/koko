@@ -819,7 +819,7 @@ impl OpencodeSession {
             }
             for (id, was_form) in &before {
                 if *was_form == form && !open.contains(id.as_str()) && self.state.lock().await.pending.remove(id).is_some() {
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id.clone() }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id.clone(), cause: None }).await;
                 }
             }
         }
@@ -1031,7 +1031,7 @@ impl OpencodeSession {
             "permission.replied" | "form.replied" | "form.cancelled" => {
                 let id = data["requestID"].as_str().or_else(|| data["id"].as_str()).unwrap_or("").to_string();
                 if self.state.lock().await.pending.remove(&id).is_some() {
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id, cause: None }).await;
                 }
                 return;
             }
@@ -1686,7 +1686,9 @@ impl AgentSession for Handle {
                     ApprovalDecision::Submit { .. } => return Err(DriverError::Protocol("expected permission decision".into())),
                     ApprovalDecision::AllowOnce => ("once", None),
                     ApprovalDecision::AllowAlways => ("always", None),
-                    ApprovalDecision::Deny { reason } => ("reject", reason.clone()),
+                    ApprovalDecision::Deny { reason } => {
+                        ("reject", crate::approval_end_message(reason.as_deref()).map(str::to_string).or_else(|| reason.clone()))
+                    }
                 };
                 let body = json!({ "decision": reply, "message": message });
                 s.call(Method::POST, &format!("/api/session/{session}/permission/{request_id}/reply"), Some(body)).await

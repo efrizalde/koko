@@ -561,7 +561,7 @@ mod tests {
     fn terminal_classification_covers_lifecycle_and_tool_completions() {
         assert_eq!(class(&turn_completed()), Class::Terminal);
         assert_eq!(class(&DriverEvent::Exited { code: None, error: None }), Class::Terminal);
-        assert_eq!(class(&DriverEvent::PermissionWithdrawn { request_id: "r".into() }), Class::Terminal);
+        assert_eq!(class(&DriverEvent::PermissionWithdrawn { request_id: "r".into(), cause: None }), Class::Terminal);
         assert_eq!(class(&DriverEvent::ToolCompleted { tool_call_id: "t".into(), output: json!({}), is_error: false }), Class::Terminal);
         assert_eq!(class(&delta("hi")), Class::Normal);
     }
@@ -611,7 +611,7 @@ mod tests {
             assert_eq!(ingress.emit(delta("x")), Admission::Accepted);
         }
         assert_eq!(ingress.emit(turn_completed()), Admission::Accepted);
-        assert_eq!(ingress.emit(DriverEvent::PermissionWithdrawn { request_id: "r".into() }), Admission::Accepted);
+        assert_eq!(ingress.emit(DriverEvent::PermissionWithdrawn { request_id: "r".into(), cause: None }), Admission::Accepted);
         assert_eq!(ingress.snapshot().evicted, 0, "the reserve held both");
         assert_eq!(ingress.emit(DriverEvent::Exited { code: None, error: None }), Admission::Accepted);
         let snapshot = ingress.snapshot();

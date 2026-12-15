@@ -6,7 +6,6 @@ import type {
   HarnessUpdate,
   LimitsStale,
   PermissionMode,
-  ProviderKind,
   ProviderUsage,
   Scope,
 } from "../../state/protocol";
@@ -104,33 +103,10 @@ export const shortAddress = (url: string) =>
 
 type Limit = NonNullable<ProviderUsage["limits"]>[number];
 
-/**
- * Each vendor's own words for a limit window ("Current session", "This week"),
- * after the models it covers when the agent names them: Antigravity's
- * "Claude and GPT models · 5-hour".
- */
-export function limitLabel(limit: Limit, provider?: ProviderKind): string {
-  const name = limit.name?.trim() ?? "";
-  const cut = name.lastIndexOf(" · ");
-  const family = cut > 0 ? name.slice(0, cut).trim() : "";
-  const window = windowLabel(limit, provider);
-  // Any other window shows its whole name already.
-  const known = limit.window_minutes === 300 || limit.window_minutes === 10080;
-  return family && known ? `${family} · ${window}` : window;
-}
-
-function windowLabel(limit: Limit, provider?: ProviderKind): string {
-  const claude = provider === "claude-code";
-  if (limit.window_minutes === 300) return claude ? "Current session" : "5-hour";
-  if (limit.window_minutes === 10080) return claude ? "This week" : "Weekly";
-  const name = limit.name?.trim();
-  if (!name) return "Usage limit";
-  if (name === "five_hour") return "5-hour";
-  if (name === "seven_day") return "Weekly";
-  if (name === "seven_day_overage_included") return "Weekly (with overage)";
-  const words = name.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Usage limit";
-}
+// Plain limit labels are shared with desktop: Session/Weekly for the primary
+// allowances, the model alone for a model weekly allowance, plan first for
+// plan-specific ones, custom labels untouched.
+export { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey, windowLabel } from "../../../../../packages/koko-client/src/limitLabel.ts";
 
 /** 0–100, or null when the agent reported nonsense. */
 export function usedPercent(limit: Limit): number | null {
