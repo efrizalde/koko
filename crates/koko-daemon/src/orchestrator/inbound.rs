@@ -975,6 +975,7 @@ impl Orchestrator {
                 cost_usd: None,
                 duration_ms: session.started.elapsed().as_millis() as u64,
                 terminal_message_id: None,
+                quiet: false,
             },
         );
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id)
@@ -1033,6 +1034,7 @@ impl Orchestrator {
                         cost_usd: None,
                         duration_ms: 0,
                         terminal_message_id: None,
+                        quiet: false,
                     },
                 )?;
                 if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {

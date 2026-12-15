@@ -201,6 +201,7 @@ impl Log {
                 cost_usd: None,
                 duration_ms: 1,
                 terminal_message_id: Some(message_id),
+                quiet: false,
             },
         );
         turn

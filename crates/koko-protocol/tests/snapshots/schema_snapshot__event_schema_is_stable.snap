@@ -1037,6 +1037,10 @@ expression: schema_for!(ThreadEvent)
           ],
           "format": "uuid"
         },
+        "quiet": {
+          "description": "A scheduled check that succeeded with no reply and settled quietly: clients leave no\ndone marker and send no completion notification for this turn.",
+          "type": "boolean"
+        },
         "kind": {
           "type": "string",
           "const": "turn_completed"

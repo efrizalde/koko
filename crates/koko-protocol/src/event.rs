@@ -272,6 +272,10 @@ pub enum EventPayload {
         /// Durable identity of the terminal non-empty root assistant message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terminal_message_id: Option<MessageId>,
+        /// A scheduled check that succeeded with no reply and settled quietly: clients leave no
+        /// done marker and send no completion notification for this turn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
     },
     TurnFailed {
         error: String,

@@ -155,7 +155,7 @@ export function startAgentToasts() {
         ? 'failed'
         : event.kind === 'approval_requested' || event.kind === 'user_input_requested'
           ? 'blocked'
-          : event.kind === 'turn_completed' && event.stop_reason === 'completed'
+          : event.kind === 'turn_completed' && event.stop_reason === 'completed' && !event.quiet
             ? 'done'
             // The limit reset and a waiting thread is going again: its own line says on which account.
             : event.kind === 'account_wait_ended' && !event.cancelled

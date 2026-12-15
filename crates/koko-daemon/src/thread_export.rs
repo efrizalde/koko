@@ -1353,6 +1353,7 @@ mod tests {
                     cost_usd: None,
                     duration_ms: 5,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )
             .unwrap();

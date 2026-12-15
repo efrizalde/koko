@@ -517,6 +517,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms,
                     terminal_message_id: child.terminal_message,
+                    quiet: false,
                 },
             )?;
         }
@@ -693,6 +694,7 @@ impl Orchestrator {
                             cost_usd: None,
                             duration_ms: state.started.elapsed().as_millis() as u64,
                             terminal_message_id: state.terminal_message,
+                            quiet: false,
                         },
                     )?;
                 }

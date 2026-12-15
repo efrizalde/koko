@@ -250,6 +250,9 @@ pub struct OlderRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message, a held or queued thread message, or an unanswered request.
     pub waiting: bool,
+    /// A scheduled check with no reply settled it quietly (`quiet_settled:` meta): it belongs in
+    /// Older/Settled at once, not after the inactivity period, until a safeguard lifts it out.
+    pub quiet_settled: bool,
 }
 
 /// A thread that could settle by being idle (`Store::settle_candidates`).
@@ -1137,7 +1140,8 @@ impl Store {
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
-                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0)
+                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.parent_thread_id IS NULL AND t.subagent IS NULL AND t.delegation IS NULL
                    AND t.inbound IS NULL AND t.coordinator_project_id IS NULL",
@@ -1155,6 +1159,7 @@ impl Store {
                     older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
                     waiting: r.get(8)?,
+                    quiet_settled: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1843,6 +1848,26 @@ impl Store {
                 events.push(row_to_event(row)?);
             }
             Ok(events)
+        })
+    }
+
+    /// The events of one turn that can count as a reply to the reader (assistant text, a shown
+    /// report or image, a user-facing tool call, a request), for the quiet scheduled-check rule.
+    /// Tool inputs and outputs ride along only so a call's name and outcome can be read exactly;
+    /// nothing here scans file contents or result text for tool names.
+    pub fn turn_reply_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM events
+                 WHERE thread_id=?1 AND turn_id=?2 AND kind IN
+                 ('assistant_message_completed','html_published','image_received','tool_call_started',
+                  'tool_call_completed','approval_requested','user_input_requested',
+                  'async_questions_requested','browser_open_requested')
+                 ORDER BY seq LIMIT 20000",
+            )?;
+            Ok(statement
+                .query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 
@@ -4087,6 +4112,7 @@ mod older_page_stream_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             (
@@ -4525,6 +4551,7 @@ mod transcript_scan_allocation_tests {
                     cost_usd: None,
                     duration_ms: 1000,
                     terminal_message_id: Some(message),
+                    quiet: false,
                 },
             );
             push(turn, EventPayload::ToolCallOutputDelta { tool_call_id: "reused".into(), delta: "not a transcript row".into() });

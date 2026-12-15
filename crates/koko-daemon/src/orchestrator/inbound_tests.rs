@@ -898,7 +898,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
         .emit(
             settled.id,
             Some(settled_turn),
-            EventPayload::TurnCompleted { stop_reason: StopReason::Completed, usage: Usage::default(), cost_usd: None, duration_ms: 5, terminal_message_id: None },
+            EventPayload::TurnCompleted { stop_reason: StopReason::Completed, usage: Usage::default(), cost_usd: None, duration_ms: 5, terminal_message_id: None, quiet: false },
         )
         .unwrap();
 

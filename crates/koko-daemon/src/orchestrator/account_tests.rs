@@ -34,6 +34,7 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
         cost_usd: None,
         duration_ms: 0,
         terminal_message_id: None,
+        quiet: false,
     };
     let events = |payloads: Vec<EventPayload>| {
         payloads
@@ -146,6 +147,7 @@ async fn successful_quota_report_does_not_authorize_switch_continue() {
             cost_usd: None,
             duration_ms: 0,
             terminal_message_id: None,
+            quiet: false,
         },
     ] {
         fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();

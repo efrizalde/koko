@@ -106,6 +106,7 @@ fn recap_settled_turn(fixture: &Fixture, thread: &Thread, request: &str, reply: 
                 cost_usd: None,
                 duration_ms: 1,
                 terminal_message_id: None,
+                quiet: false,
             },
         )
         .unwrap();

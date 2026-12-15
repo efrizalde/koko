@@ -786,7 +786,7 @@ fn apply_transcript_event(
                     *complete = true;
                 }
             }
-            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id } => {
+            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id, quiet: _ } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
@@ -2296,6 +2296,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             started(3, "r1"),
@@ -2382,6 +2383,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             event(
@@ -2489,6 +2491,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )
         };
@@ -2695,6 +2698,7 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 1,
             terminal_message_id: None,
+            quiet: false,
         }
     }
 
@@ -2769,6 +2773,7 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 10,
             terminal_message_id: None,
+            quiet: false,
         };
         let events = vec![
             ev(
