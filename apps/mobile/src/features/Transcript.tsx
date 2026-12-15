@@ -24,6 +24,7 @@ import {
   requestRecord,
 } from "../../../../packages/koko-client/src/requestCards";
 import { pickRecordText, pickRequestInput } from "../../../../packages/koko-client/src/pickRequest";
+import { approvalEndLabel } from "../../../../packages/koko-client/src/approvalOutcome";
 import { answerRowText, visualAnswerInput } from "../../../../packages/koko-client/src/visualAnswer";
 import { questionsFor } from "../../../../packages/koko-client/src/userInput";
 import { toolLine } from "../../../../packages/koko-client/src/toolActivity";
@@ -340,8 +341,9 @@ function SettledApproval({
   const chosen = chosenAnswers(approval, decision);
   if (chosen.length)
     return <SettledLine icon="checkmark.circle" tone="positive" text={`You chose ${chosen.map((answer) => `“${answer}”`).join(", ")}`} />;
+  const ended = approvalEndLabel(decision);
   if (questionsFor(approval).length)
-    return <SettledLine icon={denied ? "xmark.circle" : "checkmark.circle"} text={denied ? "You declined the question" : "You answered the question"} />;
+    return <SettledLine icon={denied ? "xmark.circle" : "checkmark.circle"} text={ended ? `${ended} question` : denied ? "You declined the question" : "You answered the question"} />;
   const activity = toolLine({ id: approval.id, name: approval.tool_name, input: approval.input }, true);
   const target = activity.kind === "command" ? displayCommand(commandOf(approval.input) || activity.detail, { max: 120 }).text : activity.detail;
   const what = `${activity.verb.toLowerCase()}${target ? ` ${target}` : ""}`;
@@ -349,7 +351,7 @@ function SettledApproval({
     <SettledLine
       icon={denied ? "xmark.circle" : "checkmark.circle"}
       tone={denied ? "secondary" : "positive"}
-      text={denied ? `Declined: ${what}` : auto ? `Allowed automatically: ${what}` : `Allowed: ${what}`}
+      text={ended ? `${ended} ${what}` : denied ? `Declined: ${what}` : auto ? `Allowed automatically: ${what}` : `Allowed: ${what}`}
     />
   );
 }

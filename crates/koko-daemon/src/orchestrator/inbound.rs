@@ -619,7 +619,17 @@ impl Orchestrator {
                         )));
                     }
                 }
-                super::DaemonAnswer::Decided(_) | super::DaemonAnswer::TurnEnded => {
+                super::DaemonAnswer::Decided(ApprovalDecision::Deny { reason })
+                    if koko_drivers::approval_end_message(reason.as_deref()).is_some() =>
+                {
+                    return Err(tool_error(koko_drivers::approval_end_message(reason.as_deref()).expect("checked above").to_string()));
+                }
+                super::DaemonAnswer::TurnEnded => {
+                    return Err(tool_error(
+                        koko_drivers::approval_end_message(Some("turn ended")).expect("turn ended is a fixed cause").to_string(),
+                    ));
+                }
+                super::DaemonAnswer::Decided(_) => {
                     return Err(tool_error(format!("The user on {this_machine} declined this call.")));
                 }
                 super::DaemonAnswer::Pending => {

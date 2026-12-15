@@ -280,7 +280,7 @@ async fn permissions_and_forms_reply_to_their_native_endpoints() {
     session.handle_event(&event("permission.asked", json!({"id":"per_3","sessionID":"ses_root","action":"shell","resources":["x"]}))).await;
     rx.recv().await.unwrap();
     session.handle_event(&event("permission.replied", json!({"sessionID":"ses_root","requestID":"per_3","reply":"once"}))).await;
-    assert!(matches!(rx.recv().await, Some(DriverEvent::PermissionWithdrawn { request_id }) if request_id == "per_3"));
+    assert!(matches!(rx.recv().await, Some(DriverEvent::PermissionWithdrawn { request_id, cause: None }) if request_id == "per_3"));
 }
 
 #[tokio::test]
@@ -1118,7 +1118,7 @@ async fn approvals_asked_while_the_stream_was_down_are_surfaced_and_answered_one
     let mut withdrawn: Vec<&str> = events
         .iter()
         .filter_map(|event| match event {
-            DriverEvent::PermissionWithdrawn { request_id } => Some(request_id.as_str()),
+            DriverEvent::PermissionWithdrawn { request_id, .. } => Some(request_id.as_str()),
             _ => None,
         })
         .collect();

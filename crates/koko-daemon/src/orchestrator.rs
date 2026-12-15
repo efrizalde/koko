@@ -5187,9 +5187,14 @@ impl Orchestrator {
             {
                 ConsentAnswer::Always
             }
-            DaemonAnswer::Decided(ApprovalDecision::Deny { reason }) => ConsentAnswer::Denied(reason),
+            DaemonAnswer::Decided(ApprovalDecision::Deny { reason }) => match koko_drivers::approval_end_message(reason.as_deref()) {
+                Some(message) => ConsentAnswer::Ended(message.into()),
+                None => ConsentAnswer::Denied(reason),
+            },
             DaemonAnswer::Decided(_) => ConsentAnswer::Turn,
-            DaemonAnswer::TurnEnded => ConsentAnswer::Denied(Some("the turn ended".into())),
+            DaemonAnswer::TurnEnded => {
+                ConsentAnswer::Ended(koko_drivers::approval_end_message(Some("turn ended")).expect("turn ended is a fixed cause").into())
+            }
             DaemonAnswer::Pending => ConsentAnswer::Pending,
         })
     }
@@ -7686,11 +7691,12 @@ impl Orchestrator {
                     self.update_thread(t)?;
                 }
             }
-            DriverEvent::PermissionWithdrawn { request_id } => {
+            DriverEvent::PermissionWithdrawn { request_id, cause } => {
                 let mut pending = live.pending.lock().await;
                 if let Some((approval_id, _)) = pending.iter().find(|(_, r)| **r == request_id).map(|(a, r)| (*a, r.clone())) {
                     pending.remove(&approval_id);
-                    let decision = ApprovalDecision::Deny { reason: Some("withdrawn by provider".into()) };
+                    // Keep the true cause (a timeout nobody confirmed is not a decline).
+                    let decision = ApprovalDecision::Deny { reason: Some(cause.unwrap_or_else(|| "withdrawn by provider".into())) };
                     self.inner.store.approval_resolve(approval_id, &decision)?;
                     self.emit(thread_id, turn_id, EventPayload::ApprovalResolved { approval_id, decision, answered_by: None })?;
                     if pending.is_empty()

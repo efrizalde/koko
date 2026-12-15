@@ -227,7 +227,7 @@ pub(super) fn event_identity(event: &DriverEvent) -> String {
         DriverEvent::RuntimeTaskUpdated(update) => format!("runtime_task_updated:{}", update.id),
         DriverEvent::RuntimeTaskCompleted(update) => format!("runtime_task_completed:{}", update.id),
         DriverEvent::PermissionRequest { request_id, .. } => format!("permission_request:{request_id}"),
-        DriverEvent::PermissionWithdrawn { request_id } => format!("permission_withdrawn:{request_id}"),
+        DriverEvent::PermissionWithdrawn { request_id, .. } => format!("permission_withdrawn:{request_id}"),
         DriverEvent::AppToolRequest { request_id, .. } => format!("app_tool_request:{request_id}"),
         DriverEvent::TurnCompleted { .. } => "turn_completed".into(),
         DriverEvent::TurnFailed { .. } => "turn_failed".into(),
