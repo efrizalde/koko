@@ -100,14 +100,21 @@ impl Remote {
             (url.host_str()?.to_owned(), url.path().trim_start_matches('/').trim_end_matches(".git").to_owned())
         } else {
             let url = Url::parse(raw).ok()?;
-            if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+            if url.scheme() != "https" || url.password().is_some() {
                 return None;
             }
-            (url.host_str()?.to_owned(), url.path().trim_start_matches('/').trim_end_matches(".git").to_owned())
+            (
+                url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+                url.path().trim_start_matches('/').trim_end_matches(".git").to_owned(),
+            )
         };
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let project_path = project_path.trim_matches('/');
-        if host.is_empty() || project_path.is_empty() || !project_path.split('/').all(valid_segment) {
+        if host.contains(['@', '?', '#', '/', '\\'])
+            || host.is_empty()
+            || project_path.is_empty()
+            || !project_path.split('/').all(valid_segment)
+        {
             return None;
         }
         let web_base = Url::parse(&format!("https://{host}/")).ok()?;
@@ -132,7 +139,7 @@ fn valid_segment(segment: &str) -> bool {
     !segment.is_empty() && segment != "." && segment != ".." && !segment.bytes().any(|b| b.is_ascii_control())
 }
 
-fn is_gitlab_host(host: &str, configured: &str) -> bool {
+pub(crate) fn is_gitlab_host(host: &str, configured: &str) -> bool {
     host == "gitlab.com" || configured.lines().any(|entry| entry.trim().eq_ignore_ascii_case(host))
 }
 
@@ -168,6 +175,10 @@ struct ClientState {
 impl ClientState {
     async fn open(cwd: &Path) -> Result<Option<Self>> {
         let Some(remote) = remote(cwd).await? else { return Ok(None) };
+        Self::connect(cwd, remote).await.map(Some)
+    }
+
+    async fn connect(cwd: &Path, remote: Remote) -> Result<Self> {
         let input = format!("protocol=https\nhost={}\n\n", remote.host);
         let result = tokio::time::timeout(
             Duration::from_secs(10),
@@ -181,12 +192,15 @@ impl ClientState {
                     remote.host, remote.host
                 )
             })?;
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(20))
-            .build()
-            .context("build GitLab HTTP client")?;
-        Ok(Some(Self { remote, token, client }))
+        static HTTP: tokio::sync::OnceCell<Client> = tokio::sync::OnceCell::const_new();
+        let client = HTTP
+            .get_or_try_init(|| async {
+                Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build()
+            })
+            .await
+            .context("build GitLab HTTP client")?
+            .clone();
+        Ok(Self { remote, token, client })
     }
 
     async fn json(&self, method: Method, url: Url, body: Option<Value>) -> Result<Value> {
@@ -527,8 +541,21 @@ fn parse_mr(remote: &Remote, value: &Value, settings: &ProjectSettings) -> Optio
     })
 }
 
-pub(crate) async fn pr_list(cwd: &Path, state: &str, limit: u32) -> Result<Vec<PullRequest>> {
-    let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
+pub(crate) async fn branch_pr(cwd: &Path, remote: Remote, branch: &str) -> Result<Option<PullRequest>> {
+    let client = ClientState::connect(cwd, remote).await?;
+    let mut url = client.project_endpoint("merge_requests");
+    url.query_pairs_mut().append_pair("state", "opened").append_pair("source_branch", branch).append_pair("per_page", "10");
+    let value = client.json(Method::GET, url, None).await?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|mr| mr.get("source_project_id") == mr.get("target_project_id"))
+        .and_then(|mr| parse_mr(&client.remote, mr, &ProjectSettings::default())))
+}
+
+pub(crate) async fn pr_list(cwd: &Path, remote: Remote, state: &str, limit: u32) -> Result<Vec<PullRequest>> {
+    let client = ClientState::connect(cwd, remote).await?;
     ensure!(["open", "closed", "merged", "all"].contains(&state), "Choose open, closed, merged or all merge requests.");
     let mut url = client.project_endpoint("merge_requests");
     url.query_pairs_mut()
@@ -602,12 +629,13 @@ fn people(value: &Value) -> Vec<PrPerson> {
         .collect()
 }
 
-pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
+pub(crate) async fn pr_detail(cwd: &Path, remote: Remote, number: u64) -> Result<PrDetailResult> {
     ensure!(number > 0, "Choose a merge request number greater than zero.");
-    let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
-    let (value, settings) = tokio::join!(
+    let client = ClientState::connect(cwd, remote).await?;
+    let (value, settings, commits) = tokio::join!(
         client.json(Method::GET, client.project_endpoint(&format!("merge_requests/{number}")), None),
-        fetch_project_settings(&client)
+        fetch_project_settings(&client),
+        client.page(client.project_endpoint(&format!("merge_requests/{number}/commits")), 1, 1)
     );
     let value = value?;
     let pull_request = parse_mr(&client.remote, &value, &settings).context("GitLab returned an invalid merge request")?;
@@ -616,9 +644,7 @@ pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult>
     let open = pull_request.state == "OPEN" && !pull_request.is_draft;
     let head_sha = text(&value, "sha");
     let comment_count = value.get("user_notes_count").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-    let timeline_counts = client
-        .page(client.project_endpoint(&format!("merge_requests/{number}/commits")), 1, 1)
-        .await
+    let timeline_counts = commits
         .ok()
         .and_then(|page| page.total.or_else(|| (!page.has_more).then_some(page.rows.len() as u32)))
         .map(|commits| PrTimelineCounts { comments: comment_count.unwrap_or_default(), reviews: 0, commits });
@@ -650,6 +676,9 @@ pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult>
             can_enable_auto_merge: can_merge && open,
             can_disable_auto_merge: armed && can_merge,
             can_mark_ready: true,
+            // No finer edit signal is read yet: merge access is the rename gate,
+            // so a read-only viewer never sees the pencil.
+            can_rename: can_merge,
             merge_methods: merge_methods(&settings, &value),
             // Approval is not exposed for merge requests yet: no header action.
             login: None,
@@ -771,13 +800,13 @@ fn timeline_event(remote: &Remote, number: u64, value: &Value, is_commit: bool) 
     Some(event)
 }
 
-pub(crate) async fn pr_page(cwd: &Path, p: &PrPageParams) -> Result<PrPageResult> {
+pub(crate) async fn pr_page(cwd: &Path, remote: Remote, p: &PrPageParams) -> Result<PrPageResult> {
     let page_number = match (p.kind, p.cursor.as_deref()) {
         (PrPageKind::Timeline, Some(cursor)) => cursor.parse().context("Invalid GitLab timeline cursor")?,
         _ => p.page,
     };
     ensure!(p.number > 0 && (1..=1000).contains(&page_number), "Choose a valid merge request page.");
-    let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
+    let client = ClientState::connect(cwd, remote).await?;
     let endpoint = format!("merge_requests/{}", p.number);
     let url = |suffix: &str| client.project_endpoint(&format!("{endpoint}/{suffix}"));
     let mut result = PrPageResult {
@@ -914,9 +943,9 @@ pub(crate) async fn issue_detail(cwd: &Path, number: u64) -> Result<IssueDetailR
     })
 }
 
-pub(crate) async fn pr_create(cwd: &Path, title: &str, body: &str, base: &str, draft: bool) -> Result<PullRequest> {
+pub(crate) async fn pr_create(cwd: &Path, remote: Remote, title: &str, body: &str, base: &str, draft: bool) -> Result<PullRequest> {
     ensure!(!title.trim().is_empty(), "Write a merge request title first.");
-    let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
+    let client = ClientState::connect(cwd, remote).await?;
     let source = crate::github::run(cwd, "git", &["symbolic-ref", "--short", "HEAD"]).await?;
     let title = if draft && draft_title_body(title).is_none() { format!("Draft: {title}") } else { title.to_owned() };
     let value = client
@@ -1002,10 +1031,11 @@ async fn merge_mr(client: &ClientState, p: &PrActionParams, auto_merge: bool) ->
     }
 }
 
-pub(crate) async fn pr_action(cwd: &Path, p: &PrActionParams) -> Result<()> {
-    let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
+pub(crate) async fn pr_action(cwd: &Path, remote: Remote, p: &PrActionParams) -> Result<()> {
+    let client = ClientState::connect(cwd, remote).await?;
     match p.action {
         PrActionKind::Comment => {
+            ensure!(p.inline_comments.is_empty(), "GitLab inline reviews must be submitted in the browser.");
             ensure!(!p.body.trim().is_empty(), "Write the comment first.");
             client
                 .json(
@@ -1060,6 +1090,19 @@ pub(crate) async fn pr_action(cwd: &Path, p: &PrActionParams) -> Result<()> {
                     Some(serde_json::json!({ "state_event": "close" })),
                 )
                 .await?;
+        }
+        PrActionKind::Rename => {
+            // GitLab's title limit is 255 characters; the title rides in the
+            // request body and a refusal must not quote it back.
+            let title = crate::forge::rename_title(p.title.as_deref(), 255, "merge request")?;
+            client
+                .json(
+                    Method::PUT,
+                    client.project_endpoint(&format!("merge_requests/{}", p.number)),
+                    Some(serde_json::json!({ "title": title })),
+                )
+                .await
+                .map_err(|error| anyhow::anyhow!(crate::forge::without_title(&error.to_string(), &title)))?;
         }
         PrActionKind::MarkReady => {
             let endpoint = client.project_endpoint(&format!("merge_requests/{}", p.number));

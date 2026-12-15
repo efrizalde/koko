@@ -222,6 +222,7 @@ impl Orchestrator {
             title: source.title.clone(),
             conversation,
             environment: params.environment,
+            side_chat: params.side_chat,
         };
 
         let now = Utc::now();
@@ -248,6 +249,9 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -255,6 +259,7 @@ impl Orchestrator {
             members,
             forked_from: Some(lineage),
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             // The fork starts with a copy of the source's tags, then edits its own.
             tags: source.tags.clone(),

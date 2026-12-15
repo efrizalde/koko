@@ -97,6 +97,8 @@ export const SHORTCUT = {
   get terminalFind() { return isMacKeys() ? '⌘F' : '⌃⇧F' },
   get terminalLatest() { return isMacKeys() ? '⌘End' : '⌃⇧End' },
   get terminalHistory() { return isMacKeys() ? '⌘⇧H' : '⌃⇧H' },
+  get terminalExplain() { return '⌘⇧I' },
+  get terminalFix() { return '⌘⇧X' },
 }
 
 // ---- labels ----

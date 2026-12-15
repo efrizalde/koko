@@ -15,6 +15,7 @@ use crate::event::ThreadEvent;
 use crate::fork::*;
 use crate::forward::*;
 use crate::login_broker::*;
+use crate::mcp_gateway::*;
 use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
@@ -717,6 +718,10 @@ pub struct AccountSummary {
     /// the user's terminal uses too.
     #[serde(default)]
     pub terminal: bool,
+    /// When this status was last checked (#478). A seeded last-known status
+    /// carries its original time, so staleness is visible, not silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -1148,6 +1153,13 @@ pub struct ThreadTargetParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadTargetState {
     pub target: SessionTarget,
+    /// A manually chosen next-turn target is stored and differs from what the
+    /// thread runs now (#496): the composer shows current and next distinctly,
+    /// and the send that uses it consumes the record. Absent on older daemons
+    /// and when the target is simply what the thread already runs (including
+    /// an account that only follows project or global defaults).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_next_turn: bool,
     /// Only the native session owned by this resolved account/configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
@@ -2079,6 +2091,22 @@ pub struct TranscriptPageBudget {
     pub max_rows: u32,
     pub max_bytes: u32,
 }
+/// The skipped middle of a turn too long for the opening page (#532): the page
+/// carries the turn's starting message, then this gap, then its latest rows.
+/// `next_before_seq` still points at the first loaded row after the gap, so
+/// ordinary older paging fills the gap (deduplicating the starting message)
+/// and then continues into earlier history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscriptOpeningGap {
+    pub turn_id: crate::TurnId,
+    /// Sequence of the starting message the page pulled in.
+    pub after_seq: crate::EventSeq,
+    /// Sequence of the first loaded row after the gap.
+    pub before_seq: crate::EventSeq,
+    /// Rows between the starting message and the loaded tail.
+    pub skipped_rows: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsGetResult {
     #[serde(default)]
@@ -2099,6 +2127,9 @@ pub struct ThreadsGetResult {
     /// Cursor for the next older page; absent when all earlier entries are present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_before_seq: Option<crate::EventSeq>,
+    /// Present only on an opening page whose one turn outgrew the page (#532).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_gap: Option<TranscriptOpeningGap>,
     pub pending_approvals: Vec<ApprovalRequest>,
     /// Durable latest-state task projection for this thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2145,6 +2176,8 @@ method!(ThreadsToolOutput, "threads.tool_output", Some(Scope::OrchestrationRead)
 pub struct ThreadsFindParams {
     pub thread_id: ThreadId,
     /// Matched as a plain substring (no patterns). Up to 1,000 characters; a match never crosses a line.
+    /// Empty is allowed only with a date range: then each user or assistant message in the range is a result.
+    #[serde(default)]
     pub query: String,
     /// Case-insensitive unless true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2152,6 +2185,24 @@ pub struct ThreadsFindParams {
     /// The most hits to return (1..=1000, default 500).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Skip this many matches (result paging; the whole history is still searched and counted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Only rows at or after this instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only rows before this instant (exclusive, so a day range ends at the next midnight).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Which side of the conversation a find hit came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadFindRole {
+    User,
+    Assistant,
+    Tool,
 }
 
 /// Which text of a transcript row a find hit is in.
@@ -2183,15 +2234,24 @@ pub struct ThreadFindHit {
     pub length: u32,
     /// The match with a little text around it, on one line.
     pub snippet: String,
+    /// Who wrote the row. Older daemons leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ThreadFindRole>,
+    /// When the row was written. Older daemons leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsFindResult {
     /// In transcript order: by row, then part (reasoning before message, input before output), then offset.
     pub hits: Vec<ThreadFindHit>,
-    /// More matches exist than `limit`.
+    /// More matches exist beyond this page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// Every match in the searched history, not just this page. Older daemons leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
     /// The event sequence the search read through.
     pub through_seq: EventSeq,
 }
@@ -2280,6 +2340,19 @@ pub struct ThreadsUpdateParams {
     /// `normalize_thread_tags`): at most 8 tags of 24 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    /// Snooze until this deadline. Absent leaves the snooze as it is; `null` wakes
+    /// the thread; a time snoozes it (and clears any indefinite snooze). The
+    /// deadline is an instant: clients compute presets in local time.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub snoozed_until: Option<Option<chrono::DateTime<chrono::Utc>>>,
+    /// Snooze with no deadline (`true`), or clear an indefinite snooze (`false`).
+    /// Setting both a deadline and `true` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_indefinitely: Option<bool>,
+    /// The thread's interaction mode (#111). Absent leaves it as it is;
+    /// `default` returns the thread to today's behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 
@@ -2295,6 +2368,11 @@ method!(ThreadsArchive, "threads.archive", Some(Scope::OrchestrationOperate), Th
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsUnarchiveParams {
     pub thread_id: ThreadId,
+    /// Undo of an archive: restore this pre-archive `updated_at` so the thread
+    /// keeps its exact place in the lists instead of jumping to the top. Absent
+    /// (an explicit Unarchive) keeps the go-to-top behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 method!(ThreadsUnarchive, "threads.unarchive", Some(Scope::OrchestrationOperate), ThreadsUnarchiveParams, Thread);
 
@@ -2305,6 +2383,10 @@ pub struct ThreadsSendParams {
     /// Stable client identity for retrying a send after a lost response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<MessageId>,
+    /// Interaction mode for this turn only (#111), overriding the thread's
+    /// persisted mode without changing it. Absent uses the thread's mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsSendResult {
@@ -2372,6 +2454,47 @@ pub struct ThreadsPinsSetParams {
     pub pinned: bool,
 }
 method!(ThreadsPinsSet, "threads.pins.set", Some(Scope::OrchestrationOperate), ThreadsPinsSetParams, Vec<MessagePin>);
+
+/// One device's manual "mark unread" on a thread (#50). The daemon keeps the
+/// marks, so every client of the thread's machine reflects them and they
+/// survive restarts. A mark is scoped to the device that made it: viewing
+/// the thread on that device clears its own mark, another device's mark
+/// stands until it is viewed there. `token` names this instance of the
+/// mark; a read receipt must carry it to clear the mark, so a delayed or
+/// tokenless receipt from another client cannot clear a newer mark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManualUnreadMark {
+    pub thread_id: ThreadId,
+    /// The marking device's stable id (the phone's or desktop's own).
+    pub device_id: String,
+    /// This instance of the mark; minted fresh on every mark.
+    pub token: String,
+    pub marked_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsUnreadSetParams {
+    pub thread_id: ThreadId,
+    pub device_id: String,
+    pub unread: bool,
+    /// The mark instance a read receipt answers. Clearing without it, or
+    /// with a token that is not the device's current mark, changes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+method!(ThreadsUnreadList, "threads.unread.list", Some(Scope::OrchestrationRead), Empty, Vec<ManualUnreadMark>);
+method!(ThreadsUnreadSet, "threads.unread.set", Some(Scope::OrchestrationOperate), ThreadsUnreadSetParams, Vec<ManualUnreadMark>);
+
+/// Notification method delivered to every client that can read orchestration
+/// state after a manual unread mark changes. It carries the whole list, so
+/// a missed one is covered by the next. Older clients ignore it.
+pub const THREADS_UNREAD_CHANGED_NOTIFICATION: &str = "threads.unread.changed";
+
+/// Params of the `threads.unread.changed` notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsUnreadChangedNotification {
+    pub marks: Vec<ManualUnreadMark>,
+}
 
 /// A generated summary of a thread's settled history, cached with the thread.
 /// It is a reading aid only: it never replaces or alters the transcript.
@@ -3047,6 +3170,45 @@ pub struct TerminalExitedNotification {
 pub const TERMINAL_OUTPUT_NOTIFICATION: &str = "terminal.output";
 pub const TERMINAL_EXITED_NOTIFICATION: &str = "terminal.exited";
 
+/// What a `terminal.activity` notification reports (#115). It never carries
+/// output text: a client that wants the words subscribes to the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalActivityKind {
+    /// The program wrote output. Sent at most once a second per terminal,
+    /// with the bytes written since the previous report.
+    Output,
+    /// A shell command finished (shell integration reported it), with its
+    /// exit code and how long it ran.
+    CommandFinished,
+    /// The terminal's program exited on its own. A terminal the user closed
+    /// (or the daemon released or shut down) never reports this.
+    Exited,
+}
+
+/// Params of the `terminal.activity` notification: sent to every client that
+/// may operate terminals, subscribed or not, so a background terminal can
+/// still announce that it finished. Name and exit code only, never output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalActivityNotification {
+    pub terminal_id: TerminalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// The program's name as the daemon knows it (`zsh`, a CLI's binary).
+    /// A client with a tab for the terminal prefers the tab's own title.
+    pub title: String,
+    pub kind: TerminalActivityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// How long the finished command ran (`command_finished` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Bytes written since the previous report (`output` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+}
+pub const TERMINAL_ACTIVITY_NOTIFICATION: &str = "terminal.activity";
+
 // ---- settings ----
 
 method!(SettingsGet, "settings.get", Some(Scope::OrchestrationRead), Empty, Settings);
@@ -3701,6 +3863,9 @@ method!(UsageSummary, "usage.summary", Some(Scope::OrchestrationRead), UsageSumm
 /// report, and, until the first read, the last stored report.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageLimitsParams {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<crate::ProviderKind>,
     /// Answer from the cache at once. Providers whose values are older than
     /// their freshness window are re-read in the background and arrive as a
     /// `usage.limits.changed` notification. Without it the call waits for
@@ -3723,6 +3888,14 @@ pub struct UsageLimitsParams {
     /// in `machines`. Accounts without a known email never merge.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pooled: bool,
+}
+impl UsageLimitsResult {
+    pub fn exclude_providers(&mut self, excluded: &std::collections::BTreeSet<crate::ProviderKind>) {
+        self.providers.retain(|entry| !excluded.contains(&entry.provider));
+        self.accounts.retain(|entry| !excluded.contains(&entry.provider));
+        self.refreshing.retain(|kind| !excluded.contains(kind));
+        self.quota_sources.retain(|entry| !excluded.contains(&entry.provider));
+    }
 }
 /// Where a provider's current limits came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -4087,6 +4260,9 @@ pub struct UsageDetailRow {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct PeerUsageSnapshotParams {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<crate::ProviderKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -4427,10 +4603,35 @@ pub struct GitStatus {
     /// (git refuses a folder another user owns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// Every changed file with its staged/unstaged state, so the changes view
+    /// can offer stage, unstage and discard per file truthfully.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<GitFileStatus>,
     /// Group threads: one entry per member in project order, excluded members
     /// included (`included: false`). The fields above are the primary's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoGitStatus>,
+}
+/// One changed file in `git status`: which side of the index its change sits on.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitFileStatus {
+    /// Path relative to the repository root.
+    pub path: String,
+    /// A staged rename/copy's original path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// The index differs from HEAD for this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staged: bool,
+    /// The working tree differs from the index for this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstaged: bool,
+    /// Not tracked by git yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untracked: bool,
+    /// Unmerged: a conflict to resolve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflicted: bool,
 }
 /// One member's git state in a group thread.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -4582,6 +4783,61 @@ pub struct RepoPush {
     pub remote: String,
 }
 method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
+
+/// Stage or unstage whole files. Paths are repository-relative; the daemon
+/// refuses anything that would escape the checkout. The reply is the fresh
+/// status, so the changes view updates from the same round trip.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPathsParams {
+    pub thread_id: ThreadId,
+    pub paths: Vec<String>,
+}
+method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
+method!(GitUnstage, "git.unstage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
+// Discard whole files: tracked files return to HEAD (staged and unstaged
+// changes both go), untracked files are deleted. The client confirms first,
+// naming each file; the daemon never asks.
+method!(GitDiscard, "git.discard", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashCreateParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_untracked: bool,
+}
+method!(GitStashCreate, "git.stash_create", Some(Scope::OrchestrationOperate), GitStashCreateParams, GitStatus);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashListParams {
+    pub thread_id: ThreadId,
+}
+/// One stash entry, newest first in the list.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStash {
+    /// The `stash@{index}` position; shifts as entries are created or dropped.
+    pub index: u32,
+    pub message: String,
+    /// When the stash was created, unix seconds.
+    pub created_at: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashListResult {
+    pub stashes: Vec<GitStash>,
+}
+method!(GitStashList, "git.stash_list", Some(Scope::OrchestrationRead), GitStashListParams, GitStashListResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashActionParams {
+    pub thread_id: ThreadId,
+    pub index: u32,
+}
+// Apply keeps the stash entry; pop applies and drops it (only when it
+// applies cleanly); drop deletes it without applying.
+method!(GitStashApply, "git.stash_apply", Some(Scope::OrchestrationOperate), GitStashActionParams, GitStatus);
+method!(GitStashPop, "git.stash_pop", Some(Scope::OrchestrationOperate), GitStashActionParams, GitStatus);
+method!(GitStashDrop, "git.stash_drop", Some(Scope::OrchestrationOperate), GitStashActionParams, GitStatus);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PullRequest {
@@ -4875,6 +5131,10 @@ pub struct PrViewer {
     pub can_disable_auto_merge: bool,
     /// May edit the pull request, so may take it out of draft.
     pub can_mark_ready: bool,
+    /// May rename the pull request title. Absent from older daemons and from
+    /// hosts without a permission signal: show no rename pencil.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_rename: bool,
     /// Merge methods the repository allows, in the order squash, merge, rebase.
     pub merge_methods: Vec<String>,
     /// The signed-in account's login, when the host said.
@@ -5081,6 +5341,8 @@ pub enum PrActionKind {
     UpdateBranch,
     /// Take a draft out of draft.
     MarkReady,
+    /// Rename the title to `title`, sent in a request body, never in argv.
+    Rename,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrInlineComment {
@@ -5119,6 +5381,9 @@ pub struct PrActionParams {
     /// signed-in account may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub admin: bool,
+    /// `rename`: the new title, trimmed by the daemon and capped at the host limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 method!(PrAction, "github.pr.action", Some(Scope::OrchestrationOperate), PrActionParams, Empty);
 
@@ -6911,6 +7176,25 @@ pub struct NotesChangedNotification {
     pub purged_id: Option<NoteId>,
 }
 
+// ---- MCP gateway (#201) ----
+
+method!(McpGatewayGet, "mcp_gateway.get", Some(Scope::OrchestrationRead), Empty, McpGatewayView);
+// Configuring the gateway decides which programs this machine starts, so every change asks a step-up of a paired device.
+method!(McpGatewaySetEnabled, "mcp_gateway.set_enabled", Some(Scope::OrchestrationOperate), McpGatewaySetEnabledParams, McpGatewayView);
+method!(McpGatewaySaveServer, "mcp_gateway.save_server", Some(Scope::OrchestrationOperate), McpGatewaySaveServerParams, McpGatewayView);
+method!(McpGatewayRemoveServer, "mcp_gateway.remove_server", Some(Scope::OrchestrationOperate), McpGatewayServerRef, McpGatewayView);
+// Start (or restart) one server now and list its tools.
+method!(McpGatewayCheck, "mcp_gateway.check", Some(Scope::OrchestrationOperate), McpGatewayServerRef, McpGatewayServerView);
+method!(
+    McpGatewayOperations,
+    "mcp_gateway.operations",
+    Some(Scope::OrchestrationRead),
+    McpGatewayOperationsParams,
+    McpGatewayOperationsResult
+);
+// Servers named in the agents' own settings on this machine, read without starting any.
+method!(McpGatewayFound, "mcp_gateway.found", Some(Scope::OrchestrationRead), Empty, McpGatewayFoundResult);
+
 // ---- schedules (#297) ----
 
 method!(SchedulesList, "schedules.list", Some(Scope::OrchestrationRead), SchedulesListParams, SchedulesListResult);
@@ -7731,6 +8015,8 @@ registry!(
     QueueMove,
     QueueMerge,
     ThreadsPinsSet,
+    ThreadsUnreadList,
+    ThreadsUnreadSet,
     ThreadsRelease,
     ThreadsCompact,
     ThreadsAnswer,
@@ -7807,6 +8093,14 @@ registry!(
     GitCommit,
     GitCommitDraft,
     GitPush,
+    GitStage,
+    GitUnstage,
+    GitDiscard,
+    GitStashCreate,
+    GitStashList,
+    GitStashApply,
+    GitStashPop,
+    GitStashDrop,
     PrCreate,
     PrCreateGroup,
     PrList,
@@ -7913,6 +8207,13 @@ registry!(
     PeerAccountsList,
     PeerThreadCreate,
     PeerThreadSend,
+    McpGatewayGet,
+    McpGatewaySetEnabled,
+    McpGatewaySaveServer,
+    McpGatewayRemoveServer,
+    McpGatewayCheck,
+    McpGatewayOperations,
+    McpGatewayFound,
     SchedulesList,
     SchedulesGet,
     SchedulesCreate,

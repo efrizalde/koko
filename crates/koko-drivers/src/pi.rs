@@ -1479,7 +1479,7 @@ impl PiSession {
         let requests: Vec<_> = self.pending_approvals.lock().await.drain().map(|(id, _)| id).collect();
         for request_id in requests {
             let _ = self.child.write(&json!({ "type": "extension_ui_response", "id": request_id, "cancelled": true })).await;
-            self.emit(DriverEvent::PermissionWithdrawn { request_id }).await;
+            self.emit(DriverEvent::PermissionWithdrawn { request_id, cause: None }).await;
         }
         let requests: Vec<_> = self.pending_app_tools.lock().await.drain().map(|(id, _)| id).collect();
         for id in requests {
@@ -1821,7 +1821,7 @@ impl PiSession {
                         let mut pending = session.pending_approvals.lock().await;
                         if pending.get(&id).is_some_and(|approval| approval.nonce == nonce) {
                             pending.remove(&id);
-                            permit.send(DriverEvent::PermissionWithdrawn { request_id: id.clone() });
+                            permit.send(DriverEvent::PermissionWithdrawn { request_id: id.clone(), cause: Some("timed out".into()) });
                             true
                         } else {
                             false
@@ -2853,10 +2853,13 @@ pub(crate) mod tests {
             }
             session.handle_ui_request(&json!({ "id":"timeout", "method":"input", "title":"Expires", "timeout": 1 })).await;
             let _ = rx.recv().await;
-            assert!(matches!(
-                tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.unwrap(),
-                Some(DriverEvent::PermissionWithdrawn { .. })
-            ));
+            assert!(
+                matches!(
+                    tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.unwrap(),
+                    Some(DriverEvent::PermissionWithdrawn { cause: Some(cause), .. }) if cause == "timed out"
+                ),
+                "a timeout nobody confirmed keeps its cause, not a decline"
+            );
             child.kill().await;
         }
     }
@@ -3351,7 +3354,7 @@ pub(crate) mod tests {
         assert!(session.pending_approvals.lock().await.is_empty());
         assert!(matches!(
             tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap(),
-            Some(DriverEvent::PermissionWithdrawn { request_id }) if request_id == "perm-cancel-2"
+            Some(DriverEvent::PermissionWithdrawn { request_id, cause: None }) if request_id == "perm-cancel-2"
         ));
         handle.close().await.unwrap();
         assert!(handle.set_permission_mode(PermissionMode::Supervised).await.is_err());

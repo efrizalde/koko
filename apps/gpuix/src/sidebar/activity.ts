@@ -1,5 +1,6 @@
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { inOlder } from '../../../../packages/koko-client/src/older.ts'
+import { compareSnoozed, isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { visibleSubagentThreads } from '../../../../packages/koko-client/src/subagents.ts'
 import { nestedThreadRows } from '../../../../packages/koko-client/src/threadRows.ts'
 import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type Thread } from '../../../../packages/koko-client/src/types.ts'
@@ -35,7 +36,7 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     if (isChildWorking(child)) busy.add(root)
   }
 
-  const sections: Record<ActivitySection, Thread[]> = { pinned: [], active: [], working: [], settled: [] }
+  const sections: Record<ActivitySection, Thread[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] }
   const signals = { unread: nav.unread, pending: nav.pending, attentionDismissals: nav.attentionDismissals, now }
   const settledOpen = nav.activityCollapsed?.settled === false
   const settledAt = settledOpen ? new Map<string, number>() : null
@@ -44,7 +45,10 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     if (status === 'archived' || (shown && !shown.has(id))) continue
     if (!isFreeChatProject(thread.project_id) && !projects.has(thread.project_id)) continue
     const blocked = status === 'awaiting-approval' || !!nav.pending?.[id] || (status === 'failed' && (busy.has(id) || !!nav.activity[id]))
-    if (thread.pinned) sections.pinned.push(thread)
+    // Snoozed threads leave every active section for their own; a blocked one
+    // stays active, since it wakes for the request and must never wait silently.
+    if (isSnoozed(thread, input.now) && status !== 'awaiting-approval' && !nav.pending?.[id]) sections.snoozed.push(thread)
+    else if (thread.pinned) sections.pinned.push(thread)
     else if (blocked) sections.active.push(thread)
     else if (status === 'running' || nav.activity[id] || busy.has(id)) sections.working.push(thread)
     else {
@@ -67,7 +71,8 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     }
   }
   const rows: Row[] = []
-  for (const section of ['pinned', 'active', 'working', 'settled'] as const) {
+  sections.snoozed.sort(compareSnoozed)
+  for (const section of ['pinned', 'active', 'working', 'snoozed', 'settled'] as const) {
     const threads = sections[section]
     const more = section === 'settled' ? omittedRows : []
     const count = threads.length + (section === 'settled' ? omittedCount : 0)
@@ -79,7 +84,7 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     for (const thread of threads) {
       const project = projects.get(thread.project_id) ?? null
       const kids = descendants.get(thread.id)
-      const canSettle = thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busy.has(thread.id)
+      const canSettle = section !== 'snoozed' && thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busy.has(thread.id)
       const settle = section === 'settled' ? 'reopen' : canSettle ? 'settle' : undefined
       if (!kids) {
         rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false, activityProject: project, settle })

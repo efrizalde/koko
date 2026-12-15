@@ -13,6 +13,7 @@ import { isChildThread, visibleSubagentThreads } from '../../../../packages/koko
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { attentionItems } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { inOlder } from '../../../../packages/koko-client/src/older.ts'
+import { compareSnoozed, isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { flatTree } from '../tree/geometry.ts'
 import {
   FREE_CHAT_PROJECT_ID,
@@ -63,6 +64,8 @@ export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
   | { kind: 'more'; key: string; projectId: string; projectName?: string; count: number; showAll: boolean; older?: boolean }
   /** The Older group's disclosure; its threads follow while it is open. */
   | { kind: 'older'; key: string; projectId: string; open: boolean }
+  /** The Snoozed group's disclosure; its threads follow while it is open. */
+  | { kind: 'snoozed'; key: string; projectId: string; open: boolean }
   /** Opens the project's archived threads. */
   | { kind: 'archived'; key: string; projectId: string }
   | { kind: 'no-threads'; key: string }
@@ -129,7 +132,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'sidebarView' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -147,8 +150,17 @@ export function threadAgents(threads: readonly Thread[], filter: SidebarFilter):
   return [...kinds].sort((a, b) => providerLabel(a).localeCompare(providerLabel(b)))
 }
 
+function isSideChat(thread: Thread) {
+  const fork = thread.forked_from
+  if (!fork) return false
+  // Older daemons only recorded the source title and the launcher's generated name.
+  return fork.side_chat ?? (fork.environment === 'local' && thread.title === `Side chat · ${fork.title}`)
+}
+
 export function buildRows(input: SidebarInput): Row[] {
   const { nav } = input
+  // Keep requests reachable from the bell even when their chat lives in the dock.
+  const roots = nav.attentionFilter ? input.threads : input.threads.filter(thread => !isSideChat(thread))
   const filtering = isFiltering(nav.filter)
   const rows: Row[] = []
 
@@ -160,7 +172,7 @@ export function buildRows(input: SidebarInput): Row[] {
   if (nav.attentionFilter || filtering) {
     const attention = nav.attentionFilter ? new Set([...attentionItems(input.threads, signals).map((i) => i.thread.id), ...(nav.mentionReminders ?? []).map((r) => r.group_id)]) : null
     shown = new Set()
-    for (const thread of input.threads) {
+    for (const thread of roots) {
       if (attention && !attention.has(thread.id)) continue
       if (filtering && !threadMatchesFilter(thread, nav.filter, nav.activity[thread.id])) continue
       shown.add(thread.id)
@@ -168,7 +180,7 @@ export function buildRows(input: SidebarInput): Row[] {
   }
 
   if (nav.sidebarView === 'activity') {
-    const activity = activityRows(input, shown, dismissedChildren(nav, input.selectedId))
+    const activity = activityRows({ ...input, threads: roots }, shown, dismissedChildren(nav, input.selectedId))
     if (activity.length) return withTree(activity)
     const text = filtering ? filterEmptyText(nav.filter) : nav.attentionFilter ? "You're all caught up. No threads need attention." : 'No activity yet'
     return [{ kind: 'message', key: '__activity-empty', text, clearFilter: filtering }]
@@ -176,7 +188,7 @@ export function buildRows(input: SidebarInput): Row[] {
 
   const byProject = new Map<string, Thread[]>()
   const free: Thread[] = []
-  for (const thread of input.threads) {
+  for (const thread of roots) {
     if (isFreeChatProject(thread.project_id)) {
       if (!shown || shown.has(thread.id)) free.push(thread)
       continue
@@ -243,12 +255,15 @@ export function buildRows(input: SidebarInput): Row[] {
       // Inactive threads go to the Older group, below the rest. Filters and the bell list every match together.
       const recent: Thread[] = []
       const older: Thread[] = []
+      const snoozed: Thread[] = []
       for (const thread of threads) {
         if (shown) {
           if (shown.has(thread.id)) recent.push(thread)
-        } else if (!thread.coordinator_project_id && inOlder(thread, signals)) older.push(thread)
+        } else if (!thread.coordinator_project_id && isSnoozed(thread, input.now) && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id]) snoozed.push(thread)
+        else if (!thread.coordinator_project_id && inOlder(thread, signals)) older.push(thread)
         else recent.push(thread)
       }
+      snoozed.sort(compareSnoozed)
       const olderIds = new Set(older.map((t) => t.id))
       const childById = new Map(shownChildren.map((c) => [c.id, c]))
       const childRoot = (child: Thread) => {
@@ -313,6 +328,11 @@ export function buildRows(input: SidebarInput): Row[] {
         const open = !!input.showAll[project.id]
         const count = open && leftHere > 0 ? leftHere : Math.max(0, topRows - MAX_PROJECT_THREADS) + leftHere
         rows.push({ kind: 'more', key: `${project.id}:more`, projectId: project.id, count, showAll: open && leftHere === 0 })
+      }
+      if (snoozed.length > 0) {
+        const snoozedOpen = !!nav.snoozedOpen?.[project.id]
+        rows.push({ kind: 'snoozed', key: `${project.id}:snoozed`, projectId: project.id, open: snoozedOpen })
+        if (snoozedOpen) for (const thread of snoozed) rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: true })
       }
       if (older.length > 0) {
         const olderOpen = !!nav.olderOpen?.[project.id]

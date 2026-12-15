@@ -12,7 +12,10 @@ fn title_update(thread_id: Uuid, title: &str) -> methods::ThreadsUpdateParams {
         keep_out_of_older: None,
         diff_layout: None,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         move_out_of_older: false,
+        interaction_mode: None,
     }
 }
 
@@ -171,7 +174,11 @@ async fn a_forwarded_rename_needs_a_thread_id_and_follows_the_fence() {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,

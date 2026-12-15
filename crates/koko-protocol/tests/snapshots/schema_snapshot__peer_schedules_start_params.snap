@@ -144,6 +144,10 @@ expression: schema_for!(PeerSchedulesStartParams)
             "null"
           ],
           "format": "uuid"
+        },
+        "unattended": {
+          "description": "This run fired on its timer, not by Run now (#460): a permission request nobody answers fails it\nfast instead of waiting. Sent only to a machine that lists `schedules.permission_block.v1`; an\nolder machine never sees it and keeps waiting as before.",
+          "type": "boolean"
         }
       },
       "required": [

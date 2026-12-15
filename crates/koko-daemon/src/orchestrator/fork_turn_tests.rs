@@ -3,7 +3,7 @@
 // fixture from `session_clear_tests.rs`.
 
 fn fork_params(thread_id: ThreadId, turn_id: Option<TurnId>, environment: ForkEnvironment) -> ThreadsForkParams {
-    ThreadsForkParams { thread_id, turn_id, environment, title: None, permission_mode: None, operation_id: None }
+    ThreadsForkParams { thread_id, turn_id, environment, side_chat: None, title: None, permission_mode: None, operation_id: None }
 }
 
 fn user_texts(fixture: &Fixture, thread_id: ThreadId) -> Vec<String> {
@@ -113,7 +113,7 @@ async fn fork_turn_side_chats_keep_steered_messages_and_pins_but_not_pending_wor
     let store = &fixture.store;
     let (turn, prompt, id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     for payload in [
-        EventPayload::TurnStarted { message_id: prompt, message: UserMessage::text("first prompt") },
+        EventPayload::TurnStarted { message_id: prompt, message: UserMessage::text("first prompt"), interaction_mode: Default::default() },
         EventPayload::MessageSteered { message_id: id, message: UserMessage::text("keep this correction") },
         EventPayload::TurnCompleted {
             stop_reason: StopReason::Completed,
@@ -121,6 +121,7 @@ async fn fork_turn_side_chats_keep_steered_messages_and_pins_but_not_pending_wor
             cost_usd: None,
             duration_ms: 1,
             terminal_message_id: None,
+            quiet: false,
         },
     ] {
         store.event_append(thread.id, Some(turn), payload).unwrap();
@@ -326,10 +327,12 @@ async fn a_repeated_operation_id_returns_the_same_fork() {
     let t1 = settled_turn(&fixture, &thread, "first prompt").await;
 
     let mut params = fork_params(thread.id, Some(t1), ForkEnvironment::Local);
+    params.side_chat = Some(true);
     params.operation_id = Some(Uuid::now_v7());
     let first = fixture.orchestrator.fork_thread(params.clone()).await.unwrap();
     let second = fixture.orchestrator.fork_thread(params).await.unwrap();
     assert_eq!(first.thread.id, second.thread.id);
+    assert_eq!(second.thread.forked_from.unwrap().side_chat, Some(true));
     assert_eq!(forked_events(&fixture, first.thread.id).len(), 1, "the fork was created once");
 }
 

@@ -83,7 +83,11 @@ impl Host {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -653,7 +657,11 @@ async fn queue_survives_restart_and_consumption_is_atomic_with_turn_started() {
     assert_eq!(reopened.queue_list(None).unwrap().len(), 1);
     assert_eq!(reopened.events_for_thread(thread.id).unwrap().len(), 1);
     reopened
-        .event_append(thread.id, Some(Uuid::now_v7()), EventPayload::TurnStarted { message_id: queued.id, message: queued.message.clone() })
+        .event_append(
+            thread.id,
+            Some(Uuid::now_v7()),
+            EventPayload::TurnStarted { message_id: queued.id, message: queued.message.clone(), interaction_mode: Default::default() },
+        )
         .unwrap();
     assert!(reopened.queue_list(None).unwrap().is_empty());
     host.state.orchestrator.enqueue(queued.clone()).unwrap();
@@ -1141,8 +1149,10 @@ async fn a_follow_up_over_rpc_reopens_the_run_and_every_broadcast_keeps_task_and
         cost_usd: None,
         duration_ms: 1,
         terminal_message_id: None,
+        quiet: false,
     };
-    let started = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go") };
+    let started =
+        || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go"), interaction_mode: Default::default() };
     let in_step = |task: &TaskItem| match task.status {
         TaskStatus::Running => assert!(task.runs[0].state.is_live(), "running next to {:?}", task.runs[0].state),
         TaskStatus::NeedsReview => assert!(!task.runs[0].state.is_live(), "in review next to {:?}", task.runs[0].state),
@@ -2142,7 +2152,11 @@ async fn tool_hydration_preserves_snapshot_and_reused_call_identity_over_real_rp
     let store = &host.state.store;
     let turn = TurnId::new_v4();
     let append = |payload| store.event_append(thread.id, Some(turn), payload).unwrap();
-    append(EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text("fixture") });
+    append(EventPayload::TurnStarted {
+        message_id: MessageId::new_v4(),
+        message: UserMessage::text("fixture"),
+        interaction_mode: Default::default(),
+    });
     let start = || EventPayload::ToolCallStarted {
         call: ToolCall { id: "reused:é😀".into(), name: "Read".into(), input: json!({}), parent_id: None },
         origin: EventOrigin::Root,
@@ -3255,7 +3269,11 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,

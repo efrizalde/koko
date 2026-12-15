@@ -86,3 +86,35 @@ test('Ctrl+= Ctrl+− Ctrl+0 send nothing to the shell: they zoom the interface 
     } finally { restore() }
   }
 })
+
+for (const platform of ['darwin', 'win32', 'linux'] as const) test(`${platform}: plain Shift+Enter is a line feed; every other Enter chord is unchanged (#495)`, () => {
+  const restore = setKeyPlatform(platform)
+  try {
+    for (const k of ['enter', 'return']) {
+      expect(terminalKey(key(k, { shift: true }))).toBe('\n')
+      expect(terminalKey(key(k, {}))).toBe('\r')
+      // Alt keeps its escape-prefixed carriage return, with or without Shift.
+      expect(terminalKey(key(k, { alt: true }))).toBe('\x1b\r')
+      expect(terminalKey(key(k, { alt: true, shift: true }))).toBe('\x1b\r')
+      // Ctrl chords keep the carriage return; Cmd chords stay the app's (⌘⇧↵ sends the oldest queued).
+      expect(terminalKey(key(k, { ctrl: true }))).toBe('\r')
+      expect(terminalKey(key(k, { ctrl: true, shift: true }))).toBe('\r')
+      expect(terminalKey(key(k, { cmd: true }))).toBeNull()
+      expect(terminalKey(key(k, { cmd: true, shift: true }))).toBeNull()
+    }
+  } finally { restore() }
+})
+
+test('explain and fix take Shift with the primary modifier on every platform', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const restore = setKeyPlatform(platform)
+    try {
+      const primary = platform === 'darwin' ? { cmd: true } : { ctrl: true }
+      expect(terminalCommand(key('i', { ...primary, shift: true }))).toBe('explain')
+      expect(terminalCommand(key('x', { ...primary, shift: true }))).toBe('fix')
+      // Without Shift both keys still belong to the shell / app as before.
+      expect(terminalCommand(key('i', primary))).toBeNull()
+      expect(terminalCommand(key('x', primary))).toBeNull()
+    } finally { restore() }
+  }
+})

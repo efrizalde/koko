@@ -6,7 +6,7 @@ import { useContext, useEffect, useRef, useState, type ComponentProps, type Reac
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { TerminalInfo, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { subagentThreadPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { closePaneState, createPane, PaneProvider, requireThreadClient, selectPaneThread, threadClientOrNull, useApp } from '../state.ts'
+import { closePaneState, createPane, machineOfThreadId, PaneProvider, requireThreadClient, selectPaneThread, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
 import { getGroup, updateGroup, useGroup } from '../split/store.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { ErrorBoundary } from '../shell/ErrorBoundary.tsx'
@@ -125,23 +125,40 @@ function Measured({ children, defer = false }: { defer?: boolean; children: (wid
 export function TerminalTab({ leafId, threadId, tab, onReplace, onExit }: { leafId?: string; threadId: string; tab: Extract<Tab, { kind: 'terminal' }>; onReplace?: (id: string) => void; onExit?: () => void }) {
   const open = useApp((s) => s.status === 'open')
   // A terminal on another machine follows that machine's connection (it is listed from, and restarted on, that machine).
+  // A thread's own terminal follows the machine that owns the thread, when that is another machine.
   const machineId = tab.machineId
-  const machine = useMachines().find((m) => m.machineId === machineId)
-  const connected = machineId ? !!machine && !machine.offline : open
+  const ownerId = machineId ?? machineOfThreadId(threadId)
+  const machine = useMachines().find((m) => m.machineId === ownerId)
+  const threadLive = useThreadLive(threadId)
+  const connected = machineId ? !!machine && !machine.offline : ownerId ? threadLive : open
   const [info, setInfo] = useState<TerminalInfo | 'missing' | null>(null)
+  // A remote thread terminal already found keeps its screen through a drop (the screen resubscribes on reconnect);
+  // only a shell not yet found is checked again, and only when its machine flips back to reachable.
+  const found = useRef<string | null>(null)
+  const checkKey = `${machineId ?? ''}\u0000${threadId}\u0000${tab.id}`
   const key = tabKey(tab)
   useEffect(() => {
-    if (!connected) { if (machineId) setInfo('missing'); return }
+    if (!connected) {
+      if (machineId) setInfo('missing')
+      else if (ownerId) setInfo((prev) => prev && prev !== 'missing' ? prev : 'missing')
+      return
+    }
+    if (!machineId && ownerId && found.current === checkKey) return
     let live = true
     setInfo(null)
-    // A machine that cannot be reached right now shows the ended state; the tab comes back when the machine does.
+    // The away-tolerant read returns nothing while the thread's machine is away, so the away check never throws or toasts.
     try {
       const client = machineId ? clientFor(machineId) : threadClientOrNull(threadId)
       if (!client) setInfo('missing')
-      else void client.call('terminals.list', machineId ? {} : { thread_id: threadId }).then((result) => { if (live) setInfo(result.terminals.find((t) => t.id === tab.id) ?? 'missing') }, () => { if (live) setInfo('missing') })
+      else void client.call('terminals.list', machineId ? {} : { thread_id: threadId }).then((result) => {
+        if (!live) return
+        const foundInfo = result.terminals.find((t) => t.id === tab.id)
+        if (foundInfo) found.current = checkKey
+        setInfo(foundInfo ?? 'missing')
+      }, () => { if (live) setInfo('missing') })
     } catch { setInfo('missing') }
     return () => { live = false }
-  }, [threadId, tab.id, connected, machineId])
+  }, [threadId, tab.id, connected, machineId, ownerId, checkKey])
   const restart = async () => {
     const created = machineId
       ? await clientFor(machineId).call('terminals.create', { cols: 100, rows: 24 })
@@ -150,16 +167,26 @@ export function TerminalTab({ leafId, threadId, tab, onReplace, onExit }: { leaf
     updateGroup(leafId, (g) => ({ ...g, tabs: g.tabs.map((t) => tabKey(t) === key ? { kind: 'terminal', id: created.id, ...(machineId ? { machineId } : {}) } : t), active: `terminal:${created.id}` }))
   }
   if (info === null) return <LoadingLines testId="terminal-tab-loading" />
-  if (info === 'missing') return (
-    <Empty testId="terminal-tab-ended">
-      <EmptyHeader play={false}>
-        <EmptyMedia variant="icon" icon={DOCK_ICONS.terminal} />
-        <EmptyTitle>This terminal has ended</EmptyTitle>
-        <EmptyDescription>{machineId && connected === false ? `${machine?.name ?? 'That machine'} is offline. Its shell may still be running; reopen this tab when it is back.` : 'Its shell is no longer running. Start a new one in this tab.'}</EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent><Button size="sm" testId="terminal-tab-restart" onClick={() => void restart().catch((error) => toastProblem(error, { action: 'start a terminal', retry: () => void restart() }))}>Start a new terminal</Button></EmptyContent>
-    </Empty>
-  )
+  if (info === 'missing') {
+    // A thread terminal whose machine is away is not known to have ended: name the machine, offer no fresh shell
+    // (one could only start on that same machine), and let the reachability flip above re-check this same tab.
+    const away = !connected && !!ownerId
+    const awayName = machine?.name ?? 'That machine'
+    return (
+      <Empty testId="terminal-tab-ended">
+        <EmptyHeader play={false}>
+          <EmptyMedia variant="icon" icon={DOCK_ICONS.terminal} />
+          <EmptyTitle>{away && !machineId ? `${awayName} is offline` : 'This terminal has ended'}</EmptyTitle>
+          <EmptyDescription>{away
+            ? machineId
+              ? `${awayName} is offline. Its shell may still be running; reopen this tab when it is back.`
+              : `Its shell may still be running; this tab will check again when ${awayName} is back.`
+            : 'Its shell is no longer running. Start a new one in this tab.'}</EmptyDescription>
+        </EmptyHeader>
+        {!(away && !machineId) && <EmptyContent><Button size="sm" testId="terminal-tab-restart" onClick={() => void restart().catch((error) => toastProblem(error, { action: 'start a terminal', retry: () => void restart() }))}>Start a new terminal</Button></EmptyContent>}
+      </Empty>
+    )
+  }
   return <div testId="terminal-tab" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
     <Screen key={info.id} info={info} threadId={threadId} {...(machineId ? { machineId } : {})} width={800}
       onTitle={(title) => { if (leafId && title !== tab.title && !tab.cli) updateGroup(leafId, (g) => ({ ...g, tabs: g.tabs.map((t) => tabKey(t) === key ? { ...tab, title } : t) })) }}

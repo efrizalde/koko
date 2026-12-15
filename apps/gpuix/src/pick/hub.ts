@@ -13,6 +13,9 @@ import { toast } from '../shell/toasts.tsx'
 import { PICKER_SOURCE } from './pickerScript.ts'
 
 export interface ElementBox { x: number; y: number; width: number; height: number }
+/** The inspector readout: computed style values, each bounded like every other page string. */
+export interface ElementStyles { color?: string; background?: string; font?: string; padding?: string; margin?: string; radius?: string }
+export const STYLE_KEYS = ['color', 'background', 'font', 'padding', 'margin', 'radius'] as const
 /** What the picker read from the page for one element. */
 export interface ElementPayload {
   selector: string
@@ -23,6 +26,9 @@ export interface ElementPayload {
   /** `data-koko-id` of the element or its nearest owner, in a visual. */
   id?: string
   box?: ElementBox
+  /** The page viewport (CSS px) the element was picked in. */
+  viewport?: { width: number; height: number }
+  styles?: ElementStyles
 }
 export interface ElementShot { assetId: string; dataUri: string }
 
@@ -47,6 +53,18 @@ export function cleanPayload(raw: unknown): ElementPayload | null {
   const box = data.box as Record<string, unknown> | undefined
   const [x, y, width, height] = ['x', 'y', 'width', 'height'].map(key => finite(box?.[key]))
   if (x !== undefined && y !== undefined && width !== undefined && height !== undefined && width > 0 && height > 0) out.box = { x, y, width, height }
+  const viewport = data.viewport as Record<string, unknown> | undefined
+  const [vw, vh] = [finite(viewport?.width), finite(viewport?.height)]
+  if (vw !== undefined && vh !== undefined && vw > 0 && vh > 0) out.viewport = { width: Math.round(vw), height: Math.round(vh) }
+  const rawStyles = data.styles as Record<string, unknown> | undefined
+  if (rawStyles && typeof rawStyles === 'object') {
+    const styles: ElementStyles = {}
+    for (const key of STYLE_KEYS) {
+      const value = bounded(rawStyles[key], 120)
+      if (value) styles[key] = value
+    }
+    if (Object.keys(styles).length) out.styles = styles
+  }
   return out
 }
 
@@ -72,7 +90,8 @@ export function startPickHub() {
   webHost.subscribe((event: WebEvent) => {
     if (threadOf(event.id) === null) return
     // Each document load tells us its frame; the picker installs (once per document) so ⌥-click works before any pick starts.
-    if (event.type === 'navigation') { void installPicker(event.id).catch(() => {}); return }
+    // A user pick belongs to the document it started in: navigating ends it, never carries it to the new page.
+    if (event.type === 'navigation') { endUserPickFor(event.id); void installPicker(event.id).catch(() => {}); return }
     if (event.type !== 'frameMessage' || event.data?.kind !== 'pick') return
     const name = event.data.event
     if (name !== 'picked' && name !== 'cancelled' && name !== 'anchor') return
@@ -119,14 +138,63 @@ export function anchorLabel(payload: ElementPayload): string {
   return text ? `${tag} “${text.length > 24 ? `${text.slice(0, 23)}…` : text}”` : payload.selector.length > 36 ? `${payload.selector.slice(0, 35)}…` : payload.selector
 }
 
-/** ⌥-click: the element becomes a chip in the thread's composer; the message carries its selector, text, a short HTML snippet and a crop. */
+/** ⌥-click or a toolbar pick: the element becomes a chip in the thread's composer; the message carries its
+ *  selector, text, a short HTML snippet, the viewport, the style readout and a crop. A failed crop never loses
+ *  the pick: the chip says the screenshot failed and the element details still attach. */
 async function anchorFromPage(hostId: string, payload: ElementPayload) {
   const threadId = threadOf(hostId)
   if (!threadId) return
   const shot = await captureElement(hostId, payload.box)
   // The chip travels in the message, so its snippet is shorter than a pick's.
-  const part = anchorMentionPart(anchorLabel(payload), { ...payload, html: payload.html?.slice(0, 600), ...(shot ? { screenshot_asset: shot.assetId } : {}) })
+  const part = anchorMentionPart(anchorLabel(payload), { ...payload, html: payload.html?.slice(0, 600), ...(shot ? { screenshot_asset: shot.assetId } : payload.box ? { screenshot_failed: true } : {}) })
   // With the Preview in front there is no composer to show it in: the chip waits for the chat, and a toast says so.
   const inserted = insertChipIntoComposer(`thread:${threadId}`, part)
   if (!inserted) toast('Added to your message', { description: `${anchorLabel(payload)} is waiting in the chat's composer.` })
+}
+
+// A pick the person started from the Preview chrome (not an agent's card, not ⌥-click): one per thread, bound to
+// the document it started in. The chip lands in the composer, editable and removable there like any other chip.
+const userPicks = new Map<string, () => void>()
+const userPickListeners = new Set<() => void>()
+const emitUserPicks = () => userPickListeners.forEach(listener => listener())
+export const isUserPicking = (threadId: string): boolean => userPicks.has(threadId)
+export const subscribeUserPicks = (listener: () => void): (() => void) => {
+  userPickListeners.add(listener)
+  return () => { userPickListeners.delete(listener) }
+}
+
+function endUserPick(threadId: string) {
+  const off = userPicks.get(threadId)
+  if (!off) return
+  userPicks.delete(threadId)
+  off()
+  emitUserPicks()
+}
+function endUserPickFor(hostId: string) {
+  const threadId = threadOf(hostId)
+  if (threadId && hostId === previewHostId(threadId)) endUserPick(threadId)
+}
+
+/** Start picking in this thread's Preview; the next click (or Tab + Enter) becomes a composer chip. */
+export function startUserPick(threadId: string) {
+  if (userPicks.has(threadId)) return
+  const hostId = previewHostId(threadId)
+  const off = onPickMessage(message => {
+    if (message.hostId !== hostId || message.event === 'anchor') return
+    endUserPick(threadId)
+    if (message.event === 'picked' && message.payload) void anchorFromPage(hostId, message.payload)
+  })
+  userPicks.set(threadId, off)
+  emitUserPicks()
+  startPicking(hostId, 'Click an element, or Tab through them and press Enter').catch(() => {
+    endUserPick(threadId)
+    toast('The page is not ready to pick from', { description: 'Reload it, then pick again.' })
+  })
+}
+
+/** Stop a chrome-started pick: the overlay comes down and the page is left exactly as it was. */
+export function stopUserPick(threadId: string) {
+  if (!userPicks.has(threadId)) return
+  endUserPick(threadId)
+  stopPicking(previewHostId(threadId))
 }

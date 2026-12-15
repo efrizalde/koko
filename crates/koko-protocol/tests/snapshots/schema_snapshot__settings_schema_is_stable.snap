@@ -90,6 +90,11 @@ expression: schema_for!(Settings)
       "type": "boolean",
       "default": true
     },
+    "terminal_notifications": {
+      "description": "Show OS notifications when a terminal command finishes or fails, or\na terminal's program exits (#115). Independent of `notifications`.",
+      "type": "boolean",
+      "default": true
+    },
     "auto_update_harnesses": {
       "description": "Check installed harnesses daily and update them when idle. Opt-in per environment.",
       "type": "boolean",
@@ -262,6 +267,11 @@ expression: schema_for!(Settings)
       "description": "How long a thread goes without a turn before it moves to its project's Older group.",
       "$ref": "#/$defs/OlderAfter",
       "default": "seven_days"
+    },
+    "acp_idle_limit": {
+      "description": "How long an ACP agent may go without turn progress before Koko fails the turn as\nstopped responding. Applies to turns started after the change.",
+      "$ref": "#/$defs/AcpIdleLimit",
+      "default": "provider_default"
     },
     "accounts_shared": {
       "description": "Accounts across machines: the same on every machine of the network, kept in step by the\ndaemons themselves (`peer.accounts.sync`). Each daemon maps a key to its own login by email.",
@@ -1019,6 +1029,21 @@ expression: schema_for!(Settings)
         "thirty_days"
       ]
     },
+    "AcpIdleLimit": {
+      "description": "The idle-progress watchdog for ACP turns: an agent that stays alive but makes no turn\nprogress (content, tool calls, plan updates) for this long has its turn failed as\nstopped responding, instead of showing \"Working\" forever. Waiting on the user or on a\nrunning tool, and host sleep, never count. `ProviderDefault` keeps each ACP flavor's\nown generous bound; a fixed choice replaces it for every flavor; `Off` removes the\nbackstop, so a wedged agent can hold its turn (and the messages queued behind it)\nuntil the user interrupts it.",
+      "type": "string",
+      "enum": [
+        "provider_default",
+        "five_minutes",
+        "ten_minutes",
+        "fifteen_minutes",
+        "twenty_minutes",
+        "thirty_minutes",
+        "sixty_minutes",
+        "two_hours",
+        "off"
+      ]
+    },
     "AccountsShared": {
       "description": "What every machine agrees on about the provider accounts. A key is `<kind>:<email>`, lowercase\n(`claude-code:me@example.com`); storage stays per machine.",
       "type": "object",
@@ -1213,6 +1238,14 @@ expression: schema_for!(Settings)
       "description": "Per-model prices and model mappings for usage cost totals. Prices are\nAPI-equivalent estimates: they price recorded tokens, they are not a bill.",
       "type": "object",
       "properties": {
+        "untracked_providers": {
+          "description": "Providers excluded from usage tracking.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ProviderKind"
+          }
+        },
         "model_prices": {
           "description": "Custom prices by model id, USD per million tokens.",
           "type": "array",

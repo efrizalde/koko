@@ -29,6 +29,11 @@ describe('splitMath display blocks', () => {
   test('a multiline block keeps its TeX lines', () => {
     expect(kinds('$$\n\\frac{a}{b}\n$$\n')).toEqual(['math:\n\\frac{a}{b}\n'])
   })
+  test('a footnote definition starting with inline double-dollar math stays a footnote, even quoted', () => {
+    expect(kinds('Text[^1].\n\n[^1]: $$x$$ note')).toEqual(['md:Text[^1].\n\n[^1]: $$x$$ note'])
+    expect(kinds('> Text[^1].\n>\n> [^1]: $$x$$ note')).toEqual(['md:> Text[^1].\n>\n> [^1]: $$x$$ note'])
+    expect(kinds('[^1]: \\[x\\] note')).toEqual(['md:[^1]: \\[x\\] note'])
+  })
   test('an unclosed block (still streaming) stays prose', () => {
     expect(kinds('The result:\n\n$$x^2 +')).toEqual(['md:The result:\n\n$$x^2 +'])
   })
@@ -80,6 +85,16 @@ describe('splitMath fences', () => {
     expect(kinds('Result: \\[a + b\\] done.')).toEqual(['md:Result: ', 'math:a + b', 'md: done.'])
     expect(kinds('Streaming \\[a +')).toEqual(['md:Streaming \\[a +'])
   })
+  test('display blocks spanning blank lines stay one formula, either delimiter', () => {
+    expect(kinds('Before\n\n\\[\na+b\n\nc+d\n\\]\n\nAfter')).toEqual([
+      'md:Before\n',
+      'math:\na+b\n\nc+d\n',
+      'md:\nAfter',
+    ])
+    expect(kinds('$$\na\n\nb\n$$')).toEqual(['math:\na\n\nb\n'])
+    const segment = splitMath('\\[x^2\\]')[0]
+    expect(segment).toEqual({ kind: 'math', tex: 'x^2', source: '\\[x^2\\]', fence: false })
+  })
 })
 
 describe('splitMath footnotes', () => {
@@ -101,6 +116,16 @@ describe('rewriteInlineMath currency guard', () => {
   })
   test('a formula glued to a following digit is not one', () => {
     expect(rewriteInlineMath('$x$5')).toBe('$x$5')
+  })
+  test('a price or skill earlier on the line does not pair with a wrapped formula, hiding the chips between', () => {
+    expect(rewriteInlineMath('paid $5, see @src/a.ts and ($x^2$) done')).toBe('paid $5, see @src/a.ts and (`x²`) done')
+    expect(rewriteInlineMath('$review @src/a.ts then ($x$) please')).toBe('$review @src/a.ts then (`x`) please')
+    expect(rewriteInlineMath('paid $5 for **$x$** and *$y$* items')).toBe('paid $5 for **`x`** and *`y`* items')
+    expect(rewriteInlineMath('paid $5, earlier $a$ then ($b$) and $c$')).toBe('paid $5, earlier `a` then (`b`) and `c`')
+  })
+  test('a lone dollar before a wrapped formula is not its opening either', () => {
+    expect(rewriteInlineMath('$a ($b$) c$')).toBe('$a (`b`) c$')
+    expect(rewriteInlineMath('paid $5 ($x$) and $a ($y$) b$')).toBe('paid $5 (`x`) and $a (`y`) b$')
   })
 })
 
@@ -141,6 +166,21 @@ describe('rewriteInlineMath formulas', () => {
   })
   test('a backtick inside a candidate ends it', () => {
     expect(rewriteInlineMath('$x`y$ and $z$')).toBe('$x`y$ and `z`')
+  })
+  test('Markdown-escaped parentheses around a word are not a formula', () => {
+    expect(rewriteInlineMath('test\\(machines\\): wait')).toBe('test\\(machines\\): wait')
+    expect(rewriteInlineMath('a \\(x\\) b')).toBe('a `x` b')
+  })
+})
+
+describe('splitMath escaped bracket labels', () => {
+  test('GitHub-escaped `\\[label\\]` prose stays Markdown; short or TeX bodies stay math', () => {
+    for (const source of ['- \\[mobile\\] test\\(machines\\): wait', '\\[Release\\] Bump version to 0.2.3', 'see \\[desktop\\] and \\[daemon\\]']) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+    expect(kinds('\\[x^2\\]')).toEqual(['math:x^2'])
+    expect(kinds('so \\[\\alpha\\] holds')).toEqual(['md:so ', 'math:\\alpha', 'md: holds'])
+    expect(kinds('\\[ab\\]')).toEqual(['math:ab'])
   })
 })
 

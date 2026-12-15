@@ -354,6 +354,7 @@ pub(crate) fn native_tool_definitions() -> Vec<koko_drivers::NativeToolDefinitio
         NativeToolDefinition { name: "koko_threads_search".into(), description: "Find current, old, or archived Koko threads. Defaults to this project; pass an explicit project_id or all_projects to search other projects on this daemon. This is read-only and never wakes a thread.".into(), input_schema: object(json!({"project_id":{"type":["string","null"],"format":"uuid"},"all_projects":{"type":"boolean"},"query":{"type":["string","null"]},"include_archived":{"type":"boolean"},"cursor":{"type":["string","null"]},"limit":{"type":"integer","minimum":1,"maximum":100}}), &[]) },
         NativeToolDefinition { name: "koko_thread_read".into(), description: "Read bounded persisted messages from any thread on this daemon with source attribution. This never starts, resumes, or wakes its provider. To continue a truncated message, pass the returned through_seq and message_seq, and set text_offset to next_text_offset.".into(), input_schema: object(json!({"thread_id":{"type":"string","format":"uuid"},"before_seq":{"type":["integer","null"]},"through_seq":{"type":["integer","null"]},"message_seq":{"type":["integer","null"]},"text_offset":{"type":["integer","null"],"minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200}}), &["thread_id"]) },
         NativeToolDefinition { name: "koko_thread_rename".into(), description: "Rename this thread, the one you are running in. It takes no thread_id here, so it cannot rename another thread. Use it when the user asks for a better title, or when the goal of the thread has clearly changed and the title no longer matches the work; do not rename routinely or as you go. Keep the title short and specific. If the user set the current title by hand, the call is refused unless user_requested is true, and that is only for a rename the user explicitly asked for. To rename a thread on another machine, pass machine with that thread's thread_id; that machine's rules then apply.".into(), input_schema: object(json!({"title":{"type":"string","minLength":1,"maxLength":80,"description":"The new title, at most 80 characters."},"user_requested":{"type":["boolean","null"],"description":"True only when the user explicitly asked for this rename. Needed to replace a title the user set by hand."}}), &["title"]) },
+        NativeToolDefinition { name: "koko_thread_snooze".into(), description: "Snooze this thread, the one you are running in, so it leaves the user's active list until it wakes. Pass until as an ISO 8601 time for a deadline, omit it to snooze indefinitely (no end time, matching the menu), or pass wake: true to wake it now. It wakes early on an approval, a question, a failure or a new message, and at its deadline it resurfaces as unread. Use it when the user asks to be reminded later or to set this thread aside; do not snooze routinely. To snooze a thread on another machine, pass machine with that thread's thread_id.".into(), input_schema: object(json!({"until":{"type":["string","null"],"format":"date-time","description":"When the thread wakes, ISO 8601. Omit or null for indefinitely."},"wake":{"type":["boolean","null"],"description":"True wakes the thread now instead of snoozing it."}}), &[]) },
         NativeToolDefinition { name: "koko_thread_send".into(), description: concat!(
             "Send a message to another Koko thread: a progress update, an instruction, a question or a reply. The recipient sees who sent it and keeps its own project, workspace and permissions. ",
             "purpose \"message\" (default) needs no answer. \"question\" asks for one: end your turn and the reply wakes you, or set wait_for_reply to block up to 60 seconds for it (a timeout is normal, the reply still arrives later). ",
@@ -737,7 +738,11 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                snoozed_until: None,
+                snoozed_indefinitely: false,
+                snooze_woke_at: None,
                 diff_layout: None,
+                interaction_mode: Default::default(),
                 branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
@@ -953,7 +958,7 @@ mod tests {
             .event_append(
                 fixture.other_thread.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: referenced },
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: referenced, interaction_mode: Default::default() },
             )
             .unwrap();
         fixture

@@ -734,7 +734,11 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,
@@ -786,7 +790,10 @@ impl Orchestrator {
     }
 
     pub(super) async fn fork_send_note(&self, thread_id: ThreadId, message_id: MessageId, message: UserMessage) -> Result<(), RpcError> {
-        self.send_with_id(thread_id, message_id, message, false, true).await.map(|_| ()).map_err(super::remote_delegation::thread_error)
+        self.send_with_id(thread_id, message_id, message, false, true, None)
+            .await
+            .map(|_| ())
+            .map_err(super::remote_delegation::thread_error)
     }
 
     /// The harness, model and effort the new thread runs: the source's when this machine has it, else

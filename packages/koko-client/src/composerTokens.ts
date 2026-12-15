@@ -176,7 +176,8 @@ export function pullReferenceIdentity(part: Pick<PullRequestReferencePart, "owne
 
 /** The wire part for a listed pull request. Owner and repository come from its URL; a URL that does not parse keeps the repository the list named. */
 export function pullReferencePart(pr: { number: number; title: string; url: string; repo?: string }, projectId?: string): PullRequestReferencePart {
-  const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(pr.url)
+  const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(pr.url)
+    ?? /^https:\/\/([\w.:-]+(?:\/[\w.-]+)+)\/([\w.-]+)\/(?:-\/merge_requests|pull-requests)\/\d+/.exec(pr.url)
   return {
     type: "pull_request_reference",
     owner: match?.[1] ?? "",

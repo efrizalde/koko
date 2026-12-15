@@ -1,0 +1,151 @@
+// Settings › Tools (#202): the MCP gateway's servers (#201). Everything here is pure, so the page's order,
+// wording and form checks are tested without a window (`toolsModel.test.ts`).
+import type { McpGatewayOperation, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
+
+/** The harnesses that receive gateway tools. Pi lists only Koko's own tools and Antigravity uses one global entry. */
+export const GATEWAY_HARNESSES: ProviderKind[] = ['claude-code', 'codex', 'opencode', 'cursor', 'grok-build', 'omp', 'acp']
+
+export type Tone = 'normal' | 'warning' | 'danger'
+
+/** Servers that need the person come first: a missing token, then a failure, then the rest by name. */
+export function serverOrder(views: readonly McpGatewayServerView[]): McpGatewayServerView[] {
+  const rank = (view: McpGatewayServerView) => view.status.state === 'needs_sign_in' || view.status.missing_secrets?.length ? 0 : view.status.state === 'failed' ? 1 : 2
+  return [...views].sort((a, b) => rank(a) - rank(b) || a.server.name.localeCompare(b.server.name))
+}
+
+/** A server's state in a few words, without opening its sheet, and the one fix its row offers. */
+export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { line: string; tone: Tone; fix: 'add_token' | 'check' | null } {
+  const { status, server } = view
+  const missing = status.missing_secrets ?? []
+  if (missing.length) return { line: `Needs ${missing.join(', ')}. Edit it to enter the value.`, tone: 'warning', fix: 'add_token' }
+  if (!gatewayOn) return { line: 'Off while the gateway is off.', tone: 'normal', fix: null }
+  if (server.enabled === false) return { line: 'Turned off.', tone: 'normal', fix: null }
+  switch (status.state) {
+    case 'connected': {
+      const count = status.tools?.length ?? 0
+      const left = status.omitted_tools?.length ?? 0
+      const tools = `Running, ${count} ${count === 1 ? 'tool' : 'tools'}`
+      return { line: left ? `${tools}. ${left} left out of agents’ lists.` : `${tools}.`, tone: 'normal', fix: null }
+    }
+    case 'needs_sign_in': return { line: status.problem ?? 'The server refused Koko’s credentials.', tone: 'warning', fix: 'add_token' }
+    case 'failed': return { line: status.problem ?? 'It didn’t start.', tone: 'danger', fix: 'check' }
+    case 'off': return { line: 'Turned off.', tone: 'normal', fix: null }
+    default: return { line: 'Starts when a thread that may use it begins a turn.', tone: 'normal', fix: 'check' }
+  }
+}
+
+/** How the server runs, for the row's second line: the command or the address. */
+export function transportSummary(server: McpGatewayServer): string {
+  const transport = server.transport
+  if (transport.kind === 'http') return transport.url
+  return [transport.command, ...(transport.args ?? [])].join(' ')
+}
+
+/** Who may use it, in words. */
+export function scopeSummary(server: McpGatewayServer, projectName: (id: ProjectId) => string | undefined): string {
+  const scope = server.scope ?? {}
+  const parts: string[] = []
+  if (scope.projects) parts.push(scope.projects.length ? scope.projects.map((id) => projectName(id) ?? 'a removed project').join(', ') : 'no projects')
+  if (scope.threads) parts.push(`${scope.threads.length} ${scope.threads.length === 1 ? 'thread' : 'threads'}`)
+  if (scope.harnesses) parts.push(scope.harnesses.map((kind) => PROVIDER_DISPLAY_NAME[kind] ?? kind).join(', ') || 'no agents')
+  return parts.length ? `Only ${parts.join(' · ')}` : 'Every project and agent'
+}
+
+export interface ValueRow { key: string; value: string; secret: boolean; /** A secret already saved: an empty value keeps it. */ saved: boolean }
+
+export interface ServerForm {
+  name: string
+  enabled: boolean
+  kind: 'stdio' | 'http'
+  command: string
+  /** One argument per line. */
+  args: string
+  cwd: string
+  url: string
+  /** Environment values for a command, headers for an address. */
+  values: ValueRow[]
+  /** `null` is every project. */
+  projects: ProjectId[] | null
+  /** `null` is every agent. */
+  harnesses: ProviderKind[] | null
+  /** Kept as they were: the page has no thread picker. */
+  threads: string[] | null
+}
+
+export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null })
+
+export function formFromServer(server: McpGatewayServer): ServerForm {
+  const transport = server.transport
+  const values = transport.kind === 'stdio' ? transport.env ?? {} : transport.headers ?? {}
+  return {
+    name: server.name,
+    enabled: server.enabled !== false,
+    kind: transport.kind,
+    command: transport.kind === 'stdio' ? transport.command : '',
+    args: transport.kind === 'stdio' ? (transport.args ?? []).join('\n') : '',
+    cwd: transport.kind === 'stdio' ? transport.cwd ?? '' : '',
+    url: transport.kind === 'http' ? transport.url : '',
+    values: Object.entries(values).map(([key, value]) => ({ key, value: value.secret ? '' : value.value ?? '', secret: !!value.secret, saved: !!value.secret })),
+    projects: server.scope?.projects ?? null,
+    harnesses: server.scope?.harnesses ?? null,
+    threads: server.scope?.threads ?? null,
+  }
+}
+
+const NAME = /^[a-z][a-z0-9_-]*$/
+
+/** The daemon checks again; this catches what can be said before saving. */
+export function nameProblem(name: string): string | null {
+  const trimmed = name.trim()
+  if (!trimmed) return 'Give the server a name.'
+  if (trimmed.length > 48) return 'Use at most 48 characters.'
+  if (!NAME.test(trimmed)) return 'Start with a lowercase letter, then use lowercase letters, digits, - or _.'
+  if (trimmed.startsWith('koko')) return 'Names starting with “koko” are Koko’s own.'
+  if (trimmed.includes('__') || trimmed.endsWith('_')) return 'Don’t use __ or end the name with _.'
+  return null
+}
+
+/** The server to save, or the first thing to fix. */
+export function serverFromForm(form: ServerForm): { server: McpGatewayServer } | { problem: string } {
+  const named = nameProblem(form.name)
+  if (named) return { problem: named }
+  const values: Record<string, McpGatewayValue> = {}
+  for (const row of form.values) {
+    const key = row.key.trim()
+    if (!key && !row.value) continue
+    if (!key) return { problem: form.kind === 'stdio' ? 'Name every environment variable.' : 'Name every header.' }
+    if (key in values) return { problem: `${key} is listed twice.` }
+    if (row.secret) {
+      if (!row.value && !row.saved) return { problem: `Enter the secret value for ${key}.` }
+      values[key] = row.value ? { value: row.value, secret: true } : { secret: true }
+    } else values[key] = { value: row.value }
+  }
+  const scope = {
+    ...(form.projects ? { projects: form.projects } : {}),
+    ...(form.harnesses ? { harnesses: form.harnesses } : {}),
+    ...(form.threads ? { threads: form.threads } : {}),
+  }
+  if (form.kind === 'stdio') {
+    const command = form.command.trim()
+    if (!command) return { problem: 'Enter the command that starts the server.' }
+    const cwd = form.cwd.trim()
+    const args = form.args.split('\n').map((line) => line.trim()).filter(Boolean)
+    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope } }
+  }
+  const url = form.url.trim()
+  if (!url) return { problem: 'Enter the server’s address.' }
+  if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url)) return { problem: 'Use an https:// address. Plain http:// is only for a server on this computer.' }
+  return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'http', url, ...(Object.keys(values).length ? { headers: values } : {}) }, scope } }
+}
+
+/** A recent call, in one line. */
+export function operationLine(operation: McpGatewayOperation): { line: string; tone: Tone } {
+  const what = operation.tool
+  switch (operation.state) {
+    case 'completed': return { line: `${what} finished`, tone: 'normal' }
+    case 'running': return { line: `${what} is running`, tone: 'normal' }
+    case 'interrupted': return { line: `${what} was cut off when Koko stopped, and was not sent again`, tone: 'warning' }
+    default: return { line: `${what} failed${operation.problem ? `: ${operation.problem}` : ''}`, tone: 'danger' }
+  }
+}

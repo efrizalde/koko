@@ -9,7 +9,12 @@
 // record is deleted and treated as a miss; the least recently used records go
 // first past 64 threads or 64 MB; writes are behind (500 ms after the first
 // change, then at most every 10 s per thread); removing a machine or unpairing
-// wipes its records.
+// wipes its records. Eviction only ever runs on a successfully read, validated
+// index (#475): a failed or partial index read deletes nothing, keeps the
+// known index untouched, and is retried on the next operation, with repeated
+// failures visible through `indexHealth()` instead of silent repeated skips.
+// Explicit forget/wipe/clear are the bounded manual reset and never depend on
+// the index loading first.
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -96,6 +101,47 @@ interface Pending<T> {
 
 const keyOf = (machineId: string, threadId: string) => `${machineId}\u0000${threadId}`;
 const MAX_HOT_ENTRIES = 16;
+/** Consecutive index failures at which the failure counts as persistent, not transient. */
+export const INDEX_FAILURE_PERSISTENT_AFTER = 3;
+
+export interface CacheIndexHealth {
+  /** Consecutive failed index reads since the last successful one. */
+  failures: number;
+  /** True once failures reach `INDEX_FAILURE_PERSISTENT_AFTER`: diagnosable, not a silent skip. */
+  persistent: boolean;
+  /** Whether a validated index has ever been loaded by this instance. */
+  loaded: boolean;
+  /** Message of the most recent index failure, when one is outstanding. */
+  lastError?: string;
+}
+
+/**
+ * Validate one index read whole, or reject it whole (#475). A partial or
+ * corrupt row (a non-finite size or clock, a missing key, a duplicate) must
+ * never reach eviction: a NaN byte total makes every bound comparison false
+ * and would evict every record but the newest. Throwing keeps the previous
+ * index and every record; the next operation retries the read.
+ */
+function validatedIndex(rows: readonly TranscriptCacheIndexRow[]): Map<string, TranscriptCacheIndexRow> {
+  if (!Array.isArray(rows)) throw new Error("Transcript cache index read did not return rows");
+  const map = new Map<string, TranscriptCacheIndexRow>();
+  for (const row of rows) {
+    if (
+      !row ||
+      typeof row.machineId !== "string" || !row.machineId ||
+      typeof row.threadId !== "string" || !row.threadId ||
+      !Number.isFinite(row.schema) ||
+      !Number.isFinite(row.bytes) || row.bytes < 0 ||
+      !Number.isFinite(row.usedAt) || row.usedAt < 0
+    ) {
+      throw new Error("Transcript cache index read returned a partial or corrupt row");
+    }
+    const key = keyOf(row.machineId, row.threadId);
+    if (map.has(key)) throw new Error("Transcript cache index read returned a duplicate row");
+    map.set(key, { ...row });
+  }
+  return map;
+}
 
 interface HotEntry<T> {
   lastSeq: number;
@@ -116,6 +162,8 @@ export class TranscriptCache<T> {
   /** Known records without bodies, loaded once from the store. */
   private index: Map<string, TranscriptCacheIndexRow> | undefined;
   private indexLoad: Promise<Map<string, TranscriptCacheIndexRow>> | undefined;
+  private indexFailures = 0;
+  private lastIndexError: string | undefined;
   private readonly pending = new Map<string, Pending<T>>();
   private readonly lastWrite = new Map<string, number>();
   private readonly hot = new Map<string, HotEntry<T>>();
@@ -181,8 +229,9 @@ export class TranscriptCache<T> {
           // the body itself is never re-read or re-parsed on a hot hit.
           return this.serial(async () => {
             if (!this.enabled) return undefined;
-            const fresh = new Map<string, TranscriptCacheIndexRow>();
-            for (const row of await this.store.index()) fresh.set(keyOf(row.machineId, row.threadId), row);
+            // A failed or partial fresh read keeps the known index and the
+            // hot copy; it must not read as "every record is gone" (#475).
+            const fresh = await this.readIndex();
             this.index = fresh;
             const row = fresh.get(key);
             if (!row || row.schema !== this.schema) {
@@ -278,36 +327,53 @@ export class TranscriptCache<T> {
     await this.queue;
   }
 
-  /** Drop one thread's record (deleted or archived thread). */
+  /**
+   * Index-read health for diagnostics (#475): transient failures retry on the
+   * next operation and delete nothing; a persistent failure is visible here
+   * (and through `onError`) instead of silently skipping eviction forever.
+   * `clear()` stays available as the bounded manual reset.
+   */
+  indexHealth(): CacheIndexHealth {
+    return {
+      failures: this.indexFailures,
+      persistent: this.indexFailures >= INDEX_FAILURE_PERSISTENT_AFTER,
+      loaded: this.index !== undefined,
+      ...(this.lastIndexError !== undefined ? { lastError: this.lastIndexError } : {}),
+    };
+  }
+
+  /** Drop one thread's record (deleted or archived thread). Explicit: never blocked by a failed index read. */
   forget(machineId: string, threadId: string): Promise<void> {
     const key = keyOf(machineId, threadId);
     this.hot.delete(key);
     this.cancel(key);
     return this.serial(async () => {
-      (await this.loadIndex()).delete(key);
+      this.index?.delete(key);
       await this.store.remove(machineId, threadId);
     }, undefined);
   }
 
-  /** Remove everything cached for a machine that left the network. */
+  /** Remove everything cached for a machine that left the network. Explicit: never blocked by a failed index read. */
   wipeMachine(machineId: string): Promise<void> {
     const prefix = `${machineId}\u0000`;
     for (const key of [...this.hot.keys()]) if (key.startsWith(prefix)) this.hot.delete(key);
     for (const key of [...this.pending.keys()]) if (key.startsWith(prefix)) this.cancel(key);
     return this.serial(async () => {
-      const index = await this.loadIndex();
-      for (const [key, row] of index) if (row.machineId === machineId) index.delete(key);
+      if (this.index) for (const [key, row] of this.index) if (row.machineId === machineId) this.index.delete(key);
       await this.store.removeMachine(machineId);
     }, undefined);
   }
 
-  /** Remove everything (unpaired). */
+  /** Remove everything (unpaired). The bounded manual reset: works even when the index cannot be read. */
   clear(): Promise<void> {
     this.hot.clear();
     for (const key of [...this.pending.keys()]) this.cancel(key);
     return this.serial(async () => {
-      (await this.loadIndex()).clear();
       await this.store.clear();
+      this.index = new Map();
+      this.indexLoad = undefined;
+      this.indexFailures = 0;
+      this.lastIndexError = undefined;
     }, undefined);
   }
 
@@ -383,6 +449,11 @@ export class TranscriptCache<T> {
   }
 
   private async evict(keep: string) {
+    // Eviction runs only on a successfully read, validated index (#475); a
+    // failed read throws into `serial`, which deletes nothing and retries on
+    // the next operation. Non-finite limits would make every bound check
+    // false and evict everything, so they skip eviction instead.
+    if (!Number.isFinite(this.limits.maxEntries) || !Number.isFinite(this.limits.maxBytes)) return;
     const index = await this.loadIndex();
     const ttlMs = this.limits.ttlMs;
     if (ttlMs !== undefined && ttlMs >= 0) {
@@ -422,11 +493,24 @@ export class TranscriptCache<T> {
     }
   }
 
+  /** One validated index read; failure is counted for `indexHealth()` and rethrown to `serial`. */
+  private async readIndex(): Promise<Map<string, TranscriptCacheIndexRow>> {
+    try {
+      const map = validatedIndex(await this.store.index());
+      this.indexFailures = 0;
+      this.lastIndexError = undefined;
+      return map;
+    } catch (error) {
+      this.indexFailures++;
+      this.lastIndexError = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+  }
+
   private loadIndex(): Promise<Map<string, TranscriptCacheIndexRow>> {
     if (this.index) return Promise.resolve(this.index);
     this.indexLoad ??= (async () => {
-      const map = new Map<string, TranscriptCacheIndexRow>();
-      for (const row of await this.store.index()) map.set(keyOf(row.machineId, row.threadId), row);
+      const map = await this.readIndex();
       this.index = map;
       return map;
     })();

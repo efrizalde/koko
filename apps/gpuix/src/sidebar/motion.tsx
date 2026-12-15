@@ -42,6 +42,7 @@ export function rowHeight(row: Row): number | null {
     case 'more':
     case 'no-threads':
     case 'older':
+    case 'snoozed':
     case 'archived':
     case 'child':
       return (row.kind === 'child' ? 32 : row.kind === 'thread' && row.activityProject !== undefined ? 48 : 30) + (row.frame ? frameSpace[row.frame] : 0)

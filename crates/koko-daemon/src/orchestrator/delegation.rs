@@ -397,6 +397,7 @@ pub(super) fn agent_result_item(thread: &Thread) -> Option<AgentResultItem> {
         status: info.status,
         result: info.result.clone(),
         error: info.error.clone().map(cap_error),
+        terminal_reason: info.terminal_reason,
         workspace: info.workspace,
         branch: info.branch.clone(),
         head_commit: info.head_commit.clone(),
@@ -430,6 +431,9 @@ fn delegation_view(thread: &Thread, result_cap: usize) -> Value {
     }
     if let Some(error) = &info.error {
         object.insert("error".into(), json!(error));
+    }
+    if let Some(reason) = info.terminal_reason {
+        object.insert("terminal_reason".into(), json!(reason));
     }
     if let Some(at) = info.completed_at {
         object.insert("completed_at".into(), json!(at));
@@ -982,6 +986,7 @@ impl Orchestrator {
             status: DelegationStatus::Running,
             result: None,
             error: None,
+            terminal_reason: None,
             files_touched: Vec::new(),
             conflicts: Vec::new(),
             base_commit,
@@ -1017,7 +1022,11 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -1076,11 +1085,13 @@ impl Orchestrator {
                 body: brief,
             }],
         };
-        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false).await {
+        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
             let reason = cap_error(format!("The agent could not start: {error}"));
+            let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
             let _ = self.delegation_update(child_id, |info| {
                 info.status = DelegationStatus::Failed;
                 info.error = Some(reason.clone());
+                info.terminal_reason = terminal_reason;
                 info.completed_at = Some(Utc::now());
                 true
             });
@@ -1136,6 +1147,9 @@ impl Orchestrator {
         }
         if let Some(error) = &info.error {
             object.insert("error".into(), json!(error));
+        }
+        if let Some(reason) = info.terminal_reason {
+            object.insert("terminal_reason".into(), json!(reason));
         }
         if !questions.is_empty() {
             object.insert("has_pending_question".into(), json!(true));
@@ -1408,6 +1422,7 @@ impl Orchestrator {
             info.status = DelegationStatus::Running;
             info.result = None;
             info.error = None;
+            info.terminal_reason = None;
             info.completed_at = None;
             info.parent_notified = true;
             true
@@ -1483,26 +1498,48 @@ impl Orchestrator {
         if matches!(outcome, TurnOutcome::Failed(_))
             && let Some(note) = self.limit_wait_note(child)?
         {
-            self.delegation_update(child.id, |info| {
+            // Hold the receipt: the child stays running and the quota
+            // classification is recorded now, so cancelling the wait, a
+            // failed resume, or a restart still delivers it exactly once
+            // with the real reason. Re-run recovery now that the held
+            // reason is stored, in case the first pass already decided
+            // (and could not settle what was not recorded yet).
+            let held = self.delegation_update(child.id, |info| {
                 if info.status != DelegationStatus::Running {
                     return false;
                 }
                 info.error = Some(note);
+                info.terminal_reason = Some(DelegationTerminalReason::QuotaExhausted);
                 true
             })?;
+            if held.is_some() {
+                self.after_settled_turn(child.id);
+            }
             return Ok(());
         }
-        let (status, error, terminal) = match outcome {
+        let (status, error, terminal, terminal_reason) = match outcome {
             TurnOutcome::Completed { stop_reason: StopReason::Completed | StopReason::MaxTurns, terminal_message_id } => {
-                (DelegationStatus::Completed, None, terminal_message_id)
+                (DelegationStatus::Completed, None, terminal_message_id, None)
             }
-            TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id } => {
-                (DelegationStatus::Interrupted, Some("The agent was interrupted before it finished.".to_string()), terminal_message_id)
-            }
+            TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id } => (
+                DelegationStatus::Interrupted,
+                Some("The agent was interrupted before it finished.".to_string()),
+                terminal_message_id,
+                None,
+            ),
             TurnOutcome::Completed { stop_reason: StopReason::Error, terminal_message_id } => {
-                (DelegationStatus::Failed, Some("The agent stopped with an error.".to_string()), terminal_message_id)
+                // The generic line stays, but the classification is read
+                // from the turn's own failure so it is not lost with it.
+                let reason = self
+                    .turn_failure_text(child.id, turn_id)
+                    .and_then(|text| koko_drivers::failure::terminal_reason(child.provider.kind, &text))
+                    .or_else(|| self.quota_reason(child));
+                (DelegationStatus::Failed, Some("The agent stopped with an error.".to_string()), terminal_message_id, reason)
             }
-            TurnOutcome::Failed(error) => (DelegationStatus::Failed, Some(cap_error(error)), None),
+            TurnOutcome::Failed(error) => {
+                let reason = koko_drivers::failure::terminal_reason(child.provider.kind, &error).or_else(|| self.quota_reason(child));
+                (DelegationStatus::Failed, Some(cap_error(error)), None, reason)
+            }
         };
         let mut result = self.last_assistant_text(child.id, Some(turn_id), terminal);
         let (head_commit, diffstat) = self.worktree_outcome(child, &info).await;
@@ -1529,6 +1566,7 @@ impl Orchestrator {
             }
             info.status = status;
             info.error = error.clone();
+            info.terminal_reason = terminal_reason;
             info.result = result.clone();
             info.head_commit = head_commit.clone();
             info.diffstat = diffstat;
@@ -1542,6 +1580,87 @@ impl Orchestrator {
             self.delegation_push_result(info.parent_thread_id, item);
         }
         Ok(())
+    }
+
+    /// Quota as the terminal reason when the child's own account is the
+    /// limited one, even if its failure text never said so in words.
+    fn quota_reason(&self, child: &Thread) -> Option<DelegationTerminalReason> {
+        self.thread_quota_limited(child).ok().filter(|limited| *limited).map(|_| DelegationTerminalReason::QuotaExhausted)
+    }
+
+    /// The failure text the turn itself recorded, for classification.
+    fn turn_failure_text(&self, thread_id: ThreadId, turn_id: TurnId) -> Option<String> {
+        let events = self.inner.store.events_for_thread_recent(thread_id, 600).ok()?;
+        events.into_iter().rev().find_map(|event| match event.payload {
+            EventPayload::TurnFailed { error, .. } if event.turn_id == Some(turn_id) => Some(error),
+            _ => None,
+        })
+    }
+
+    /// Deliver a receipt a quota recovery wait was holding, exactly once:
+    /// the wait was cancelled by a stop the caller already settled, or
+    /// recovery resolved by failing (no reset to wait for, the resume
+    /// could not start). Only a still-running child whose held reason is
+    /// quota settles here, so a second call, a late timer, or a reconnect
+    /// can never duplicate it. Returns whether this call settled it.
+    pub(super) fn delegation_settle_recovery_failure(&self, thread_id: ThreadId, detail: &str) -> bool {
+        // A turn is running again (a new message, a resume that did
+        // start): that turn owns the ending, not this recovery.
+        if self
+            .inner
+            .store
+            .thread_get(thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|thread| matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval))
+        {
+            return false;
+        }
+        // The latest turn completed (a resumed child finished): the
+        // delegation bookkeeping for that turn owns the ending and may
+        // not have run yet, so this recovery must not pre-empt it with
+        // the held quota receipt. A held receipt's latest turn is the
+        // quota failure itself.
+        if let Ok(events) = self.inner.store.events_for_thread_recent(thread_id, 600)
+            && events
+                .iter()
+                .rev()
+                .any(|event| matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. }))
+            && events
+                .iter()
+                .rev()
+                .find_map(|event| match &event.payload {
+                    EventPayload::TurnCompleted { .. } => Some(true),
+                    EventPayload::TurnFailed { .. } => Some(false),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        let updated = self.delegation_update(thread_id, |info| {
+            if info.status != DelegationStatus::Running || info.terminal_reason != Some(DelegationTerminalReason::QuotaExhausted) {
+                return false;
+            }
+            info.status = DelegationStatus::Failed;
+            info.error = Some(cap_error(format!("Quota exhausted. {detail}")));
+            info.completed_at = Some(Utc::now());
+            info.parent_notified = false;
+            true
+        });
+        match updated {
+            Ok(Some(updated)) => {
+                if let Some(item) = agent_result_item(&updated) {
+                    self.delegation_push_result(updated.delegation.as_ref().map_or(thread_id, |info| info.parent_thread_id), item);
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(%thread_id, %error, "could not settle a held quota receipt");
+                false
+            }
+        }
     }
 
     async fn worktree_outcome(&self, child: &Thread, info: &DelegationInfo) -> (Option<String>, Option<DiffStat>) {
@@ -1719,6 +1838,9 @@ impl Orchestrator {
     pub(super) async fn delegation_stop(&self, thread_id: ThreadId, notify_parent: bool) -> Result<()> {
         let _stopping = self.delegation_flag_stopping(thread_id);
         self.delegation_creation_barrier(thread_id).await;
+        // A child held by a quota recovery wait has no turn to interrupt,
+        // and its timer must not resume it after this stop settles it.
+        let _ = self.cancel_account_wait(thread_id, "Stopped waiting for the limit to reset.");
         self.delegation_mark_cancelled(thread_id, notify_parent)?;
         // One deadline for the root and every subagent, aborted concurrently:
         // a hung child cannot starve the root abort, and each session still
@@ -1777,6 +1899,9 @@ impl Orchestrator {
     fn delegation_cancel_pass(&self, root: ThreadId) -> Result<Vec<ThreadId>> {
         let mut cancelled = Vec::new();
         for descendant in self.delegation_descendants(root)? {
+            if descendant.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running) {
+                let _ = self.cancel_account_wait(descendant.id, "Stopped waiting for the limit to reset.");
+            }
             if descendant.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running)
                 && self.delegation_mark_cancelled(descendant.id, false)?
             {
@@ -1834,12 +1959,19 @@ impl Orchestrator {
                 continue;
             }
             let result = self.last_assistant_text(thread.id, None, None);
+            // Its quota wait does not resume it after this: the receipt
+            // below is the one delivery, and no stale wait stays armed.
+            let _ = self.cancel_account_wait(thread.id, "Stopped waiting for the limit to reset.");
             self.delegation_update(thread.id, |info| {
                 if info.status != DelegationStatus::Running {
                     return false;
                 }
                 info.status = DelegationStatus::Interrupted;
-                info.error = Some("interrupted by a Koko restart".into());
+                // A held quota receipt keeps its classification and its
+                // note; the restart is not a generic failure.
+                if info.terminal_reason.is_none() || info.error.is_none() {
+                    info.error = Some("interrupted by a Koko restart".into());
+                }
                 info.result = result.clone();
                 info.completed_at = Some(Utc::now());
                 info.parent_notified = false;

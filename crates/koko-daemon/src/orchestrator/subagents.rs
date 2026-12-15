@@ -244,7 +244,11 @@ impl Orchestrator {
         self.emit(
             child_id,
             Some(child.turn_id),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(prompt) },
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text(prompt),
+                interaction_mode: Default::default(),
+            },
         )?;
         Ok(())
     }
@@ -308,7 +312,11 @@ impl Orchestrator {
                     moved: None,
                     older_at: None,
                     keep_out_of_older: false,
+                    snoozed_until: None,
+                    snoozed_indefinitely: false,
+                    snooze_woke_at: None,
                     diff_layout: None,
+                    interaction_mode: Default::default(),
                     branch: None,
                     tags: Vec::new(),
                     latest_reply_preview: None,
@@ -512,6 +520,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms,
                     terminal_message_id: child.terminal_message,
+                    quiet: false,
                 },
             )?;
         }
@@ -688,6 +697,7 @@ impl Orchestrator {
                             cost_usd: None,
                             duration_ms: state.started.elapsed().as_millis() as u64,
                             terminal_message_id: state.terminal_message,
+                            quiet: false,
                         },
                     )?;
                 }

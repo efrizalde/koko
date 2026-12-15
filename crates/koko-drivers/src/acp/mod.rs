@@ -25,12 +25,16 @@
 mod code_span;
 mod content;
 pub(crate) mod diff;
+#[cfg(all(test, unix))]
+mod idle_tests;
 mod ingress;
 #[cfg(all(test, unix))]
 mod mcp_skip_tests;
 pub(crate) mod permission;
 mod startup;
 mod turn;
+#[cfg(all(test, unix))]
+mod watchdog_tests;
 pub(crate) mod wire;
 
 use std::collections::HashMap;
@@ -74,6 +78,35 @@ pub(crate) use turn::{TEST_CANCEL_GRACE_MS, TEST_REPLAY_IDLE_MS};
 
 /// ACP's "authentication required" error code.
 const AUTH_REQUIRED: i32 = -32000;
+
+/// A silence budget as a person reads it ("15 minutes", "90 seconds", "1 second").
+pub(crate) fn idle_words(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    if secs >= 120 && secs.is_multiple_of(60) {
+        format!("{} minutes", secs / 60)
+    } else if secs == 60 {
+        "1 minute".into()
+    } else if secs == 1 {
+        "1 second".into()
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
+/// Whether an update is real progress (assistant output, a plan, tool activity) rather than
+/// housekeeping (mode, command list, usage counters, session info, a replayed user chunk).
+/// Only progress moves the no-progress watchdog: an agent alive on the wire but wedged, sending
+/// nothing but housekeeping, still fails at the budget.
+fn is_progress(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::AgentMessageChunk(_)
+            | SessionUpdate::AgentThoughtChunk(_)
+            | SessionUpdate::ToolCall(_)
+            | SessionUpdate::ToolCallUpdate(_)
+            | SessionUpdate::Plan(_)
+    )
+}
 
 /// A tool call as Koko names it: the name, and the arguments when the call is really an MCP tool's.
 pub(crate) struct ToolIdentity {
@@ -164,8 +197,17 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// the agent's reply to it closes, and a reply it starts with no prompt open is a turn of its own
     /// (`ResponseStarted`), ended the same way. Every reply of such an agent ends with `usage_update`.
     const BACKGROUND_REPLIES: bool = false;
-    /// Fail a prompt whose agent says nothing, runs no tool and asks nothing for this long.
-    const INACTIVITY_LIMIT: Option<Duration> = None;
+    /// On V1, keep consecutive named chunks in one message run unless a tool call intervened
+    /// (for agents such as `agy acp` that assign a new `messageId` per internal step without
+    /// `whole` messages). Other flavors keep each agent `messageId` as its own block.
+    const MERGE_CONSECUTIVE_V1_MESSAGES: bool = false;
+    /// Fail a prompt whose agent makes no real progress, runs no tool and asks nothing for this
+    /// long: a wedged-but-alive agent must not hold its turn (and the messages queued behind
+    /// it) forever. Every flavor gets the watchdog by default; a flavor whose agent
+    /// legitimately stays silent longer names its own budget. The user's `acp_idle_limit`
+    /// setting can replace it with a fixed bound or turn it off for new turns, and
+    /// `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides the provider default it resolves against.
+    const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
     /// a new one for the next message instead of sending it to a dead connection.
     const ENDS_WITH_PROCESS: bool = false;
@@ -229,9 +271,25 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn tool_outlives_prompt(&self, _call: &AcpToolCall) -> bool {
         false
     }
-    /// The turn's end for a prompt whose agent went silent (see `INACTIVITY_LIMIT`).
-    fn silent_failure(&self) -> DriverEvent {
-        DriverEvent::turn_failed(Self::KIND, format!("{} stopped responding. Send your message again.", self.name()))
+    /// The turn's end for a prompt whose agent went silent for `silent_for`
+    /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
+    /// the agent was silent. The prompt is cancelled first, so the next message
+    /// goes to the same session.
+    fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
+        let silent = idle_words(silent_for);
+        let problem =
+            Problem::new(ProblemKind::Internal, format!("{} sent no turn progress for {silent} while a prompt was open", self.name()))
+                .with_subject(Self::KIND.as_str())
+                .with_copy(
+                    format!("{} stopped responding", self.name()),
+                    format!("No progress for {silent}. Send your message again to continue."),
+                )
+                .with_action(ProblemAction::retry("Try again"));
+        DriverEvent::TurnFailed {
+            error: format!("{} stopped responding after it made no progress for {silent}. Send your message again.", self.name()),
+            problem: Some(problem),
+            accounting: None,
+        }
     }
     /// Where the agent's own record of the session stands before a prompt, for [`AcpFlavor::prompt_outcome`].
     fn prompt_mark(&self, _session_id: &str) -> Option<i64> {
@@ -462,6 +520,8 @@ struct Shared {
     activity: std::sync::Mutex<turn::Activity>,
     /// Rings when the agent starts a reply by itself.
     woke: tokio::sync::Notify,
+    /// The user's idle-progress bound for turns sent from now on.
+    idle_limit: std::sync::Mutex<AcpIdleLimit>,
     /// The agent's process while it runs (0: not started, or gone).
     pid: std::sync::atomic::AtomicU32,
 }
@@ -476,6 +536,7 @@ impl Shared {
             config: std::sync::Mutex::new(Config::default()),
             activity: std::sync::Mutex::new(turn::Activity::new()),
             woke: tokio::sync::Notify::new(),
+            idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
         }
     }
@@ -486,6 +547,12 @@ impl Shared {
 
     fn lock_config(&self) -> std::sync::MutexGuard<'_, Config> {
         self.config.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The idle-bound setting for a turn sent now; the worker resolves it against
+    /// the session's provider default, so a later change applies to the next turn.
+    fn idle_limit(&self) -> AcpIdleLimit {
+        *self.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock_activity(&self) -> std::sync::MutexGuard<'_, turn::Activity> {
@@ -514,7 +581,7 @@ impl Shared {
     async fn withdraw_all(&self) {
         let open: Vec<String> = self.pending.lock().await.drain().map(|(id, _)| id).collect();
         for request_id in open {
-            self.events.emit(DriverEvent::PermissionWithdrawn { request_id });
+            self.events.emit(DriverEvent::PermissionWithdrawn { request_id, cause: None });
         }
     }
 
@@ -550,22 +617,33 @@ struct Connection<F> {
     stderr_closed: tokio::sync::watch::Sender<bool>,
 }
 
-/// Synthetic message ids: one per contiguous run of agent chunks. A run also ends where the agent's
-/// own message id changes, on V1 and V2 (T3 Code's `appendText`), and it keeps what it streamed, so a
-/// V2 whole message can replace it (T3 Code's `replaceText`). A run of another message id than the
-/// last one is `split`, also when a tool call ended the last run: the session marks it with
-/// [`DriverEvent::ResponseBoundary`], so the daemon opens a new message for it and a whole message
-/// replaces only its own text, never the text before the tool (T3 Code's segments by message id).
+/// Synthetic message ids: one per contiguous run of agent chunks. By default a run ends where the
+/// agent's own message id changes (T3 Code's `appendText`), keeping what it streamed so a V2 whole
+/// message can replace it (T3 Code's `replaceText`). When `merge_without_tool` is set (for V1
+/// flavors such as `agy acp` that emit per-step message ids without `whole` messages), consecutive
+/// prose/thinking steps stay in one run when no tool call intervened, splitting only after a tool
+/// call (`saw_tool`). When a split does occur, the session marks it with [`DriverEvent::ResponseBoundary`]
+/// so the daemon opens a new message for it.
 #[derive(Default)]
 struct MessageIds {
     count: u64,
     open: bool,
     /// Another message began since the last run, and the session has not yet said so.
     split: bool,
+    /// A tool call started since the open run began (V1 splits named messages only across tool work).
+    saw_tool: bool,
     /// The agent's message ids of the last run's text and reasoning, kept after it ends.
     sources: [Option<String>; 2],
     /// The open run's text and reasoning.
     streamed: [String; 2],
+}
+
+/// Separate a V1 continuation step from the prior step when they join into one message.
+fn join_message_boundary(previous: &str, next: &str) -> String {
+    if previous.is_empty() || next.is_empty() || next.starts_with('\n') || previous.ends_with("\n\n") {
+        return next.to_owned();
+    }
+    if previous.ends_with('\n') { format!("\n{next}") } else { format!("\n\n{next}") }
 }
 
 /// What a chunk carries: the message's text or its reasoning.
@@ -576,32 +654,43 @@ enum Part {
 }
 
 impl MessageIds {
+    fn close(&mut self) {
+        self.open = false;
+        self.saw_tool = false;
+    }
+
     fn current(&mut self) -> String {
         if !self.open {
             self.count += 1;
             self.open = true;
+            self.saw_tool = false;
             self.sources = Default::default();
             self.streamed = Default::default();
         }
         format!("m{}", self.count)
     }
 
-    /// The run a chunk of `part` belongs to, with `delta` added. `source` is the agent's message id:
-    /// another one than the run's starts a new run.
-    fn chunk(&mut self, part: Part, source: Option<&str>, delta: &str) -> String {
+    /// The run a chunk of `part` belongs to, with `delta` added (possibly prefixed with a paragraph
+    /// break when joining consecutive named steps). When `merge_without_tool` is false (default V1 and
+    /// all V2), a new `source` always starts a new run; when true, a new `source` splits only if a
+    /// tool call started since the run opened.
+    fn chunk(&mut self, part: Part, source: Option<&str>, delta: &str, merge_without_tool: bool) -> (String, String) {
         let slot = part as usize;
-        if let (Some(source), Some(last)) = (source, &self.sources[slot])
-            && source != last
-        {
+        let slot_changed = matches!((source, &self.sources[slot]), (Some(source), Some(last)) if source != last);
+        let any_changed = source.is_some_and(|source| self.sources.iter().flatten().any(|last| last != source));
+        let should_split = if merge_without_tool { self.saw_tool && any_changed } else { slot_changed };
+        if should_split {
             self.split = true;
-            self.open = false;
+            self.close();
         }
+        let continued_new_source = !should_split && merge_without_tool && slot_changed;
         let id = self.current();
         if let Some(source) = source {
             self.sources[slot] = Some(source.to_owned());
         }
-        self.streamed[slot].push_str(delta);
-        id
+        let delta = if continued_new_source { join_message_boundary(&self.streamed[slot], delta) } else { delta.to_owned() };
+        self.streamed[slot].push_str(&delta);
+        (id, delta)
     }
 
     /// A whole message of `part`: it completes the open run it streamed into, replacing that part's
@@ -609,7 +698,7 @@ impl MessageIds {
     fn whole(&mut self, part: Part, source: Option<&str>, text: String) -> DriverEvent {
         let slot = part as usize;
         if self.open && source.is_some() && self.sources[slot].as_deref() == source {
-            self.open = false;
+            self.close();
             self.streamed[slot] = text;
             let [streamed, thinking] = std::mem::take(&mut self.streamed);
             let thinking = (!thinking.is_empty()).then_some(thinking);
@@ -621,21 +710,25 @@ impl MessageIds {
             };
         }
         self.split |= self.open;
-        self.open = false;
-        let message_id = self.chunk(part, source, &text);
+        self.close();
+        let (message_id, delta) = self.chunk(part, source, &text, false);
         match part {
-            Part::Text => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta: text },
-            Part::Thinking => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta: text },
+            Part::Text => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
+            Part::Thinking => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta },
         }
     }
 
-    /// A tool call ends a run of unnamed chunks, unless its text or reasoning stops inside a code fence
-    /// or span, where ending it would break the Markdown (T3 Code's `closeTextStreamsForNewTool` and
-    /// `acpUnnamedTextEndsInsideCode`). A named run goes on past it, so its whole message still replaces
-    /// all of it. Text and reasoning share a run here, so it ends only where T3 Code ends both.
+    /// A tool call marks `saw_tool` on an open named run, and ends a run of unnamed chunks unless its
+    /// text or reasoning stops inside a code fence or span, where ending it would break the Markdown
+    /// (T3 Code's `closeTextStreamsForNewTool` and `acpUnnamedTextEndsInsideCode`). A named run goes on
+    /// past it, so its whole message still replaces all of it. Text and reasoning share a run here, so
+    /// it ends only where T3 Code ends both.
     fn tool_started(&mut self) {
+        if self.open {
+            self.saw_tool = true;
+        }
         if self.sources.iter().zip(&self.streamed).all(|(source, text)| source.is_none() && !code_span::ends_inside_code(text)) {
-            self.open = false;
+            self.close();
         }
     }
 
@@ -959,8 +1052,12 @@ impl<F: AcpFlavor> Connection<F> {
                 );
                 {
                     let mut activity = shared.lock_activity();
-                    activity.last_progress = tokio::time::Instant::now();
-                    activity.last_heard = activity.last_progress;
+                    // Only real turn progress resets the idle clock: mode, config, usage,
+                    // command and session-info updates are heartbeat-style state, and a
+                    // finished-but-unsettled prompt must not be kept alive by them.
+                    if is_progress(&n.update) {
+                        activity.progressed();
+                    }
                     match &n.update {
                         SessionUpdate::ToolCall(call) if !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
                             activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
@@ -981,6 +1078,7 @@ impl<F: AcpFlavor> Connection<F> {
                 if F::BACKGROUND_REPLIES && output && shared.open_background_turn() {
                     events.emit(DriverEvent::ResponseStarted);
                 }
+                let merge_without_tool = F::MERGE_CONSECUTIVE_V1_MESSAGES && !v2;
                 let event = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => {
                         if F::AGENT_IMAGES
@@ -1000,7 +1098,8 @@ impl<F: AcpFlavor> Connection<F> {
                             Some(messages.lock().await.whole(Part::Text, source.as_deref(), wire::chunk_text(&c.content)))
                         } else {
                             let delta = wire::chunk_text(&c.content);
-                            let message_id = messages.lock().await.chunk(Part::Text, source.as_deref(), &delta);
+                            let (message_id, delta) =
+                                messages.lock().await.chunk(Part::Text, source.as_deref(), &delta, merge_without_tool);
                             Some(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
@@ -1010,8 +1109,9 @@ impl<F: AcpFlavor> Connection<F> {
                         if whole {
                             Some(messages.lock().await.whole(Part::Thinking, source.as_deref(), text))
                         } else {
-                            let message_id = messages.lock().await.chunk(Part::Thinking, source.as_deref(), &text);
-                            Some(DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta: text })
+                            let (message_id, delta) =
+                                messages.lock().await.chunk(Part::Thinking, source.as_deref(), &text, merge_without_tool);
+                            Some(DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
                     SessionUpdate::ToolCall(tc) => {
@@ -1276,12 +1376,15 @@ impl<F: AcpFlavor> Connection<F> {
                     shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
 
-                let silent = || flavor.silent_failure();
-                let watch = |held: Option<DriverEvent>| {
-                    (F::BACKGROUND_REPLIES || F::INACTIVITY_LIMIT.is_some()).then(|| turn::Watch {
+                let silent = |silent_for: Duration| flavor.silent_failure(silent_for);
+                // The setting snapshot a prompt was sent with resolves against this
+                // session's provider default (the flavor bound, env-overridden).
+                let watch = |held: Option<DriverEvent>, idle_limit: AcpIdleLimit| {
+                    let inactivity = idle_limit.resolve(timings.inactivity);
+                    (F::BACKGROUND_REPLIES || inactivity.is_some()).then(|| turn::Watch {
                         activity: &shared.activity,
                         holds: F::BACKGROUND_REPLIES,
-                        inactivity: F::INACTIVITY_LIMIT,
+                        inactivity,
                         silent: &silent,
                         held,
                     })
@@ -1298,7 +1401,7 @@ impl<F: AcpFlavor> Connection<F> {
                     }
                     shared.withdraw_all().await;
                     shared.events.emit(event);
-                    messages.lock().await.open = false;
+                    messages.lock().await.close();
                 };
                 let mut next_command: Option<SessionCommand> = None;
                 let mut process_gone = stderr_closed.clone();
@@ -1338,20 +1441,20 @@ impl<F: AcpFlavor> Connection<F> {
                                     &mut commands,
                                     timings.cancel_grace,
                                     control,
-                                    watch(Some(held)),
+                                    watch(Some(held), shared.idle_limit()),
                                 )
                                 .await;
                                 turn_ended(settled.event).await;
                                 if settled.close {
                                     break;
                                 }
-                                next_command = settled.next.map(|blocks| SessionCommand::Prompt { blocks });
+                                next_command = settled.next.map(|(blocks, idle_limit)| SessionCommand::Prompt { blocks, idle_limit });
                                 continue;
                             }
                         },
                     };
                     match cmd {
-                        SessionCommand::Prompt { blocks } => {
+                        SessionCommand::Prompt { blocks, idle_limit } => {
                             // Whatever a resume still replays after this is this prompt's output.
                             loading.store(false, std::sync::atomic::Ordering::Relaxed);
                             // A model or effort picked since the last prompt applies to this one.
@@ -1372,7 +1475,7 @@ impl<F: AcpFlavor> Connection<F> {
                             }
                             let mark = flavor.prompt_mark(&session_id.0);
                             let started = std::time::Instant::now();
-                            messages.lock().await.open = false;
+                            messages.lock().await.close();
                             {
                                 let mut activity = shared.lock_activity();
                                 activity.turn_open = true;
@@ -1390,7 +1493,7 @@ impl<F: AcpFlavor> Connection<F> {
                                 &mut commands,
                                 timings.cancel_grace,
                                 control,
-                                watch(None),
+                                watch(None, idle_limit),
                             )
                             .await;
                             let event = flavor.prompt_outcome(&session_id.0, mark, settled.event);
@@ -1512,11 +1615,17 @@ impl<F: AcpFlavor> Handle<F> {
 impl<F: AcpFlavor> AgentSession for Handle<F> {
     async fn send_message(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
         let (blocks, guide) = self.blocks(message).await;
-        if self.commands.send(SessionCommand::Prompt { blocks }).await.is_err() {
+        // Resolved as the turn is sent: a setting change after this applies to the next turn.
+        let idle_limit = self.shared.idle_limit();
+        if self.commands.send(SessionCommand::Prompt { blocks, idle_limit }).await.is_err() {
             self.restore_guide(guide).await;
             return Err(Self::closed_error());
         }
         Ok(())
+    }
+
+    fn set_acp_idle_limit(&self, limit: AcpIdleLimit) {
+        *self.shared.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = limit;
     }
 
     async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
@@ -1612,6 +1721,39 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
 }
 
 #[cfg(test)]
+mod progress_tests {
+    use super::is_progress;
+    use agent_client_protocol::schema::v1::SessionUpdate;
+
+    fn update(json: serde_json::Value) -> SessionUpdate {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn only_real_turn_progress_resets_the_idle_clock() {
+        for json in [
+            serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            serde_json::json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "status": "in_progress"}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+            serde_json::json!({"sessionUpdate": "plan", "entries": []}),
+        ] {
+            assert!(is_progress(&update(json.clone())), "{json}");
+        }
+        for json in [
+            serde_json::json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+            serde_json::json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+            serde_json::json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+            serde_json::json!({"sessionUpdate": "session_info_update", "title": "x"}),
+            serde_json::json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+        ] {
+            assert!(!is_progress(&update(json.clone())), "{json}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod message_ids_tests {
     use super::{MessageIds, Part};
 
@@ -1619,20 +1761,91 @@ mod message_ids_tests {
     fn unnamed_text_open_in_a_code_fence_at_a_tool_call_goes_on_past_it() {
         // T3 Code's `closeTextStreamsForNewTool` keeps the segment while `acpUnnamedTextEndsInsideCode`.
         let mut ids = MessageIds::default();
-        let first = ids.chunk(Part::Text, None, "Here is the script:\n```bash\necho 'done.'\n");
+        let (first, _) = ids.chunk(Part::Text, None, "Here is the script:\n```bash\necho 'done.'\n", false);
         ids.tool_started();
-        assert_eq!(ids.chunk(Part::Text, None, "```\n"), first, "the fence stays one message");
+        assert_eq!(ids.chunk(Part::Text, None, "```\n", false).0, first, "the fence stays one message");
         ids.tool_started();
-        assert_ne!(ids.chunk(Part::Text, None, "Next."), first, "a closed fence ends the run at the next tool");
+        assert_ne!(ids.chunk(Part::Text, None, "Next.", false).0, first, "a closed fence ends the run at the next tool");
         assert!(!ids.take_split(), "an unnamed run ends without a boundary, as before");
     }
 
     #[test]
     fn open_reasoning_code_keeps_the_shared_run_and_closed_text_alone_does_not_end_it() {
         let mut ids = MessageIds::default();
-        let first = ids.chunk(Part::Thinking, None, "Try `ls");
-        ids.chunk(Part::Text, None, "Checking.");
+        let (first, _) = ids.chunk(Part::Thinking, None, "Try `ls", false);
+        ids.chunk(Part::Text, None, "Checking.", false);
         ids.tool_started();
-        assert_eq!(ids.chunk(Part::Text, None, " Done."), first, "T3 Code keeps the reasoning open; the run holds both");
+        assert_eq!(ids.chunk(Part::Text, None, " Done.", false).0, first, "T3 Code keeps the reasoning open; the run holds both");
+    }
+
+    #[test]
+    fn v1_consecutive_named_text_messages_without_a_tool_stay_in_one_message() {
+        let mut ids = MessageIds::default();
+        let (first, d1) = ids.chunk(Part::Text, Some("step-76"), "Inspected production.", true);
+        assert_eq!(d1, "Inspected production.");
+        assert!(!ids.take_split());
+
+        // Second step already starts with "\n\n" (as agy acp emits after a background wakeup).
+        let (second, d2) = ids.chunk(Part::Text, Some("step-78"), "\n\nBackground check finished.", true);
+        assert_eq!(second, first);
+        assert_eq!(d2, "\n\nBackground check finished.");
+        assert!(!ids.take_split());
+
+        // Second step without a leading newline gets a paragraph break once, not on later chunks.
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", true);
+        let (cont_id, cont_d1) = ids.chunk(Part::Text, Some("step-2"), "Second part", true);
+        let (cont_id2, cont_d2) = ids.chunk(Part::Text, Some("step-2"), " continues.", true);
+        assert_eq!(cont_id, first);
+        assert_eq!(cont_id2, first);
+        assert_eq!(cont_d1, "\n\nSecond part");
+        assert_eq!(cont_d2, " continues.");
+        assert!(!ids.take_split());
+    }
+
+    #[test]
+    fn v1_named_text_followed_by_thinking_and_text_without_a_tool_stays_in_one_message() {
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", true);
+        let (think_id, think_d) = ids.chunk(Part::Thinking, Some("step-2"), "Processing wakeup.", true);
+        let (text_id, text_d) = ids.chunk(Part::Text, Some("step-2"), "Second part.", true);
+        assert_eq!(think_id, first);
+        assert_eq!(text_id, first);
+        assert_eq!(think_d, "Processing wakeup.");
+        assert_eq!(text_d, "\n\nSecond part.");
+        assert!(!ids.take_split());
+    }
+
+    #[test]
+    fn v1_named_messages_split_when_a_tool_call_intervenes() {
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", true);
+        ids.tool_started();
+        let (second, d2) = ids.chunk(Part::Text, Some("step-2"), "Found it.", true);
+        assert_ne!(second, first);
+        assert_eq!(d2, "Found it.");
+        assert!(ids.take_split());
+
+        // Thinking first after a tool call also splits.
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", true);
+        ids.tool_started();
+        let (think_id, _) = ids.chunk(Part::Thinking, Some("step-2"), "Analyzing output.", true);
+        assert_ne!(think_id, first);
+        assert!(ids.take_split());
+        let (text_id, _) = ids.chunk(Part::Text, Some("step-2"), "Found it.", true);
+        assert_eq!(text_id, think_id);
+        assert!(!ids.take_split());
+    }
+
+    #[test]
+    fn v2_different_named_messages_still_split_without_a_tool() {
+        // Applies to both default ACP V1 (`MERGE_CONSECUTIVE_V1_MESSAGES = false`) and ACP V2.
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("m1"), "First.", false);
+        let (second, d2) = ids.chunk(Part::Text, Some("m2"), "Second.", false);
+        assert_ne!(second, first);
+        assert_eq!(d2, "Second.");
+        assert!(ids.take_split());
     }
 }

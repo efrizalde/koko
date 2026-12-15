@@ -3,7 +3,7 @@
 // agent · state, time), the latest reply's preview under the subtitle, and
 // its attention (a waiting request badge, an unread dot), plus nested
 // delegated/subagent children and their disclosure.
-import { threadAttention } from "../../../../packages/koko-client/src/threadAttention";
+import { canMarkUnread, threadAttention } from "../../../../packages/koko-client/src/threadAttention";
 import { searchSegments, searchTextMatch } from "../../../../packages/koko-client/src/searchText";
 import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
 import { router } from "expo-router";
@@ -13,7 +13,7 @@ import { attentionSignals, dismissAttention, markRead, markUnread, useListState 
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
-import { errorText, isThreadCached, mutate, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs } from "../state/runtime";
+import { errorText, isThreadCached, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs } from "../state/runtime";
 import { rowPreview } from "../state/rowPreview";
 import { markThreadTap } from "../state/devTiming";
 import type { StatusPhase } from "../state/status";
@@ -27,7 +27,8 @@ import { StatusGlyph } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
 import { useSettings } from "../state/settings";
 import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
-import { archiveThread, threadMenuItems } from "./threadActions";
+import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions";
+import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
 import { threadMachineWord } from "../state/threadMachineModel";
 
 const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
@@ -319,7 +320,7 @@ function ThreadListRowView({
     const running = threadHasActivity(thread, ctx.activity ?? appActivity);
     const waiting = attention.kind === "blocked" || thread.status === "awaiting-approval";
     const failed = attention.kind === "failed";
-    const word = waiting ? null : running ? "Working" : failed ? "Failed" : null;
+    const word = waiting ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -359,10 +360,11 @@ function ThreadListRowView({
       .join(", ");
 
     menu.push(...threadMenuItems(thread, { refresh: () => refresh(home?.machineId), onError: ctx.onError, older }));
-    if (thread.status !== "archived")
-      menu.splice(1, 0, attention.unread
-        ? { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) }
-        : { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
+    // Mark unread is hidden while the thread waits or errored: it already asks for the reader.
+    if (attention.unread)
+      menu.splice(1, 0, { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) });
+    else if (canMarkUnread(thread, attentionSignals()))
+      menu.splice(1, 0, { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
     if (attention.kind === "blocked" || attention.kind === "failed")
       menu.splice(2, 0, { title: "Dismiss", icon: "xmark.circle", onPress: () => dismissAttention([thread]) });
 
@@ -375,7 +377,7 @@ function ThreadListRowView({
             tone: "accent",
             full: true,
             onPress: () => {
-              void mutate("threads.update", { thread_id: thread.id, pinned: !thread.pinned }).catch(fail);
+              void togglePinThread(thread).catch(fail);
             },
           },
         ],
@@ -386,7 +388,7 @@ function ThreadListRowView({
             tone: "neutral",
             full: true,
             onPress: () => {
-              void archiveThread(thread.id).catch(fail);
+              void archiveThread(thread.id, thread.updated_at).catch(fail);
             },
           },
         ],

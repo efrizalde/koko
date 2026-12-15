@@ -33,6 +33,23 @@ describe('buildRows in a space', () => {
   })
   const kinds = (rows: Row[]) => rows.map((row) => (row.kind === 'project' ? `project:${row.project.id}` : row.kind === 'thread' ? `thread:${row.thread.id}` : row.kind))
 
+  test('side chats stay in the dock across renames while regular forks keep their sidebar rows', () => {
+    const source = { thread_id: 'ta', turn_id: 't', title: 'Before rename', environment: 'local', conversation: 'native' } as const
+    const title = `Side chat · ${source.title}`
+    const legacy = { ...thread('legacy', 'a'), title, forked_from: source }
+    const renamed = { ...thread('renamed', 'a'), title: 'Follow-up', pinned: true, forked_from: { ...source, side_chat: true } }
+    const ordinary = { ...thread('fork', 'a'), title, forked_from: { ...source, side_chat: false } }
+    const similar = { ...thread('similar', 'a'), title }
+    const base = { ...input('s1'), selectedId: renamed.id, threads: [renamed, legacy, threads[0]!, ordinary, similar] }
+    for (const sidebarView of ['projects', 'activity'] as const) {
+      const rows = buildRows({ ...base, nav: { ...nav, sidebarView } })
+      expect(rows.filter(row => row.kind === 'thread').map(row => row.key)).toEqual(['ta', 'fork', 'similar'])
+      if (sidebarView === 'activity') expect(rows[0]).toMatchObject({ section: 'active', count: 3 })
+      const alerts = buildRows({ ...base, nav: { ...nav, sidebarView, attentionFilter: true, unread: { renamed: true } } })
+      expect(alerts.some(row => row.key === renamed.id)).toBe(true)
+    }
+  })
+
   test('Activity combines the current space and free chats without leaking hidden projects or their paging controls', () => {
     const base = { ...input('s1'), nav: { ...nav, sidebarView: 'activity' as const }, collapsed: { a: true }, omitted: { a: 3, b: 9 } }
     const folded = buildRows(base)
@@ -207,6 +224,14 @@ describe('the Older group and the Archived row', () => {
   test('a filter lists every match together', () => {
     const rows = buildRows(input([thread('a', { pinned: true }), old('b', { pinned: false })], { nav: { ...nav, filter: { threads: 'all' as const, agent: 'claude-code' as const, tag: null } } }))
     expect(rows.some((row) => row.kind === 'older')).toBe(false)
+  })
+
+  test('snoozed threads leave the active list for their own group and Activity section', () => {
+    const snoozed = (id: string, extra: Partial<Thread> = {}) => thread(id, { snoozed_until: '2026-10-21T09:00:00Z', ...extra })
+    expect(keys(buildRows(input([thread('a'), snoozed('b'), thread('c')])))).toEqual(['a', 'c', 'p:snoozed'])
+    expect(keys(buildRows(input([thread('a'), snoozed('b')], { nav: { ...nav, snoozedOpen: { p: true } } })))).toEqual(['a', 'p:snoozed', 'b'])
+    const rows = buildRows(input([thread('a'), snoozed('b', { pinned: true }), snoozed('ask', { status: 'awaiting-approval' })], { nav: activity }))
+    expect(keys(rows)).toEqual(['activity:active', 'a', 'ask', 'activity:snoozed', 'b'])
   })
 
   test('a project with archived threads ends with its Archived row', () => {

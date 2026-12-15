@@ -98,6 +98,22 @@ test("rate limits, a lost connection and an old agent name the agent and what to
   assert.deepEqual(old.action, { id: "update_agent", label: "Update Claude Code", params: { provider: "claude" } });
 });
 
+test("a request refused for its size says the follow-up continues without the attachments", () => {
+  const view = describeTurnFailure(failure({ kind: "invalid_input", subject: "request_too_large", retryable: false }), {
+    provider: "claude-code",
+  });
+  assert.equal(view.title, "The request was too large");
+  assert.equal(view.body, "Send a follow-up and Koko will continue this thread without resending the oversized attachments.");
+  assert.equal(view.action, undefined, "no retry button resends the oversized request");
+  assert.equal(view.retryable, false);
+  const phone = describeTurnFailure(failure({ kind: "invalid_input", subject: "request_too_large", retryable: false }), {
+    provider: "claude-code",
+    phone: true,
+  });
+  assert.equal(phone.title, view.title);
+  assert.equal(phone.action, undefined);
+});
+
 test("a missing agent offers the installer and an unnamed failure still reads as words", () => {
   const missing = describeTurnFailure(failure({ kind: "tool_missing", subject: "codex" }), { provider: "codex" });
   assert.equal(missing.title, "Install Codex to send your message");
