@@ -575,10 +575,8 @@ impl Orchestrator {
                 let this = self.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    if this.pending_wait(thread_id).ok().flatten().is_none()
-                        && let Err(error) = this.recover_limited_turn(thread_id).await
-                    {
-                        tracing::warn!(%thread_id, error = format!("{error:#}"), "could not schedule a wait for the account's limit to reset");
+                    if this.pending_wait(thread_id).ok().flatten().is_none() {
+                        this.after_settled_turn(thread_id);
                     }
                 });
             }
