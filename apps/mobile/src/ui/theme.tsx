@@ -126,7 +126,9 @@ export function ThemeProvider({ children }: PropsWithChildren) {
         setAppearance,
       }}
     >
-      <TextScaleProvider>{children}</TextScaleProvider>
+      <TextScaleProvider>
+        <MathProvider>{children}</MathProvider>
+      </TextScaleProvider>
     </ThemeContext.Provider>
   );
 }
@@ -166,6 +168,44 @@ function TextScaleProvider({ children }: PropsWithChildren) {
     </TextScaleContext.Provider>
   );
 }
+// Whether replies and Markdown previews typeset formulas on this phone (#75), the
+// mobile half of the desktop's per-device switch. On by default; off restores the
+// plain-text rendering exactly. Stored on this device only, never synced.
+const MATH_KEY = "koko.ink.math";
+const MathContext = createContext({
+  mathEnabled: true,
+  setMathEnabled: (_: boolean) => {},
+});
+function MathProvider({ children }: PropsWithChildren) {
+  const [mathEnabled, updateMathEnabled] = useState(true);
+  useEffect(() => {
+    if (Platform.OS !== "web")
+      void SecureStore.getItemAsync(MATH_KEY)
+        .then((value) => {
+          if (value === "on" || value === "off") updateMathEnabled(value === "on");
+        })
+        .catch(() => {});
+  }, []);
+  const value = useMemo(
+    () => ({
+      mathEnabled,
+      setMathEnabled: (next: boolean) => {
+        updateMathEnabled(next);
+        if (Platform.OS !== "web")
+          void SecureStore.setItemAsync(MATH_KEY, next ? "on" : "off").catch(
+            () => {},
+          );
+      },
+    }),
+    [mathEnabled],
+  );
+  return <MathContext.Provider value={value}>{children}</MathContext.Provider>;
+}
+/** The per-device math switch and its setter, for Settings › Appearance. */
+export const useMathSetting = () => useContext(MathContext);
+/** Whether formulas typeset on this phone. */
+export const useMathEnabled = () => useContext(MathContext).mathEnabled;
+
 /** The in-app text size multiplier (1 by default). The system font scale applies on top. */
 export const useTextScale = () => useContext(TextScaleContext);
 /** The type scale at the reader's text size; the same objects for every caller at one size. */

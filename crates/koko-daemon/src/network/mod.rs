@@ -492,6 +492,7 @@ impl Network {
             features::SCHEDULES_AFTER_FINISH_V1.to_string(),
             features::SCHEDULES_SCRIPT_V1.to_string(),
             features::SCHEDULES_STEER_V1.to_string(),
+            features::SCHEDULES_PERMISSION_BLOCK_V1.to_string(),
         ];
         list.extend(self.lock(&self.dynamic_features).iter().map(|feature| feature.to_string()));
         #[cfg(test)]

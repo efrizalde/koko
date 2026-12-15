@@ -316,6 +316,20 @@ impl Store {
         })
     }
 
+    /// Pause a schedule the daemon stopped on its own (#460: two runs in a row needed permission nobody
+    /// answered): `enabled` off, no next due time, the reason recorded. Writes only while it is still
+    /// enabled, so a pause or edit a person made during the run is not overwritten. The schedule and its
+    /// run history stay. Returns whether it was written.
+    pub fn schedule_pause(&self, id: ScheduleId, reason: &str, now: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2, moved_thread = NULL, updated_at = ?3
+                 WHERE id = ?1 AND enabled = 1",
+                params![id.to_string(), reason, ts(now)],
+            )? == 1)
+        })
+    }
+
     /// Point the kept thread at `thread_id` on `machine_id` (or at none, for a new kept thread) and clear
     /// the moved-thread pause. Returns whether the schedule was there.
     pub fn schedule_repoint(&self, id: ScheduleId, thread_id: Option<ThreadId>, machine_id: &str, now: DateTime<Utc>) -> Result<bool> {
@@ -530,6 +544,18 @@ mod tests {
         assert_eq!(repointed.thread_machine_id, "peer-1");
         assert!(repointed.paused_reason.is_none() && repointed.moved_thread.is_none());
         assert!(!repointed.enabled, "re-pointing alone does not resume");
+        // A daemon pause (#460) writes only while enabled, so a person's own pause is never overwritten,
+        // and it keeps the schedule row (and so its history).
+        assert!(!store.schedule_pause(schedule.id, "blocks", due).unwrap(), "already paused");
+        let mut resumed = repointed.clone();
+        resumed.enabled = true;
+        resumed.next_run_at = Some(due);
+        store.schedule_save(&resumed).unwrap();
+        assert!(store.schedule_pause(schedule.id, "blocks", due).unwrap());
+        let blocked = store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(!blocked.enabled && blocked.next_run_at.is_none());
+        assert_eq!(blocked.paused_reason.as_deref(), Some("blocks"));
+        assert!(!store.schedule_pause(schedule.id, "again", due).unwrap());
     }
 
     #[test]

@@ -131,6 +131,8 @@ expression: names
 - queue.move
 - queue.merge
 - threads.pins.set
+- threads.unread.list
+- threads.unread.set
 - threads.release
 - threads.compact
 - threads.answer
@@ -321,6 +323,13 @@ expression: names
 - peer.accounts.list
 - peer.thread.create
 - peer.thread.send
+- mcp_gateway.get
+- mcp_gateway.set_enabled
+- mcp_gateway.save_server
+- mcp_gateway.remove_server
+- mcp_gateway.check
+- mcp_gateway.operations
+- mcp_gateway.found
 - schedules.list
 - schedules.get
 - schedules.create

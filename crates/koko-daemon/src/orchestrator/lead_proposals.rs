@@ -536,7 +536,10 @@ impl Orchestrator {
                     }
                     return Ok(Proposal::Submitted(response));
                 }
-                DaemonAnswer::Decided(ApprovalDecision::Deny { .. }) => return Ok(Proposal::Declined),
+                DaemonAnswer::Decided(ApprovalDecision::Deny { reason }) => match koko_drivers::approval_end_message(reason.as_deref()) {
+                    Some(message) => bail!("{message} Nothing was saved."),
+                    None => return Ok(Proposal::Declined),
+                },
                 DaemonAnswer::Decided(_) => bail!("The answer did not hold a decision. Call this tool again."),
                 DaemonAnswer::TurnEnded => bail!("The turn ended before the user answered. Nothing was saved."),
                 DaemonAnswer::Pending => bail!(

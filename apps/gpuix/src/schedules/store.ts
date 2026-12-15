@@ -248,6 +248,11 @@ export function useSchedulesFeed(focused?: Holder) {
           publish({ openId: state.openId === gone ? null : state.openId })
         }
         if (event.schedule) putIn(holder, event.schedule)
+        // A permission block or auto-pause surfaces at once, even when the schedule is otherwise quiet.
+        // Its own page already shows the card, so there the toast would only duplicate it.
+        if (event.attention && !(event.schedule && state.openId === listKey(holder, event.schedule.id))) {
+          toast.warning(event.schedule ? `${event.schedule.name} needs attention` : 'A schedule needs attention', { description: event.attention, duration: 10_000 })
+        }
         if (holder) saveCache()
         publish()
       }))

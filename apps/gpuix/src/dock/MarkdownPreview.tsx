@@ -14,7 +14,9 @@ import { activeHeadingIndex, collapsibleHeadings, footnoteDefinitionLabels, head
 import { setOutlinePrefs, useOutlinePrefs } from './filePrefs.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { glyph, Icon } from '../icons.tsx'
+import { Checkbox } from '../kit/Checkbox.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import { canToggleTasks, splitTaskSegments, toggleTask, type TaskItem } from './taskList.ts'
 import { N } from '../nav/glyphs.ts'
 
 const OUTLINE_ICON = glyph(TextAlignLeftIcon)
@@ -29,12 +31,20 @@ const READING_LINE = 32
 /** Reuse the native row geometry/input path; paint and selection rebuild at the current scroll offset. */
 const SCROLL_LAYOUT = { cacheLayout: true, cache: 'fill' as const }
 
-export function MarkdownPreview({ source, threadId, file, editable = false, onChange }: {
+/** A task label is inline content; drawn on its own, a leading block marker would reparse it as a heading or list. */
+function inlineLabelSource(label: string): string {
+  if (/^[#>\-+*=~`]/.test(label)) return `\\${label}`
+  return label.replace(/^(\d{1,9})([.)])(?=\s)/, '$1\\$2')
+}
+
+export function MarkdownPreview({ source, threadId, file, editable = false, conflicted = false, onChange }: {
   source: string
   threadId?: string
   file: string
-  /** The file can be edited: front-matter properties commit through `onChange` (the file buffer). */
+  /** The file can be edited: front-matter properties and task checkboxes commit through `onChange` (the file buffer). */
   editable?: boolean
+  /** The buffer's file changed on disk: task checkboxes stay read-only until Overwrite / Reload decides. */
+  conflicted?: boolean
   onChange?: (next: string) => void
 }) {
   const t = useTheme()
@@ -46,8 +56,10 @@ export function MarkdownPreview({ source, threadId, file, editable = false, onCh
   const [committed, setCommitted] = useState(source)
   const committedRef = useRef(source)
   const [seen, setSeen] = useState(source)
+  const [taskError, setTaskError] = useState<string | null>(null)
   if (seen !== source) {
     setSeen(source)
+    setTaskError(null)
     if (source !== committedRef.current) { committedRef.current = source; setCommitted(source) }
   }
   const doc = useMemo(() => splitFrontMatter(committed), [committed])
@@ -68,6 +80,24 @@ export function MarkdownPreview({ source, threadId, file, editable = false, onCh
     setCommitted(result.source)
     onChange?.(result.source)
     return null
+  }
+  // Task checkboxes (#25): a toggle rewrites one marker in the buffer and waits for
+  // Save, like a front-matter edit, so dirty, conflict, autosave, and failed-save
+  // handling stay the file buffer's. The ordinal is the item's place among the body's
+  // task items; the expected state guards against a source that moved under the click.
+  const tasksInteractive = canToggleTasks({ editable, conflicted, hasBuffer: !!onChange })
+  const toggleTaskItem = (ordinal: number, expected: boolean) => {
+    const current = committedRef.current
+    const fresh = splitFrontMatter(current)
+    const next = toggleTask(current, fresh ? current.length - fresh.body.length : 0, ordinal, expected)
+    if (next === null) {
+      setTaskError('That task changed since the preview drew it, so nothing was toggled. Reopen the preview to see the current file.')
+      return
+    }
+    committedRef.current = next
+    setCommitted(next)
+    setTaskError(null)
+    onChange?.(next)
   }
 
   const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set())
@@ -149,6 +179,39 @@ export function MarkdownPreview({ source, threadId, file, editable = false, onCh
     return next
   })
 
+  // Task items are numbered in document order as sections render, matching the scan
+  // `toggleTask` runs over the whole body. Reset each render; sections always render
+  // in order and none is hidden, so the numbering is the document's.
+  let taskOrdinal = 0
+  const renderTask = (item: TaskItem) => {
+    const ordinal = taskOrdinal++
+    return <div key={`task-${ordinal}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, paddingLeft: Math.min(item.indent, 12) * 10, paddingTop: 2, paddingBottom: 2 }}>
+      {item.ordered && <Label color={t.textSecondary} size={14} style={{ width: 22, flexShrink: 0 }}>{item.ordered}</Label>}
+      <Checkbox testId={`md-task-${ordinal}`} aria-label={item.plainLabel || 'Untitled task'} checked={item.checked}
+        onCheckedChange={() => toggleTaskItem(ordinal, item.checked)} style={{ marginTop: 2 }} />
+      {item.label
+        ? <div style={{ flexGrow: 1, minWidth: 0 }}>
+            <FencedMarkdown threadId={threadId} source={inlineLabelSource(item.label)} definitions={definitionText} theme={cachedMarkdownTheme(t)}
+              style={{ color: item.checked ? t.textSecondary : t.text, userSelect: 'text' }} />
+          </div>
+        : null}
+    </div>
+  }
+  const renderText = (text: string, key: number) => {
+    if (!tasksInteractive) {
+      return <FencedMarkdown key={key} document threadId={threadId} source={text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
+    }
+    const segments = splitTaskSegments(text)
+    if (segments.length === 1 && segments[0]!.kind === 'markdown') {
+      return <FencedMarkdown key={key} document threadId={threadId} source={text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
+    }
+    return <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {segments.map((segment, i) => segment.kind === 'task'
+        ? renderTask(segment.item)
+        : <FencedMarkdown key={i} document threadId={threadId} source={segment.text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />)}
+    </div>
+  }
+
   const renderSection = (section: (typeof sections)[number], key: number) => {
     // A citation whose footnote definition sits in another section cannot resolve
     // inside this section's document; it reads as its label, as in a split reply.
@@ -162,7 +225,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, onCh
       }
     }} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       {parts.map((part, i) => part.kind === 'text'
-        ? <FencedMarkdown key={i} document threadId={threadId} source={elsewhere?.size ? resolveCrossBlockFootnotes(part.text, elsewhere) : part.text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
+        ? renderText(elsewhere?.size ? resolveCrossBlockFootnotes(part.text, elsewhere) : part.text, i)
         : <ThreadImage key={i} threadId={threadId ?? null} source={base && imageSource(part.source)?.kind === 'local' && !part.source.startsWith('~/') && !part.source.startsWith('file:') ? p.resolve(p.dirname(base), part.source) : part.source} alt={part.alt} poster={part.poster} isVideo={part.isVideo} />)}
     </div>
   }
@@ -171,6 +234,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, onCh
     <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} overdraw={0} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
       <div ref={column} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
         {doc && <FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} />}
+        {taskError && <div testId="md-task-error"><Label color={t.warning} size={12}>{taskError}</Label></div>}
         {sections.map((section, i) => section.heading || section.text.trim() ? renderSection(section, i) : null)}
       </div>
     </virtual-list>

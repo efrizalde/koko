@@ -111,6 +111,8 @@ describe('timing words', () => {
     expect(listLine(base).text).toBe(`Weekdays at ${nine}`)
     expect(listLine({ ...base, enabled: false }, { project: 'acme-web' }).text).toBe('Paused')
     expect(listLine({ ...base, enabled: false, paused_reason: 'The thread this schedule continues moved to fedora.' }).text).toBe('Paused · its thread moved')
+    // A permission-block pause outranks the failed run that caused it.
+    expect(listLine({ ...base, enabled: false, paused_reason: 'Paused after two scheduled runs in a row needed permission nobody answered.', last_run: { outcome: 'failed', thread_id: 't' } as Schedule['last_run'] })).toEqual({ text: 'Paused · needs permission', tone: 'danger' })
     expect(listLine({ ...base, enabled: false }).text).toBe('Paused')
     expect(listLine({ ...base, waiting_reason: 'Waiting for a confirmed wake after sleep.' }, { project: 'acme-web' })).toEqual({ text: 'Waiting for this computer to wake', tone: 'muted' })
     expect(listLine({ ...base, waiting_reason: 'Waiting for a slot: 8 schedule runs are already going.' }, { project: 'acme-web' })).toEqual({ text: 'Waiting for a slot', tone: 'muted' })

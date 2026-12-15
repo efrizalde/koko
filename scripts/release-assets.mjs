@@ -11,6 +11,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { INTEGRITY_NAME, sbomNames } from './release-sbom.mjs'
 
 /** Desktop bundles per platform, as the desktop workflow names them. */
 export function desktopAssets(version) {
@@ -56,6 +57,10 @@ export function expectedAssets(version, { apk = false, signed = true, channel = 
     ...cliAssets(),
     'sha256.sum',
     'dist-manifest.json',
+    // Per-platform SBOMs and the integrity manifest that binds every asset
+    // to the release commit; publication gates on them like any bundle.
+    ...sbomNames(),
+    INTEGRITY_NAME,
     channel === 'nightly' ? 'latest-nightly.json' : 'latest.json',
     ...(apk ? [`koko-mobile_${version}.apk`] : []),
   ]

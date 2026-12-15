@@ -197,3 +197,107 @@ async fn regenerate_refuses_while_running_and_without_a_message() {
     assert!(error.contains("still working"), "{error}");
     fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
 }
+
+#[tokio::test]
+async fn late_output_for_a_rewound_turn_is_skipped_and_the_replacement_keeps_its_reply() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let _t1 = settled_turn(&fixture, &thread, "first prompt").await;
+    let t2 = settled_turn(&fixture, &thread, "second prompt").await;
+    // The session the rewound turn ran in: its pump may still hold output
+    // that was in flight when the rewind committed.
+    let old_live = fixture.orchestrator.inner.sessions.lock().await.get(&thread.id).cloned().expect("the settled session is live");
+
+    fixture.orchestrator.revert(thread.id, t2, false).await.unwrap();
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    let revert = events.iter().find(|event| matches!(event.payload, EventPayload::WorkspaceReverted { .. })).unwrap();
+    assert!(
+        matches!(&revert.payload, EventPayload::WorkspaceReverted { removed_turn_ids, .. } if removed_turn_ids == &[t2]),
+        "the rewind records the removed turns on its own event"
+    );
+    let revert_seq = revert.seq;
+
+    // A delta and an empty completion for the removed turn, reusing the
+    // provider item id every reply uses, arrive after the rewind.
+    for event in [
+        DriverEvent::TextDelta { message_id: "reply".into(), origin: EventOrigin::Root, delta: "resurrect".into() },
+        DriverEvent::MessageCompleted { message_id: "reply".into(), origin: EventOrigin::Root, text: String::new(), thinking: None },
+    ] {
+        fixture.orchestrator.handle_driver_event(thread.id, &old_live, event).await.unwrap();
+    }
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(
+        !events.iter().any(|event| event.seq > revert_seq
+            && matches!(event.payload, EventPayload::AssistantTextDelta { .. } | EventPayload::AssistantMessageCompleted { .. })),
+        "obsolete output is skipped, not written after the rewind"
+    );
+
+    // The replacement reply reuses the same provider item id; the removed
+    // turn's late completion still cannot empty it.
+    let _t3 = settled_turn(&fixture, &thread, "second prompt, edited").await;
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &old_live,
+            DriverEvent::MessageCompleted { message_id: "reply".into(), origin: EventOrigin::Root, text: String::new(), thinking: None },
+        )
+        .await
+        .unwrap();
+    let texts: Vec<String> = fixture
+        .store
+        .events_for_thread(thread.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.payload {
+            EventPayload::AssistantMessageCompleted { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Answered on a fresh session", "Answered on a fresh session", "Answered on a fresh session"]);
+}
+
+#[tokio::test]
+async fn restart_recovery_closes_the_last_live_turn_not_a_rewound_one() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Running);
+    let (t1, t2) = (Uuid::now_v7(), Uuid::now_v7());
+    for (turn_id, text) in [(t1, "one"), (t2, "two")] {
+        fixture
+            .store
+            .event_append(
+                thread.id,
+                Some(turn_id),
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text), interaction_mode: Default::default() },
+            )
+            .unwrap();
+    }
+    fixture
+        .store
+        .event_append(
+            thread.id,
+            Some(t2),
+            EventPayload::WorkspaceReverted {
+                to_turn_id: t2,
+                commit: String::new(),
+                files_restored: false,
+                conversation: RewindConversation::Forked,
+                removed_turn_ids: vec![t2],
+            },
+        )
+        .unwrap();
+
+    fixture.orchestrator.recover_after_restart().await.unwrap();
+    let closed: Vec<Option<TurnId>> = fixture
+        .store
+        .events_for_thread(thread.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.payload {
+            EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. } => Some(event.turn_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, [Some(t1)], "open-turn recovery ignores the rewound turn");
+}

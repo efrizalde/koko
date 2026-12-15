@@ -39,6 +39,8 @@ pub struct Inner {
     pub provider_catalogs: Arc<ProviderCatalogCache>,
     pub thread_projections: crate::thread_projection::ThreadProjectionCache,
     pub harness_updates: crate::harness_updates::HarnessUpdates,
+    /// Manual "mark unread" marks, shared by every client of this machine (#50).
+    pub manual_unread: crate::manual_unread::ManualUnread,
     pub daemon_updates: crate::self_update::DaemonUpdates,
     /// Updates of the desktop app that manages this daemon (ADE-125): its attached windows and a pending request.
     pub app_updates: crate::app_update::AppUpdates,
@@ -218,6 +220,7 @@ impl AppState {
         }));
         // A device revoked while this daemon was down, but already in its operation set, stays revoked.
         network.revoke_revoked_devices();
+        let manual_unread = crate::manual_unread::ManualUnread::new(store.clone());
         Ok(Self {
             inner: Arc::new(Inner {
                 paths: paths.clone(),
@@ -233,10 +236,13 @@ impl AppState {
                 provider_catalogs,
                 thread_projections: crate::thread_projection::ThreadProjectionCache::default(),
                 harness_updates,
+                manual_unread,
                 daemon_updates,
                 app_updates: Default::default(),
                 cursor_setup: Default::default(),
-                account_identities: Default::default(),
+                account_identities: crate::account_identity::AccountIdentities::with_disk(
+                    paths.root.join("cache").join("provider-account-status.json"),
+                ),
                 account_logins: Default::default(),
                 session_imports: Default::default(),
                 session_picker: Default::default(),

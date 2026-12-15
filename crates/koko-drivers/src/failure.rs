@@ -7,10 +7,11 @@
 //! `title` and `hint` are only a fallback.
 //!
 //! Subjects: a harness's short tool name (`claude`, `codex`, `cursor`, ...) for a signed-out, missing or
-//! outdated agent, `rate_limit` for a usage limit and `network` for a connection that failed.
+//! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
+//! `request_too_large` for a request the provider refused for its size.
 
-use koko_protocol::ProviderKind;
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
+use koko_protocol::{DelegationTerminalReason, ProviderKind};
 use serde_json::json;
 
 use crate::DriverError;
@@ -59,13 +60,62 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
     if signed_out(kind, text, &lower) {
         return Some(signed_out_problem(kind, text));
     }
+    if is_request_too_large(text) {
+        return Some(request_too_large_problem(text));
+    }
     if rate_limited(&lower) {
         return Some(rate_limited_problem_at(kind, text, now));
+    }
+    if is_model_catalog_failure(text) {
+        return Some(model_catalog_problem(kind, text));
     }
     if unreachable(kind, &lower) {
         return Some(network_problem(kind, text));
     }
     None
+}
+
+/// The named terminal reason a delegated child's failure is, when Koko can
+/// name it: its model could not be used, or its quota ran out. `None` for
+/// every other failure, so a receipt never claims a reason it does not know.
+/// A bare "unavailable" is a transport word, not a model one, and a sign-in
+/// failure is neither.
+pub fn terminal_reason(kind: ProviderKind, text: &str) -> Option<DelegationTerminalReason> {
+    let lower = text.to_ascii_lowercase();
+    if model_unavailable(&lower) {
+        return Some(DelegationTerminalReason::ModelUnavailable);
+    }
+    if rate_limited(&lower) && !signed_out(kind, text, &lower) {
+        return Some(DelegationTerminalReason::QuotaExhausted);
+    }
+    None
+}
+
+fn model_unavailable(lower: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "model not found",
+        "model_not_found",
+        "unknown model",
+        "invalid model",
+        "no such model",
+        "model does not exist",
+        "model doesn't exist",
+        "model unavailable",
+        "model is unavailable",
+        "model not available",
+        "model is not available",
+        "unsupported model",
+        "model not supported",
+        "model is not supported",
+        "no access to model",
+        "does not have access to model",
+        "do not have access to model",
+        "doesn't have access to model",
+        "don't have access to model",
+        "not authorized to use model",
+        "model access denied",
+    ];
+    NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
 /// What Codex's `codexErrorInfo` says about a failure, before its message text:
@@ -83,6 +133,7 @@ fn codex_info_problem(info: &serde_json::Value, text: &str) -> Option<Option<Pro
     Some(match (code, status) {
         ("other", _) => return None,
         ("unauthorized", _) | (_, Some(401)) => Some(signed_out_problem(kind, text)),
+        (_, Some(413)) => Some(request_too_large_problem(text)),
         ("usageLimitExceeded" | "rateLimitExceeded", _) | (_, Some(429)) => Some(rate_limited_problem(kind, text)),
         (
             "httpConnectionFailed"
@@ -167,6 +218,7 @@ pub fn classify_error(kind: ProviderKind, error: &DriverError) -> Option<Problem
                 .with_secondary(ProblemAction::retry("Check again")),
         ),
         DriverError::ProcessExited(text) | DriverError::Protocol(text) => classify(kind, text),
+        DriverError::Unsupported(text) if is_model_catalog_failure(text) => Some(model_catalog_problem(kind, text)),
         DriverError::Other(error) => classify(kind, &format!("{error:#}")),
         DriverError::Problem { problem, .. } => Some((**problem).clone()),
         _ => None,
@@ -190,6 +242,39 @@ pub fn update_needed_problem(kind: ProviderKind, detail: &str) -> Problem {
 /// Whether `text` names a sign-in failure for `kind`.
 pub fn is_signed_out(kind: ProviderKind, text: &str) -> bool {
     signed_out(kind, text, &text.to_ascii_lowercase())
+}
+
+/// Whether `text` is a provider refusing a request for its size (HTTP 413 and
+/// its wordings), as after several large images entered the history. Only an
+/// explicit size refusal counts: a too-long context is compaction's, a single
+/// oversized image is the attachment's, and an unrelated "too large" or a bare
+/// 413 in other words must not move a thread to a fresh session.
+pub fn is_request_too_large(text: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "request_too_large",
+        "request-too-large",
+        "request too large",
+        "request entity too large",
+        "payload too large",
+        "request body too large",
+        "api error: 413",
+        "status code 413",
+        "status 413",
+        "http 413",
+        "error 413",
+        "(413)",
+        "413 payload",
+        "413 request",
+    ];
+    let lower = text.to_ascii_lowercase();
+    NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
+fn request_too_large_problem(detail: &str) -> Problem {
+    Problem::new(ProblemKind::InvalidInput, detail).with_subject("request_too_large").with_copy(
+        "The request was too large",
+        "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
+    )
 }
 
 fn signed_out(kind: ProviderKind, text: &str, lower: &str) -> bool {
@@ -320,6 +405,56 @@ fn cursor_transport_unreachable(lower: &str) -> bool {
         let rest = lower[idx + matched.len()..].trim_start();
         !rest.is_empty() && !rest.starts_with("[internal]")
     })
+}
+
+/// Whether `text` says the harness could not use the selected model because
+/// its model catalog is broken or stale, or the model is not in it: a
+/// model-not-found failure. A process that started on such a catalog keeps
+/// failing the same way, so the daemon treats this as transient, rebuilds the
+/// process a bounded number of times, and only then surfaces
+/// [`model_catalog_problem`], which also covers a genuinely unknown model.
+/// A missing file, conversation or session is not this.
+pub fn is_model_catalog_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const NEEDLES: &[&str] = &[
+        "model not found",
+        "model_not_found",
+        "unknown model",
+        "no such model",
+        "invalid model",
+        "model does not exist",
+        "model doesn't exist",
+        "model is not available in",
+        "not a valid model",
+    ];
+    if NEEDLES.iter().any(|needle| lower.contains(needle)) {
+        return true;
+    }
+    // `model: <name>` inside a not-found error (an API's 404 for the model),
+    // and a catalog the harness itself calls invalid or stale.
+    if lower.contains("model")
+        && (lower.contains("not_found_error")
+            || lower.contains("not found")
+            || lower.contains("does not exist")
+            || lower.contains("doesn't exist"))
+    {
+        return true;
+    }
+    (lower.contains("model catalog") || lower.contains("model catalogue"))
+        && ["invalid", "stale", "outdated", "expired", "unavailable", "not found"].iter().any(|needle| lower.contains(needle))
+}
+
+/// The problem a model-not-found failure is once rebuilding did not fix it:
+/// choose another model, or send again, which starts a fresh process rather
+/// than reusing the one whose catalog failed.
+pub fn model_catalog_problem(kind: ProviderKind, detail: &str) -> Problem {
+    Problem::new(ProblemKind::NotFound, detail)
+        .with_subject(tool_name(kind))
+        .with_copy(
+            format!("{} couldn't use this model", label(kind)),
+            "Choose another model, then send your message again. Sending again starts a fresh process.",
+        )
+        .with_action(ProblemAction::new("choose_model", "Choose another model").with_params(json!({ "provider": tool_name(kind) })))
 }
 
 fn signed_out_problem(kind: ProviderKind, detail: &str) -> Problem {
@@ -566,6 +701,68 @@ mod tests {
     }
 
     #[test]
+    fn a_request_refused_for_its_size_is_named_and_nothing_else_is() {
+        let too_large = Some((ProblemKind::InvalidInput, Some("request_too_large".to_string())));
+        for text in [
+            "API Error: 413 {\"error\":{\"type\":\"request_too_large\",\"message\":\"Request too large\"}}",
+            "413 Payload Too Large",
+            "Request entity too large",
+            "request body too large",
+            "provider exited before finishing the turn: HTTP 413",
+        ] {
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), too_large, "{text}");
+            assert!(is_request_too_large(text), "{text}");
+        }
+        // A too-long context, one oversized image and a bare 413 are not a size refusal of the request.
+        for text in [
+            "prompt is too long: 213462 tokens > 200000 maximum",
+            "context window exceeded",
+            "image exceeds the maximum size of 5 MB",
+            "the file is too large to import",
+            "test 413 passed",
+            "exit code 4130",
+        ] {
+            assert!(!is_request_too_large(text), "{text}");
+        }
+        let problem = classify(ProviderKind::Codex, "413 Payload Too Large").unwrap();
+        assert!(!problem.retryable, "sending the same request again cannot work");
+        assert!(problem.action.is_none(), "no retry button resends the oversized request");
+        let codex = classify_codex(Some(&json!({ "responseStreamConnectionFailed": { "httpStatusCode": 413 } })), "stream failed").unwrap();
+        assert_eq!(codex.subject.as_deref(), Some("request_too_large"));
+    }
+
+    #[test]
+    fn terminal_reasons_name_model_and_quota_endings_only() {
+        use DelegationTerminalReason::{ModelUnavailable, QuotaExhausted};
+        for text in [
+            "API Error: 404 model not found: gpt-9",
+            "Unknown model 'sonnet-9'. Check the model name.",
+            "The model is unavailable for your account.",
+            "invalid model identifier",
+            "You do not have access to model opus-9.",
+        ] {
+            assert_eq!(terminal_reason(ProviderKind::Codex, text), Some(ModelUnavailable), "{text}");
+        }
+        for text in [
+            "You've hit your usage limit for the 5-hour window.",
+            "Error 429, Message: Quota exhausted for test model.",
+            "rate limited",
+            "credit balance is too low",
+        ] {
+            assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), Some(QuotaExhausted), "{text}");
+        }
+        // Transport and sign-in words are not a model or quota ending.
+        for text in [
+            "service unavailable",
+            "Error: ConnectError: [unavailable] transport closed",
+            "Invalid API key. Please run /login",
+            "turn failed",
+        ] {
+            assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn network_failures_are_offline() {
         let network = Some((ProblemKind::Offline, Some("network".to_string())));
         assert_eq!(kind_of(ProviderKind::ClaudeCode, "API Error: Unable to connect to API (ECONNREFUSED)"), network);
@@ -711,5 +908,26 @@ mod tests {
         let past_hint = classify_at(ProviderKind::Antigravity, past, now).unwrap().hint.unwrap();
         assert!(!past_hint.contains("Your limit resets"), "past reset time must be omitted: {past_hint}");
         assert!(past_hint.starts_with("Wait for the limit to reset"), "{past_hint}");
+    }
+    #[test]
+    fn model_catalog_failures_are_not_found_with_a_model_picker() {
+        for text in [
+            "model not found: gpt-example",
+            "Error: Unknown model 'claude-example'",
+            "The model `x` does not exist or you do not have access to it",
+            "{\"type\":\"not_found_error\",\"message\":\"model: claude-example\"}",
+            "invalid model catalog: refresh required",
+            "model catalog is stale",
+        ] {
+            assert!(is_model_catalog_failure(text), "{text}");
+            let problem = classify(ProviderKind::Codex, text).expect("a catalog problem");
+            assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::NotFound, Some("codex")), "{text}");
+            assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("choose_model"), "{text}");
+            assert!(!problem.retryable, "a genuinely unknown model reports honestly: {text}");
+        }
+        for text in ["file not found", "No conversation found with session ID: abc", "session not found", "turn failed"] {
+            assert!(!is_model_catalog_failure(text), "{text}");
+            assert!(classify(ProviderKind::Codex, text).is_none(), "{text}");
+        }
     }
 }

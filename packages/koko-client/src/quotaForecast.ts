@@ -2,6 +2,7 @@
 // pool math; desktop and mobile draw the same lines from these, so an
 // estimate always reads as one and never as an exact amount to spend.
 import type { ProviderKind, QuotaForecast, QuotaHeadline, QuotaPool, QuotaUnlock, RecoveryWave, UseBeforeReset } from "./types.ts";
+import { compareLimits, limitLabel } from "./limitLabel.ts";
 
 function duration(seconds: number): string {
   const minutes = Math.max(1, Math.round(seconds / 60));
@@ -66,7 +67,7 @@ export function forecastProviders(forecast: QuotaForecast | null | undefined): P
     if (!pool.scope) target.allModels.push(pool);
     else if (target.split || scopedOnly.has(pool.provider)) target.byModel.push(pool);
   }
-  for (const target of providers.values()) target.byModel.sort((a, b) => (a.scope ?? "").localeCompare(b.scope ?? "") || a.window_minutes - b.window_minutes);
+  for (const target of providers.values()) target.byModel.sort((a, b) => (a.scope ?? "").localeCompare(b.scope ?? "") || a.window_minutes - b.window_minutes || compareLimits({ name: a.window, window_minutes: a.window_minutes }, { name: b.window, window_minutes: b.window_minutes }));
   return [...providers.values()].filter((target) => target.headline || target.allModels.length || target.byModel.length);
 }
 
@@ -76,10 +77,15 @@ export function providerPools(target: ProviderForecast, view: ForecastView): Quo
   return view === "by_model" ? target.byModel : target.allModels;
 }
 
+/** A pool's plain label: its window name through the shared limit words. */
+export function poolLabel(pool: Pick<QuotaPool, "window" | "window_minutes">): string {
+  return limitLabel({ name: pool.window, window_minutes: pool.window_minutes });
+}
+
 /** "Most left: Weekly, about 52% across 2 accounts". */
 export function headlineLabel(headline: QuotaHeadline): string {
   const across = headline.accounts === 1 ? "on 1 account" : `across ${headline.accounts} accounts`;
-  return `Most left: ${headline.window}, ${percent(headline.remaining_percent, headline.estimated)} ${across}`;
+  return `Most left: ${poolLabel(headline)}, ${percent(headline.remaining_percent, headline.estimated)} ${across}`;
 }
 
 /** The next wave for the headline pool, if one is coming. */
@@ -113,7 +119,7 @@ export function waveLabel(wave: RecoveryWave, pool: Pick<QuotaPool, "estimated">
 /** The countdown for exhausted short windows while the longer window still has room. */
 export function unlockLabel(unlock: QuotaUnlock, pool: Pick<QuotaPool, "estimated">, nowMs: number): string {
   const when = unlock.at * 1000 <= nowMs ? "Opening now" : `Opens in ${duration(unlock.at - nowMs / 1000)}`;
-  return `${when} at ${percent(unlock.remaining_after, pool.estimated)} · ${unlock.cycle_window} still has ${percent(unlock.cycle_remaining, pool.estimated)} left`;
+  return `${when} at ${percent(unlock.remaining_after, pool.estimated)} · ${limitLabel({ name: unlock.cycle_window })} still has ${percent(unlock.cycle_remaining, pool.estimated)} left`;
 }
 
 /** Said once under a pool with a spent window: it waits for its reset, unlike a short rate limit. */
@@ -130,6 +136,6 @@ export function exhaustedNote(pool: QuotaPool): string | null {
 export function useBeforeResetLabel(hints: UseBeforeReset[] | null | undefined, name: (hint: UseBeforeReset) => string, nowMs: number): string | null {
   const soonest = (hints ?? []).slice(0, 3);
   if (!soonest.length) return null;
-  const parts = soonest.map((hint) => `${name(hint)} ${hint.window} resets in ${duration(hint.resets_at - nowMs / 1000)} with about ${Math.round(hint.unused_percent)}% unused`);
+  const parts = soonest.map((hint) => `${name(hint)} ${limitLabel({ name: hint.window })} resets in ${duration(hint.resets_at - nowMs / 1000)} with about ${Math.round(hint.unused_percent)}% unused`);
   return `Use it before it resets: ${parts.join("; ")}.`;
 }
