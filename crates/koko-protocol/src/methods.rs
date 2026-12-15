@@ -263,6 +263,38 @@ method!(StorageStatsGet, "storage.stats", Some(Scope::OrchestrationRead), Empty,
 method!(StorageReclaim, "storage.reclaim", Some(Scope::OrchestrationOperate), Empty, StorageReclaimStatus);
 pub const STORAGE_RECLAIM_PROGRESS_NOTIFICATION: &str = "storage.reclaim.progress";
 
+// ---- unrecognized provider event diagnostics ----
+
+/// One provider event type Koko does not map, captured as bounded, redacted
+/// diagnostics on this machine only. Samples are structural previews with
+/// credentials removed before storage; they leave the machine only when the
+/// person adds them to a problem report in the review sheet.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UnrecognizedEventEntry {
+    /// The harness kind, as `ProviderKind::as_str` spells it.
+    pub harness: String,
+    /// The native frame, notification or event type name.
+    pub native_type: String,
+    /// How many events of this type arrived since capture began.
+    pub count: u64,
+    /// Unix seconds of the first capture.
+    pub first_seen: i64,
+    /// Unix seconds of the most recent capture.
+    pub last_seen: i64,
+    /// At most a few redacted, size-capped structural previews.
+    #[serde(default)]
+    pub samples: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct UnrecognizedEvents {
+    #[serde(default)]
+    pub entries: Vec<UnrecognizedEventEntry>,
+}
+
+method!(DiagnosticsUnrecognized, "diagnostics.unrecognized", Some(Scope::OrchestrationRead), Empty, UnrecognizedEvents);
+method!(DiagnosticsClear, "diagnostics.clear", Some(Scope::OrchestrationOperate), Empty, Empty);
+
 // ---- saved provider sessions ----
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -7577,6 +7609,8 @@ registry!(
     DaemonDrainCancel,
     StorageStatsGet,
     StorageReclaim,
+    DiagnosticsUnrecognized,
+    DiagnosticsClear,
     SessionsList,
     SessionsResume,
     SessionsScanProjects,

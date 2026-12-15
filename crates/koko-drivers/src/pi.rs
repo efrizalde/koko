@@ -1195,7 +1195,7 @@ impl PiSession {
                     }
                 });
             }
-            _ => {}
+            _ => crate::diagnostics::record_unrecognized(PiDriver::kind_of(self.flavor).as_str(), ty, &v),
         }
     }
 

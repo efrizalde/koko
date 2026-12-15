@@ -100,6 +100,23 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         DaemonActivityMethod::NAME => ok(crate::maintenance::activity(state).await.map_err(internal)?),
         StorageStatsGet::NAME => ok(crate::storage::stats(state).await.map_err(internal)?),
         StorageReclaim::NAME => ok(crate::storage::reclaim(state).await?),
+        DiagnosticsUnrecognized::NAME => ok(UnrecognizedEvents {
+            entries: koko_drivers::diagnostics::unrecognized_snapshot()
+                .into_iter()
+                .map(|entry| UnrecognizedEventEntry {
+                    harness: entry.harness,
+                    native_type: entry.native_type,
+                    count: entry.count,
+                    first_seen: entry.first_seen,
+                    last_seen: entry.last_seen,
+                    samples: entry.samples,
+                })
+                .collect(),
+        }),
+        DiagnosticsClear::NAME => {
+            koko_drivers::diagnostics::clear_unrecognized();
+            ok(Empty {})
+        }
         DaemonShutdown::NAME => {
             if !crate::auth::is_bootstrap(state, &ctx.principal) {
                 return Err(RpcError::new(codes::FORBIDDEN, "daemon shutdown requires the local bootstrap client"));
