@@ -1758,9 +1758,11 @@ async fn a_quota_recovery_that_cannot_schedule_delivers_the_held_receipt_once() 
     // Recovery resolves by failing: the wait is gone and no reset is known.
     assert!(t.fixture.orchestrator.cancel_account_wait(child.id, "test").unwrap());
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
+    // A second full window with no known reset: observing a reset-less
+    // reading of the first window would keep its known reset.
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: None }],
+        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None }],
     );
     t.fixture.orchestrator.recover_limited_turn(child.id).await.unwrap();
     // A recovery pass spawned earlier may be the one that settles it.
