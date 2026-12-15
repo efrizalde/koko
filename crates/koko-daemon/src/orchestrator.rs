@@ -2976,6 +2976,7 @@ impl Orchestrator {
         // it cannot delegate more; then the cascade, rescanned until nothing runs.
         let _stopping = self.delegation_flag_stopping(thread_id);
         self.delegation_creation_barrier(thread_id).await;
+        let _ = self.cancel_account_wait(thread_id, "Stopped waiting for the limit to reset.");
         self.delegation_mark_cancelled(thread_id, true)?;
         self.archive_single(thread_id).await?;
         self.delegation_stop_descendants(thread_id).await;
@@ -4483,6 +4484,9 @@ impl Orchestrator {
     pub async fn stop_thread(&self, thread_id: ThreadId, cause: &str) -> Result<()> {
         tracing::info!(%thread_id, cause, "stopping the thread and its delegated agents");
         // A thread waiting for a limit to reset has nothing running: Stop ends the wait.
+        // A delegated child in that wait still settles here, with its held
+        // quota classification, so its source gets the receipt exactly
+        // once instead of waiting on a child that will never resume.
         if self.cancel_account_wait(thread_id, "Stopped waiting for the limit to reset.")?
             && self
                 .inner
@@ -4490,6 +4494,9 @@ impl Orchestrator {
                 .thread_get(thread_id)?
                 .is_some_and(|thread| !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval))
         {
+            let _stopping = self.delegation_flag_stopping(thread_id);
+            self.delegation_mark_cancelled(thread_id, true)?;
+            self.delegation_stop_descendants(thread_id).await;
             return Ok(());
         }
         // Interrupting a subagent thread stops that subagent, not its parent.

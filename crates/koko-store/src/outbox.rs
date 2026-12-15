@@ -594,6 +594,7 @@ mod tests {
                 status: DelegationStatus::Running,
                 result: None,
                 error: None,
+                terminal_reason: None,
                 files_touched: vec![],
                 conflicts: vec![],
                 base_commit: None,

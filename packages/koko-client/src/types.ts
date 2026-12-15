@@ -530,6 +530,9 @@ export type DiffLayout = "unified" | "split";
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
 export type DelegationStatus = "running" | "completed" | "failed" | "cancelled" | "interrupted";
+
+/** Why a delegated child ended, when Koko can name it. Present while a quota wait holds its receipt too. */
+export type DelegationTerminalReason = "model_unavailable" | "quota_exhausted";
 /** A delegated child's own worktree: `kept` stays on disk because it was dirty or unmerged. */
 export type WorktreeState = "active" | "kept" | "removed";
 
@@ -576,6 +579,8 @@ export interface DelegationInfo {
   /** The child's final assistant text of the completing turn (at most 16 KiB). */
   result?: string | null;
   error?: string | null;
+  /** The named reason the child ended (or is held by a quota recovery wait). */
+  terminal_reason?: DelegationTerminalReason | null;
   /** Repo-relative paths the child edited, at most 200. */
   files_touched?: string[];
   conflicts?: DelegationConflict[];
@@ -626,6 +631,8 @@ export interface AgentResultItem {
   status: DelegationStatus;
   result?: string | null;
   error?: string | null;
+  /** The named reason the child ended, when Koko can name it. */
+  terminal_reason?: DelegationTerminalReason | null;
   workspace: DelegationWorkspace;
   branch?: string | null;
   /** Worktree only: the commit the child started from; apply `base_commit..head_commit` when the parent checkout is dirty. */

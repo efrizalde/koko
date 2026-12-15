@@ -865,6 +865,42 @@ impl std::fmt::Display for DelegationStatus {
     }
 }
 
+/// Why a delegated child ended, when Koko can name it. Kept on the delegation
+/// while a quota recovery wait holds its receipt, so the classification
+/// survives the wait, a restart, and the trip back from another machine
+/// instead of collapsing into a generic failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationTerminalReason {
+    /// The child's model could not be used (unknown, unsupported, or no access).
+    ModelUnavailable,
+    /// The child's account ran out of quota or hit its usage limit.
+    QuotaExhausted,
+}
+
+impl DelegationTerminalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DelegationTerminalReason::ModelUnavailable => "model_unavailable",
+            DelegationTerminalReason::QuotaExhausted => "quota_exhausted",
+        }
+    }
+
+    /// The words a receipt shows for this reason.
+    pub fn label(self) -> &'static str {
+        match self {
+            DelegationTerminalReason::ModelUnavailable => "model unavailable",
+            DelegationTerminalReason::QuotaExhausted => "quota exhausted",
+        }
+    }
+}
+
+impl std::fmt::Display for DelegationTerminalReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// State of a delegated child's own worktree (`DelegationWorkspace::Worktree`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -936,6 +972,10 @@ pub struct DelegationInfo {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended (or, while `status` is still running,
+    /// the reason its receipt is held by a quota recovery wait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     /// Repo-relative paths the child edited, deduplicated, at most 200.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files_touched: Vec<String>,
@@ -1105,6 +1145,9 @@ pub struct AgentResultItem {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended, when Koko can name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     #[serde(default)]
     pub workspace: DelegationWorkspace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1557,6 +1600,9 @@ fn agent_results_text_with(items: &[AgentResultItem], cap: Option<usize>) -> Str
         }
         for conflict in &item.conflicts {
             out.push_str(&format!("\n  conflict: edited {} owned by thread {}", conflict.path, conflict.owner_thread_id));
+        }
+        if let Some(reason) = item.terminal_reason {
+            out.push_str(&format!("\n  Terminal reason: {} ({})", reason.label(), reason.as_str()));
         }
         if item.status != DelegationStatus::Completed
             && let Some(error) = &item.error
@@ -4861,6 +4907,7 @@ mod orchestration_tests {
             status: DelegationStatus::Completed,
             result: Some("Done. Tests pass.".into()),
             error: None,
+            terminal_reason: None,
             workspace,
             branch: Some("koko/abc".into()),
             head_commit: Some("1234567".into()),
@@ -4898,6 +4945,28 @@ mod orchestration_tests {
         assert!(text.contains(&format!("conflict: edited src/x.rs owned by thread {}", id(5))));
         assert!(text.contains("Error: boom"));
         assert!(text.ends_with("Integrate these results. For another round, delegate again with a full brief."));
+    }
+
+    #[test]
+    fn a_named_terminal_reason_rides_the_receipt_text() {
+        let mut quota = item(DelegationWorkspace::Shared);
+        quota.status = DelegationStatus::Failed;
+        quota.result = None;
+        quota.error = Some("You've hit your usage limit.".into());
+        quota.terminal_reason = Some(DelegationTerminalReason::QuotaExhausted);
+        let mut model = item(DelegationWorkspace::Shared);
+        model.status = DelegationStatus::Cancelled;
+        model.result = None;
+        model.error = Some("stopped while waiting".into());
+        model.terminal_reason = Some(DelegationTerminalReason::ModelUnavailable);
+        let text = agent_results_text(&[quota, model]);
+        assert!(text.contains("Terminal reason: quota exhausted (quota_exhausted)"), "{text}");
+        assert!(text.contains("Terminal reason: model unavailable (model_unavailable)"), "{text}");
+        // Old payloads without the field still parse, and absence stays off the wire.
+        let wire = serde_json::to_value(item(DelegationWorkspace::Shared)).unwrap();
+        assert!(wire.get("terminal_reason").is_none());
+        let restored: AgentResultItem = serde_json::from_value(wire).unwrap();
+        assert_eq!(restored.terminal_reason, None);
     }
 
     #[test]
