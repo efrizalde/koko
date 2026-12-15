@@ -29,6 +29,11 @@ describe('splitMath display blocks', () => {
   test('a multiline block keeps its TeX lines', () => {
     expect(kinds('$$\n\\frac{a}{b}\n$$\n')).toEqual(['math:\n\\frac{a}{b}\n'])
   })
+  test('a footnote definition starting with inline double-dollar math stays a footnote, even quoted', () => {
+    expect(kinds('Text[^1].\n\n[^1]: $$x$$ note')).toEqual(['md:Text[^1].\n\n[^1]: $$x$$ note'])
+    expect(kinds('> Text[^1].\n>\n> [^1]: $$x$$ note')).toEqual(['md:> Text[^1].\n>\n> [^1]: $$x$$ note'])
+    expect(kinds('[^1]: \\[x\\] note')).toEqual(['md:[^1]: \\[x\\] note'])
+  })
   test('an unclosed block (still streaming) stays prose', () => {
     expect(kinds('The result:\n\n$$x^2 +')).toEqual(['md:The result:\n\n$$x^2 +'])
   })

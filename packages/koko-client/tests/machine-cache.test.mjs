@@ -129,3 +129,59 @@ test("clear overwrites populated storage even before load and supersedes an in-f
   await reloaded.load();
   assert.deepEqual(reloaded.machineIds(), []);
 });
+
+test("a failed saved-file read never overwrites other machines and recovers on retry (#475)", async () => {
+  const saved = JSON.stringify({
+    v: 1,
+    machines: [
+      { machineId: "mac", savedAt: 10, projects: [project(1)], threads: [thread(1)] },
+      { machineId: "pc", savedAt: 11, projects: [project(2)], threads: [thread(2)] },
+    ],
+  });
+  let text = saved;
+  let failRead = true;
+  let writes = 0;
+  const storage = {
+    read: () => { if (failRead) throw new Error("storage hiccup"); return text; },
+    write: (next) => { writes++; text = next; },
+  };
+  const cache = new MachineCache(storage);
+  await cache.load();
+  assert.deepEqual(cache.machineIds(), []);
+  assert.equal(cache.health().blocked, true);
+
+  // A fresh put stays in memory; the saved file is not overwritten blind.
+  cache.put("mac", { projects: [project(9)], threads: [thread(9)] }, 20);
+  await cache.flush();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(writes, 0, "no persist while the saved file cannot be read");
+  assert.equal(text, saved, "saved lists of every machine survive the hiccup");
+  assert.equal(cache.health().failures >= 2, true);
+
+  // Recovery merges: the fresh mac wins, pc is recovered, then it persists.
+  failRead = false;
+  await cache.load();
+  await cache.flush();
+  assert.deepEqual(cache.machineIds().sort(), ["mac", "pc"]);
+  assert.deepEqual(cache.get("mac").threads.map((t) => t.id), ["t9"]);
+  assert.deepEqual(cache.get("pc").threads.map((t) => t.id), ["t2"]);
+  assert.equal(cache.health().blocked, false);
+  const reloaded = new MachineCache(storage);
+  await reloaded.load();
+  assert.deepEqual(reloaded.machineIds().sort(), ["mac", "pc"]);
+
+  // Unreadable contents block the same way; clear() is the manual reset.
+  text = "not json";
+  const damaged = new MachineCache(storage);
+  await damaged.load();
+  damaged.put("mac", { projects: [], threads: [] }, 30);
+  await damaged.flush();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(text, "not json", "unreadable file is not overwritten");
+  await damaged.load();
+  assert.equal(damaged.health().persistent, true, "repeated failure is diagnosable, not a silent skip");
+  damaged.clear();
+  await damaged.flush();
+  assert.deepEqual(JSON.parse(text), { v: 1, machines: [] });
+  assert.equal(damaged.health().blocked, false);
+});

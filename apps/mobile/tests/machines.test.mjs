@@ -376,3 +376,32 @@ test("in Hermes (no globalThis.crypto) the hub's own random source still lets ot
   await bare.set.ensureAll();
   assert.match(bare.set.connection("box").error?.message ?? "", /no secure random source/);
 });
+
+test("#246: past the paired computer's grace a live member stands in, sticky, and a thread no list knows is found on it", async () => {
+  const { hub, world } = setup({ records: [rec("mac")], credentials: { mac: "tok" } });
+  const mac = app(world, "mac", { open: false });
+  await hub.beginPrimary(mac, { machineId: "mac", name: "Mac" });
+  const conn = (machineId, status, latencyMs) => ({ record: { machineId, member: true }, status, latencyMs, features: new Set(["network.v1"]) });
+  let machines = [conn("mac", "online"), conn("vps", "online", 80), conn("pc", "online", 20)];
+  const asked = [];
+  hub.set.connections = () => machines;
+  hub.set.connection = (id) => machines.find((c) => c.record.machineId === id);
+  hub.set.clientFor = (id) => ({ call: async (method, params) => {
+    asked.push([id, method]);
+    if (id === "vps" && params.thread_id === "child") return { thread: { id: "child" } };
+    throw new Error("thread not found");
+  } });
+  assert.equal(hub.standIn(), undefined, "inside the grace the paired computer still reads live");
+  machines = machines.map((c) => (c.record.machineId === "mac" ? { ...c, status: "offline" } : c));
+  assert.equal(hub.standIn(), "pc");
+  machines = machines.map((c) => (c.record.machineId === "vps" ? { ...c, latencyMs: 1 } : c));
+  assert.equal(hub.standIn(), "pc", "a nearer member does not take over");
+  assert.equal(await hub.locateThread("child"), "vps");
+  assert.deepEqual(asked.map(([id]) => id).sort(), ["pc", "vps"]);
+  asked.length = 0;
+  assert.equal(await hub.locateThread("child"), "vps", "the owner is remembered");
+  assert.deepEqual(asked, []);
+  assert.equal(await hub.locateThread("nowhere"), undefined);
+  machines = machines.map((c) => (c.record.machineId === "mac" ? { ...c, status: "online" } : c));
+  assert.equal(hub.standIn(), undefined, "home returns the moment the paired computer answers");
+});

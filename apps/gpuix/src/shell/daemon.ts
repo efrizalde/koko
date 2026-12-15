@@ -10,6 +10,7 @@ import type { Endpoint } from '../../../../packages/koko-client/src/client.ts'
 import { PROTOCOL_VERSION, type DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
 import { normalizeDaemonUrl } from '../../../../packages/koko-client/src/address.ts'
 import { compareVersions, endpointCandidates, formatHost } from './platform.ts'
+import { rejectedSettings, runSettingsCommand, setSettingsRejection, SettingsRejectedError, type SettingsCommandRunner } from './settingsRecovery.ts'
 
 export function desktopVersion() {
   if (process.env.KOKO_GPUIX_VERSION) return process.env.KOKO_GPUIX_VERSION
@@ -177,6 +178,8 @@ export interface DaemonDependencies {
   launch: (binary: string, args: string[], root: string) => Promise<ChildProcess>
   sleep: typeof sleep
   now: () => number
+  /** `kokod --check-settings --json`, asked when the daemon exits during startup (#84). */
+  settings: SettingsCommandRunner
 }
 
 let loginPath: Promise<string> | undefined
@@ -190,7 +193,7 @@ function daemonPath() {
   })
 }
 const defaults: DaemonDependencies = {
-  rpc: daemonRpc, sleep, now: Date.now,
+  rpc: daemonRpc, sleep, now: Date.now, settings: runSettingsCommand,
   launch: async (binary, args, root) => {
     const log = openSync(path.join(root, 'daemon.log'), 'a', 0o600)
     try {
@@ -212,10 +215,18 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
   let resolving: Promise<Endpoint> | undefined
   let starting: { endpoint: Endpoint; at: number; child: ChildProcess } | undefined
   const info = (endpoint: Endpoint, timeoutMs?: number) => deps.rpc<DaemonInfo>(endpoint, 'daemon.info', timeoutMs).catch(() => null)
+  // A daemon that exits during startup may have rejected the settings file: ask it to name the
+  // file and reason, and keep that for the startup surface's recovery offer (#84). Any other exit
+  // keeps the ordinary message.
+  async function startupExit(binary: string | undefined, message: string): Promise<never> {
+    const rejection = binary ? await rejectedSettings(binary, options.root, deps.settings).catch(() => null) : null
+    if (rejection) { setSettingsRejection(rejection); throw new SettingsRejectedError(rejection) }
+    throw Error(message)
+  }
   async function resolve(): Promise<Endpoint> {
     if (starting && deps.now() - starting.at < 10000) {
-      if (starting.child.exitCode !== null || starting.child.signalCode !== null) { starting = undefined; throw Error('kokod exited during startup. Check daemon.log and reconnect.') }
-      return starting.endpoint
+      if (starting.child.exitCode !== null || starting.child.signalCode !== null) { starting = undefined; await startupExit(options.binary ?? bundledCommand('kokod'), 'kokod exited during startup. Check daemon.log and reconnect.') }
+      return starting!.endpoint
     }
     starting = undefined
     const { root } = options
@@ -298,7 +309,7 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
           if (child.pid) await writeFile(path.join(root, '.gpuix-starting.json'), JSON.stringify({ port: data.port, pid: child.pid, at: starting.at }), { mode: 0o600 })
           return endpoint
         } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error }
-        if (child.exitCode !== null || child.signalCode !== null) throw Error('kokod exited before announcing its startup endpoint. Check daemon.log and reconnect.')
+        if (child.exitCode !== null || child.signalCode !== null) await startupExit(binary, 'kokod exited before announcing its startup endpoint. Check daemon.log and reconnect.')
         await deps.sleep(10)
       }
       throw Error('kokod did not announce its startup endpoint in time. Check daemon.log and reconnect.')
@@ -308,6 +319,6 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
     if (options.url !== undefined) return resolve()
     await mkdir(options.root, { recursive: true })
     const unlock = await startupLock(options.root, deps)
-    try { return await resolve() } finally { await unlock() }
+    try { const endpoint = await resolve(); setSettingsRejection(null); return endpoint } finally { await unlock() }
   })().finally(() => { resolving = undefined })
 }

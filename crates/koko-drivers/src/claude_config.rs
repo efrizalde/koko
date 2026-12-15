@@ -136,7 +136,7 @@ fn load_preferences(context: &ProbeContext) -> ClaudePreferences {
     preferences
 }
 
-fn config_dir(context: &ProbeContext) -> Option<PathBuf> {
+pub(crate) fn config_dir(context: &ProbeContext) -> Option<PathBuf> {
     let non_empty = |key| environment_value(context, key).filter(|value| !value.trim().is_empty());
     non_empty("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)

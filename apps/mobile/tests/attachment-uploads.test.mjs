@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   AttachmentUploadQueue,
   parseUploads,
+  planStagedSweep,
   serializeUploads,
 } from "../src/state/attachmentUploadsModel.ts";
 import { ImageDownloadQueue } from "../src/state/imageDownloadsModel.ts";
@@ -257,4 +258,19 @@ test("downloads: a failing pause falls back to one cancel; failures are forgotte
   queue.task.gate.resolve("ok");
   assert.equal(await third.promise, "ok");
   third.release();
+});
+
+test("the staged sweep deletes nothing when any manifest cannot be read, then resumes (#475)", () => {
+  const staged = ["file:///staged/a", "file:///staged/b", "file:///staged/orphan"];
+  const named = ["file:///staged/a", "file:///staged/b"];
+  // One unreadable manifest may still name b: nothing is unreferenced yet.
+  assert.deepEqual(
+    planStagedSweep({ stagedUris: staged, namedUris: named, manifestFailures: 1 }),
+    { deleteUris: [], skipped: true },
+  );
+  // The next fully successful read resumes normal cleanup of true orphans.
+  assert.deepEqual(
+    planStagedSweep({ stagedUris: staged, namedUris: named, manifestFailures: 0 }),
+    { deleteUris: ["file:///staged/orphan"], skipped: false },
+  );
 });

@@ -110,6 +110,8 @@ pub(crate) enum ConsentAnswer {
     /// Allowed from now on, in every chat.
     Always,
     Denied(Option<String>),
+    /// The card ended without the user answering; the sentence says why.
+    Ended(String),
     /// The user has not answered yet; the card stays open.
     Pending,
 }
@@ -957,6 +959,7 @@ impl ComputerUse {
                 mode.as_str(),
                 reason.map(|reason| format!(" ({reason})")).unwrap_or_default()
             )),
+            ConsentAnswer::Ended(message) => Err(anyhow!("{message} Continue without it or ask the user how to proceed.")),
             ConsentAnswer::Pending => Err(anyhow!(
                 "Waiting for the user to allow control of {app}. The approval is still open; call this tool again with the same arguments after the user answers."
             )),

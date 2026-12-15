@@ -1,0 +1,52 @@
+# Resource budgets
+
+The externally reachable parsers, queues, and concurrent tasks, and the budget each one runs
+under. A client that stays inside these budgets is served; past them it is refused, queued
+briefly, or disconnected at the transport, never allowed to grow daemon memory without bound.
+Update this file in the same change that moves a number.
+
+## Client WebSocket (`crates/koko-daemon/src/ws.rs`, `ws_lanes.rs`, `ws_deflate.rs`)
+
+| Surface | Budget | Past the budget |
+| :--- | :--- | :--- |
+| Inbound message (plain and machine sockets) | 64 MiB | Transport closes the socket before parsing |
+| Inbound frame | 16 MiB | Transport closes the socket before parsing |
+| Compressed message after inflate | 64 MiB | Protocol error, socket closes |
+| Requests in flight per connection | 16 control / 16 standard / 8 slow lane permits | Waits up to 2 s for a permit, then `CAPACITY_EXCEEDED` |
+| Requests waiting for a permit | 128 per connection | Refused at once with `CAPACITY_EXCEEDED`, no task spawned |
+| Terminal input lane | 1024 frames | Socket read waits; backpressure reaches the client |
+| Outbound queue | 64 frames and 8 MiB of serialized bytes (one oversized answer may use the whole byte budget) | Producers wait; a send stuck 30 s closes the connection |
+| Event subscriptions | 64 per connection | Subscribe refused with `CAPACITY_EXCEEDED`; held subscriptions keep working |
+| Thread-to-project cache | 4096 entries per connection | Answers recomputed instead of cached |
+| JSON nesting | Parser recursion limit | Parse error; the error never echoes frame content |
+
+Authorization runs after parsing and before dispatch on every request, and a revoked or
+expired principal is refused per request and disconnected. Malformed frames get a parse
+error with no frame content in it.
+
+## Machine relay (`crates/koko-daemon/src/network/relay.rs`)
+
+| Surface | Budget | Past the budget |
+| :--- | :--- | :--- |
+| Streams per client | 32 | Waits up to 10 s for a place, then 429 |
+| Inbound streams per member machine | 128 | Waits up to 10 s for a place, then 429 |
+| Streams per daemon | 256 | Waits up to 10 s for a place, then 429 |
+| Stream flow control | Credit window per stream; one oversized message may overdraw once | Sender waits for credit; cancellation wakes it |
+| Stream chunk size | 16 KiB | Bodies are cut into chunks, never buffered whole |
+
+## Verification
+
+- Deterministic mutation stress over the client-frame parsers runs in the daemon test suite
+  (`resource_budget_tests` in `ws.rs`): a fixed seed mutates seed frames 20,000 ways and
+  asserts no panic and no frame content in parse errors, plus nesting-bomb rejection.
+- Lane, outbox, and relay limits carry their own unit tests beside the code.
+
+## Not yet covered
+
+- Coverage-guided fuzzing (a `cargo-fuzz` target run in CI) is not set up; the deterministic
+  mutation stress above is the regression net until it is.
+- No sustained-load harness records memory, latency, handle count, or task cleanup over
+  time; reconnect churn and cancelled sessions are covered by the existing connection
+  tests, not by a soak run.
+- There is no global cap on simultaneous client connections; per-connection budgets bound
+  what each one costs, and connection count is tracked for the idle-exit decision.

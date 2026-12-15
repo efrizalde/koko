@@ -48,7 +48,7 @@ import { terminalHereState } from './terminalHere.ts'
 
 import { DetailRow, EmptyDetail, DetailVisibility } from './detailParts.tsx'
 import { DetailSettings, ReorderSections, useDetailLayout } from './DetailSettings.tsx'
-import type { Section } from './detailLayout.ts'
+import { checkoutLabel, type Section } from './detailLayout.ts'
 import { LineageDetails, SideChatDetails } from './Relations.tsx'
 import { ContextDetails, MachineLoadDetails, UsageDetails } from './Telemetry.tsx'
 import { ScriptsDetails, ServersDetails, AutomationDetails } from './Tools.tsx'
@@ -104,7 +104,7 @@ function branchProblem(error: unknown): ProblemView {
 }
 
 const standalone: Partial<Record<Section, true>> = {
-  workspace: true, editor: true, scripts: true, branch: true, repository: true, changes: true, gitActions: true, pullRequest: true,
+  environment: true, worktree: true, editor: true, scripts: true, branch: true, repository: true, changes: true, gitActions: true, pullRequest: true,
 }
 
 function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: string; scope: string; height: number; autoFocus: boolean }) {
@@ -113,7 +113,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const thread = useApp(s => s.open.thread?.id === threadId ? s.open.thread : s.threads.find(th => th.id === threadId && th.machineId === machineId))
   const layout = useDetailLayout(scope)
   const { hidden } = layout
-  const workspaceHeader = !!thread && !layout.sorting && layout.order.find(id => !hidden[id]) === 'workspace'
+  const environmentHeader = !!thread && !layout.sorting && layout.order.find(id => !hidden[id]) === 'environment'
   const bodyHeight = Math.max(0, height - 46)
   const live = useThreadLive(threadId, machineId)
   const needsGit = !hidden.branch || !hidden.changes || !hidden.gitActions || !hidden.repository || !hidden.pullRequest || !hidden.links
@@ -258,14 +258,15 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
     else if (layout.sorting) layout.setSorting(false)
     else closeEnvironmentPanel()
   }
-  const workspace = (thread: Thread) => {
+  const environmentRow = (thread: Thread) => {
     const local = activeEnvironment().local && !machineId
     const cwd = thread.worktree?.path || thread.cwd
     const machine = machineNameOf(machineId) ?? (machineId ? 'Remote' : activeEnvironment().name)
     const here = terminalHereState({ worktreePath: thread.worktree?.path ?? null, live, machineName: machine })
     const canMove = !thread.subagent && forkTargetsOf({ ...thread, machineId }).length > 0
     return <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, flexGrow: 1 }}>
-        <Menu testId="environment-running" rootStyle={{ flexGrow: 1, minWidth: 0 }} width={272} trigger={() => <DetailRow decorative icon={thread.worktree ? N.worktree : N.laptop} label={machine} trailing={thread.worktree && <Label size={11} color={t.textSecondary}>Worktree</Label>} />}>
+        <Menu testId="environment-running" rootStyle={{ flexGrow: 1, minWidth: 0 }} width={272} trigger={() => <DetailRow decorative icon={N.laptop} label={machine}
+          iconBadge={hidden.worktree ? { icon: thread.worktree ? N.worktree : N.folder, label: thread.worktree ? 'Worktree' : 'Local checkout', testId: 'environment-checkout-badge' } : undefined} />}>
           <MenuLabel>Running in</MenuLabel>
           <MenuItem id="cwd" label={cwd} icon={N.copy} description="Copy full path" onSelect={() => copyText(cwd)} />
           {thread.worktree && <MenuItem id="terminal" testId="environment-terminal-here" label="Open terminal here" description={here.enabled ? undefined : here.reason} icon={DOCK_ICONS.terminal} disabled={!here.enabled || !!busy} onSelect={() => void run('terminal')} />}
@@ -281,6 +282,21 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           <MenuItem id="copy" icon={N.copy} label="Copy path" onSelect={() => copyText(cwd)} />
         </Menu>
     </div>
+  }
+  const worktreeRow = (thread: Thread) => {
+    const local = activeEnvironment().local && !machineId
+    const cwd = thread.worktree?.path || thread.cwd
+    const machine = machineNameOf(machineId) ?? (machineId ? 'Remote' : activeEnvironment().name)
+    const here = terminalHereState({ worktreePath: thread.worktree?.path ?? null, live, machineName: machine })
+    return <Menu testId="environment-checkout" width={272} trigger={() => <DetailRow decorative icon={thread.worktree ? N.worktree : N.folder}
+      label={checkoutLabel(thread.worktree?.path)} trailing={thread.worktree && <Label size={11} color={t.textSecondary}>Worktree</Label>} />}>
+      <MenuLabel>{thread.worktree ? 'Worktree' : 'Local checkout'}</MenuLabel>
+      <MenuItem id="cwd" label={cwd} icon={N.copy} description="Copy full path" onSelect={() => copyText(cwd)} />
+      {thread.worktree && <MenuItem id="terminal" testId="environment-checkout-terminal" label="Open terminal here" description={here.enabled ? undefined : here.reason} icon={DOCK_ICONS.terminal} disabled={!here.enabled || !!busy} onSelect={() => void run('terminal')} />}
+      {local && <MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} onSelect={() => revealQuietly(cwd)} />}
+      {local && <MenuItem id="open" icon={N.external} label="Open folder" onSelect={() => openQuietly(cwd)} />}
+      {thread.worktree && !thread.subagent && <><MenuSeparator /><MenuItem id="remove" destructive icon={N.trash} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId, machineId })} /></>}
+    </Menu>
   }
   const renderBlocks = (thread: Thread) => {
     const props = { thread, scope, machineId }
@@ -305,7 +321,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       row={({ key, busy, ...row }) => <DetailRow key={key} {...row} spinning={busy} />} />
     const changes = diff?.files.length ?? 0
     const blocks: Record<Section, ReactNode> = {
-      workspace: !workspaceHeader && !hidden.workspace && workspace(thread),
+      environment: !environmentHeader && !hidden.environment && environmentRow(thread),
+      worktree: worktreeRow(thread),
       editor: <EditorAction local={local} cwd={cwd} onExplorer={() => dock('explorer')} />,
       branch: git?.is_git && <Menu testId="environment-branch" width={260} panel={{ maxHeight: Math.min(352, height), overflow: 'scroll' }} trigger={() => <DetailRow decorative icon={N.branch} label={branch ?? 'Detached HEAD'}
         trailing={<>{group ? hint(repoBadge(count)) : (git.ahead > 0 || git.behind > 0) && hint(`↑${git.ahead}  ↓${git.behind}`)}{chevron}</>} />}>
@@ -415,7 +432,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       notes: <ThreadNote threadId={threadId} scope={scope} />,
     }
     return layout.order.map((id, i) => {
-      if (hidden[id] || (id === 'workspace' && workspaceHeader)) return null
+      if (hidden[id] || (id === 'environment' && environmentHeader)) return null
       if (!blocks[id]) return <EmptyDetail key={id} id={id} message={loading ? 'Checking Git…' : 'Unavailable in this workspace'} />
       const separate = i > 0 && !layout.empty[id] && (id === 'branch' || (standalone[id] && !standalone[layout.order[i - 1]!] && id !== 'repository'))
       return <Fragment key={id}>
@@ -426,7 +443,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   }
   return <div tabIndex={0} autoFocus={autoFocus} onKeyDown={e => { if (e.key === 'escape') escape() }} style={{ display: 'flex', flexDirection: 'column', maxHeight: Math.max(0, height - 14) }}>
     <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, minHeight: 28 }}>
-      {workspaceHeader ? workspace(thread) : <Label size={13} weight={600} color={t.text} style={{ flexGrow: 1, paddingLeft: 6 }}>{layout.sorting ? 'Reorder sections' : 'Thread details'}</Label>}
+      {environmentHeader ? environmentRow(thread) : <Label size={13} weight={600} color={t.text} style={{ flexGrow: 1, paddingLeft: 6 }}>{layout.sorting ? 'Reorder sections' : 'Thread details'}</Label>}
       {!layout.sorting && <>
         <Menu width={228} panel={{ maxHeight: Math.max(80, height - 32), overflow: 'scroll' }} align="end" testId="environment-tools" trigger={() => <Tip label="More thread actions" size={24} side="bottom"><IconButton label="More thread actions" size="sm" icon={N.ellipsis} /></Tip>}>
           {needsGit && <MenuItem id="refresh" testId="environment-refresh" label="Refresh Git status" icon={N.refresh} disabled={loading} onSelect={refresh} />}

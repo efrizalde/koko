@@ -119,7 +119,7 @@ expression: schema_for!(Schedule)
       "type": "string"
     },
     "paused_reason": {
-      "description": "Why the daemon paused this schedule on its own (the kept thread moved to another machine), worded\nfor a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.",
+      "description": "Why the daemon paused this schedule on its own (the kept thread moved to another machine, or two\nscheduled runs in a row needed permission nobody answered, #460), worded for a person. Set only\nwhile `enabled` is false for that reason; resuming or re-pointing clears it.",
       "type": [
         "string",
         "null"

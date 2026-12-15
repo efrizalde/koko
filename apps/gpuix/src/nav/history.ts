@@ -18,6 +18,7 @@ import { orderProjects } from '../shared/state/sidebarOrganize.ts'
 import { getSpaces } from '../spaces/store.ts'
 import { resolveNewThreadScope } from './newThreadScope.ts'
 import { getNav, setNav, subscribeNav, type NavEntry, type NavHistory, type Page } from './store.ts'
+import { clearThreadUnread } from './manualUnread.ts'
 import { loadView, saveView } from '../environments/workspace.ts'
 
 /** Not persisted: history starts fresh with each window. */
@@ -161,10 +162,7 @@ function record() {
 }
 
 function clearUnread(id: string) {
-  if (!getNav().unread[id]) return
-  const unread = { ...getNav().unread }
-  delete unread[id]
-  setNav({ unread })
+  clearThreadUnread(id)
 }
 
 let started = false
