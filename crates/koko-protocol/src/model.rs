@@ -4341,6 +4341,9 @@ pub struct ForkLineage {
     pub title: String,
     pub conversation: ForkConversation,
     pub environment: ForkEnvironment,
+    /// Whether the fork was created as a side chat. Older forks have no marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.

@@ -516,6 +516,7 @@ export type ForkConversation = "native" | "reconstructed";
 export type ForkEnvironment = "worktree" | "local";
 
 export interface ForkLineage {
+  side_chat?: boolean | null;
   thread_id: ThreadId;
   turn_id: TurnId;
   title: string;
@@ -3306,6 +3307,7 @@ export interface ThreadsRevertResult {
 }
 
 export interface ThreadsForkParams {
+  side_chat?: boolean | null;
   thread_id: ThreadId;
   /** The settled turn to fork from; absent forks the whole thread through its last settled turn. */
   turn_id?: TurnId | null;

@@ -219,6 +219,7 @@ impl Orchestrator {
             title: source.title.clone(),
             conversation,
             environment: params.environment,
+            side_chat: params.side_chat,
         };
 
         let now = Utc::now();
