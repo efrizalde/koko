@@ -102,6 +102,8 @@ expression: scopes
   - "network:admin"
 - - harness_updates.run_all
   - "network:admin"
+- - helper_models.health
+  - "orchestration:read"
 - - daemon_update.status
   - "orchestration:read"
 - - daemon_update.check

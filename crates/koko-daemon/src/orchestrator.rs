@@ -636,6 +636,8 @@ struct Inner {
     retained_sessions: Mutex<RetainedSessions>,
     releasing: Mutex<HashMap<ThreadId, tokio::sync::watch::Receiver<()>>>,
     harness_gates: HashMap<ProviderKind, Arc<HarnessGate>>,
+    /// Helper-model health from real one-shot requests (#297), in memory only.
+    helper_health: Arc<crate::helper_health::HelperHealth>,
     /// How long a direct send waits for a harness update to finish before
     /// giving up (milliseconds). Tests shrink it.
     harness_wait_ms: std::sync::atomic::AtomicU64,
@@ -1647,6 +1649,7 @@ impl Orchestrator {
                 retained_sessions: Mutex::new(HashMap::new()),
                 releasing: Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
+                helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 regenerating: Mutex::new(HashMap::new()),
@@ -1707,6 +1710,11 @@ impl Orchestrator {
     /// Live state of the request cards, for `requests.progress` and `requests.act`.
     pub fn requests(&self) -> &crate::requests::RequestHub {
         &self.inner.requests
+    }
+
+    /// Helper-model health for `helper_models.health` and its change notification.
+    pub fn helper_health(&self) -> &crate::helper_health::HelperHealth {
+        &self.inner.helper_health
     }
 
     /// Agent requests to show a page, for forwarding to connected clients.
@@ -5241,8 +5249,14 @@ impl Orchestrator {
         }
         let this = self.clone();
         let thread = thread.clone();
+        // Beside turn startup, never in its way, and with its own deadline: a
+        // slow helper delays the title, not the turn (#297).
         tokio::spawn(async move {
-            match this.generate_title(&thread, &first).await {
+            let generated = tokio::time::timeout(Duration::from_secs(90), this.generate_title(&thread, &first)).await;
+            match generated.unwrap_or_else(|_| {
+                tracing::warn!(thread_id = %thread.id, "title generation hit its deadline");
+                Ok(None)
+            }) {
                 Ok(Some(title)) => {
                     // The person may have renamed the thread while the model
                     // answered: a hand-set title is never overwritten.
@@ -5264,7 +5278,7 @@ impl Orchestrator {
             first.plain_text().chars().take(1500).collect::<String>()
         );
         match self
-            .one_shot_title_path(thread, &prompt, |text| {
+            .one_shot_title_path(thread, methods::HelperTextFeature::ThreadTitles, &prompt, |text| {
                 let title = clean_title(text);
                 (!title.is_empty()).then_some(title)
             })
@@ -5286,6 +5300,7 @@ impl Orchestrator {
     pub(crate) async fn one_shot_title_path(
         &self,
         thread: &Thread,
+        feature: methods::HelperTextFeature,
         prompt: &str,
         clean: impl Fn(&str) -> Option<String>,
     ) -> Result<String> {
@@ -5296,31 +5311,92 @@ impl Orchestrator {
         }
         kinds.push(ProviderKind::ClaudeCode);
         kinds.push(ProviderKind::Codex);
+        self.one_shot_chain(thread, feature, settings.title_provider, kinds, prompt, clean).await
+    }
+
+    /// Run one helper request down its candidate chain, recording health from
+    /// the real attempts (#297): a disabled configured provider is a
+    /// configuration failure that surfaces at once, a paused candidate is
+    /// skipped with its reason, and a chain that fully fails names every
+    /// candidate's reason instead of failing opaquely. `configured` is the
+    /// provider the person explicitly chose for this, when there is one;
+    /// plain fallbacks being unavailable is not a failure worth surfacing.
+    async fn one_shot_chain(
+        &self,
+        thread: &Thread,
+        feature: methods::HelperTextFeature,
+        configured: Option<ProviderKind>,
+        kinds: Vec<ProviderKind>,
+        prompt: &str,
+        clean: impl Fn(&str) -> Option<String>,
+    ) -> Result<String> {
+        let health = &self.inner.helper_health;
+        health.note_account(&format!("{}:{}", thread.provider.kind.as_str(), thread.provider.instance));
+        let settings = self.inner.settings.get();
         let cwd = PathBuf::from(&thread.cwd);
         let mut seen = std::collections::HashSet::new();
-        let mut last: Option<anyhow::Error> = None;
+        let mut reasons: Vec<String> = Vec::new();
+        let mut failed_before: Vec<ProviderKind> = Vec::new();
         for kind in kinds {
             if !seen.insert(kind) {
                 continue;
             }
-            let Some(driver) = self.inner.drivers.get(kind) else { continue };
-            let Some(env) = self.one_shot_env(thread, kind) else { continue };
+            let name = kind.display_name();
+            if settings.disabled_providers.contains(&kind) {
+                let reason = format!("{name} is disabled in Settings");
+                if configured == Some(kind) {
+                    health.record_failure(kind, methods::HelperFailureKind::Configuration, reason.clone(), feature);
+                    failed_before.push(kind);
+                }
+                reasons.push(reason);
+                continue;
+            }
+            if let Some(reason) = health.paused_reason(kind) {
+                reasons.push(format!("{name} is {reason}"));
+                failed_before.push(kind);
+                continue;
+            }
+            let Some(driver) = self.inner.drivers.get(kind) else {
+                reasons.push(format!("{name} is not available on this machine"));
+                continue;
+            };
+            let Some(env) = self.one_shot_env(thread, kind) else {
+                reasons.push(format!("{name} cannot generate for this thread's account"));
+                continue;
+            };
             let _harness = self.inner.harness_gates[&kind].lock.read().await;
             let binary = self.binary_for(kind);
             match driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await {
-                Ok(text) => {
-                    if let Some(cleaned) = clean(&text) {
+                Ok(text) => match clean(&text) {
+                    Some(cleaned) => {
+                        health.record_success(kind, &failed_before);
                         return Ok(cleaned);
                     }
+                    None => {
+                        let reason = format!("{name} returned no usable text");
+                        health.record_failure(kind, methods::HelperFailureKind::Runtime, reason.clone(), feature);
+                        failed_before.push(kind);
+                        reasons.push(reason);
+                    }
+                },
+                Err(koko_drivers::DriverError::Unsupported(_)) => {
+                    let reason = format!("{name} cannot generate text");
+                    if configured == Some(kind) {
+                        health.record_failure(kind, methods::HelperFailureKind::Configuration, reason.clone(), feature);
+                        failed_before.push(kind);
+                    }
+                    reasons.push(reason);
                 }
-                Err(koko_drivers::DriverError::Unsupported(_)) => continue,
                 Err(e) => {
-                    tracing::debug!(%kind, %e, "title provider failed");
-                    last = Some(e.into());
+                    tracing::debug!(%kind, %e, "helper provider failed");
+                    let reason = format!("{name}: {e}");
+                    health.record_failure(kind, crate::helper_health::classify(&e), reason.clone(), feature);
+                    failed_before.push(kind);
+                    reasons.push(reason);
                 }
             }
         }
-        Err(last.unwrap_or_else(|| anyhow!("no provider can generate text right now")))
+        Err(anyhow!("{} could not be generated: {}", feature.label(), reasons.join("; ")))
     }
 
     /// The environment a one-shot helper call on behalf of `thread` runs with, or `None` when that harness
@@ -5345,23 +5421,13 @@ impl Orchestrator {
     }
 
     /// Ask a model for a short prompt answer using the thread's provider, falling back to others.
-    async fn one_shot_any(&self, thread: &Thread, prompt: &str) -> Result<String> {
-        let mut kinds = vec![thread.provider.kind, ProviderKind::ClaudeCode, ProviderKind::Codex];
-        kinds.dedup();
-        let cwd = PathBuf::from(&thread.cwd);
-        let mut last: Option<anyhow::Error> = None;
-        for kind in kinds {
-            let Some(driver) = self.inner.drivers.get(kind) else { continue };
-            let Some(env) = self.one_shot_env(thread, kind) else { continue };
-            let _harness = self.inner.harness_gates[&kind].lock.read().await;
-            match driver.one_shot(&cwd, prompt, self.binary_for(kind).as_ref(), &env).await {
-                Ok(t) if !t.trim().is_empty() => return Ok(t),
-                Ok(_) => {}
-                Err(koko_drivers::DriverError::Unsupported(_)) => {}
-                Err(e) => last = Some(e.into()),
-            }
-        }
-        Err(last.unwrap_or_else(|| anyhow!("no provider can generate text right now")))
+    async fn one_shot_any(&self, thread: &Thread, feature: methods::HelperTextFeature, prompt: &str) -> Result<String> {
+        let kinds = vec![thread.provider.kind, ProviderKind::ClaudeCode, ProviderKind::Codex];
+        self.one_shot_chain(thread, feature, None, kinds, prompt, |text| {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        })
+        .await
     }
 
     pub async fn generate_commit_message(&self, thread: &Thread) -> Result<String> {
@@ -5379,7 +5445,7 @@ impl Orchestrator {
             "Write a git commit message for the diff below. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\nWriting style (wording only; the format above still applies):\n{style}\n\nDiff:\n{}",
             diff.chars().take(20000).collect::<String>()
         );
-        let text = self.one_shot_any(thread, &prompt).await?;
+        let text = self.one_shot_any(thread, methods::HelperTextFeature::CommitMessages, &prompt).await?;
         Ok(text.trim().trim_matches('`').trim().to_string())
     }
 
@@ -5396,7 +5462,7 @@ impl Orchestrator {
             thread.title,
             diff.chars().take(24000).collect::<String>()
         );
-        let text = self.one_shot_any(thread, &prompt).await?;
+        let text = self.one_shot_any(thread, methods::HelperTextFeature::PullRequestText, &prompt).await?;
         let mut title = thread.title.clone();
         let mut body = String::new();
         let mut in_body = false;
@@ -5510,6 +5576,10 @@ impl Orchestrator {
             DiffSource::Uncommitted => {
                 let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
                 (from, repo.snapshot("koko diff (uncommitted)").await?, None)
+            }
+            DiffSource::Staged => {
+                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                (from, repo.index_tree().await?, None)
             }
             DiffSource::Branch { base } => {
                 let base_name = match base {

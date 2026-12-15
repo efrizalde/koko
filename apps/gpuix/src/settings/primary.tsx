@@ -2,6 +2,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { AntigravitySetup } from './Antigravity.tsx'
 import { CompactionSection } from './Compaction.tsx'
+import { HelperHealthNotice } from './HelperHealth.tsx'
 import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
 import { InstalledAgents } from './InstalledAgents.tsx'
 import { AudioSupportSection, ImageSupportSection } from './ImageSupport.tsx'
@@ -52,6 +53,8 @@ export function General() {
     <Section id="general-worktrees" title="Worktrees"><Row title="Remove eligible archived worktrees" description="Automatically remove clean, merged worktrees after archiving. Keeps branches and conversation history; continuing restores the folder." shared="automatic_worktree_cleanup"><Switch aria-label="Remove eligible archived worktrees" testId="settings-cleanup" checked={s.automatic_worktree_cleanup ?? false} onCheckedChange={(automatic_worktree_cleanup) => void updateSettings({ automatic_worktree_cleanup })} /></Row></Section>
     <Section id="general-threads" title="Threads">
       <Row title="Generate thread titles" description="Names the thread from its first message using the agent." shared="generate_titles"><Switch aria-label="Generate thread titles" testId="settings-titles" checked={s.generate_titles} onCheckedChange={(generate_titles) => void updateSettings({ generate_titles })} /></Row>
+      <Row title="Title agent" description="Generates thread titles and recaps first; the thread's own agent covers when it cannot." shared="title_provider"><Select label="Title agent" testId="settings-title-agent" value={s.title_provider ?? ''} onChange={(value) => void updateSettings({ title_provider: value ? (value as ProviderKind) : null })} options={[{ value: '', label: "Thread's agent" }, ...providers.filter((p) => p.kind !== 'acp').map((p) => ({ value: p.kind, label: p.display_name, mark: p.kind }))]} /></Row>
+      <HelperHealthNotice />
       {s.older_after !== undefined && <Row title="Move inactive threads to Older" description="Threads without a new turn move to the Older group at the bottom of their project. Nothing is archived." shared="older_after"><Select label="Move inactive threads to Older" testId="settings-older-after" value={olderAfter(s)} onChange={(value) => void updateSettings({ older_after: value as OlderAfter })} options={[...OLDER_AFTER_CHOICES]} /></Row>}
       <Row title="Tell agents about Koko" description="Adds a short guide to new agent sessions: how to show images, link notes and tasks, and reach other threads." shared="tell_agents_about_koko"><Switch aria-label="Tell agents about Koko" checked={s.tell_agents_about_koko ?? true} onCheckedChange={(tell_agents_about_koko) => void updateSettings({ tell_agents_about_koko })} /></Row>
       <Row title="Ask before closing while threads work" description="Agents keep going after the window closes. The prompt lists them and offers to stop them."><Switch testId="settings-close-confirmation" aria-label="Ask before closing while threads work" checked={ask} onCheckedChange={value => { save('koko.askBeforeClose', value); setAsk(value) }} /></Row>

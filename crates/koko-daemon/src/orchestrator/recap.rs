@@ -11,7 +11,7 @@
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
-use koko_protocol::methods::{ThreadRecap, ThreadRecapState};
+use koko_protocol::methods::{HelperTextFeature, ThreadRecap, ThreadRecapState};
 use koko_protocol::{EventSeq, NoticeLevel, StopReason, Thread, ThreadId, TranscriptEntry, TurnId};
 use serde::{Deserialize, Serialize};
 
@@ -156,12 +156,15 @@ impl Orchestrator {
             }
             let mut notes = Vec::with_capacity(chunks.len());
             for chunk in &chunks {
-                notes.push(self.one_shot_title_path(thread, &recap_notes_prompt(chunk), clean_recap_text).await?);
+                notes.push(
+                    self.one_shot_title_path(thread, HelperTextFeature::ThreadRecaps, &recap_notes_prompt(chunk), clean_recap_text).await?,
+                );
             }
             chunks = chunk_blocks(&notes, RECAP_CHUNK_CHARS);
         }
         let source = chunks.join("\n\n");
-        let text = self.one_shot_title_path(thread, &recap_final_prompt(&source), clean_recap_text).await?;
+        let text =
+            self.one_shot_title_path(thread, HelperTextFeature::ThreadRecaps, &recap_final_prompt(&source), clean_recap_text).await?;
         Ok(text.chars().take(RECAP_MAX_CHARS).collect())
     }
 

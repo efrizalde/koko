@@ -163,10 +163,40 @@ fn config_overrides(compaction: &crate::CompactionLaunch) -> Vec<String> {
 const ONE_SHOT_FEATURES_OFF: [&str; 5] =
     ["features.apps=false", "features.connectors=false", "features.plugins=false", "features.hooks=false", "features.codex_hooks=false"];
 
+/// Config keys a one-shot passes with `-c`. A CLI that starts validating keys
+/// may refuse one it no longer knows; the refused key is dropped, the request
+/// retried, and the refusal remembered for that binary (#297).
+const ONE_SHOT_CONFIG_KEYS: [&str; 6] =
+    ["features.apps", "features.connectors", "features.plugins", "features.hooks", "features.codex_hooks", "model_reasoning_effort"];
+
+/// Keys each binary has refused, remembered for the daemon's lifetime so later
+/// one-shots do not pay the failed attempt again.
+fn refused_one_shot_keys() -> &'static std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>> {
+    static REFUSED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>>> = std::sync::OnceLock::new();
+    REFUSED.get_or_init(Default::default)
+}
+
+/// The config key a failed one-shot's stderr says the CLI refused, if any.
+fn refused_config_key(stderr: &str) -> Option<&'static str> {
+    let lower = stderr.to_ascii_lowercase();
+    if !(lower.contains("unknown") || lower.contains("unrecognized") || lower.contains("unexpected")) {
+        return None;
+    }
+    ONE_SHOT_CONFIG_KEYS.iter().copied().find(|key| lower.contains(key))
+}
+
 /// Arguments for a one-shot `codex exec` (a title or summary). Nothing is saved
 /// to the user's session list (`--ephemeral`), none of their MCP servers,
-/// apps, plugins or hooks run, and the prompt is read from stdin (`-`).
-fn one_shot_args(last_message: &std::path::Path, mcp_servers: &[String]) -> Vec<std::ffi::OsString> {
+/// apps, plugins or hooks run, and the prompt is read from stdin (`-`). The
+/// effort is the lightest accepted tier (`low`, then `medium` when `low` is
+/// refused, never an undeclared minimal tier and never the thread model's
+/// full effort inherited from the user's config).
+fn one_shot_args(
+    last_message: &std::path::Path,
+    mcp_servers: &[String],
+    effort: Option<&str>,
+    refused: &std::collections::HashSet<String>,
+) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = Vec::new();
     // `mcp_servers={}` merges with config.toml instead of replacing it, so each
     // enabled server is turned off by name. A JSON string is a TOML key too.
@@ -179,7 +209,12 @@ fn one_shot_args(last_message: &std::path::Path, mcp_servers: &[String]) -> Vec<
         args.extend(["-c".into(), format!("mcp_servers={{{table}}}").into()]);
     }
     for feature in ONE_SHOT_FEATURES_OFF {
-        args.extend(["-c".into(), feature.into()]);
+        if !refused.contains(feature.split('=').next().unwrap_or(feature)) {
+            args.extend(["-c".into(), feature.into()]);
+        }
+    }
+    if let Some(effort) = effort.filter(|_| !refused.contains("model_reasoning_effort")) {
+        args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"").into()]);
     }
     args.extend(["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--output-last-message"].map(Into::into));
     args.push(last_message.into());
@@ -646,22 +681,59 @@ impl AgentDriver for CodexDriver {
         let dir = tempfile_dir()?;
         let last = dir.join("last.txt");
         let mcp_servers = enabled_mcp_servers(&bin, cwd, env).await;
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(90),
-            crate::process_tree::output_with_input(
-                crate::binary::command(&bin).no_window().current_dir(cwd).args(one_shot_args(&last, &mcp_servers)).envs(env),
-                prompt.as_bytes(),
-            ),
-        )
-        .await;
-        let text = tokio::fs::read_to_string(&last).await;
+        let mut refused: std::collections::HashSet<String> = refused_one_shot_keys()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(path, _)| path == &bin)
+            .map(|(_, key)| key.clone())
+            .collect();
+        let mut effort = Some("low");
+        let result = loop {
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                crate::process_tree::output_with_input(
+                    crate::binary::command(&bin)
+                        .no_window()
+                        .current_dir(cwd)
+                        .args(one_shot_args(&last, &mcp_servers, effort, &refused))
+                        .envs(env),
+                    prompt.as_bytes(),
+                ),
+            )
+            .await;
+            let out = match out {
+                Err(_) => break Err(DriverError::Protocol("codex one-shot timed out".into())),
+                Ok(Err(e)) => break Err(DriverError::Io(e)),
+                Ok(Ok(out)) => out,
+            };
+            if out.status.success() {
+                let text = tokio::fs::read_to_string(&last).await;
+                break Ok(text.unwrap_or_else(|_| String::from_utf8_lossy(&out.stdout).to_string()).trim().to_string());
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            // A CLI that validates config keys, or rejects the lightest effort
+            // tier: step down once (`low` to `medium`), then drop the refused
+            // key, remember it for this binary, and retry the real request.
+            if effort == Some("low") && stderr.to_ascii_lowercase().contains("model_reasoning_effort") {
+                tracing::warn!("codex one-shot refused low effort; retrying at medium");
+                effort = Some("medium");
+                continue;
+            }
+            match refused_config_key(&stderr).filter(|key| !refused.contains(*key)) {
+                Some(key) => {
+                    tracing::warn!(key, "codex one-shot config key refused; dropping it and retrying");
+                    refused.insert(key.to_string());
+                    refused_one_shot_keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert((bin.clone(), key.to_string()));
+                }
+                None => {
+                    let tail: String = stderr.chars().rev().take(500).collect::<String>().chars().rev().collect();
+                    break Err(DriverError::Protocol(format!("codex exited with {}: {tail}", out.status)));
+                }
+            }
+        };
         let _ = tokio::fs::remove_dir_all(&dir).await;
-        let out = out.map_err(|_| DriverError::Protocol("codex one-shot timed out".into()))??;
-        if !out.status.success() {
-            return Err(DriverError::Protocol(format!("codex exited with {}", out.status)));
-        }
-        let text = text.unwrap_or_else(|_| String::from_utf8_lossy(&out.stdout).to_string());
-        Ok(text.trim().to_string())
+        result
     }
 
     async fn list_sessions(
@@ -4274,9 +4346,45 @@ printf 'A short title\n' > "$last"
         for feature in ["features.plugins=false", "features.apps=false", "features.hooks=false", "features.codex_hooks=false"] {
             assert!(args.contains(&feature), "{feature} in {args:?}");
         }
+        assert!(args.contains(&"model_reasoning_effort=\"low\""), "lightest effort, not the user's full effort: {args:?}");
         assert_eq!(args.last(), Some(&"-"));
         assert!(!args.contains(&prompt));
         assert_eq!(std::fs::read_to_string(root.path().join("prompt")).unwrap(), prompt);
+    }
+
+    /// A CLI that starts validating config keys refuses one: the key is
+    /// dropped, the request retried, and the refusal remembered (#297).
+    #[tokio::test]
+    async fn one_shot_drops_a_refused_config_key_and_retries() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex-fixture");
+        koko_protocol::process::write_executable(
+            &binary,
+            r##"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "mcp" ]; then printf '[]\n'; exit 0; fi
+  if [ "$arg" = "features.codex_hooks=false" ]; then
+    printf 'Error loading config: unknown key features.codex_hooks\n' >&2
+    exit 1
+  fi
+done
+printf '%s\n' "$@" > args
+cat > /dev/null
+last=""
+take=0
+for arg in "$@"; do
+  if [ "$take" = 1 ]; then last="$arg"; take=0; fi
+  [ "$arg" = "--output-last-message" ] && take=1
+done
+printf 'Recovered title\n' > "$last"
+"##,
+        )
+        .unwrap();
+        let title = CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert_eq!(title, "Recovered title");
+        let args = std::fs::read_to_string(root.path().join("args")).unwrap();
+        assert!(!args.contains("features.codex_hooks"), "{args}");
+        assert!(args.contains("features.hooks=false"), "only the refused key is dropped: {args}");
     }
 
     /// Item 10: the plan tool is on, and a plan update is a plan tool call.

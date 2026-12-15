@@ -705,6 +705,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut schedules = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_schedules());
     let mut usage = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.usage().subscribe());
     let mut harness_updates = ctx.principal.has(Scope::OrchestrationRead).then(|| state.harness_updates.subscribe());
+    let mut helper_health = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.helper_health().subscribe());
     let mut settings = ctx.principal.has(Scope::OrchestrationRead).then(|| state.settings.subscribe());
     let mut account_logins = ctx.principal.has(Scope::OrchestrationRead).then(|| state.account_logins.subscribe());
     let mut session_imports = (ctx.principal.has(Scope::OrchestrationRead) && ctx.principal.allowed_projects.is_none())
@@ -1136,6 +1137,21 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                     // Each notification carries the whole list; the next one catches up.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => harness_updates = None,
+                }
+            }
+            health = async {
+                match helper_health.as_mut() {
+                    Some(health) => health.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match health {
+                    Ok(health) => {
+                        let _ = ctx.out.notify(koko_protocol::methods::HELPER_HEALTH_CHANGED_NOTIFICATION, health).await;
+                    }
+                    // Each notification carries the whole list; the next one catches up.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => helper_health = None,
                 }
             }
             notice = async {

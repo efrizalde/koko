@@ -99,3 +99,18 @@ export function splitRows(lines: readonly DiffLine[]): SplitRow[] {
   }
   return rows
 }
+
+export type PatchCopyVerdict = { ok: true; patch: string } | { ok: false; reason: string }
+
+/**
+ * Whether a fetched diff can be copied as a patch that applies cleanly to
+ * its base. A truncated patch or one carrying binary files (whose hunks
+ * carry no bytes to apply) is refused outright, never copied in part.
+ */
+export function patchCopyVerdict(diff: { patch: string; patch_truncated?: boolean; files: readonly { path: string; binary: boolean }[] }): PatchCopyVerdict {
+  if (!diff.files.length || !diff.patch.trim()) return { ok: false, reason: 'Nothing to copy: this source has no changes.' }
+  if (diff.patch_truncated) return { ok: false, reason: 'This diff is too large to copy in full, so no patch was copied.' }
+  const binary = diff.files.filter((file) => file.binary)
+  if (binary.length) return { ok: false, reason: `Binary files cannot ride in a copied patch (${binary.map((file) => file.path).join(', ')}), so no patch was copied.` }
+  return { ok: true, patch: diff.patch.endsWith('\n') ? diff.patch : `${diff.patch}\n` }
+}
