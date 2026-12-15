@@ -190,6 +190,7 @@ mod tests {
                         commit: "c".into(),
                         files_restored: true,
                         conversation: koko_protocol::RewindConversation::Forked,
+                        removed_turn_ids: Vec::new(),
                     },
                 )
                 .unwrap();

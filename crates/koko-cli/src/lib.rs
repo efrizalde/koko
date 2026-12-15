@@ -1323,6 +1323,7 @@ async fn pr_simple_action(
             repo,
             merge_method,
             admin,
+            title: None,
         })
         .await?;
     Ok(())
@@ -2607,6 +2608,7 @@ pub async fn run() -> Result<()> {
                     query,
                     case_sensitive: case_sensitive.then_some(true),
                     limit,
+                    ..Default::default()
                 })
                 .await?;
             print_json(&result)?;

@@ -192,3 +192,74 @@ test('keepRowIdentity reuses equal rows only', () => {
   const changed = seedFromGet({ ...page(3, [1]), transcript: [{ ...userEntry(0, 1), message: { parts: [{ type: 'text', text: 'edited' }] } }] } as unknown as ThreadsGetResult)
   expect(keepRowIdentity(a, changed).blocks[0]).not.toBe(a.blocks[0]!)
 })
+
+describe('a cold restore verifies its cached copy against the startup index', () => {
+  const cachedState = () => ({ ...seedFromGet(page(12, [5, 11]) as ThreadsGetResult), loaded: true })
+  const row = (extra: Record<string, unknown> = {}) => ({ ...thread(12), ...extra }) as never
+  const open = (index: Promise<never>, boundMs = 1000) => {
+    const f = fakeClient(), h = harness()
+    const stream = openThreadStream(f.client, { threadId: 'th', cached: { lastSeq: 12, data: cachedState() }, startupIndex: { index, boundMs } }, h)
+    return { f, h, stream }
+  }
+
+  test('an unchanged idle row resumes from the cached cursor without a page request, cache visible while waiting', async () => {
+    let release!: (value: never) => void
+    const index = new Promise<never>(resolve => { release = resolve })
+    const { f, h, stream } = open(index)
+    expect(h.sources).toEqual(['cache'])
+    expect(f.log).toEqual([])
+    release({ capable: true, threads: [row()] } as never)
+    await flush()
+    expect(f.log).toEqual(['subscribe@12+gap'])
+    f.subs[0]!.onSubscribed!(12, { resumed: true, supported: true })
+    f.subs[0]!.onReady!(12, true)
+    await stream.live
+    expect(f.log).not.toContain('threads.get')
+  })
+
+  test.each([
+    ['changed metadata at the same cursor', { capable: true, threads: [row({ updated_at: '2026-11-02T00:00:00Z' })] }],
+    ['a changed cursor', { capable: true, threads: [row({ last_seq: 13 })] }],
+    ['a changed status', { capable: true, threads: [row({ status: 'failed' })] }],
+    ['an omitted row', { capable: true, threads: [] }],
+    ['a daemon without list cursors', { capable: false, threads: [row()] }],
+    ['an unverifiable index', null],
+  ])('%s falls back to the page fetch', async (_name, snapshot) => {
+    const { f, h } = open(Promise.resolve(snapshot as never))
+    expect(h.sources).toEqual(['cache'])
+    await flush()
+    expect(f.log).toContain('threads.get')
+    expect(f.log).not.toContain('subscribe@12+gap')
+  })
+
+  test('a stalled index falls back to the page within the bound', async () => {
+    const { f, h } = open(new Promise<never>(() => {}), 10)
+    expect(h.sources).toEqual(['cache'])
+    expect(f.log).toEqual([])
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(f.log).toContain('threads.get')
+  })
+
+  test('cancelling during the index wait opens nothing more', async () => {
+    let release!: (value: never) => void
+    const { f, stream } = open(new Promise<never>(resolve => { release = resolve }))
+    stream.stop()
+    await stream.ready; await stream.live
+    release({ capable: true, threads: [row()] } as never)
+    await flush()
+    expect(f.log).toEqual([])
+  })
+
+  test('a warm restore (no index registered) fetches its page at once, in parallel with the index', () => {
+    const f = fakeClient(), h = harness()
+    openThreadStream(f.client, { threadId: 'th', cached: { lastSeq: 12, data: cachedState() } }, h)
+    expect(h.sources).toEqual(['cache'])
+    expect(f.log).toEqual(['subscribe', 'threads.get'])
+  })
+
+  test('a cache miss opens at once even on a cold start', () => {
+    const f = fakeClient(), h = harness()
+    openThreadStream(f.client, { threadId: 'th', startupIndex: { index: new Promise<never>(() => {}) } }, h)
+    expect(f.log).toEqual(['subscribe', 'threads.get'])
+  })
+})

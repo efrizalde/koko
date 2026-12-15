@@ -1673,7 +1673,7 @@ impl ClaudeSession {
             "control_cancel_request" => {
                 let id = v.get("request_id").and_then(|r| r.as_str()).unwrap_or("").to_string();
                 if self.pending_permissions.lock().await.remove(&id).is_some() {
-                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id }).await;
+                    self.emit(DriverEvent::PermissionWithdrawn { request_id: id, cause: None }).await;
                 }
             }
             "keep_alive" => {}
@@ -2307,7 +2307,26 @@ fn model_applied(requested: &str, applied: &str) -> bool {
 /// theirs, so the model does not take them for a tool result or its own text. The daemon applies it to
 /// the user's own answer only; the reasons Koko gives itself ("turn ended") go as they are.
 pub fn user_decline_feedback(feedback: &str) -> String {
-    format!("The user declined this tool call and said:\n{}", feedback.trim())
+    // The denied tool result already carries the fixed denial sentence; the
+    // feedback carries the user's own words once, not that sentence again.
+    let words = strip_fixed_denial(feedback);
+    if words.is_empty() {
+        return "The user declined this action.".into();
+    }
+    format!("The user declined this tool call and said:\n{words}")
+}
+
+/// `text` with a leading fixed denial sentence removed.
+fn strip_fixed_denial(text: &str) -> &str {
+    let rest = text.trim();
+    for fixed in
+        ["The user declined this action.", "The user declined this tool call.", "The user declined.", "The user rejected this tool call."]
+    {
+        if let Some(words) = rest.get(..fixed.len()).filter(|head| head.eq_ignore_ascii_case(fixed)).map(|_| rest[fixed.len()..].trim()) {
+            return words;
+        }
+    }
+    rest
 }
 
 /// The prompt-cache TTL an API usage block reports: the tier its request wrote.
@@ -2751,9 +2770,10 @@ impl AgentSession for SessionHandle {
             }
             ApprovalDecision::Deny { reason } => json!({
                 "behavior": "deny",
-                "message": reason
-                    .as_deref()
-                    .filter(|reason| !reason.trim().is_empty())
+                // An approval nobody answered keeps its cause; only the user's
+                // own decline reads as one.
+                "message": crate::approval_end_message(reason.as_deref())
+                    .or_else(|| reason.as_deref().filter(|reason| !reason.trim().is_empty()))
                     .unwrap_or("The user declined this action."),
                 "interrupt": false,
             }),
@@ -4372,6 +4392,23 @@ pub(crate) mod harness_gap_tests {
     #[test]
     fn decline_feedback_is_marked_as_the_users_reply() {
         assert_eq!(user_decline_feedback("  use rg instead \n"), "The user declined this tool call and said:\nuse rg instead");
+        // The fixed denial sentence is shown once, not repeated in the feedback.
+        assert_eq!(user_decline_feedback("The user declined this action."), "The user declined this action.");
+        assert_eq!(
+            user_decline_feedback("The user declined. Use rg instead"),
+            "The user declined this tool call and said:\nUse rg instead"
+        );
+    }
+
+    #[test]
+    fn an_approval_nobody_answered_keeps_its_cause() {
+        let timed_out = crate::approval_end_message(Some("timed out")).unwrap();
+        assert!(timed_out.contains("timed out with nobody confirming") && timed_out.contains("Do not retry automatically"), "{timed_out}");
+        assert!(crate::approval_end_message(Some("turn ended")).unwrap().contains("before the user answered"));
+        assert!(crate::approval_end_message(Some("no active turn")).unwrap().contains("No confirmation surface was available"));
+        // The user's own decline (note or none) is not an ended approval.
+        assert_eq!(crate::approval_end_message(Some("use rg instead")), None);
+        assert_eq!(crate::approval_end_message(None), None);
     }
 
     /// `/clear` (Claude Code 2.1.327 `conversation_reset`) empties the conversation, so the meter reads zero

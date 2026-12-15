@@ -1432,6 +1432,8 @@ export type TranscriptEntry =
       /** False for a conversation-only rewind (files kept). Absent on entries from before the choice existed. */
       files_restored?: boolean;
       conversation?: RewindConversation;
+      /** Turns this rewind removed. Absent on entries from older rewinds. */
+      removed_turn_ids?: TurnId[];
       at: DateTime;
     }
   | {
@@ -1786,7 +1788,15 @@ export type EventPayload =
       problem?: Problem | null;
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
-  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
+  | {
+      kind: "workspace_reverted";
+      to_turn_id: TurnId;
+      commit: string;
+      files_restored?: boolean;
+      conversation?: RewindConversation;
+      /** Every turn the rewind removed, recorded with the rewind itself. Absent on older rewinds. */
+      removed_turn_ids?: TurnId[];
+    }
   /** This thread was forked from another thread after `source_turn_id`; earlier history is copied, later turns are the fork's own. */
   | {
       kind: "thread_forked";
@@ -2591,14 +2601,21 @@ export interface ThreadsToolOutputResult {
 /** Find in thread (⌘F): every match in the thread's whole persisted history, tool results included. */
 export interface ThreadsFindParams {
   thread_id: ThreadId;
-  /** A plain substring of one line, up to 1,000 characters. */
+  /** A plain substring of one line, up to 1,000 characters. Empty only with a date range (date-only results). */
   query: string;
   /** Case-insensitive unless true. */
   case_sensitive?: boolean;
   /** 1..1000, default 500. */
   limit?: number;
+  /** Skip this many matches; the whole history is still searched and counted. */
+  offset?: number;
+  /** Only rows at or after this instant (ISO 8601). */
+  from_at?: string;
+  /** Only rows before this instant (exclusive). */
+  to_at?: string;
 }
 export type ThreadFindPart = "message" | "reasoning" | "tool_input" | "tool_output";
+export type ThreadFindRole = "user" | "assistant" | "tool";
 export interface ThreadFindHit {
   /** The transcript row's `seq`. */
   seq: EventSeq;
@@ -2611,12 +2628,18 @@ export interface ThreadFindHit {
   length: number;
   /** The match with some text around it, on one line. */
   snippet: string;
+  /** Who wrote the row; older daemons leave it out. */
+  role?: ThreadFindRole;
+  /** When the row was written; older daemons leave it out. */
+  at?: string;
 }
 export interface ThreadsFindResult {
   /** In transcript order. */
   hits: ThreadFindHit[];
-  /** More matches exist than `limit`. */
+  /** More matches exist beyond this page. */
   truncated?: boolean;
+  /** Every match in the searched history; older daemons leave it out. */
+  total?: number;
   through_seq: EventSeq;
 }
 
@@ -4919,6 +4942,8 @@ export interface PrViewer {
   can_disable_auto_merge: boolean
   /** May take a draft out of draft. */
   can_mark_ready: boolean
+  /** May rename the title. Absent from older daemons: show no rename pencil. */
+  can_rename?: boolean
   /** Allowed merge methods in the order squash, merge, rebase. */
   merge_methods: MergeMethod[]
   /** The signed-in account's login, when the host said. */
@@ -5004,13 +5029,16 @@ export type PrActionKind =
   | "enqueue"
   | "dequeue"
   | "update_branch"
-  | "mark_ready";
+  | "mark_ready"
+  | "rename";
 export interface PrInlineComment { path: string; line: number; side: string; body: string }
 export interface PrActionParams { project_id: ProjectId; number: number; action: PrActionKind; body?: string; inline_comments?: PrInlineComment[]; head_sha?: string; thread_id?: ThreadId; for_repair?: boolean; repo?: string
   /** `merge` and `enable_auto_merge`: squash (default) | merge | rebase. */
   merge_method?: MergeMethod
   /** `merge`: bypass branch protection ("Merge anyway"); GitHub refuses unless the account may. */
   admin?: boolean
+  /** `rename`: the new title. */
+  title?: string
 }
 
 // GitHub Actions (ADE-97): workflow runs, jobs and steps, bounded job logs, reruns, cancel and dispatch.

@@ -804,6 +804,19 @@ impl Orchestrator {
         let declined = || {
             anyhow!("The user chose not to add {} to {}. Do the work on this machine instead, or ask the user.", project.name, target.name)
         };
+        // A card that ended without the user (timed out, turn ended) is not a choice not to add.
+        if let Some(ApprovalDecision::Deny { reason }) = &decision
+            && let Some(message) = koko_drivers::approval_end_message(reason.as_deref())
+        {
+            return Err(anyhow!("{message} Do the work on this machine instead, or ask the user."));
+        }
+        if decision.is_none() {
+            // Timed out or the turn ended: either way nobody answered, and
+            // which one is not distinguishable here.
+            return Err(anyhow!(
+                "The approval ended before the user answered. The tool did not run. Do the work on this machine instead, or ask the user."
+            ));
+        }
         let Some(ApprovalDecision::Submit { response }) = decision else { return Err(declined()) };
         let path = response.get("path").and_then(Value::as_str).map(str::to_string).or(default_path);
         let env_files: Vec<String> = response

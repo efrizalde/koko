@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
 
 // A send, steer or queued follow-up to a machine that is away is accepted only after this machine's
@@ -17,7 +17,8 @@ const client = {
   },
 }
 local = client
-const real = await import('../state.ts')
+// Copy the exports: the module namespace has live bindings that mock.module replaces.
+const real = { ...await import('../state.ts') }
 mock.module('../state.ts', () => ({
   ...real,
   getClient: () => local,
@@ -28,6 +29,10 @@ mock.module('../state.ts', () => ({
 }))
 const { onComposerRestore, rememberSentDraft, sendToThread } = await import('./store.ts')
 const { pendingFor } = await import('./pending.ts')
+
+// Other test files share this process: give them the real module back, or
+// this file's machineOfThreadId stub leaks into theirs.
+afterAll(() => { mock.module('../state.ts', () => real) })
 const message = (text: string) => ({ parts: [{ type: 'text' as const, text }] })
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10))
 
