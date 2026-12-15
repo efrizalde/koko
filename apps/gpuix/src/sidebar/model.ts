@@ -85,7 +85,7 @@ export function dismissedChildren(nav: Pick<NavState, 'dismissed' | 'children'>,
 }
 
 export function isFiltering(filter: SidebarFilter) {
-  return filter.threads !== 'all' || filter.agent !== null
+  return filter.threads !== 'all' || filter.agent !== null || filter.tag !== null
 }
 
 const PROVIDER_LABEL: Record<string, string> = {
@@ -99,15 +99,17 @@ const PROVIDER_LABEL: Record<string, string> = {
 }
 export const providerLabel = (kind: string) => PROVIDER_LABEL[kind] ?? kind
 
-/** "Pinned", "Codex", or "Pinned Codex". */
+/** "Pinned", "Codex", "urgent", or "Pinned Codex · urgent". */
 export function filterSummary(filter: SidebarFilter): string {
   const agent = filter.agent ? providerLabel(filter.agent) : null
   const threads = filter.threads === 'pinned' ? 'Pinned' : filter.threads === 'working' ? 'Working' : null
-  return [threads, agent].filter(Boolean).join(' ')
+  const head = [threads, agent].filter(Boolean).join(' ')
+  return [head || null, filter.tag].filter(Boolean).join(' · ')
 }
 
 export function filterEmptyText(filter: SidebarFilter): string {
   const agent = filter.agent ? `${providerLabel(filter.agent)} ` : ''
+  if (filter.tag) return `No ${agent}threads tagged ${filter.tag}`
   if (filter.threads === 'pinned') return `No pinned ${agent}threads`
   if (filter.threads === 'working') return `No ${agent}threads are working`
   return `No ${agent}threads`

@@ -110,6 +110,7 @@ impl Pair {
             title: None,
             from_thread: self.parent.id,
             from_title: self.parent.title.clone(),
+            tags: Vec::new(),
             items: vec![HistoryItem { role: HistoryRole::User, text: "an earlier question".into(), at: None, tool: None }],
             omitted: 0,
         }
@@ -139,6 +140,7 @@ impl Pair {
 async fn a_move_carries_the_work_and_the_conversation_and_leaves_a_read_only_source() {
     let Some(p) = Pair::new().await else { return };
     p.make_dirty();
+    p.a.state.store.thread_set_tags(p.parent.id, &["urgent".into()]).unwrap();
     p.idle_parent().await;
     let status_before = run_git(&p.repo_a, &["status", "--porcelain"]);
 
@@ -151,6 +153,7 @@ async fn a_move_carries_the_work_and_the_conversation_and_leaves_a_read_only_sou
     let origin = thread.origin.clone().unwrap();
     assert_eq!((origin.machine_id.as_str(), origin.thread_id, origin.operation_id), (p.a.id().as_str(), Some(p.parent.id), queued.operation_id));
     assert!(!super::fork_machine::second_hop(&thread), "a moved thread is the user's own");
+    assert_eq!(thread.tags, ["urgent"], "the moved thread keeps the person's tags");
     let worktree = thread.worktree.clone().expect("the moved thread gets a worktree");
     assert!(worktree.branch.starts_with("koko/move-"), "{}", worktree.branch);
     let dir = std::path::Path::new(&thread.cwd);

@@ -999,6 +999,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN title_set_by_hand INTEGER NOT NULL DEFAULT 0;
     COMMIT;
     ",
+    // The person's tags for organizing the sidebar (#307), as a JSON list.
+    // Only `threads.update` (and a fork or move copying them) writes it; a
+    // thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN tags TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

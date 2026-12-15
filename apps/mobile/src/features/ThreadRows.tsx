@@ -56,11 +56,34 @@ function AttentionBadge({ text }: { text: string }) {
  * time in `caption`, and below it a 12 pt mark (agent, or the live status) with the subtitle in `caption`. No leading
  * column, no per-row fill: only the selected row draws its rounded pill. Long-press opens the same menu as the list.
  */
+/** A thread's tags as quiet chips (#307): at most three, then "+N". Never interactive inside a row. */
+function TagChips({ tags }: { tags?: readonly string[] | null }) {
+  const { colors } = useTheme();
+  if (!tags?.length) return null;
+  const shown = tags.slice(0, 3);
+  const labels = tags.length > shown.length ? [...shown, `+${tags.length - shown.length}`] : shown;
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingTop: 2 }}>
+      {labels.map((label) => (
+        <View
+          key={label}
+          style={{ paddingHorizontal: space.sm, paddingVertical: space["2xs"], borderRadius: radius.full, backgroundColor: colors.raised, maxWidth: 140 }}
+        >
+          <T variant="caption" tone="secondary" numberOfLines={1} style={{ fontWeight: "500" }}>
+            {label}
+          </T>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function CompactThreadRow({
   title,
   titleRanges,
   subtitle,
   preview,
+  tags,
   mark,
   unread,
   meta,
@@ -76,6 +99,7 @@ function CompactThreadRow({
   subtitle: string;
   /** The latest reply's preview, two quiet lines under the subtitle. */
   preview?: string | null;
+  tags?: readonly string[] | null;
   mark: React.ReactNode;
   unread: boolean;
   meta?: string;
@@ -130,6 +154,11 @@ function CompactThreadRow({
         <T variant="caption" tone="muted" numberOfLines={2} style={{ paddingStart: 19 }}>
           {preview}
         </T>
+      ) : null}
+      {tags?.length ? (
+        <View style={{ paddingStart: 19 }}>
+          <TagChips tags={tags} />
+        </View>
       ) : null}
     </Tap>
   );
@@ -325,7 +354,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 
@@ -372,6 +401,7 @@ function ThreadListRowView({
           titleRanges={ctx.query ? searchTextMatch(untitled(thread), ctx.query)?.ranges : undefined}
           subtitle={subtitle}
           preview={preview.text}
+          tags={child ? undefined : thread.tags}
           mark={mark}
           unread={unread}
           meta={child ? undefined : relativeTime(thread.updated_at)}
@@ -396,6 +426,7 @@ function ThreadListRowView({
         subtitle={subtitle}
         subtitleLines={1}
         preview={preview.text ?? undefined}
+        chips={child ? undefined : <TagChips tags={thread.tags} />}
         leading={leading}
         meta={child ? undefined : relativeTime(thread.updated_at)}
         trailing={badge ? <AttentionBadge text={badge} /> : undefined}

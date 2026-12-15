@@ -597,6 +597,7 @@ impl Orchestrator {
             title: payload.title.clone(),
             from_thread: thread.id,
             from_title: thread.title.clone(),
+            tags: thread.tags.clone(),
             items: history.items,
             omitted: history.omitted,
         };
@@ -1124,6 +1125,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -1133,6 +1135,7 @@ impl Orchestrator {
             forked_from: None,
         };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
+        self.inner.store.thread_set_tags(thread.id, &thread.tags).map_err(internal)?;
         let created = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
         let mut thread = Thread { last_seq: created.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;

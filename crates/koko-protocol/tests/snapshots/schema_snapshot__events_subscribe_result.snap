@@ -580,6 +580,13 @@ expression: schema_for!(EventsSubscribeResult)
               "type": "null"
             }
           ]
+        },
+        "tags": {
+          "description": "The person's own labels for organizing the sidebar (urgent, waiting,\nexperiment). Only `threads.update` writes them; they never reach the\nagent. Bounded by [`normalize_thread_tags`].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

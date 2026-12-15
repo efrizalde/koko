@@ -1,4 +1,5 @@
 import { attentionItems } from "../../../../packages/koko-client/src/threadAttention";
+import { allThreadTags } from "../../../../packages/koko-client/src/threadTags";
 import { BlurView } from "expo-blur";
 import { router, useGlobalSearchParams, usePathname } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -305,6 +306,7 @@ export function Sidebar() {
   );
   const attention = useMemo(() => attentionItems(live, attentionSignals(list)), [live, list]);
   const agents = useMemo(() => threadAgents(live, filter.agent), [live, filter.agent]);
+  const tags = useMemo(() => allThreadTags(live), [live]);
   const agentName = filter.agent ? (providerDisplayName(filter.agent) ?? filter.agent) : undefined;
   const filtering = filteringNow;
   const signals = useMemo(() => attentionSignals(list), [list]);
@@ -339,6 +341,23 @@ export function Sidebar() {
         })),
       ],
     },
+    ...(tags.length
+      ? [
+          {
+            title: "Tag",
+            icon: "tag" as const,
+            subtitle: filter.tag ?? "All tags",
+            children: [
+              { title: "All tags", checked: !filter.tag, onPress: () => setFilter((f) => ({ ...f, tag: null })) },
+              ...tags.map<MenuItem>((tag) => ({
+                title: tag,
+                checked: filter.tag === tag,
+                onPress: () => setFilter((f) => ({ ...f, tag })),
+              })),
+            ],
+          },
+        ]
+      : []),
     ...(attention.length
       ? [{ title: "Mark all as read", icon: "checkmark.circle" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
       : []),
@@ -418,6 +437,13 @@ export function Sidebar() {
                 first
                 title={`${agentName} only`}
                 action={{ title: "Show all", label: "Show every agent", onPress: () => setFilter((f) => ({ ...f, agent: null })) }}
+              />
+            ) : null}
+            {filter.tag && !filter.archived ? (
+              <SectionHeader
+                first={!agentName}
+                title={`Tagged ${filter.tag}`}
+                action={{ title: "Show all", label: "Show every tag", onPress: () => setFilter((f) => ({ ...f, tag: null })) }}
               />
             ) : null}
           </View>

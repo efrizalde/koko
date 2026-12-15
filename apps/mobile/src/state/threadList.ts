@@ -30,13 +30,15 @@ export type ThreadFilter = {
   /** Show archived threads instead of the live ones. */
   archived: boolean;
   agent: ProviderKind | null;
+  /** Show only threads carrying this tag (#307), matched case-insensitively. */
+  tag: string | null;
   query: string;
 };
-export const DEFAULT_FILTER: ThreadFilter = { scope: "all", archived: false, agent: null, query: "" };
+export const DEFAULT_FILTER: ThreadFilter = { scope: "all", archived: false, agent: null, tag: null, query: "" };
 
 /** Anything narrows the list (search excluded): children then stay flat under their parent only. */
 export const isFiltering = (filter: ThreadFilter) =>
-  filter.scope !== "all" || filter.archived || filter.agent !== null || filter.query.trim() !== "";
+  filter.scope !== "all" || filter.archived || filter.agent !== null || filter.tag !== null || filter.query.trim() !== "";
 
 const byPinnedThenRecent = (a: Thread, b: Thread) =>
   Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at);
@@ -65,10 +67,11 @@ export function filterThreads({
       if (filter.agent && t.provider.kind !== filter.agent) return false;
       if (filter.scope === "pinned" && !t.pinned) return false;
       if (filter.scope === "working" && !isWorking(t)) return false;
+      if (filter.tag && !(t.tags ?? []).some((tag) => tag.toLowerCase() === filter.tag!.toLowerCase())) return false;
       if (!query.folded) return true;
       const project = projects.find((p) => p.id === t.project_id)?.name ?? "";
       const match = matchSearchText(
-        prepareSearchText(`${t.title} ${project} ${providerDisplayName(t.provider.kind) ?? ""}`),
+        prepareSearchText(`${t.title} ${project} ${providerDisplayName(t.provider.kind) ?? ""} ${(t.tags ?? []).join(" ")}`),
         query,
       );
       if (!match) return false;
@@ -226,6 +229,7 @@ export function emptyText(filter: ThreadFilter, agentName?: string): { title: st
   const agent = agentName ? `${agentName} ` : "";
   if (filter.query.trim())
     return { title: `No threads match “${filter.query.trim()}”`, detail: "Try another search." };
+  if (filter.tag) return { title: `No threads tagged ${filter.tag}`, detail: "Tag a thread from its menu to find it here." };
   if (filter.archived) return { title: `No archived ${agent}threads`, detail: "Threads you archive show up here." };
   if (filter.scope === "working") return { title: `No ${agent}threads are working`, detail: "Running agents show up here." };
   if (filter.scope === "pinned") return { title: `No pinned ${agent}threads`, detail: "Pin a thread to keep it at the top." };
