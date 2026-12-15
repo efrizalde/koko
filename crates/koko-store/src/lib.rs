@@ -56,7 +56,7 @@ pub use tasks::{
 pub use thread_history::{ThreadHistoryMessage, ThreadHistoryReadPage, ThreadHistorySearchPage, ThreadSearchFilters};
 pub use transcript_page::{
     WHOLE_TURN_EXTRA_ENTRIES, transcript_entry_bytes, transcript_page, transcript_page_budget_ref, transcript_page_ref,
-    transcript_page_ref_with,
+    transcript_page_ref_with, with_opening_prompt,
 };
 
 pub use projection::{
@@ -250,6 +250,9 @@ pub struct OlderRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message, a held or queued thread message, or an unanswered request.
     pub waiting: bool,
+    /// A scheduled check with no reply settled it quietly (`quiet_settled:` meta): it belongs in
+    /// Older/Settled at once, not after the inactivity period, until a safeguard lifts it out.
+    pub quiet_settled: bool,
 }
 
 /// A thread that could settle by being idle (`Store::settle_candidates`).
@@ -1137,7 +1140,8 @@ impl Store {
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
-                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0)
+                          OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
+                        EXISTS (SELECT 1 FROM meta m WHERE m.key = 'quiet_settled:' || t.id)
                  FROM threads t
                  WHERE t.status != 'archived' AND t.parent_thread_id IS NULL AND t.subagent IS NULL AND t.delegation IS NULL
                    AND t.inbound IS NULL AND t.coordinator_project_id IS NULL",
@@ -1155,6 +1159,7 @@ impl Store {
                     older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
                     waiting: r.get(8)?,
+                    quiet_settled: r.get(9)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1241,6 +1246,16 @@ impl Store {
     pub fn thread_set_diff_layout(&self, id: ThreadId, layout: Option<DiffLayout>) -> Result<()> {
         self.with(|c| {
             c.execute("UPDATE threads SET diff_layout = ?2 WHERE id = ?1", params![id.to_string(), layout.map(|layout| layout.as_str())])?;
+            Ok(())
+        })
+    }
+
+    /// Remember this thread's interaction mode (#111); `default` clears it
+    /// back to no stored mode. Only `threads.update` writes it.
+    pub fn thread_set_interaction_mode(&self, id: ThreadId, mode: InteractionMode) -> Result<()> {
+        self.with(|c| {
+            let stored = (!mode.is_default()).then(|| mode.as_str());
+            c.execute("UPDATE threads SET interaction_mode = ?2 WHERE id = ?1", params![id.to_string(), stored])?;
             Ok(())
         })
     }
@@ -1554,7 +1569,7 @@ impl Store {
                 .optional()?;
             event
                 .map(|event| match event.payload {
-                    EventPayload::TurnStarted { message_id: stored_id, message } if stored_id == message_id => {
+                    EventPayload::TurnStarted { message_id: stored_id, message, .. } if stored_id == message_id => {
                         Ok((event.thread_id, event.turn_id.ok_or_else(|| anyhow::anyhow!("turn_started event has no turn id"))?, message))
                     }
                     _ => Err(anyhow::anyhow!("turn_started receipt payload is inconsistent")),
@@ -1579,7 +1594,7 @@ impl Store {
                 .optional()?;
             event
                 .map(|event| match event.payload {
-                    EventPayload::TurnStarted { message_id: stored_id, message } if stored_id == message_id => {
+                    EventPayload::TurnStarted { message_id: stored_id, message, .. } if stored_id == message_id => {
                         Ok((event.thread_id, event.turn_id.ok_or_else(|| anyhow::anyhow!("turn_started event has no turn id"))?, message))
                     }
                     _ => Err(anyhow::anyhow!("turn_started receipt payload is inconsistent")),
@@ -1833,6 +1848,26 @@ impl Store {
                 events.push(row_to_event(row)?);
             }
             Ok(events)
+        })
+    }
+
+    /// The events of one turn that can count as a reply to the reader (assistant text, a shown
+    /// report or image, a user-facing tool call, a request), for the quiet scheduled-check rule.
+    /// Tool inputs and outputs ride along only so a call's name and outcome can be read exactly;
+    /// nothing here scans file contents or result text for tool names.
+    pub fn turn_reply_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM events
+                 WHERE thread_id=?1 AND turn_id=?2 AND kind IN
+                 ('assistant_message_completed','html_published','image_received','tool_call_started',
+                  'tool_call_completed','approval_requested','user_input_requested',
+                  'async_questions_requested','browser_open_requested')
+                 ORDER BY seq LIMIT 20000",
+            )?;
+            Ok(statement
+                .query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 
@@ -2719,7 +2754,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, interaction_mode FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2873,6 +2908,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
+        interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(32)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         branch: r.get(31)?,
         // A stored list this build cannot read is no tags, never a lost row.
@@ -3077,8 +3113,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -3123,6 +3159,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.forked_from.as_ref().map(serde_json::to_string).transpose()?,
             t.quoted_from.as_ref().map(serde_json::to_string).transpose()?,
             t.branch,
+            (!t.interaction_mode.is_default()).then(|| t.interaction_mode.as_str()),
         ],
     )?;
     Ok(())
@@ -3503,6 +3540,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -3582,6 +3620,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -3597,7 +3636,11 @@ mod tests {
             thread_id: Uuid::now_v7(),
             turn_id: Some(Uuid::now_v7()),
             at: now,
-            payload: EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Original prompt") },
+            payload: EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text("Original prompt"),
+                interaction_mode: Default::default(),
+            },
         }];
         store.with(|c| { c.execute_batch("CREATE TRIGGER reject_import BEFORE INSERT ON events WHEN NEW.kind = 'session_imported' BEGIN SELECT RAISE(ABORT, 'test failure'); END;")?; Ok(()) }).unwrap();
         assert!(store.thread_import(thread.clone(), history.clone()).is_err());
@@ -3719,6 +3762,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -3733,8 +3777,16 @@ mod tests {
         let e = s.event_append(t.id, None, EventPayload::ThreadCreated { thread: t.clone() }).unwrap();
         assert_eq!(e.seq, 1);
         let turn = Uuid::now_v7();
-        s.event_append(t.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("hi") })
-            .unwrap();
+        s.event_append(
+            t.id,
+            Some(turn),
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text("hi"),
+                interaction_mode: Default::default(),
+            },
+        )
+        .unwrap();
         let evs = s.events_after(Some(t.id), 0, 10).unwrap();
         assert_eq!(evs.len(), 2);
         let stored = s.thread_get(t.id).unwrap().unwrap();
@@ -3835,6 +3887,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -3851,7 +3904,11 @@ mod tests {
             .event_append(
                 thread.id,
                 Some(turn),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("run") },
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text("run"),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         store
@@ -4001,7 +4058,14 @@ mod older_page_stream_tests {
     #[test]
     fn page_stream_marks_follow_the_exact_invocation_and_snapshot() {
         let (store, thread) = store_with(&[
-            (1, EventPayload::TurnStarted { message_id: MessageId::nil(), message: UserMessage::text("run") }),
+            (
+                1,
+                EventPayload::TurnStarted {
+                    message_id: MessageId::nil(),
+                    message: UserMessage::text("run"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             (2, start("a")),
             (3, delta("a")),
             (4, done("a")),
@@ -4029,7 +4093,14 @@ mod older_page_stream_tests {
         // Tools whose output spans pages, turns and a running snapshot: the
         // marks come from the fold, so where a page starts or ends changes nothing.
         let (store, thread) = store_with(&[
-            (1, EventPayload::TurnStarted { message_id: MessageId::nil(), message: UserMessage::text("one") }),
+            (
+                1,
+                EventPayload::TurnStarted {
+                    message_id: MessageId::nil(),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             (2, start("bg")),
             (3, start("quiet")),
             (4, done("quiet")),
@@ -4041,9 +4112,17 @@ mod older_page_stream_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
-            (6, EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text("two") }),
+            (
+                6,
+                EventPayload::TurnStarted {
+                    message_id: MessageId::new_v4(),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             // A background tool started in turn one streams and completes in turn two.
             (7, delta("bg")),
             (8, start("run")),
@@ -4074,7 +4153,14 @@ mod older_page_stream_tests {
     fn page_stream_marks_extend_with_the_fold() {
         // A cached fold extended with newer events equals a fold from scratch.
         let (store, thread) = store_with(&[
-            (1, EventPayload::TurnStarted { message_id: MessageId::nil(), message: UserMessage::text("run") }),
+            (
+                1,
+                EventPayload::TurnStarted {
+                    message_id: MessageId::nil(),
+                    message: UserMessage::text("run"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             (2, start("a")),
             (3, delta("a")),
             (4, start("b")),
@@ -4170,7 +4256,14 @@ mod tool_output_allocation_tests {
                 })
                 .unwrap();
         };
-        append(1, EventPayload::TurnStarted { message_id: MessageId::nil(), message: UserMessage::text("run") });
+        append(
+            1,
+            EventPayload::TurnStarted {
+                message_id: MessageId::nil(),
+                message: UserMessage::text("run"),
+                interaction_mode: Default::default(),
+            },
+        );
         append(
             2,
             EventPayload::ToolCallStarted {
@@ -4209,7 +4302,11 @@ mod tool_output_allocation_tests {
         let store = fixture();
         let thread = ThreadId::nil();
         let custom_thread = ThreadId::new_v4();
-        let first = EventPayload::TurnStarted { message_id: MessageId::nil(), message: UserMessage::text("first prompt") };
+        let first = EventPayload::TurnStarted {
+            message_id: MessageId::nil(),
+            message: UserMessage::text("first prompt"),
+            interaction_mode: Default::default(),
+        };
         store
             .with(|c| {
                 c.execute(
@@ -4223,11 +4320,22 @@ mod tool_output_allocation_tests {
         assert_eq!(count, 1);
         assert_eq!(message.unwrap().plain_text(), "first prompt");
 
-        let second = EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text("second prompt") };
+        let second = EventPayload::TurnStarted {
+            message_id: MessageId::new_v4(),
+            message: UserMessage::text("second prompt"),
+            interaction_mode: Default::default(),
+        };
         store
             .with(|c| {
                 for (seq, payload) in [
-                    (2, EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text("custom first") }),
+                    (
+                        2,
+                        EventPayload::TurnStarted {
+                            message_id: MessageId::new_v4(),
+                            message: UserMessage::text("custom first"),
+                            interaction_mode: Default::default(),
+                        },
+                    ),
                     (3, second),
                 ] {
                     c.execute(
@@ -4331,9 +4439,12 @@ mod transcript_scan_allocation_tests {
         let thread = ThreadId::new_v4();
         let turn = TurnId::new_v4();
         let at = Utc::now().to_rfc3339();
-        let start =
-            serde_json::to_string(&EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text("latest") })
-                .unwrap();
+        let start = serde_json::to_string(&EventPayload::TurnStarted {
+            message_id: MessageId::new_v4(),
+            message: UserMessage::text("latest"),
+            interaction_mode: Default::default(),
+        })
+        .unwrap();
         let failed = serde_json::to_string(&EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }).unwrap();
         let switched = serde_json::to_string(&EventPayload::SessionTransitioned {
             from: ProviderInstance::default_for(ProviderKind::Codex),
@@ -4396,7 +4507,14 @@ mod transcript_scan_allocation_tests {
         );
         for i in 0..260 {
             let turn = TurnId::new_v4();
-            push(turn, EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text(format!("turn {i}")) });
+            push(
+                turn,
+                EventPayload::TurnStarted {
+                    message_id: MessageId::new_v4(),
+                    message: UserMessage::text(format!("turn {i}")),
+                    interaction_mode: Default::default(),
+                },
+            );
             push(
                 turn,
                 EventPayload::ToolCallStarted {
@@ -4433,6 +4551,7 @@ mod transcript_scan_allocation_tests {
                     cost_usd: None,
                     duration_ms: 1000,
                     terminal_message_id: Some(message),
+                    quiet: false,
                 },
             );
             push(turn, EventPayload::ToolCallOutputDelta { tool_call_id: "reused".into(), delta: "not a transcript row".into() });
@@ -4604,6 +4723,7 @@ mod orchestration_tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -4664,6 +4784,7 @@ mod orchestration_tests {
             status,
             result: None,
             error: None,
+            terminal_reason: None,
             files_touched: vec!["src/a.rs".into()],
             conflicts: vec![DelegationConflict { path: "src/b.rs".into(), owner_thread_id: Uuid::now_v7(), at: Utc::now() }],
             base_commit: Some("abc".into()),
@@ -4969,7 +5090,13 @@ mod orchestration_tests {
                 ContentPart::AgentResults { items: Vec::new() },
             ],
         };
-        store.event_append(thread.id, Some(turn), EventPayload::TurnStarted { message_id, message: message.clone() }).unwrap();
+        store
+            .event_append(
+                thread.id,
+                Some(turn),
+                EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode: Default::default() },
+            )
+            .unwrap();
         let record = message_record_for(thread.id);
         store.event_append(thread.id, None, EventPayload::ThreadMessageHeld { message: record.clone() }).unwrap();
         store
@@ -4993,7 +5120,11 @@ mod orchestration_tests {
         assert!(store.thread_latest_person_turn_at(thread.id).unwrap().is_none());
         let start = |message_id: MessageId, parts: Vec<ContentPart>| {
             store
-                .event_append(thread.id, Some(Uuid::now_v7()), EventPayload::TurnStarted { message_id, message: UserMessage { parts } })
+                .event_append(
+                    thread.id,
+                    Some(Uuid::now_v7()),
+                    EventPayload::TurnStarted { message_id, message: UserMessage { parts }, interaction_mode: Default::default() },
+                )
                 .unwrap()
         };
         let human = start(Uuid::now_v7(), vec![ContentPart::Text { text: "hi".into() }]);
@@ -5116,7 +5247,11 @@ mod coordinator_upgrade_tests {
         revision(group, "research.notes", 1, "Not carried over");
         revision(quiet_group, "project.brief", 1, "   ");
 
-        let turn = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("hello") };
+        let turn = EventPayload::TurnStarted {
+            message_id: Uuid::now_v7(),
+            message: UserMessage::text("hello"),
+            interaction_mode: Default::default(),
+        };
         insert_event(&conn, coordinator, "collaboration_group_updated", r#"{"kind":"collaboration_group_updated","group":{}}"#);
         insert_event(&conn, coordinator, "turn_started", &serde_json::to_string(&turn).unwrap());
         insert_event(&conn, coordinator, "collaboration_message_updated", r#"{"kind":"collaboration_message_updated","message":{}}"#);
@@ -5274,6 +5409,7 @@ mod coordinator_upgrade_tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,

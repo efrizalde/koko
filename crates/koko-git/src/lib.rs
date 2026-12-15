@@ -592,7 +592,22 @@ impl Repo {
             }
             let mut add = vec!["add", "-A", "--", "."];
             add.extend(excludes.iter().map(String::as_str));
-            self.git_env(&add, &env).await?;
+            if let Err(error) = self.git_env(&add, &env).await {
+                // A sparse checkout whose scope holds no tracked file (or an
+                // untracked file outside the scope) makes the plain add fail
+                // on paths outside the sparse definition, which would bounce
+                // the first message in such a worktree. The snapshot index is
+                // temporary, so staging with `--sparse` is safe there: it
+                // keeps skip-worktree entries (and their content) instead of
+                // recording them deleted, and captures untracked files. Any
+                // other failure keeps its real git error.
+                if !self.sparse_checkout_in_play(&env).await {
+                    return Err(error);
+                }
+                let mut sparse_add = vec!["add", "-A", "--sparse", "--", "."];
+                sparse_add.extend(excludes.iter().map(String::as_str));
+                self.git_env(&sparse_add, &env).await?;
+            }
             let tree = self.git_env(&["write-tree"], &env).await?;
             let mut message = message.to_string();
             if !skipped.is_empty() {
@@ -634,6 +649,22 @@ impl Repo {
         lock.push(".lock");
         let _ = tokio::fs::remove_file(PathBuf::from(lock)).await;
         result
+    }
+
+    /// Whether sparse checkout can explain a failed staging step: the
+    /// snapshot index holds skip-worktree entries, or sparse checkout is
+    /// configured (its patterns can also exclude untracked files before any
+    /// entry is marked). A repository git cannot read answers `false`, so
+    /// the original error stands.
+    async fn sparse_checkout_in_play(&self, env: &[(&str, &str)]) -> bool {
+        if let Ok(listing) = self.git_env(&["ls-files", "-t", "-z"], env).await
+            && listing.split('\0').any(|record| record.starts_with("S "))
+        {
+            return true;
+        }
+        self.config_get("core.sparseCheckout")
+            .await
+            .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1"))
     }
 
     /// Make the snapshot index track the same ignored files as the user's
@@ -796,14 +827,50 @@ impl Repo {
         keep.extend(large?.into_iter().map(|entry| entry.path));
         let mut excludes = keep.iter().map(|path| format!(":(exclude,literal){path}")).collect::<Vec<_>>();
         excludes.extend(exclude_pathspecs(exclude));
-        let source = format!("--source={commit}");
-        let mut args = vec!["restore", source.as_str(), "--staged", "--worktree", "--", "."];
-        args.extend(excludes.iter().map(String::as_str));
-        self.git(&args).await?;
+        // The full checkout step fails with a pathspec error when its scope
+        // holds no file at all: an empty commit, or a sparse checkout that
+        // excludes every tracked path. Git itself confirms the scope first;
+        // when it is empty there is nothing to check out, so skip the step
+        // and still clean untracked files. A commit git cannot read errors
+        // here, before anything changes, with its real reason.
+        let mut excluded: Vec<String> = keep.iter().map(|path| path.trim_end_matches('/').to_string()).collect();
+        excluded.extend(exclude.iter().map(|path| path.trim_end_matches('/').to_string()));
+        if self.restore_scope_has_paths(commit, &excluded).await? {
+            let source = format!("--source={commit}");
+            let mut args = vec!["restore", source.as_str(), "--staged", "--worktree", "--", "."];
+            args.extend(excludes.iter().map(String::as_str));
+            self.git(&args).await?;
+        }
         let mut clean = vec!["clean", "-fd", "--", "."];
         clean.extend(excludes.iter().map(String::as_str));
         self.git(&clean).await?;
         Ok(())
+    }
+
+    /// Whether restoring `commit` into this folder (leaving out `excluded`)
+    /// has any path to check out: a path in the commit or the index that is
+    /// neither excluded nor held out of the checkout by sparse checkout
+    /// (skip-worktree). Paths are read relative to this folder, which may be
+    /// a subfolder of the repository.
+    async fn restore_scope_has_paths(&self, commit: &str, excluded: &[String]) -> Result<bool> {
+        let ls_tree = ["ls-tree", "-r", "-z", "--name-only", commit];
+        let (prefix, source, index) =
+            tokio::try_join!(self.git(&["rev-parse", "--show-prefix"]), self.git(&ls_tree), self.git(&["ls-files", "-t", "-z"]))?;
+        let in_scope = |path: &str| !excluded.iter().any(|entry| path == entry || path.starts_with(&format!("{entry}/")));
+        let mut skip_worktree = std::collections::HashSet::new();
+        for record in index.split('\0').filter(|record| !record.is_empty()) {
+            let Some((tag, path)) = record.split_once(' ') else { continue };
+            if tag == "S" {
+                skip_worktree.insert(path);
+            } else if in_scope(path) {
+                return Ok(true);
+            }
+        }
+        Ok(source
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .filter_map(|path| path.strip_prefix(prefix.as_str()))
+            .any(|path| in_scope(path) && !skip_worktree.contains(path)))
     }
 
     pub async fn diff(&self, from: &str, to: &str) -> Result<Diff> {
@@ -2552,6 +2619,107 @@ mod group_tests {
         assert!(!root.join("notes.txt").exists());
         assert_eq!(std::fs::read_to_string(api.join("x.rs")).unwrap(), "fn x() { 1 }\n", "restore leaves the member alone");
         assert!(api.join(".git").exists());
+    }
+
+    /// An empty commit is a valid starting point: its worktree is created,
+    /// the first checkpoint snapshot succeeds, and restoring through
+    /// pathspecs (the group-folder form) completes instead of failing on a
+    /// pathspec that matches nothing, while still cleaning untracked files
+    /// outside the excluded member.
+    #[tokio::test]
+    async fn empty_commit_worktree_snapshots_and_restores() {
+        let (dir, repo) = init_repo().await;
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "empty"]).await.unwrap();
+        let head = repo.head().await.unwrap();
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/empty", None).await.unwrap();
+        let tree = Repo::new(&wt);
+        tree.snapshot("first").await.unwrap();
+        std::fs::create_dir(wt.join("api")).unwrap();
+        std::fs::write(wt.join("api/x.rs"), "fn x() {}\n").unwrap();
+        std::fs::write(wt.join("notes.txt"), "new\n").unwrap();
+        let exclude = vec!["api".to_string()];
+        tree.snapshot_excluding("first", &exclude).await.unwrap();
+        tree.restore_excluding(&head, &exclude).await.unwrap();
+        assert!(!wt.join("notes.txt").exists(), "untracked files outside the member are cleaned");
+        assert_eq!(std::fs::read_to_string(wt.join("api/x.rs")).unwrap(), "fn x() {}\n", "the member is left alone");
+        tree.restore(&head).await.unwrap();
+    }
+
+    /// A sparse checkout that excludes every tracked path: the worktree is
+    /// created empty, the first checkpoint snapshot succeeds and keeps the
+    /// excluded file's content plus new untracked work, the user's index
+    /// stays sparse, and restoring completes without checking the excluded
+    /// file out.
+    #[tokio::test]
+    async fn sparse_only_worktree_snapshots_and_restores() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        repo.git(&["config", "core.sparseCheckout", "true"]).await.unwrap();
+        std::fs::write(dir.path().join(".git/info/sparse-checkout"), "/*\n!/*\n").unwrap();
+        repo.git(&["read-tree", "-mu", "HEAD"]).await.unwrap();
+        let head = repo.head().await.unwrap();
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/sparse", None).await.unwrap();
+        assert!(!wt.join("a.txt").exists(), "the sparse scope holds no file");
+        let tree = Repo::new(&wt);
+        assert_eq!(tree.git(&["ls-files", "-t"]).await.unwrap(), "S a.txt");
+
+        std::fs::write(wt.join("new.txt"), "new\n").unwrap();
+        let snapshot = tree.snapshot("first").await.unwrap();
+        let paths = tree.git(&["ls-tree", "-r", "--name-only", &snapshot]).await.unwrap();
+        assert_eq!(paths.lines().collect::<Vec<_>>(), ["a.txt", "new.txt"], "the snapshot keeps the excluded file and the new work");
+        assert_eq!(tree.git(&["ls-files", "-t"]).await.unwrap(), "S a.txt", "the user's index stays sparse");
+        tree.snapshot_excluding("first", &["api".to_string()]).await.unwrap();
+
+        tree.restore_excluding(&head, &["api".to_string()]).await.unwrap();
+        assert!(!wt.join("new.txt").exists(), "untracked work is cleaned");
+        assert!(!wt.join("a.txt").exists(), "the excluded file stays out of the checkout");
+        assert_eq!(tree.git(&["ls-files", "-t"]).await.unwrap(), "S a.txt");
+        tree.restore(&head).await.unwrap();
+        assert!(!wt.join("a.txt").exists());
+    }
+
+    /// Partial sparse checkout: an untracked file outside the sparse scope
+    /// still snapshots, alongside in-scope changes and the excluded file.
+    #[tokio::test]
+    async fn sparse_partial_snapshot_captures_work_outside_the_scope() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/in.txt"), "in\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        repo.git(&["config", "core.sparseCheckout", "true"]).await.unwrap();
+        std::fs::write(dir.path().join(".git/info/sparse-checkout"), "/sub/\n").unwrap();
+        repo.git(&["read-tree", "-mu", "HEAD"]).await.unwrap();
+        std::fs::write(dir.path().join("sub/in.txt"), "changed\n").unwrap();
+        std::fs::write(dir.path().join("root-new.txt"), "new\n").unwrap();
+        let snapshot = repo.snapshot("first").await.unwrap();
+        let paths = repo.git(&["ls-tree", "-r", "--name-only", &snapshot]).await.unwrap();
+        assert_eq!(paths.lines().collect::<Vec<_>>(), ["a.txt", "root-new.txt", "sub/in.txt"]);
+    }
+
+    /// Genuine git failures are not masked as an empty scope: a commit git
+    /// cannot read, a corrupt index, and a corrupt HEAD all report git's
+    /// real error.
+    #[tokio::test]
+    async fn corrupt_repository_still_reports_the_git_error() {
+        let (dir, repo) = init_repo().await;
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "empty"]).await.unwrap();
+        let error = repo.restore_excluding("0000000000000000000000000000000000000000", &["api".to_string()]).await.unwrap_err();
+        assert!(error.to_string().contains("bad object"), "{error}");
+
+        std::fs::write(dir.path().join(".git/index"), "not an index").unwrap();
+        assert!(repo.snapshot("first").await.is_err(), "a corrupt index blocks the snapshot");
+        std::fs::remove_file(dir.path().join(".git/index")).unwrap();
+
+        let branch = repo.current_branch().await.unwrap();
+        std::fs::write(dir.path().join(format!(".git/refs/heads/{branch}")), "0000000000000000000000000000000000000000\n").unwrap();
+        let error = repo.worktree_add(&dir.path().join("wt"), "koko/corrupt", None).await.unwrap_err();
+        assert!(error.to_string().contains("git worktree add"), "{error}");
     }
 
     #[tokio::test]

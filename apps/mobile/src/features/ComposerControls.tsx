@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { limitPace } from "../../../../packages/koko-client/src/limitPace";
+import { limitLabel } from "../../../../packages/koko-client/src/limitLabel.ts";
 import { Keyboard, Pressable, ScrollView, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import { CSS_EASE_OUT, DURATION } from "../components/liquid/motion";
@@ -540,7 +541,7 @@ export function ComposerOptions({
               {usage.limits.map((l) => (
                 <ListRow
                   key={l.name}
-                  title={l.name}
+                  title={limitLabel(l)}
                   value={`${Math.round(l.used_percent)}%`}
                   subtitle={
                     [

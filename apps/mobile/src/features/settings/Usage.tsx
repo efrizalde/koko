@@ -27,6 +27,7 @@ import {
   headlineLabel,
   headlineNextLabel,
   poolBasisLabel,
+  poolLabel,
   poolLevelLabel,
   providerPools,
   unlockLabel,
@@ -89,10 +90,10 @@ export function UsageSettings() {
   const redeem = (card: ProviderLimits) => {
     const window = card.limits[0];
     if (!window) return;
-    const windowName = window.name ?? limitLabel(window, card.provider);
+    const windowName = window.name ?? limitLabel(window);
     confirm({
       title: `Use a reset credit for ${title(card)}?`,
-      message: `This spends one banked reset credit on the ${limitLabel(window, card.provider)} window. It cannot be undone.`,
+      message: `This spends one banked reset credit on the ${limitLabel(window)} window. It cannot be undone.`,
       confirm: "Use reset",
       destructive: false,
       onConfirm: () => {
@@ -147,11 +148,11 @@ export function UsageSettings() {
               return (
                 <ListRow
                   key={limit.name + limit.window_minutes}
-                  title={limitLabel(limit, card.provider)}
+                  title={limitLabel(limit)}
                   subtitle={subtitle || undefined}
                   leading={<UsageRing percent={percent} evenLeft={pace?.evenLeft} mode={fillMode} />}
                   meta={percent === null ? "—" : limitDualLabel(percent)}
-                  label={[`${limitLabel(limit, card.provider)}, ${percent === null ? "unknown" : limitScreenReaderText(percent)}`, pace?.label].filter(Boolean).join(", ")}
+                  label={[`${limitLabel(limit)}, ${percent === null ? "unknown" : limitScreenReaderText(percent)}`, pace?.label].filter(Boolean).join(", ")}
                 />
               );
             })}
@@ -190,7 +191,7 @@ export function UsageSettings() {
               {providerPools(target, view).map((pool) => (
                 <ListRow
                   key={`${pool.provider}:${pool.window_minutes}:${pool.window}`}
-                  title={pool.window}
+                  title={poolLabel(pool)}
                   subtitle={[
                     poolLevelLabel(pool),
                     poolBasisLabel(pool),

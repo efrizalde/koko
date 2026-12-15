@@ -567,6 +567,7 @@ mod tests {
             },
             thread_cleanup: [("p".to_string(), koko_protocol::ThreadCleanupSettings::default())].into(),
             usage: koko_protocol::UsageSettings {
+                untracked_providers: Default::default(),
                 model_prices: vec![koko_protocol::ModelPrice {
                     model: "m".into(),
                     input_per_million: 1.0,

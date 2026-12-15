@@ -1015,6 +1015,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // The interaction mode chosen for one thread (#111): 'plan' or 'debug';
+    // NULL is the default behavior. Only `threads.update` writes it; a thread
+    // upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN interaction_mode TEXT;
+    COMMIT;
+    ",
     // Agent-proposed schedules (#106): `proposal` is the `ScheduleProposal` as JSON; such a schedule's `runnable` is 0
     // until a person approves its current content. `seen_at` is when a person last opened the schedule, so failed runs
     // after it count as unseen. A thread whose proposal a person discarded is remembered, so its agent asks no more.

@@ -16,6 +16,7 @@ import type {
   DelegationInfo,
   DelegationRole,
   DelegationStatus,
+  DelegationTerminalReason,
   DiffStat,
   SubagentInfo,
   ThreadMessagePart,
@@ -315,11 +316,32 @@ export function previewText(text: string | null | undefined): string {
   return out.join("\n");
 }
 
-/** Preview of a settled child: the error leads when it failed, else the first line of its result. */
-export function resultPreview(item: Pick<AgentResultItem, "status" | "result" | "error">, limit = 140): string {
-  if (item.status === "failed" || item.status === "interrupted") {
+/** The words a receipt shows for a named terminal reason; empty when there is none. */
+export function terminalReasonLabel(reason: DelegationTerminalReason | null | undefined): string {
+  switch (reason) {
+    case "model_unavailable":
+      return "Model unavailable";
+    case "quota_exhausted":
+      return "Quota exhausted";
+    default:
+      return "";
+  }
+}
+
+/** Preview of a settled child: the error leads when it failed, else the first line of its result.
+ * A named terminal reason leads, so the real reason is never buried in a generic error. */
+export function resultPreview(
+  item: Pick<AgentResultItem, "status" | "result" | "error" | "terminal_reason">,
+  limit = 140,
+): string {
+  const label = terminalReasonLabel(item.terminal_reason);
+  if (item.status === "failed" || item.status === "interrupted" || label) {
     const error = plainLine(item.error, limit);
+    if (label && error && !error.toLowerCase().includes(label.toLowerCase())) {
+      return plainLine(`${label}: ${error}`, limit);
+    }
     if (error) return error;
+    if (label) return label;
   }
   return plainLine(item.result, limit) || plainLine(item.error, limit);
 }

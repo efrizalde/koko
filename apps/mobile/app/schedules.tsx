@@ -1,0 +1,230 @@
+// Schedules (#200): every machine's schedules, grouped by the machine that keeps them, with a project filter. Read-only
+// first: a row offers Pause or Resume, Run now and its last run's thread; creating, editing, deleting and approving stay on
+// the computer. Each action goes to the machine that keeps the schedule, which checks the phone's access as it does the
+// desktop's. A machine that is away shows its last known list, and its rows say why they can't be changed.
+import { router, Stack, useFocusEffect } from "expo-router";
+import { useCallback, useMemo, useState } from "react";
+import { Alert, FlatList, RefreshControl, View } from "react-native";
+import { problemFor, useMachineView } from "../src/state/runtime";
+import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList } from "../src/state/schedules";
+import { groupByMachine, scheduleRow, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
+import { HeaderActions } from "../src/ui/ActionMenu";
+import { ListRow, SectionHeader, type SwipeAction } from "../src/ui/List";
+import type { MenuItem } from "../src/ui/menuModel";
+import { Empty, ErrorBanner, Icon } from "../src/ui/primitives";
+import { StatusGlyph } from "../src/ui/TaskGlyphs";
+import { showToast } from "../src/ui/Toast";
+import { space, useTheme } from "../src/ui/theme";
+import { Working } from "../src/ui/Working";
+
+const PHONE_ZONE = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+  } catch {
+    return "";
+  }
+})();
+
+type Row =
+  | { kind: "header"; key: string; title: string; count: number; offline: boolean; first: boolean }
+  | { kind: "schedule"; key: string; schedule: ListedSchedule; keeper: string; project?: string; last: boolean };
+
+const openThread = (id: string) => router.push({ pathname: "/thread/[id]", params: { id } });
+
+async function act(what: string, work: () => Promise<unknown>) {
+  try {
+    await work();
+  } catch (e) {
+    const problem = problemFor(e, what);
+    Alert.alert(problem.title, problem.body, [{ text: "OK" }]);
+  }
+}
+
+function pause(schedule: ListedSchedule, enabled: boolean) {
+  void act(enabled ? "resume the schedule" : "pause the schedule", async () => {
+    await setScheduleEnabled(schedule, enabled);
+    showToast(enabled ? `${schedule.name} resumed` : `${schedule.name} paused`);
+  });
+}
+
+function runNow(schedule: ListedSchedule) {
+  void act("run the schedule", async () => {
+    const run = await runScheduleNow(schedule);
+    const threadId = run.thread_id;
+    if (run.outcome === "started" && threadId) showToast(`${schedule.name} started`, { title: "Open", onPress: () => openThread(threadId) });
+    else showToast(run.reason ?? "The run didn’t start");
+  });
+}
+
+/** The actions a row offers, or the one line that says why it can't be changed now. */
+function actions(schedule: ListedSchedule, row: ScheduleRowModel): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (row.blocked) items.push({ title: "Can’t change it now", subtitle: row.blocked, icon: "exclamationmark.circle", disabled: true });
+  if (row.canRun) items.push({ title: "Run now", icon: "play.circle", onPress: () => runNow(schedule) });
+  if (row.canPause) items.push({ title: "Pause", icon: "pause.circle", onPress: () => pause(schedule, false) });
+  if (row.canResume) items.push({ title: "Resume", icon: "play.circle", onPress: () => pause(schedule, true) });
+  const lastThread = schedule.last_run?.thread_id;
+  if (lastThread) items.push({ title: "Open last run", icon: "text.bubble", onPress: () => openThread(lastThread) });
+  return items;
+}
+
+function ScheduleRow({ schedule, keeper, project, last }: { schedule: ListedSchedule; keeper: string; project?: string; last: boolean }) {
+  const { colors } = useTheme();
+  const row = scheduleRow(schedule, keeper, PHONE_ZONE);
+  const menu = actions(schedule, row);
+  const quiet = schedule.unavailable || !schedule.enabled;
+  const swipe: SwipeAction[] = [];
+  if (row.canPause) swipe.push({ title: "Pause", icon: "pause.circle", tone: "neutral", onPress: () => pause(schedule, false) });
+  if (row.canResume) swipe.push({ title: "Resume", icon: "play.circle", tone: "accent", onPress: () => pause(schedule, true) });
+  const subtitle = [row.line.text, project].filter(Boolean).join(" · ");
+  return (
+    <ListRow
+      title={schedule.name}
+      subtitle={subtitle}
+      subtitleLines={2}
+      preview={row.detail || undefined}
+      leading={
+        row.line.tone === "danger" ? (
+          <StatusGlyph phase="failed" size={20} />
+        ) : (
+          <Icon name="calendar" size={20} color={quiet ? colors.muted : colors.secondary} />
+        )
+      }
+      dimmed={schedule.unavailable}
+      label={[schedule.name, subtitle, row.detail].filter(Boolean).join(", ")}
+      // A tap asks what to do: the long-press menu's first two actions (Android's alerts hold three buttons).
+      onPress={() => {
+        const buttons = menu.filter((item) => !item.disabled && item.onPress).slice(0, 2).map((item) => ({ text: item.title, onPress: item.onPress }));
+        Alert.alert(schedule.name, row.blocked ?? (row.detail || row.line.text), [...buttons, { text: buttons.length ? "Cancel" : "OK", style: "cancel" }]);
+      }}
+      menu={menu}
+      menuTitle={schedule.name}
+      swipe={swipe.length ? { trailing: swipe } : undefined}
+      separator={!last}
+    />
+  );
+}
+
+export default function SchedulesScreen() {
+  const { colors } = useTheme();
+  const view = useMachineView();
+  const list = useScheduleList();
+  const [refreshing, setRefreshing] = useState(false);
+  const [projectKey, setProjectKey] = useState<string | null>(null);
+  const machines = useMemo(() => scheduleMachines(), [view]);
+  const reachable = machines.map((m) => `${m.machineId}:${m.offline ? 0 : 1}`).join();
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadSchedules(machines);
+      // Read again when a machine comes or goes, not on every change of the view.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [reachable]),
+  );
+
+  // A schedule's project is the keeping machine's own copy: the same repository on every machine is one project.
+  const projects = useMemo(() => {
+    const byCopy = new Map<string, { key: string; name: string }>();
+    for (const logical of view.projects)
+      for (const instance of logical.instances) byCopy.set(`${instance.machineId}/${instance.project.id}`, { key: logical.key, name: logical.primary.project.name });
+    return byCopy;
+  }, [view.projects]);
+  const projectOf = (s: ListedSchedule) => projects.get(`${s.holder}/${s.project_id}`);
+  const filterChoices = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const s of list.schedules) {
+      const p = projects.get(`${s.holder}/${s.project_id}`);
+      if (p) seen.set(p.key, p.name);
+    }
+    return [...seen].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [list.schedules, projects]);
+
+  const rows = useMemo(() => {
+    const shown = projectKey ? list.schedules.filter((s) => projectOf(s)?.key === projectKey) : list.schedules;
+    const out: Row[] = [];
+    const groups = groupByMachine(shown, machines);
+    groups.forEach((group, g) => {
+      if (machines.length > 1)
+        out.push({ kind: "header", key: `h:${group.machine.machineId}`, title: group.machine.name, count: group.schedules.length, offline: group.offline, first: g === 0 });
+      group.schedules.forEach((schedule, i) =>
+        out.push({
+          kind: "schedule",
+          key: `${schedule.holder}/${schedule.id}`,
+          schedule,
+          keeper: group.machine.name,
+          ...(projectKey ? {} : { project: projectOf(schedule)?.name }),
+          last: i === group.schedules.length - 1,
+        }),
+      );
+    });
+    return out;
+    // `projectOf` reads `projects`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [list.schedules, machines, projectKey, projects]);
+
+  const errors = Object.values(list.errors);
+  const chosen = filterChoices.find((p) => p.key === projectKey);
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <Stack.Screen options={{ title: chosen?.name ?? "Schedules", headerLargeTitleEnabled: true }} />
+      {filterChoices.length > 1 && (
+        <HeaderActions
+          menu={{
+            label: "Filter by project",
+            title: "Show schedules from",
+            items: [
+              { title: "All projects", checked: !projectKey, onPress: () => setProjectKey(null) },
+              ...filterChoices.map((p) => ({ title: p.name, checked: projectKey === p.key, onPress: () => setProjectKey(p.key) })),
+            ],
+          }}
+        />
+      )}
+      <FlatList
+        contentInsetAdjustmentBehavior="automatic"
+        style={{ flex: 1, backgroundColor: colors.background }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
+        data={rows}
+        keyExtractor={(row) => row.key}
+        ListHeaderComponent={
+          errors.length ? (
+            <View style={{ gap: space.md, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm }}>
+              {errors.slice(0, 3).map((problem, index) => (
+                <ErrorBanner key={index} error={problem} onRetry={() => void loadSchedules(machines)} />
+              ))}
+            </View>
+          ) : null
+        }
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              void loadSchedules(scheduleMachines()).finally(() => setRefreshing(false));
+            }}
+            tintColor={colors.secondary}
+          />
+        }
+        ListEmptyComponent={
+          !list.loaded ? (
+            <Working label="Loading schedules" />
+          ) : (
+            <Empty
+              icon="calendar"
+              title="No schedules"
+              detail="Schedules you make on your computer show here, with what runs when and on which computer."
+            />
+          )
+        }
+        renderItem={({ item: row }) =>
+          row.kind === "header" ? (
+            <View style={{ paddingHorizontal: space.lg }}>
+              <SectionHeader title={row.offline ? `${row.title} · Offline` : row.title} count={row.count} first={row.first} />
+            </View>
+          ) : (
+            <ScheduleRow schedule={row.schedule} keeper={row.keeper} project={row.project} last={row.last} />
+          )
+        }
+      />
+    </View>
+  );
+}

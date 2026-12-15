@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordMatches, commandChord, formatChord, parseChord, SELECTION_COMMANDS, setCommandBinding } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -67,4 +67,79 @@ test('quote and save ship unbound and take a binding', () => {
   expect(commandChord('cite-selection')).toEqual({ key: 'q', mod: true, alt: false, shift: true })
   setCommandBinding('cite-selection', null)
   expect(commandChord('cite-selection')).toBeNull()
+})
+
+test('recording requires a modifier except for function keys, and warns about layout typing', () => {
+  expect(validateChord(parseChord('q')!).ok).toBe(false)
+  expect(validateChord(parseChord('q')!).error).toContain('stop')
+  expect(validateChord(parseChord('shift+q')!).ok).toBe(false)
+  expect(validateChord(parseChord('f5')!)).toEqual({ ok: true })
+  expect(validateChord(parseChord('mod+q')!)).toEqual({ ok: true })
+  const alt = validateChord(parseChord('alt+q')!)
+  expect(alt.ok).toBe(true)
+  expect(alt.warning).toContain('layouts')
+})
+
+test('a recorded event becomes a chord on both platforms, modifiers alone do not', () => {
+  const restore = setKeyPlatform('darwin')
+  try {
+    expect(chordFromEvent({ key: 'Q', modifiers: { cmd: true, shift: true } })).toEqual({ key: 'q', mod: true, alt: false, shift: true })
+    expect(chordFromEvent({ key: 'shift', modifiers: { shift: true } })).toBeNull()
+    expect(chordFromEvent({ key: 'q', modifiers: { ctrl: true } })).toBeNull()
+  } finally { restore() }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    expect(chordFromEvent({ key: 'q', modifiers: { ctrl: true } })).toEqual({ key: 'q', mod: true, alt: false, shift: false })
+  } finally { restoreWin() }
+})
+
+test('when clauses combine with !, &&, || and parentheses; unknown keys are false', () => {
+  const context = { terminalFocused: true, paletteOpen: false, turnRunning: true, platformMac: true }
+  expect(evaluateWhen(undefined, context)).toBe(true)
+  expect(evaluateWhen('terminalFocused && !paletteOpen', context)).toBe(true)
+  expect(evaluateWhen('(paletteOpen || turnRunning) && platformMac', context)).toBe(true)
+  expect(evaluateWhen('unknownKey', context)).toBe(false)
+  expect(evaluateWhen('terminalFocused &&', context)).toBe(false)
+  expect(evaluateWhen('terminalFocused; drop', context)).toBe(false)
+})
+
+test('malformed saved bindings are dropped, valid and future ones kept', () => {
+  expect(sanitizeBindings(null)).toEqual({})
+  expect(sanitizeBindings('nope')).toEqual({})
+  expect(sanitizeBindings({
+    'cite-selection': 'shift+mod+q',
+    'save-selection-to-note': null,
+    'start-side-chat-from-selection': 'hyper+q',
+    'future-command': 'alt+f9',
+    broken: 42,
+  })).toEqual({
+    'cite-selection': 'mod+shift+q',
+    'save-selection-to-note': null,
+    'future-command': 'alt+f9',
+  })
+})
+
+test('conflicts are named, a replace moves the chord, and reset restores defaults', () => {
+  resetAllBindings()
+  setCommandBinding('cite-selection', 'mod+shift+q')
+  expect(conflictingCommand('save-selection-to-note', parseChord('mod+shift+q')!)?.id).toBe('cite-selection')
+  moveBinding('save-selection-to-note', parseChord('mod+shift+q')!)
+  expect(commandChord('cite-selection')).toBeNull()
+  expect(formatChord(commandChord('save-selection-to-note')!)).toBe('mod+shift+q')
+  expect(isCustomized('save-selection-to-note')).toBe(true)
+  resetCommandBinding('save-selection-to-note')
+  expect(commandChord('save-selection-to-note')).toBeNull()
+  expect(isCustomized('save-selection-to-note')).toBe(false)
+  setCommandBinding('start-side-chat-from-selection', null)
+  expect(commandChord('start-side-chat-from-selection')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('start-side-chat-from-selection')!)).toBe('mod+shift+j')
+})
+
+test('search finds unassigned commands, not only bound ones', () => {
+  resetAllBindings()
+  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note'])
+  expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
+  expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
+  expect(searchCommands('')).toHaveLength(3)
 })

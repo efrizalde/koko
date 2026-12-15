@@ -181,7 +181,10 @@ export interface HistoryPrompt {
 /**
  * The thread's sent prompts, oldest first: its user blocks, then any send
  * still in flight that the transcript has not caught up with. A prompt that
- * rebuilds to nothing (a system row alone) is not history.
+ * rebuilds to nothing (a system row alone) is not history, and neither is an
+ * attachment-only prompt: recall walks text, so a bare file has nothing to
+ * walk to. Consecutive duplicates list once, as a shell history does; the
+ * same prompt sent again after another one lists again.
  */
 export function recallHistory(blocks: readonly Block[], pending: readonly { id: string; parts: readonly ContentPart[] }[] = []): HistoryPrompt[] {
   const history: HistoryPrompt[] = []
@@ -190,7 +193,10 @@ export function recallHistory(blocks: readonly Block[], pending: readonly { id: 
     if (seen.has(id)) return
     seen.add(id)
     const draft = partsToDraft(parts)
-    if (draftHasContent(draft)) history.push({ id, draft })
+    if (!draft.text.trim()) return
+    const previous = history.at(-1)
+    if (previous && JSON.stringify(previous.draft) === JSON.stringify(draft)) return
+    history.push({ id, draft })
   }
   for (const block of blocks) if (block.kind === 'user') add(block.id, block.message.parts)
   for (const send of pending) add(send.id, send.parts)
@@ -210,40 +216,69 @@ export interface RecallState {
   saved: PromptDraft | null
   /** The text currently shown from history; an edit that changes it ends the walk. */
   shownText: string | null
+  /** The history entry being shown, so a list that shrinks or shifts mid-browse can be followed. */
+  shownId?: string | null
 }
 
-export const idleRecall = (): RecallState => ({ index: null, saved: null, shownText: null })
+export const idleRecall = (): RecallState => ({ index: null, saved: null, shownText: null, shownId: null })
 
 export type RecallStep =
   | { kind: 'show'; state: RecallState; draft: PromptDraft }
   | { kind: 'restore'; state: RecallState; draft: PromptDraft }
+  /** Browsing, and the key is consumed without moving: ↑ on the oldest entry must not move the caret. */
+  | { kind: 'stay'; state: RecallState }
   | { kind: 'none'; state: RecallState }
 
 const emptyDraft = (): PromptDraft => ({ text: '', references: emptyReferences(), attachments: [], images: [] })
 
-export function recallUp(state: RecallState, history: readonly HistoryPrompt[], current: PromptDraft): RecallStep {
-  if (!history.length) return { kind: 'none', state }
-  if (state.index === null) {
-    // Browsing starts only from an empty composer: ↑ in a draft moves the caret.
-    if (draftHasContent(current)) return { kind: 'none', state }
-    const index = history.length - 1
-    const draft = history[index]!.draft
-    return { kind: 'show', state: { index, saved: current, shownText: draft.text }, draft }
+const showAt = (state: RecallState, history: readonly HistoryPrompt[], index: number): RecallStep => {
+  const entry = history[index]!
+  return { kind: 'show', state: { ...state, index, shownText: entry.draft.text, shownId: entry.id }, draft: entry.draft }
+}
+
+/**
+ * Where the walk stands in this list. The shown entry is followed by id when
+ * the list moved under it; when the entry is gone and the list shrank past
+ * the walk, the walk clamps to the oldest entry instead of jumping to the
+ * newest or falling out of the browse. Null when not browsing, or when
+ * nothing is left to browse.
+ */
+function recallIndex(state: RecallState, history: readonly HistoryPrompt[]): number | null {
+  if (state.index === null || !history.length) return null
+  if (state.shownId) {
+    const at = history.findIndex((entry) => entry.id === state.shownId)
+    if (at >= 0) return at
+    if (state.index >= history.length) return 0
   }
-  if (state.index === 0) return { kind: 'none', state }
-  const index = state.index - 1
-  const draft = history[index]!.draft
-  return { kind: 'show', state: { ...state, index, shownText: draft.text }, draft }
+  return Math.min(state.index, history.length - 1)
+}
+
+export function recallUp(state: RecallState, history: readonly HistoryPrompt[], current: PromptDraft): RecallStep {
+  if (state.index === null) {
+    if (!history.length) return { kind: 'none', state }
+    // Browsing starts only from a composer with no text: ↑ in a draft moves
+    // the caret. Attachments alone do not block it; they stay attached while
+    // browsing and come back exactly with the saved draft (`Composer.tsx`).
+    if (current.text.trim()) return { kind: 'none', state }
+    return showAt({ ...state, saved: current }, history, history.length - 1)
+  }
+  if (!history.length) return { kind: 'restore', state: idleRecall(), draft: state.saved ?? emptyDraft() }
+  const index = recallIndex(state, history)!
+  // A shrunk list clamped the walk to the oldest entry: show that entry.
+  if (index !== state.index || history[index]!.id !== state.shownId) return showAt(state, history, index)
+  if (index === 0) return { kind: 'stay', state }
+  return showAt(state, history, index - 1)
 }
 
 export function recallDown(state: RecallState, history: readonly HistoryPrompt[]): RecallStep {
   if (state.index === null) return { kind: 'none', state }
-  if (state.index >= history.length - 1) {
+  if (!history.length) return { kind: 'restore', state: idleRecall(), draft: state.saved ?? emptyDraft() }
+  const index = recallIndex(state, history)!
+  if (index !== state.index || history[index]!.id !== state.shownId) return showAt(state, history, index)
+  if (index >= history.length - 1) {
     return { kind: 'restore', state: idleRecall(), draft: state.saved ?? emptyDraft() }
   }
-  const index = state.index + 1
-  const draft = history[index]!.draft
-  return { kind: 'show', state: { ...state, index, shownText: draft.text }, draft }
+  return showAt(state, history, index + 1)
 }
 
 /** The composer text changed: still the recalled prompt, or an edit that makes it a normal draft. */

@@ -2,9 +2,17 @@
 
 fn pasted_png(size: usize) -> String {
     use base64::Engine;
-    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    bytes.extend((0..size).map(|i| (i % 251) as u8));
-    base64::engine::general_purpose::STANDARD.encode(bytes)
+    // A real, decodable PNG (noise, so it stays large): images are
+    // validated by their bytes before they reach the agent (#535).
+    let side = ((size / 3) as f64).sqrt().ceil() as u32 + 16;
+    let image = image::RgbImage::from_fn(side, side, |x, y| {
+        let n = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
+        image::Rgb([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    assert!(bytes.get_ref().len() >= size, "pasted PNG is {} bytes, wanted at least {size}", bytes.get_ref().len());
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
 }
 
 #[tokio::test]
@@ -19,7 +27,7 @@ async fn a_large_pasted_image_reaches_the_agent_inline_is_stored_as_a_reference_
             ContentPart::Image { media_type: "image/png".into(), data: pasted_png(60_000) },
         ],
     };
-    let params = || methods::ThreadsSendParams { thread_id: thread.id, message: message.clone(), message_id: None };
+    let params = || methods::ThreadsSendParams { thread_id: thread.id, message: message.clone(), message_id: None,  interaction_mode: None, };
     let message_id = Uuid::now_v7();
     let send = |id: Uuid| {
         let mut params = params();
@@ -101,7 +109,7 @@ async fn an_attached_document_reaches_the_agent_as_a_readable_file_and_stays_a_c
     let message = UserMessage { parts: vec![ContentPart::Text { text: "continue from this".into() }, attachment.clone()] };
     fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message, message_id: None })
+        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message, message_id: None,  interaction_mode: None, })
         .await
         .unwrap();
     eventually(|| async { (!messages.lock().await.is_empty()).then_some(()) }).await;
@@ -140,4 +148,104 @@ async fn a_new_chat_naming_an_upload_another_machine_holds_is_refused_in_words_a
         (Some("clipboard.png didn't upload"), Some("Its upload expired or never reached this machine. Attach it again."))
     );
     assert!(fixture.store.thread_get(thread_id).unwrap().is_none(), "no empty chat is left behind");
+}
+
+#[tokio::test]
+async fn bad_image_attachments_become_readable_errors_and_the_session_carries_on() {
+    // #535: an empty .png, a text file renamed .jpg and an unfetched
+    // pointer file each send nothing to the model and read as a specific
+    // error naming the file; a JPEG saved as .png is sent as JPEG; a valid
+    // image is unaffected; the fixed file attaches again in the same
+    // session because the failure never entered history as an image.
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&thread).unwrap();
+    let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+    let assets = &fixture.orchestrator.inner.paths.assets;
+    std::fs::create_dir_all(assets).unwrap();
+    let encoded = |format: image::ImageFormat| {
+        let source = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(20, 12, image::Rgba([10, 120, 200, 255])));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        source.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    };
+    let attach = |name: &str, media_type: &str, bytes: &[u8]| {
+        let id = Uuid::now_v7();
+        std::fs::write(assets.join(id.to_string()), bytes).unwrap();
+        let info =
+            methods::AssetInfo { id, name: name.into(), media_type: media_type.into(), size: bytes.len() as u64, created_at: chrono::Utc::now() };
+        fixture.store.asset_insert(&info).unwrap();
+        ContentPart::Attachment { asset_id: id, name: name.into(), media_type: media_type.into(), size: info.size, duration_ms: None }
+    };
+    let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1234\n";
+    let empty = attach("empty.png", "image/png", b"");
+    let message = UserMessage {
+        parts: vec![
+            ContentPart::Text { text: "look at these".into() },
+            empty.clone(),
+            attach("notes.jpg", "image/jpeg", b"meeting notes, not a photo\n"),
+            attach("unfetched.png", "image/png", pointer),
+            attach("photo.png", "image/png", &encoded(image::ImageFormat::Jpeg)),
+            attach("real.png", "image/png", &encoded(image::ImageFormat::Png)),
+        ],
+    };
+    fixture.orchestrator.send(thread.id, message).await.unwrap();
+    eventually(|| async { (!messages.lock().await.is_empty()).then_some(()) }).await;
+    let delivered = messages.lock().await[0].clone();
+    let texts: Vec<&str> = delivered
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text.contains("empty.png") && text.contains("empty")), "{texts:?}");
+    assert!(texts.iter().any(|text| text.contains("notes.jpg") && text.contains("does not contain")), "{texts:?}");
+    assert!(texts.iter().any(|text| text.contains("unfetched.png") && text.contains("fetch the real file first")), "{texts:?}");
+    let images: Vec<&str> = delivered
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Image { media_type, .. } => Some(media_type.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, ["image/jpeg", "image/png"], "the JPEG under a .png name is sent as JPEG, the valid PNG unchanged");
+    // History holds the readable errors, never the bad image blocks.
+    let stored = fixture
+        .store
+        .events_for_thread(thread.id)
+        .unwrap()
+        .into_iter()
+        .find_map(|event| match event.payload {
+            EventPayload::TurnStarted { message, .. } => Some(message),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        stored.parts.iter().filter(|part| matches!(part, ContentPart::Image { .. })).count(),
+        2,
+        "only the two decodable images were recorded: {:?}",
+        stored.parts
+    );
+    fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+    // The same attachment, once its file is fixed, reads as an image in the
+    // same session: the earlier failure poisoned nothing.
+    let ContentPart::Attachment { asset_id, .. } = empty else { unreachable!() };
+    std::fs::write(assets.join(asset_id.to_string()), encoded(image::ImageFormat::Png)).unwrap();
+    let retry = UserMessage {
+        parts: vec![
+            ContentPart::Text { text: "fixed it".into() },
+            ContentPart::Attachment { asset_id, name: "empty.png".into(), media_type: "image/png".into(), size: 0, duration_ms: None },
+        ],
+    };
+    fixture.orchestrator.send(thread.id, retry).await.unwrap();
+    eventually(|| async { (messages.lock().await.len() >= 2).then_some(()) }).await;
+    assert!(
+        matches!(&messages.lock().await[1].parts[1], ContentPart::Image { media_type, .. } if media_type == "image/png"),
+        "{:?}",
+        messages.lock().await[1].parts
+    );
+    fixture.orchestrator.shutdown().await;
 }

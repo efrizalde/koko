@@ -44,7 +44,7 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
+import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
@@ -398,23 +398,35 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       )}
       {schedule?.paused_reason && !schedule.unavailable && (
         <div style={{ paddingTop: 10 }}>
-          <ProblemRow
-            testId="schedule-thread-moved"
-            tone="warning"
-            icon={N.laptop}
-            title={movedTarget ? `Its thread moved to ${movedName}` : 'Its thread moved'}
-            body={schedule.paused_reason}
-            primary={
-              movedTarget
-                ? { label: `Continue on ${movedName}`, busy: repointing, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
-                : { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
-            }
-            secondary={
-              movedTarget
-                ? { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
-                : { label: 'Resume anyway', testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
-            }
-          />
+          {pausedTitle(schedule.paused_reason) === 'Paused · needs permission' ? (
+            <ProblemRow
+              testId="schedule-permission-paused"
+              tone="warning"
+              icon={N.alert}
+              title="Paused · needs permission"
+              body={schedule.paused_reason}
+              primary={{ label: 'Resume', testId: 'schedule-resume-permission', onClick: () => void setScheduleEnabled(schedule, true) }}
+              secondary={{ label: 'Run now', testId: 'schedule-run-now-permission', onClick: () => void runScheduleNow(schedule) }}
+            />
+          ) : (
+            <ProblemRow
+              testId="schedule-thread-moved"
+              tone="warning"
+              icon={N.laptop}
+              title={movedTarget ? `Its thread moved to ${movedName}` : 'Its thread moved'}
+              body={schedule.paused_reason}
+              primary={
+                movedTarget
+                  ? { label: `Continue on ${movedName}`, busy: repointing, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
+                  : { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+              }
+              secondary={
+                movedTarget
+                  ? { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+                  : { label: 'Resume anyway', testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
+              }
+            />
+          )}
         </div>
       )}
       {lastFailed && (

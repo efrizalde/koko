@@ -1218,6 +1218,14 @@ expression: schema_for!(Settings)
       "description": "Per-model prices and model mappings for usage cost totals. Prices are\nAPI-equivalent estimates: they price recorded tokens, they are not a bill.",
       "type": "object",
       "properties": {
+        "untracked_providers": {
+          "description": "Providers excluded from usage tracking.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ProviderKind"
+          }
+        },
         "model_prices": {
           "description": "Custom prices by model id, USD per million tokens.",
           "type": "array",

@@ -1239,6 +1239,31 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let pins = state.orchestrator.set_message_pin(p.thread_id, p.message_id, p.pinned).map_err(bad)?;
             ok(pins)
         }
+        ThreadsUnreadList::NAME => {
+            let marks = state.manual_unread.list().map_err(internal)?;
+            // A client restricted to some projects only sees those threads' marks.
+            let marks = if ctx.principal.allowed_projects.is_some() {
+                marks
+                    .into_iter()
+                    .filter(|mark| {
+                        state
+                            .store
+                            .thread_get(mark.thread_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|thread| ctx.principal.allows_project(thread.project_id))
+                    })
+                    .collect()
+            } else {
+                marks
+            };
+            ok(marks)
+        }
+        ThreadsUnreadSet::NAME => {
+            let p: ThreadsUnreadSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.manual_unread.set(&p).map_err(bad)?)
+        }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -1427,6 +1452,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     diff_layout: None,
                     tags: None,
                     move_out_of_older: false,
+                    interaction_mode: None,
                 })
                 .map_err(bad)?;
             ok(thread)
@@ -2730,8 +2756,18 @@ async fn dispatch_part_16(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         MachinesInfo::NAME => ok(crate::network::machine_info::info(state).await),
         MachinesLoad::NAME => {
             let p: MachinesLoadParams = parse(params)?;
-            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(tokio::task::spawn_blocking(move || crate::machine_load::sample(&thread.cwd)).await.map_err(internal)?)
+            // A thread names the workspace volume and proves project access. The
+            // machine-wide reading (the low-memory warning) names neither, so it
+            // is only for an unrestricted caller; a restricted one still gets the
+            // breakdown through a thread it may read, with other projects unnamed.
+            let cwd = match p.thread_id {
+                Some(thread_id) => Some(require_thread_project(state, &ctx.principal, thread_id)?.cwd),
+                None if ctx.principal.allowed_projects.is_none() && ctx.principal.allowed_machines.is_none() => None,
+                None => return Err(RpcError::forbidden("machine access restricted")),
+            };
+            let mut load = tokio::task::spawn_blocking(move || crate::machine_load::sample(cwd.as_deref())).await.map_err(internal)?;
+            load.memory = Some(crate::memory_pressure::report(state, &ctx.principal, load.memory_total_bytes, p.memory_detail).await);
+            ok(load)
         }
         // Daemon-to-daemon methods are answered on a session (`network::peers::dispatch`), never here.
         PeerOpsSync::NAME
@@ -3196,7 +3232,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     state.store.fill_reply_previews(std::slice::from_mut(&mut thread)).map_err(internal)?;
     let id = p.thread_id;
     let projection = state.thread_projections.transcript(state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let (mut transcript, next_before_seq) = match p.page_budget {
+    let (transcript, next_before_seq) = match p.page_budget {
         Some(budget) => koko_store::transcript_page_budget_ref(
             projection.transcript.rows(),
             TranscriptPageBudget {
@@ -3213,6 +3249,13 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             p.whole_turns.unwrap_or(false),
         ),
     };
+    // An opening page holding only the tail of one long turn also carries its
+    // starting message and the gap between (#532); older pages never do.
+    let (mut transcript, opening_gap) = if p.before_seq.is_none() {
+        koko_store::with_opening_prompt(projection.transcript.rows(), transcript, next_before_seq)
+    } else {
+        (transcript, None)
+    };
     if p.defer_tool_stream.unwrap_or(false) {
         projection.transcript.mark_tool_streams_omitted(&mut transcript);
     }
@@ -3228,6 +3271,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             thread,
             transcript,
             next_before_seq,
+            opening_gap,
             pending_approvals: Vec::new(),
             runtime_tasks: Vec::new(),
             provider_usage: Default::default(),
@@ -3244,6 +3288,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         thread,
         transcript,
         next_before_seq,
+        opening_gap,
         pending_approvals,
         runtime_tasks: side.runtime_tasks.clone(),
         provider_usage: side.provider_usage.clone(),

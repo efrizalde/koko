@@ -109,7 +109,7 @@ impl AgentSession for ScriptedClaudeSession {
                     },
                 ],
                 ScriptedAnswer::MissingConversationResult => {
-                    vec![DriverEvent::TurnFailed { error: GONE.into(), problem: None }, exit(GONE)]
+                    vec![DriverEvent::TurnFailed { error: GONE.into(), problem: None, accounting: None }, exit(GONE)]
                 }
                 ScriptedAnswer::MissingConversationExit => vec![exit(GONE)],
                 ScriptedAnswer::MissingOtherConversationExit => {
@@ -119,7 +119,7 @@ impl AgentSession for ScriptedClaudeSession {
                     let gone = "No conversation found with session ID: fresh-session";
                     vec![
                         DriverEvent::SessionBound { session_id: "fresh-session".into(), model: None },
-                        DriverEvent::TurnFailed { error: gone.into(), problem: None },
+                        DriverEvent::TurnFailed { error: gone.into(), problem: None, accounting: None },
                         exit(gone),
                     ]
                 }
@@ -319,7 +319,7 @@ async fn claude_waits_for(what: &str, mut ready: impl FnMut() -> bool) {
 /// A turn of `thread` that started and runs: its id, message id and message, and the running thread.
 fn running_turn(fixture: &Fixture, thread: &Thread, text: &str) -> (Thread, TurnId, MessageId, UserMessage) {
     let (turn_id, message_id, message) = (Uuid::now_v7(), Uuid::now_v7(), UserMessage::text(text));
-    fixture.orchestrator.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone() }).unwrap();
+    fixture.orchestrator.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode: Default::default() }).unwrap();
     let mut running = fixture.store.thread_get(thread.id).unwrap().unwrap();
     running.status = ThreadStatus::Running;
     fixture.store.thread_upsert(&running).unwrap();
@@ -485,7 +485,7 @@ async fn a_conversation_claude_lost_continues_on_a_fresh_session() {
             .emit(
                 thread.id,
                 Some(Uuid::now_v7()),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Earlier question about the parser") },
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Earlier question about the parser"), interaction_mode: Default::default() },
             )
             .unwrap();
         fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();
@@ -529,7 +529,7 @@ async fn a_missing_transcript_starts_a_fresh_session_before_the_turn_is_sent() {
         .emit(
             thread.id,
             Some(Uuid::now_v7()),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Earlier question about the parser") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Earlier question about the parser"), interaction_mode: Default::default() },
         )
         .unwrap();
     fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();

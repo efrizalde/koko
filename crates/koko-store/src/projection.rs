@@ -523,7 +523,7 @@ fn apply_transcript_event(
             }
         }
         match &ev.payload {
-            EventPayload::TurnStarted { message_id, message }
+            EventPayload::TurnStarted { message_id, message, .. }
             | EventPayload::MessageSteered { message_id, message }
             | EventPayload::AsyncQuestionsAnswered { message_id, message, .. } => {
                 if lookup.users.contains(message_id) { continue; }
@@ -786,7 +786,7 @@ fn apply_transcript_event(
                     *complete = true;
                 }
             }
-            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id } => {
+            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id, quiet: _ } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
@@ -1569,7 +1569,7 @@ mod tests {
         };
         let message = UserMessage::text("Add SSO");
         let events = [
-            (Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::new_v4(), message }),
+            (Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::new_v4(), message, interaction_mode: Default::default() }),
             (None, EventPayload::OutsideRepoChanged { repos: vec![change.clone()] }),
         ];
         let events: Vec<_> = events
@@ -1594,7 +1594,11 @@ mod tests {
             url: format!("https://github.com/acme/app/pull/{number}"),
             reason: PullRequestLinkReason::Created,
         };
-        let started = |text: &str| EventPayload::TurnStarted { message_id: Uuid::new_v4(), message: UserMessage::text(text) };
+        let started = |text: &str| EventPayload::TurnStarted {
+            message_id: Uuid::new_v4(),
+            message: UserMessage::text(text),
+            interaction_mode: Default::default(),
+        };
         // The first turn's detection finished after the next turn began; a link without a turn joins the latest.
         let events = [
             (Some(first), started("Open a PR")),
@@ -1999,7 +2003,14 @@ mod tests {
         let small = serde_json::json!("ok");
         let large = serde_json::json!("x".repeat(super::LARGE_TOOL_OUTPUT_BYTES + 1));
         let events = [
-            ev(1, EventPayload::TurnStarted { message_id: Uuid::from_u128(3), message: UserMessage::text("hi") }),
+            ev(
+                1,
+                EventPayload::TurnStarted {
+                    message_id: Uuid::from_u128(3),
+                    message: UserMessage::text("hi"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             ev(
                 2,
                 EventPayload::ToolCallStarted {
@@ -2267,7 +2278,15 @@ mod rotation_tests {
             )
         };
         let mut events = vec![
-            event(1, Some(turn), EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("hi") }),
+            event(
+                1,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(1),
+                    message: UserMessage::text("hi"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(
                 2,
                 Some(turn),
@@ -2277,6 +2296,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             started(3, "r1"),
@@ -2348,7 +2368,11 @@ mod rotation_tests {
             event(
                 2,
                 Some(turn),
-                EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("Pick it up") },
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(1),
+                    message: UserMessage::text("Pick it up"),
+                    interaction_mode: Default::default(),
+                },
             ),
             event(
                 3,
@@ -2359,6 +2383,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             event(
@@ -2405,7 +2430,15 @@ mod rotation_tests {
             let turn = TurnId::from_u128(9);
             let problem = Problem::new(kind, format!("{kind:?} detail")).with_subject("claude");
             let events = vec![
-                event(1, Some(turn), EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("hi") }),
+                event(
+                    1,
+                    Some(turn),
+                    EventPayload::TurnStarted {
+                        message_id: MessageId::from_u128(1),
+                        message: UserMessage::text("hi"),
+                        interaction_mode: Default::default(),
+                    },
+                ),
                 event(
                     2,
                     Some(turn),
@@ -2458,6 +2491,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )
         };
@@ -2466,7 +2500,15 @@ mod rotation_tests {
         };
         let data = serde_json::json!({ "kind": "fork", "machine_id": "m-2", "machine_name": "satyamas", "thread_id": "t-9" });
         let events = vec![
-            event(1, Some(turn), EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("hi") }),
+            event(
+                1,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(1),
+                    message: UserMessage::text("hi"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             completed(2),
             notice(3, "Forked to satyamas · open", Some(data.clone())),
             // Other notices written between turns stay out of the transcript, as before.
@@ -2592,7 +2634,15 @@ mod account_switch_tests {
         let work = ProviderInstance { kind: ProviderKind::Codex, instance: "work".into() };
         let until = chrono::Utc::now() + chrono::Duration::hours(2);
         let events = vec![
-            event(1, Some(turn), EventPayload::TurnStarted { message_id: uuid::Uuid::nil(), message: UserMessage::text("task") }),
+            event(
+                1,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: uuid::Uuid::nil(),
+                    message: UserMessage::text("task"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(2, Some(turn), EventPayload::TurnFailed { error: "You've hit your usage limit".into(), problem: None }),
             event(
                 3,
@@ -2648,6 +2698,7 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 1,
             terminal_message_id: None,
+            quiet: false,
         }
     }
 
@@ -2656,7 +2707,15 @@ mod session_marker_tests {
         let (t1, t2) = (TurnId::from_u128(1), TurnId::from_u128(2));
         let provider = ProviderInstance::default_for(ProviderKind::ClaudeCode);
         let events = vec![
-            event(1, Some(t1), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),
+            event(
+                1,
+                Some(t1),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(11),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(2, Some(t1), done()),
             event(3, None, EventPayload::SessionCleared { previous_session_id: Some("a".into()), provider: provider.clone() }),
             event(
@@ -2670,7 +2729,15 @@ mod session_marker_tests {
                     previous_effort: None,
                 },
             ),
-            event(5, Some(t2), EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") }),
+            event(
+                5,
+                Some(t2),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(12),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
+            ),
         ];
         let rows = project_transcript(&events);
         let shape: Vec<_> = rows
@@ -2706,15 +2773,40 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 10,
             terminal_message_id: None,
+            quiet: false,
         };
         let events = vec![
-            ev(1, turn(2), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),
+            ev(
+                1,
+                turn(2),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(11),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             ev(2, turn(2), done(51, "first answer")),
             ev(3, turn(2), summary()),
-            ev(4, turn(3), EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") }),
+            ev(
+                4,
+                turn(3),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(12),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             ev(5, turn(3), done(52, "second answer")),
             ev(6, turn(3), summary()),
-            ev(7, turn(4), EventPayload::TurnStarted { message_id: MessageId::from_u128(13), message: UserMessage::text("three") }),
+            ev(
+                7,
+                turn(4),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(13),
+                    message: UserMessage::text("three"),
+                    interaction_mode: Default::default(),
+                },
+            ),
         ];
         let mut fold = super::TranscriptFold::default();
         for event in &events {
@@ -2740,14 +2832,22 @@ mod session_marker_tests {
             ev(
                 1,
                 TurnId::from_u128(2),
-                EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") },
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(11),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
             ),
             // A tool call that never completed blocks the prefix behind it.
             ev(2, TurnId::from_u128(2), EventPayload::ToolCallStarted { call: tool, origin: EventOrigin::Root }),
             ev(
                 3,
                 TurnId::from_u128(3),
-                EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") },
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(12),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
             ),
         ];
         let mut fold = super::TranscriptFold::default();

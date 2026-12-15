@@ -4,6 +4,7 @@ import { backgroundCompactionDiscardedText, backgroundCompactionText } from "./c
 import { hookWarningOf, hookWarningTitle, type HookWarning } from "./hookWarnings.ts"
 import { appendAccountNotice, foldAccountNotices } from "./accountNotices.ts"
 import { applyMessagePinEvent, sortMessagePins } from "./messagePins.ts"
+import { openingGapFilled } from "./historyPaging.ts"
 // Client-side transcript projection. Seeds from `threads.get`, then folds live
 // `ThreadEvent`s into blocks the views render directly.
 
@@ -34,6 +35,7 @@ import type {
   ThreadEvent,
   ThreadId,
   ThreadsGetResult,
+  TranscriptOpeningGap,
   ToolCall,
   TranscriptEntry,
   TurnId,
@@ -45,7 +47,7 @@ export type Block =
   | { kind: "visual"; id: string; turnId: TurnId; at: string; seq: number; visual: import("./types.ts").HtmlVisual; answer?: import("./types.ts").VisualAnswerRecord | null }
   | { kind: "browser_open"; id: string; turnId: TurnId; at: string; seq: number; request: import("./types.ts").BrowserOpenRequest; resolution: import("./types.ts").BrowserOpenResolution | null }
   | { kind: "image"; id: string; turnId: TurnId; at: string; seq: number; source: string }
-  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage }
+  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; interactionMode?: import("./types.ts").InteractionMode }
   | {
       kind: "assistant"
       id: string
@@ -197,6 +199,8 @@ export interface ThreadState {
   loaded: boolean
   nextBeforeSeq?: number | null
   loadingEarlier?: boolean
+  /** The skipped middle of an opening page's one long turn (#532), until paging fills it. */
+  openingGap?: TranscriptOpeningGap | null
 }
 
 export const emptyThreadState = (): ThreadState => ({
@@ -228,6 +232,7 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     loaded: true,
     nextBeforeSeq: res.next_before_seq ?? null,
     loadingEarlier: false,
+    openingGap: res.opening_gap ?? null,
   }
 }
 
@@ -240,8 +245,9 @@ export function prependThreadHistory(base: ThreadState, page: ThreadsGetResult, 
     // A previously unloaded beginning repairs a partial live row.
     if (!current || current.seq > block.seq) byId.set(key(block), block)
   }
-  let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false }
-  for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false }
+  const gap = base.openingGap ?? null
+  let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false, openingGap: openingGapFilled(gap, page.next_before_seq) ? null : gap ?? null }
+  for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false, openingGap: next.openingGap }
   // A wait on the older page and its end on the newer one are one line.
   next.blocks = foldAccountNotices(next.blocks)
   const currentById = new Map(visible.blocks.map((block) => [key(block), block]))
@@ -449,7 +455,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       blocks = blocks.filter((block) => block.kind !== "turn_end" || block.turnId !== turnId)
       break
     case "turn_started":
-      blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
+      blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message, interactionMode: ev.interaction_mode }]
       break
     case "image_received":
       if (ev.turn_id && ev.origin.kind === "root" && !blocks.some((block) => block.kind === "image" && block.id === ev.id && block.turnId === ev.turn_id)) blocks = [...blocks, { kind: "image", id: ev.id, turnId: ev.turn_id, at, seq: ev.seq, source: ev.media ? mediaSource(ev.media) : ev.source }]

@@ -166,7 +166,11 @@ mod tests {
                 .event_append(
                     thread,
                     Some(turn),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("show") },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text("show"),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
             if let Some(call) = call {

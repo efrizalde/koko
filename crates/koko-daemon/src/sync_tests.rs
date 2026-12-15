@@ -48,6 +48,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         older_at: None,
         keep_out_of_older: false,
         diff_layout: None,
+        interaction_mode: Default::default(),
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
@@ -74,6 +75,7 @@ fn delegation(parent: ThreadId, status: DelegationStatus) -> DelegationInfo {
         status,
         result: None,
         error: None,
+        terminal_reason: None,
         files_touched: Vec::new(),
         conflicts: Vec::new(),
         base_commit: None,
@@ -140,7 +142,11 @@ fn turns_fixture(host: &Host, thread: &Thread, turns: usize, rows: usize, text_b
                 .event_append(
                     thread.id,
                     Some(turn_id),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text(format!("Prompt {turn}")),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
             for row in 0..rows {
@@ -200,10 +206,14 @@ async fn page_budgets_take_whole_turns_cap_rows_and_bytes_and_page_back_with_bef
         .call::<ThreadsGet>(get(TranscriptPageBudget { turns: 10, max_rows: 500, max_bytes: newest_three as u32 }, None))
         .await
         .unwrap();
-    assert_eq!(bytes.transcript.len(), 3);
-    // A budget smaller than one row still returns the newest row.
+    // The byte cap leaves one turn's tail, so its prompt rides along with a gap (#532).
+    assert_eq!(bytes.transcript.len(), 4);
+    assert!(matches!(bytes.transcript.first(), Some(TranscriptEntry::User { .. })), "starts at the prompt");
+    assert!(bytes.opening_gap.is_some_and(|gap| gap.skipped_rows > 0));
+    // A budget smaller than one row still returns the newest row, plus that prompt and gap.
     let tiny = client.call::<ThreadsGet>(get(TranscriptPageBudget { turns: 1, max_rows: 1, max_bytes: 1 }, None)).await.unwrap();
-    assert_eq!(tiny.transcript.len(), 1);
+    assert_eq!(tiny.transcript.len(), 2);
+    assert!(tiny.opening_gap.is_some());
 
     // before_seq pages walk back two turns at a time and add up to the whole history.
     let full = client.call::<ThreadsGet>(ThreadsGetParams { thread_id: thread.id, ..Default::default() }).await.unwrap();
@@ -666,7 +676,11 @@ async fn a_first_load_stays_inside_its_transfer_budget() {
             .event_append(
                 long.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) },
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text(format!("Prompt {turn}")),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         for call in 0..10 {
@@ -797,7 +811,14 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     let mut tool_start = 0;
     for turn in 0..20 {
         let turn_id = Uuid::now_v7();
-        append(turn_id, EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) });
+        append(
+            turn_id,
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text(format!("Prompt {turn}")),
+                interaction_mode: Default::default(),
+            },
+        );
         if turn == 1 {
             // A result far larger than pages carry: the match is past every byte a page or stub holds.
             tool_start = append(

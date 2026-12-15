@@ -12,8 +12,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    DelegationRole, DelegationStatus, DelegationWorkspace, DiffStat, EventSeq, GroupWork, MachineId, Origin, PermissionMode, ProviderKind,
-    RepoIdentity, ThreadId,
+    DelegationRole, DelegationStatus, DelegationTerminalReason, DelegationWorkspace, DiffStat, EventSeq, GroupWork, MachineId, Origin,
+    PermissionMode, ProviderKind, RepoIdentity, ThreadId,
 };
 
 /// Notification: an outbox item changed. Params: [`OutboxItem`].
@@ -255,6 +255,10 @@ pub struct PeerDelegationView {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended (or is held by a quota wait), so the
+    /// classification survives offline waiting and reconnects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files_touched: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
