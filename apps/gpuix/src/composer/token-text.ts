@@ -7,6 +7,13 @@ export const CHIP_FONT_SIZE = 14, CHIP_ICON_SIZE = 13.3
 /** What a chip reserves for its icon (`chipPad`): `ui` says whether its first two spaces take the UI font or the code font. */
 export const CHIP_PAD = chipPad(FONTS, CHIP_FONT_SIZE, CHIP_ICON_SIZE)
 export const ICON_PAD = CHIP_PAD.text
+/** A chip label struck through, for a reference whose target is gone: the native
+ * decoration style has no strikethrough, so each character carries the combining
+ * long stroke overlay. The token itself is untouched, so the draft still sends
+ * the reference and the daemon decides what it contributes. */
+export function struckLabel(label: string): string {
+  return [...label].map(char => char === ' ' ? char : char + '\u0336').join('')
+}
 export interface TokenSpan { sourceStart: number; sourceEnd: number; start: number; end: number; token: string }
 export interface TokenText { source: string; text: string; spans: TokenSpan[] }
 export function tokenText(source: string, references: readonly TokenReference[]): TokenText {

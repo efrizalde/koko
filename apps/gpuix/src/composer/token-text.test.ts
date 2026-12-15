@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { CHIP_FONT_SIZE, CHIP_ICON_SIZE, CHIP_PAD, ICON_PAD, tokenText } from './token-text.ts'
+import { CHIP_FONT_SIZE, CHIP_ICON_SIZE, CHIP_PAD, ICON_PAD, struckLabel, tokenText } from './token-text.ts'
 import { CHIP_ICON_GAP, FONTS } from '../platform/fonts.ts'
 
 test('a chip with an icon leads with the pad, one without does not', () => {
@@ -22,4 +22,11 @@ test('plain text with no references short-circuits without altering source or cr
   const plain = 'Plain text with @unattached and $skill-like words'
   const doc = tokenText(plain, [])
   expect(doc).toEqual({ source: plain, text: plain, spans: [] })
+})
+
+test('a struck label strikes every character but spaces, and the chip still maps to its token', () => {
+  expect(struckLabel('Fix login')).toBe('F\u0336i\u0336x\u0336 l\u0336o\u0336g\u0336i\u0336n\u0336')
+  const doc = tokenText('see @Plan now', [{ token: '@Plan', label: struckLabel('Plan') }])
+  expect(doc.text).toBe(`see ${struckLabel('Plan')} now`)
+  expect(doc.spans).toEqual([{ sourceStart: 4, sourceEnd: 9, start: 4, end: 4 + struckLabel('Plan').length, token: '@Plan' }])
 })
