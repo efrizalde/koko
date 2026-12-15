@@ -2168,6 +2168,8 @@ method!(ThreadsToolOutput, "threads.tool_output", Some(Scope::OrchestrationRead)
 pub struct ThreadsFindParams {
     pub thread_id: ThreadId,
     /// Matched as a plain substring (no patterns). Up to 1,000 characters; a match never crosses a line.
+    /// Empty is allowed only with a date range: then each user or assistant message in the range is a result.
+    #[serde(default)]
     pub query: String,
     /// Case-insensitive unless true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2175,6 +2177,24 @@ pub struct ThreadsFindParams {
     /// The most hits to return (1..=1000, default 500).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Skip this many matches (result paging; the whole history is still searched and counted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Only rows at or after this instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only rows before this instant (exclusive, so a day range ends at the next midnight).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Which side of the conversation a find hit came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadFindRole {
+    User,
+    Assistant,
+    Tool,
 }
 
 /// Which text of a transcript row a find hit is in.
@@ -2206,15 +2226,24 @@ pub struct ThreadFindHit {
     pub length: u32,
     /// The match with a little text around it, on one line.
     pub snippet: String,
+    /// Who wrote the row. Older daemons leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ThreadFindRole>,
+    /// When the row was written. Older daemons leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsFindResult {
     /// In transcript order: by row, then part (reasoning before message, input before output), then offset.
     pub hits: Vec<ThreadFindHit>,
-    /// More matches exist than `limit`.
+    /// More matches exist beyond this page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// Every match in the searched history, not just this page. Older daemons leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
     /// The event sequence the search read through.
     pub through_seq: EventSeq,
 }
