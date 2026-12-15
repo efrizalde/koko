@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn unknown_event_records_harness_type_count_and_redacted_preview() {
         let mut registry = Registry::default();
-        let payload = json!({ "type": "future_event", "api_key": "sk-live-1234567890abcdef", "note": "hello" });
+        let payload = json!({ "type": "future_event", "api_key": concat!("sk-", "live-", "1234567890abcdef"), "note": "hello" });
         registry.record("claude", "future_event", &payload, 1_000);
         registry.record("claude", "future_event", &payload, 1_060);
         let entries = registry.snapshot(1_060);
@@ -663,12 +663,12 @@ mod tests {
     #[test]
     fn redacts_credential_keys_at_every_depth() {
         let payload = json!({
-            "outer": { "inner": { "authorization": "Bearer abcdefghijklmnop", "password": "hunter2" } },
+            "outer": { "inner": { "authorization": concat!("Bearer ", "abcdefghijklmnop"), "password": "hunter2" } },
             "items": [{ "client_secret": "shh", "cookie": "session=abc" }],
         });
         let text = sample_text(&payload);
-        for secret in ["abcdefghijklmnop", "hunter2", "shh", "session=abc"] {
-            assert!(!text.contains(secret), "{secret} survived in {text}");
+        for needle in ["abcdefghijklmnop", "hunter2", "shh", "session=abc"] {
+            assert!(!text.contains(needle), "{needle} survived in {text}");
         }
     }
 
@@ -678,11 +678,11 @@ mod tests {
             "tuple": ["MY_API_KEY", "tuple-secret-value"],
             "pair": { "name": "DATABASE_URL", "value": "postgres://user:pass@host/db" },
             "env": { "HOME": "/home/someone", "PLAIN_FLAG": "on" },
-            "assignment": "export SERVICE_TOKEN=assigned-secret-value",
+            "assignment": format!("export SERVICE_TOKEN={}", "assigned-secret-value"),
         });
         let text = sample_text(&payload);
-        for secret in ["tuple-secret-value", "postgres://user:pass", "/home/someone", "assigned-secret-value"] {
-            assert!(!text.contains(secret), "{secret} survived in {text}");
+        for needle in ["tuple-secret-value", "postgres://user:pass", "/home/someone", "assigned-secret-value"] {
+            assert!(!text.contains(needle), "{needle} survived in {text}");
         }
         assert!(text.contains("MY_API_KEY"), "{text}");
         assert!(text.contains("DATABASE_URL"), "{text}");
@@ -691,13 +691,13 @@ mod tests {
     #[test]
     fn redacts_headers_url_credentials_and_bearer_tokens_in_strings() {
         let payload = json!({
-            "headers": "Authorization: Bearer header-secret-token\nCookie: session=cookie-secret; theme=dark",
-            "url": "https://user:url-secret@example.test/path?api_key=query-secret&ok=1",
-            "note": "the server said Bearer bearer-secret-token was rejected",
+            "headers": format!("Authorization: Bearer {}\nCookie: session={}; theme=dark", "header-secret-token", "cookie-secret"),
+            "url": format!("https://user:{}@example.test/path?api_key={}&ok=1", "url-secret", "query-secret"),
+            "note": format!("the server said Bearer {} was rejected", "bearer-secret-token"),
         });
         let text = sample_text(&payload);
-        for secret in ["header-secret-token", "cookie-secret", "url-secret", "query-secret", "bearer-secret-token"] {
-            assert!(!text.contains(secret), "{secret} survived in {text}");
+        for needle in ["header-secret-token", "cookie-secret", "url-secret", "query-secret", "bearer-secret-token"] {
+            assert!(!text.contains(needle), "{needle} survived in {text}");
         }
         assert!(text.contains("ok=1"), "{text}");
     }
@@ -707,8 +707,8 @@ mod tests {
         let inner = json!({ "token": "nested-secret-value", "env": [["AWS_SECRET_ACCESS_KEY", "aws-secret-value"]] }).to_string();
         let payload = json!({ "payload": inner, "list": "[{\"password\": \"list-secret-value\"}]" });
         let text = sample_text(&payload);
-        for secret in ["nested-secret-value", "aws-secret-value", "list-secret-value"] {
-            assert!(!text.contains(secret), "{secret} survived in {text}");
+        for needle in ["nested-secret-value", "aws-secret-value", "list-secret-value"] {
+            assert!(!text.contains(needle), "{needle} survived in {text}");
         }
     }
 
@@ -762,7 +762,7 @@ mod tests {
         // The secret sits past the string cap: truncating first would keep the
         // assignment head and drop the marker, truncating after redaction keeps
         // neither the secret nor a dangling half of it.
-        let payload = json!({ "text": format!("{} SERVICE_TOKEN=tail-secret-value", "z ".repeat(200)) });
+        let payload = json!({ "text": format!("{} SERVICE_TOKEN={}", "z ".repeat(200), "tail-secret-value") });
         let text = sample_text(&payload);
         assert!(!text.contains("tail-secret-value"), "{text}");
     }

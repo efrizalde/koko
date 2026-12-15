@@ -9,6 +9,8 @@ expression: names
 - daemon.drain_cancel
 - storage.stats
 - storage.reclaim
+- diagnostics.unrecognized
+- diagnostics.clear
 - sessions.list
 - sessions.resume
 - sessions.scan_projects

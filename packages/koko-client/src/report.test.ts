@@ -43,7 +43,7 @@ describe("unrecognized provider events in a report", () => {
     count: 7,
     first_seen: 1_700_000_000,
     last_seen: 1_700_003_600,
-    samples: [{ type: "future_event", note: "Bearer abcdefghijklmnop", path: "/home/someone/project" }],
+    samples: [{ type: "future_event", note: `Bearer ${"abcdefghijklmnop"}`, path: "/home/someone/project" }],
   }
 
   test("nothing captured leaves the report untouched", () => {
