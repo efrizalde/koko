@@ -420,6 +420,10 @@ export async function loadQueue(threadId: ThreadId) {
  * once and rejects (the composer gets the text back) when `queue.add` fails. */
 /** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`). */
 export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer'): Promise<string> {
+  // A new chat the daemon has not made yet has no queue to join: a follow-up typed while it starts
+  // (or while its failure shows) goes as a pending send behind the first prompt (`deliverPending`),
+  // so it can neither overtake it nor replace it, and a failed create keeps it as a bubble.
+  if (delivery === 'queue' && newChats.uncreated(threadId)) delivery = 'send'
   if (delivery === 'queue') {
     const client = rpc(threadId), item: QueuedMessage = { id: crypto.randomUUID(), thread_id: threadId, message }
     queueing.add(item.id)
@@ -453,14 +457,44 @@ function track(threadId: ThreadId, done: Promise<void>) {
 
 async function deliverPending(send: PendingSend) {
   try {
-    if (send.delivery === 'send' && newChats.uncreated(send.threadId)) {
+    if (newChats.uncreated(send.threadId)) {
       // The daemon has no row for this new chat yet: its create runs again with the same thread id (a Retry, or an
       // edited first message with its own id). The daemon answers a repeat from the first call.
       const chat = newChats.get(send.threadId)!
-      const done = await newChats.retry(send.threadId, chat.messageId === send.id ? undefined : { message: send.message, messageId: send.id })
-      if (done?.state === 'failed') return updatePending(send.threadId, send.id, { state: 'failed', error: asSendFailure(done.error ?? '') })
-      if (done?.adoptedId) return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, send.id)
-      if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+      const original = pendingFor(send.threadId).find((p) => p.id === chat.messageId)
+      if (send.id !== chat.messageId && original) {
+        // A follow-up typed while the chat was starting, or while its failure showed. The first prompt is
+        // still unsent, so it goes first, unchanged: this message must never replace it. (Edit removes the
+        // original bubble first, which is how an edited first message takes the other path below.)
+        if (chat.state === 'waiting') {
+          // Behind the queued create in the same outbox, so it goes when that machine takes the chat.
+          if (chat.machineId) return queueSend(chat.machineId, { thread_id: send.threadId, message: send.message, message_id: send.id })
+          return updatePending(send.threadId, send.id, { state: 'waiting' })
+        }
+        const done = await newChats.retry(send.threadId)
+        if (!done || done.state === 'failed') {
+          const error = asSendFailure(done?.error ?? '')
+          updatePending(send.threadId, chat.messageId, { state: 'failed', error, dismissed: false })
+          return updatePending(send.threadId, send.id, { state: 'failed', error, dismissed: false })
+        }
+        if (done.state === 'waiting') {
+          updatePending(send.threadId, chat.messageId, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+          if (done.machineId) return queueSend(done.machineId, { thread_id: send.threadId, message: send.message, message_id: send.id })
+          return updatePending(send.threadId, send.id, { state: 'waiting' })
+        }
+        if (done.adoptedId) {
+          await rpc().call('threads.send', { thread_id: done.adoptedId, message: send.message, message_id: send.id })
+          removePending(send.threadId, send.id)
+          return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, chat.messageId)
+        }
+        updatePending(send.threadId, chat.messageId, { state: 'accepted', error: undefined })
+        await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
+      } else {
+        const done = await newChats.retry(send.threadId, chat.messageId === send.id ? undefined : { message: send.message, messageId: send.id })
+        if (done?.state === 'failed') return updatePending(send.threadId, send.id, { state: 'failed', error: asSendFailure(done.error ?? ''), dismissed: false })
+        if (done?.adoptedId) return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, send.id)
+        if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+      }
     } else if (send.delivery === 'send') await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
     else await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message })
     updatePending(send.threadId, send.id, { state: 'accepted' })
@@ -481,7 +515,7 @@ export function retryPending(threadId: ThreadId, id: string) {
   if (!send) return
   const thread = getState().threads.find((t) => t.id === threadId) ?? getState().open.thread
   const live = thread?.status === 'running' || thread?.status === 'awaiting-approval'
-  const next: PendingSend = { ...send, delivery: send.delivery === 'steer' && !live ? 'send' : send.delivery, state: 'sending', error: undefined }
+  const next: PendingSend = { ...send, delivery: send.delivery === 'steer' && !live ? 'send' : send.delivery, state: 'sending', error: undefined, dismissed: false }
   addPending(next)
   if (next.delivery === 'send') track(threadId, deliverPending(next))
   else void deliverPending(next)
@@ -523,7 +557,12 @@ export function restoreToComposer(draftKey: string, parts: readonly ContentPart[
 // words already drafted for that chat are never overwritten.
 const waitingSeeds = new Map<string, SentDraft[]>()
 export function seedComposerDraft(draftKey: string, seed: { text: string; quotes?: readonly Quote[] }) {
-  const draft: SentDraft = { text: seed.text, attachments: [], references: null, quotes: seed.quotes }
+  seedComposerDraftFull(draftKey, { text: seed.text, attachments: [], references: null, quotes: seed.quotes })
+}
+
+/** A whole draft seeded into the composer showing `draftKey` (text, attachments, quotes), appending like a
+ *  restore, or waiting for that composer to mount. */
+export function seedComposerDraftFull(draftKey: string, draft: SentDraft) {
   const keys = [...restorers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const restore = restorers.get(keys.includes(focused) ? focused : keys[0] ?? '')
@@ -532,6 +571,22 @@ export function seedComposerDraft(draftKey: string, seed: { text: string; quotes
     return
   }
   restore(draft)
+}
+
+// A composer handing its unsent draft over (`ComposerView` registers by draft key): when a retried chat
+// lands under another thread id, what was typed while its failure showed moves with it instead of
+// staying behind in a composer nobody will open again. Taking clears the source composer.
+const draftTakers = new Map<string, () => SentDraft | null>()
+export function onComposerDraftTake(draftKey: string, take: () => SentDraft | null) {
+  draftTakers.set(draftKey, take)
+  return () => { if (draftTakers.get(draftKey) === take) draftTakers.delete(draftKey) }
+}
+/** The unsent draft of the composer showing `draftKey` (without its pane prefix), taken and cleared. */
+export function takeComposerDraft(draftKey: string, paneId = getFocusedPaneId()): SentDraft | null {
+  const keys = [...draftTakers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${paneId}:${draftKey}`
+  const take = draftTakers.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  return take?.() ?? null
 }
 
 // A send requested from outside the composer (the new-chat-from-selection dialog's Send, #290): the
@@ -795,7 +850,7 @@ export function launchNewChat(opts: {
   const started = newChats.start({ threadId: opts.threadId, messageId: send.id, message: opts.message, worktree: opts.worktree, thread: opts.thread, ...(opts.machine ? { machineId: opts.machine.id, machineName: opts.machine.name } : {}) }, opts.create)
   track(opts.threadId, started.then((chat) => {
     if (chat.adoptedId) return adoptNewChat(paneId, opts.threadId, chat.adoptedId, send.id)
-    if (chat.state === 'failed') updatePending(opts.threadId, send.id, { state: 'failed', error: asSendFailure(chat.error ?? '') })
+    if (chat.state === 'failed') updatePending(opts.threadId, send.id, { state: 'failed', error: asSendFailure(chat.error ?? ''), dismissed: false })
     // Queued for a machine that is away: the bubble stays, with no timeout, until the machine takes it (`watchOutbox`).
     else if (chat.state === 'waiting') updatePending(opts.threadId, send.id, { state: 'waiting', ...(chat.machineId ? { machineId: chat.machineId } : {}) })
     else if (chat.messageId === send.id) updatePending(opts.threadId, send.id, { state: 'accepted' })
@@ -822,6 +877,10 @@ export async function createOnMachine(target: Pick<MachineChoice, 'machineId' | 
 function adoptNewChat(paneId: string, from: ThreadId, to: ThreadId, sendId: string) {
   // A new chat is made on the machine the user is at.
   const client = localClient()
+  // Text typed into the failed chat's composer while its failure showed is carried into the retried
+  // chat's composer, never dropped with the old thread id.
+  const carried = takeComposerDraft(`thread:${from}`, paneId)
+  if (carried && (carried.text.trim() || carried.attachments.length || carried.quotes?.length)) seedComposerDraftFull(`thread:${to}`, carried)
   removePending(from, sendId)
   newChats.forget(from)
   void refreshLists().then(() => {

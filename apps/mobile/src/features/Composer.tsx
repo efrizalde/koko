@@ -678,7 +678,9 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (prompt && prompt !== lastPrompt.current) {
       lastPrompt.current = prompt;
-      setText(prompt);
+      // An edited failed message comes back without overwriting what was typed meanwhile:
+      // it appends after the draft, the way the desktop restore does.
+      setText((current) => (current.trim() && !current.includes(prompt) ? `${current}\n\n${prompt}` : prompt));
       input.current?.focus();
     }
   }, [prompt]);

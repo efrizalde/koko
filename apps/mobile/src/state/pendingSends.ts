@@ -34,7 +34,7 @@ export function settlePending(threadId: string, blocks: readonly Block[]) {
 /** `threads.send` that leaves a failed bubble instead of throwing. Resolves with the receipt, or null when it failed. */
 export async function sendWithPending(threadId: string, message: UserMessage, existing?: string) {
   const id = existing ?? randomUUID();
-  if (existing) pendingSends.update(threadId, id, { state: "sending", error: undefined });
+  if (existing) pendingSends.update(threadId, id, { state: "sending", error: undefined, dismissed: false });
   try {
     const receipt = await rpc("threads.send", { thread_id: threadId, message, message_id: id });
     if (existing) pendingSends.update(threadId, id, { state: "accepted" });
@@ -53,10 +53,15 @@ export async function sendWithPending(threadId: string, message: UserMessage, ex
       }
     }
     const error = errorText(e, { action: "send your message", machine: machineNameFor({ thread_id: threadId }) });
-    if (existing) pendingSends.update(threadId, id, { state: "failed", error });
+    if (existing) pendingSends.update(threadId, id, { state: "failed", error, dismissed: false });
     else pendingSends.add({ id, threadId, message, at: new Date().toISOString(), delivery: "send", state: "failed", error });
     return null;
   }
+}
+
+/** Dismiss a failure row: the bubble stays readable and copyable, without Try again/Edit. */
+export function dismissPending(send: PendingSend) {
+  pendingSends.update(send.threadId, send.id, { dismissed: true });
 }
 
 export function retryPending(send: PendingSend) {

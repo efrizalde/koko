@@ -35,7 +35,7 @@ import type { ThreadState } from "../state/transcript";
 import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { LongPressArea } from "./LongPressArea";
-import { editPending, retryPending, usePendingSend } from "../state/pendingSends";
+import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
 import { updateWaitingLabel, waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
 import {
@@ -406,12 +406,18 @@ export function UserMessageBubble({
             )}
           </ContextMenu>
         )}
-        {failed?.state === "failed" && (
+        {failed?.state === "failed" && !failed.dismissed && (
           <View style={{ alignItems: "flex-end", gap: space.xs }} accessibilityLiveRegion="polite">
+            <T variant="footnote" tone="negative" style={{ textAlign: "right", fontWeight: "600" }}>
+              Not sent
+            </T>
             <T variant="footnote" tone="negative" style={{ textAlign: "right" }}>
               {failed.error ?? "Couldn't send your message. Check the connection and try again."}
             </T>
             <View style={{ flexDirection: "row", gap: space.sm }}>
+              <Button size="medium" role="plain" onPress={() => dismissPending(failed)}>
+                Dismiss
+              </Button>
               <Button size="medium" role="plain" onPress={() => editPending(failed)}>
                 Edit
               </Button>
