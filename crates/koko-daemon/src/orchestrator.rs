@@ -74,6 +74,7 @@ mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
+mod rewind_guard;
 mod rotation;
 mod schedules;
 mod usage_pooled;
@@ -648,6 +649,12 @@ struct Inner {
     harness_wait_ms: std::sync::atomic::AtomicU64,
     /// Threads whose next session must fork the provider conversation at this point.
     pending_rewinds: Mutex<HashMap<ThreadId, RewindPoint>>,
+    /// Turns recent rewinds removed, so the event pump can skip assistant
+    /// output that was still in flight when a rewind committed (#556).
+    recent_removed_turns: std::sync::Mutex<rewind_guard::RecentRemovedTurns>,
+    /// Serializes recording a removal against the assistant write path, so
+    /// a delta cannot check, pass, and then write after the rewind event.
+    rewind_gate: std::sync::Mutex<()>,
     /// Regenerations in flight, by thread: a second regenerate while one is
     /// running returns it instead of sending another turn.
     regenerating: Mutex<HashMap<ThreadId, (TurnId, MessageId, bool)>>,
@@ -1698,6 +1705,8 @@ impl Orchestrator {
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
+                recent_removed_turns: std::sync::Mutex::new(Default::default()),
+                rewind_gate: std::sync::Mutex::new(()),
                 regenerating: Mutex::new(HashMap::new()),
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
                 queue_wakeup: Arc::new(Notify::new()),
@@ -2105,8 +2114,12 @@ impl Orchestrator {
             if t.inbound.is_some() {
                 continue;
             }
-            let last_turn = self.inner.store.events_for_thread(t.id)?.iter().rev().find_map(|e| match e.payload {
-                EventPayload::TurnStarted { .. } => e.turn_id,
+            // Open-turn recovery ignores turns a rewind removed: closing one
+            // would write a fresh terminal row for work the person undid.
+            let events = self.inner.store.events_for_thread(t.id)?;
+            let removed = rewind_guard::removed_turn_ids(&events);
+            let last_turn = events.iter().rev().find_map(|e| match e.payload {
+                EventPayload::TurnStarted { .. } => e.turn_id.filter(|turn_id| !removed.contains(turn_id)),
                 _ => None,
             });
             for a in self.inner.store.approvals_pending(Some(t.id))? {
@@ -5898,6 +5911,10 @@ impl Orchestrator {
         }
         let idx = order.iter().position(|turn| *turn == turn_id).unwrap();
         let previous_turn = idx.checked_sub(1).map(|previous| order[previous]);
+        // The turns this rewind removes, recorded on the rewind event itself
+        // and in the pump's recent set before the session closes, so output
+        // still in flight for one of them is skipped, never resurrected.
+        let removed_turn_ids: Vec<TurnId> = order[idx..].to_vec();
         let target = all.iter().find(|c| c.turn_id == turn_id).cloned();
         let previous = previous_turn.and_then(|turn| all.iter().find(|c| c.turn_id == turn).cloned());
         // Before anything is restored: a Pi turn from a session the thread left cannot be forked.
@@ -5928,6 +5945,28 @@ impl Orchestrator {
             commit = c.before.clone();
         }
         drop(checkpoint);
+        self.record_removed_turns(thread_id, &removed_turn_ids);
+        // A settled removed turn must not resume from its continuation buffer.
+        {
+            let sessions = self.inner.sessions.lock().await;
+            if let Some(live) = sessions.get(&thread_id) {
+                let mut continuation = live.continuation.lock().await;
+                if continuation.as_ref().is_some_and(|turn| removed_turn_ids.contains(&turn.id)) {
+                    *continuation = None;
+                }
+            }
+        }
+        {
+            let retained = self.inner.retained_sessions.lock().await;
+            for ((owner, _), (_, live)) in retained.iter() {
+                if *owner == thread_id {
+                    let mut continuation = live.continuation.lock().await;
+                    if continuation.as_ref().is_some_and(|turn| removed_turn_ids.contains(&turn.id)) {
+                        *continuation = None;
+                    }
+                }
+            }
+        }
         // The rewound turns' apps are gone, and the forked conversation may not hold what the others were sent.
         self.inner.store.mcp_app_context_drop(thread_id, turn_id)?;
         self.inner.store.mcp_app_context_forget_delivery(thread_id)?;
@@ -6002,7 +6041,13 @@ impl Orchestrator {
         self.emit(
             thread_id,
             Some(turn_id),
-            EventPayload::WorkspaceReverted { to_turn_id: turn_id, commit: commit.clone(), files_restored: restore_files, conversation },
+            EventPayload::WorkspaceReverted {
+                to_turn_id: turn_id,
+                commit: commit.clone(),
+                files_restored: restore_files,
+                conversation,
+                removed_turn_ids,
+            },
         )?;
         self.reset_background_compaction(thread_id, None, BackgroundCompactionDiscard::Reverted)?;
         // Drop the checkpoints and events' effect of turns from `turn_id` on: keep the log
@@ -6287,6 +6332,15 @@ impl Orchestrator {
     }
 
     async fn spawn_session(&self, thread: &Thread, rewind: Option<RewindPoint>) -> Result<Arc<LiveSession>> {
+        // Seed the pump's recent-removed set from the stored log, so output
+        // a resumed session replays for a rewound turn is still recognised
+        // after a daemon restart. Best effort: the transcript fold over the
+        // stored log remains the durable guard.
+        match self.inner.store.removed_turn_ids_for_thread(thread.id) {
+            Ok(removed) if !removed.is_empty() => self.record_removed_turns(thread.id, &removed),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(thread_id = %thread.id, %error, "could not seed rewound turns for this session"),
+        }
         let driver = self
             .inner
             .drivers
@@ -7162,6 +7216,29 @@ impl Orchestrator {
         if live.stop_cleanup.load(Ordering::Relaxed) && !retiring {
             return Ok(());
         }
+        // Assistant output for a turn a rewind removed, still in flight in
+        // this session's pump when the rewind committed: skip it before it
+        // touches any buffer, and move on so later events still land. The
+        // turn it would be attributed to is the active turn, else the
+        // settled turn it would resume, else the last turn (unscoped output
+        // folds onto it). A replacement turn on a new session attributes to
+        // itself and is never matched, even reusing the provider item id.
+        if rewind_guard::is_obsolete_assistant_event(&ev) {
+            let candidate = match live.turn.lock().await.as_ref().map(|turn| turn.id) {
+                Some(turn_id) => Some(turn_id),
+                None => match live.continuation.lock().await.as_ref().map(|turn| turn.id) {
+                    Some(turn_id) => Some(turn_id),
+                    None => *live.last_turn_id.lock().await,
+                },
+            };
+            if self.turn_was_removed(thread_id, candidate) {
+                let mut continuation = live.continuation.lock().await;
+                if continuation.as_ref().is_some_and(|turn| self.turn_was_removed(thread_id, Some(turn.id))) {
+                    *continuation = None;
+                }
+                return Ok(());
+            }
+        }
         let Some(ev) = self.subagent_take_event(thread_id, ev)? else { return Ok(()) };
         let starts_response = match &ev {
             DriverEvent::ResponseStarted => true,
@@ -7233,6 +7310,7 @@ impl Orchestrator {
             ev
         };
         let turn_id = if internal { None } else { turn_guard.as_ref().map(|t| t.id) };
+        let last_turn_id = *live.last_turn_id.lock().await;
         let response_event = matches!(
             &ev,
             DriverEvent::ImageReceived { .. }
@@ -7306,10 +7384,21 @@ impl Orchestrator {
                 }
             }
             DriverEvent::TextDelta { message_id, origin, delta } => {
+                // Second check in the serialized write path, under the gate
+                // that recording a removal takes: a rewind that committed
+                // after the pump check still wins over this write.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 let id = map_message_delta(&mut turn_guard, &origin, &message_id);
                 self.emit(thread_id, turn_id, EventPayload::AssistantTextDelta { message_id: id, origin, delta })?;
             }
             DriverEvent::ThinkingDelta { message_id, origin, delta } => {
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 let id = map_message_delta(&mut turn_guard, &origin, &message_id);
                 self.emit(thread_id, turn_id, EventPayload::AssistantThinkingDelta { message_id: id, origin, delta })?;
             }
@@ -7331,6 +7420,12 @@ impl Orchestrator {
                 }
             }
             DriverEvent::MessageCompleted { message_id, origin, text, thinking } => {
+                // A late completion for a removed turn must not empty or
+                // reconcile the replacement reply that reused its item id.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 let id = map_message_completion(&mut turn_guard, &origin, &message_id);
                 if origin.is_root()
                     && !text.trim().is_empty()

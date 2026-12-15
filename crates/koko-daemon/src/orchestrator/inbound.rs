@@ -1005,8 +1005,9 @@ impl Orchestrator {
         let threads = self.inner.store.threads_list(None, true)?;
         for mut thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
             let events = self.inner.store.events_for_thread(thread.id)?;
+            let removed = super::rewind_guard::removed_turn_ids(&events);
             let open_turn = events.iter().rev().find_map(|event| match &event.payload {
-                EventPayload::TurnStarted { .. } => event.turn_id,
+                EventPayload::TurnStarted { .. } => event.turn_id.filter(|turn_id| !removed.contains(turn_id)),
                 _ => None,
             });
             let open_turn = open_turn.filter(|turn_id| {
