@@ -8,6 +8,10 @@ expression: scopes
   - "access:write"
 - - daemon.activity
   - "orchestration:read"
+- - daemon.drain
+  - "access:write"
+- - daemon.drain_cancel
+  - "access:write"
 - - storage.stats
   - "orchestration:read"
 - - storage.reclaim

@@ -127,6 +127,67 @@ pub enum KeepAwakeStatus {
 }
 method!(DaemonActivityMethod, "daemon.activity", Some(Scope::OrchestrationRead), Empty, DaemonActivity);
 
+// ---- daemon drain (issue #305) ----
+
+/// One category of in-flight work that can hold a restart or update back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonDrainCategory {
+    /// Turns running or waiting on an approval.
+    Turns,
+    /// Follow-ups waiting in a thread queue.
+    QueueWrites,
+    /// Approvals and questions waiting for a person.
+    Interactions,
+    /// Schedule runs being started.
+    Scheduler,
+    /// Live terminals.
+    Terminals,
+    /// Sign-ins, session imports, and agent updates in progress.
+    Background,
+    /// Work owed to or running on other machines.
+    Remote,
+}
+
+/// How much of one category is still in flight. `count` is absent when the
+/// daemon could not read that category: unknown is never reported as zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonDrainBlocker {
+    pub category: DaemonDrainCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// What the count is made of, for the person reading the report.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonDrainParams {
+    /// How long to wait for in-flight work to settle before deferring.
+    /// Absent takes the daemon default; 0 only reports. The daemon clamps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    /// Why the drain is happening ("update", "restart"), named in refusals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The outcome of a drain. Exactly one of `settled`, `deferred`, and
+/// `cancelled` holds: settled means admission stays closed so the caller may
+/// restart or update; deferred and cancelled mean admission has resumed and
+/// nothing was lost or duplicated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonDrainReport {
+    /// The drain epoch. Sends admitted before it cannot create work after it.
+    pub epoch: u64,
+    pub settled: bool,
+    pub deferred: bool,
+    pub cancelled: bool,
+    /// Every category, with its count at the end of the wait.
+    pub blockers: Vec<DaemonDrainBlocker>,
+}
+method!(DaemonDrain, "daemon.drain", Some(Scope::AccessWrite), DaemonDrainParams, DaemonDrainReport);
+method!(DaemonDrainCancel, "daemon.drain_cancel", Some(Scope::AccessWrite), Empty, DaemonDrainReport);
+
 // ---- storage (issue #298) ----
 
 fn is_zero_u64(value: &u64) -> bool {
@@ -7503,6 +7564,8 @@ registry!(
     DaemonInfoMethod,
     DaemonShutdown,
     DaemonActivityMethod,
+    DaemonDrain,
+    DaemonDrainCancel,
     StorageStatsGet,
     StorageReclaim,
     SessionsList,

@@ -112,6 +112,20 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             });
             ok(Empty {})
         }
+        DaemonDrain::NAME => {
+            if !crate::auth::is_bootstrap(state, &ctx.principal) {
+                return Err(RpcError::new(codes::FORBIDDEN, "daemon drain requires the local bootstrap client"));
+            }
+            let p: DaemonDrainParams = parse_or_default(params)?;
+            let timeout = p.timeout_ms.map(std::time::Duration::from_millis).unwrap_or(crate::drain::DEFAULT_TIMEOUT);
+            ok(crate::drain::drain(state, p.reason.as_deref().unwrap_or("a restart"), timeout).await)
+        }
+        DaemonDrainCancel::NAME => {
+            if !crate::auth::is_bootstrap(state, &ctx.principal) {
+                return Err(RpcError::new(codes::FORBIDDEN, "daemon drain requires the local bootstrap client"));
+            }
+            ok(crate::drain::cancel(state).await)
+        }
         SessionsList::NAME => {
             let p: SessionsListParams = parse(params)?;
             if let Some(id) = p.project_id {
@@ -1148,6 +1162,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueuedMessage = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
+            // A new queue write is new work: refused retryably during a drain (#305).
+            state.drain.refuse_if_closed().map_err(|e| bad(e.into()))?;
             state.orchestrator.enqueue(p).map_err(bad)?;
             ok(Empty {})
         }
@@ -1438,6 +1454,8 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
             };
             require_terminal_folder(&cwd)?;
+            // A new terminal is new work: refused retryably during a drain (#305).
+            state.drain.refuse_if_closed().map_err(|e| bad(e.into()))?;
             let t = state.terminals.create(p.terminal_id, p.thread_id, cwd, p.cols, p.rows, p.command).map_err(internal)?;
             ok(t.info())
         }

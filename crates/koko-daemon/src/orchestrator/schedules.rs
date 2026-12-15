@@ -125,7 +125,7 @@ pub(super) struct ScheduleState {
     changed: Option<broadcast::Sender<SchedulesChangedNotification>>,
     kick: Notify,
     /// Runs being started now, so the loop and a recovery never start one twice at once.
-    launching: Mutex<HashSet<ScheduleRunId>>,
+    pub(super) launching: Mutex<HashSet<ScheduleRunId>>,
     /// Held while shared schedules (#300) are read from the repositories or approved, so one key never becomes two rows
     /// and an approval sees the file as it is.
     repo_sync: Mutex<()>,
@@ -1163,6 +1163,11 @@ impl Orchestrator {
 
     /// Fire every schedule due at `now`. Each due time is claimed before anything starts.
     pub(crate) async fn schedules_fire_due(&self, now: DateTime<Utc>) -> Result<()> {
+        // During a drain due runs wait unclaimed (#305), like the wake gate
+        // below: their due times stay put and catch-up fires them after.
+        if self.inner.drain.is_draining() {
+            return Ok(());
+        }
         let schedules = self.inner.store.schedules_list(None)?;
         // Confirmed wake (#419): while it is unconfirmed, due runs wait unclaimed. Their due times stay
         // put, so nothing is dropped and catch-up coalesces whatever passed once the gate opens.
