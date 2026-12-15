@@ -47,6 +47,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             // Reviewed: the reply preview is what the title already hints at, and only member machines of the same
             // owner receive or keep it (`keep_network_data`).

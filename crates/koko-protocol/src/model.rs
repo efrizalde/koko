@@ -733,6 +733,15 @@ pub struct Thread {
     /// a thread upsert never touches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_layout: Option<DiffLayout>,
+    /// The branch the checkout was on when this thread last ran, for a local
+    /// (non-worktree, single-repository) thread: clients compare it with the
+    /// checkout's current branch and warn before a send resumes the thread
+    /// on a different one. Absent for worktree and group threads, a detached
+    /// or non-git checkout, and threads that have not run since this was
+    /// recorded. Only thread creation and a send write it; a thread upsert
+    /// never clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// The person's own labels for organizing the sidebar (urgent, waiting,
     /// experiment). Only `threads.update` writes them; they never reach the
     /// agent. Bounded by [`normalize_thread_tags`].

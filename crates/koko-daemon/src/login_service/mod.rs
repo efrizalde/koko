@@ -458,16 +458,35 @@ pub fn already_served(root: &Path) -> bool {
     let Some(port) = std::fs::read_to_string(root.join("daemon.port")).ok().and_then(|text| text.trim().parse::<u16>().ok()) else {
         return false;
     };
-    port != 0 && root.join("daemon.listen").exists() && answers_health(port)
+    if port == 0 {
+        return false;
+    }
+    let Ok(listen) = std::fs::read_to_string(root.join("daemon.listen")) else { return false };
+    health_candidates(&listen, port).iter().any(|addr| answers_health(*addr))
 }
 
-/// Whether a Koko daemon answers `GET /health` on this loopback port, not merely something listening.
-fn answers_health(port: u16) -> bool {
+/// The addresses worth probing for the recorded daemon: the one it bound (IPv6 loopback or a
+/// single specific address included), a wildcard mapped to its family's loopback with the other
+/// family behind it, or both loopbacks when the record does not parse.
+fn health_candidates(listen: &str, port: u16) -> Vec<std::net::SocketAddr> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let loopback = |ip: IpAddr| SocketAddr::new(ip, port);
+    match listen.trim().parse::<SocketAddr>() {
+        Ok(bound) if bound.port() == port && bound.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) => {
+            vec![loopback(Ipv6Addr::LOCALHOST.into()), loopback(Ipv4Addr::LOCALHOST.into())]
+        }
+        Ok(bound) if bound.port() == port && bound.ip().is_unspecified() => vec![loopback(Ipv4Addr::LOCALHOST.into())],
+        Ok(bound) if bound.port() == port => vec![bound],
+        _ => vec![loopback(Ipv4Addr::LOCALHOST.into()), loopback(Ipv6Addr::LOCALHOST.into())],
+    }
+}
+
+/// Whether a Koko daemon answers `GET /health` at this address, not merely something listening.
+fn answers_health(addr: std::net::SocketAddr) -> bool {
     use std::io::{Read, Write};
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    if stream.write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_err() {
+    if stream.write_all(format!("GET /health HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes()).is_err() {
         return false;
     }
     let mut answer = String::new();

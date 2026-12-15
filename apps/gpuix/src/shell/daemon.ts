@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import type { Endpoint } from '../../../../packages/koko-client/src/client.ts'
 import { PROTOCOL_VERSION, type DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
 import { normalizeDaemonUrl } from '../../../../packages/koko-client/src/address.ts'
-import { compareVersions } from './platform.ts'
+import { compareVersions, endpointCandidates, formatHost } from './platform.ts'
 
 export function desktopVersion() {
   if (process.env.KOKO_GPUIX_VERSION) return process.env.KOKO_GPUIX_VERSION
@@ -233,7 +233,15 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
       if (!options.token) throw Error('Set KOKO_TOKEN for the daemon configured by KOKO_URL')
       endpoint = { url: normalizeDaemonUrl(options.url!), token: options.token }
     } else {
-      try { const port = await preferredDaemonPort(root); if (port) endpoint = { url: `ws://127.0.0.1:${port}/ws`, token: (await readFile(path.join(root, 'daemon.token'), 'utf8')).trim() } }
+      try {
+        const port = await preferredDaemonPort(root)
+        if (port) {
+          // A daemon already running may listen on IPv6 loopback or one specific address.
+          const listen = await readFile(path.join(root, 'daemon.listen'), 'utf8').catch(() => undefined)
+          const bound = endpointCandidates(listen, port).find(candidate => candidate.port === port) ?? endpointCandidates(undefined, port)[0]!
+          endpoint = { url: `ws://${formatHost(bound.host)}:${bound.port}/ws`, token: (await readFile(path.join(root, 'daemon.token'), 'utf8')).trim() }
+        }
+      }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
     }
     // A busy local daemon or a slow first frame (software rendering) can miss the quick probe. Starting a second

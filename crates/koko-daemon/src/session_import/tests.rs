@@ -584,6 +584,58 @@ async fn resuming_one_session_still_makes_its_own_project_and_stamps_now() {
 }
 
 #[tokio::test]
+async fn resuming_a_session_in_a_chat_folder_makes_a_free_chat_not_a_project() {
+    let f = fixture();
+    let chat = f.root.join("data/free-chat").join(uuid::Uuid::now_v7().to_string());
+    std::fs::create_dir_all(&chat).unwrap();
+    f.claude("in-chat", &chat, days(20));
+    let thread = f
+        .state
+        .orchestrator
+        .resume_external_session(SessionsResumeParams {
+            provider: ProviderKind::ClaudeCode,
+            session_id: "in-chat".into(),
+            project_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(thread.project_id, koko_protocol::FREE_CHAT_PROJECT_ID);
+    assert_eq!(thread.cwd, chat.to_string_lossy());
+    assert!(f.state.store.projects_list().unwrap().is_empty(), "a chat folder never becomes a user project");
+
+    // The legacy shared root still resumes as a free chat.
+    let legacy = f.root.join("data/free-chat");
+    f.claude("legacy", &legacy, days(20));
+    let thread = f
+        .state
+        .orchestrator
+        .resume_external_session(SessionsResumeParams { provider: ProviderKind::ClaudeCode, session_id: "legacy".into(), project_id: None })
+        .await
+        .unwrap();
+    assert_eq!(thread.project_id, koko_protocol::FREE_CHAT_PROJECT_ID);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resuming_a_session_whose_chat_folder_escapes_the_root_is_refused() {
+    let f = fixture();
+    let outside = f.dir("outside", false);
+    let root = f.root.join("data/free-chat");
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    f.claude("escape", &root.join("escape"), days(20));
+    let error = f
+        .state
+        .orchestrator
+        .resume_external_session(SessionsResumeParams { provider: ProviderKind::ClaudeCode, session_id: "escape".into(), project_id: None })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("escapes"), "{error}");
+    assert!(f.state.store.projects_list().unwrap().is_empty(), "the escape was not registered as a project");
+}
+
+#[tokio::test]
 async fn antigravity_conversations_group_by_repository_and_import_with_their_cards() {
     let f = fixture();
     let repo = f.dir("app", true);

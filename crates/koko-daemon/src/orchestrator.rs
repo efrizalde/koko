@@ -38,6 +38,7 @@ mod delegation;
 mod federated_tools;
 pub(crate) mod fork_machine;
 mod fork_turn;
+mod free_chat;
 pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
@@ -2198,6 +2199,8 @@ impl Orchestrator {
             thread.keep_out_of_older = current.keep_out_of_older;
             // Only `threads.update`'s diff-layout choice changes it; a stale copy must not undo it.
             thread.diff_layout = current.diff_layout;
+            // Only creation and a send record the branch a local thread runs on; a stale copy must not undo it.
+            thread.branch = current.branch;
             // Only `threads.update`'s tag edit changes them; a stale copy must not undo it.
             thread.tags = current.tags;
         }
@@ -2289,6 +2292,10 @@ impl Orchestrator {
         let p = koko_git::simplify_path(&p.canonicalize().with_context(|| format!("project path {path} does not exist"))?);
         if !p.is_dir() {
             return Err(anyhow!("{} is not a directory", p.display()));
+        }
+        // A free-chat folder belongs to its chat, never to a project.
+        if self.classify_free_chat_path(&p)?.is_some() {
+            return Err(anyhow!("Free-chat folders can't be added as a project. Start a free chat instead."));
         }
         let path = p.to_string_lossy().to_string();
         if let Some(space_id) = space_id
@@ -2407,6 +2414,9 @@ impl Orchestrator {
         let owners = store.session_thread_owners(params.provider, &instance, &[&params.session_id])?;
         let existing = owners.get(&params.session_id).map(|id| store.thread_get(*id)).transpose()?.flatten();
         if let Some(mut thread) = existing {
+            if is_free_chat_project(thread.project_id) {
+                self.validate_free_chat_cwd(&thread)?;
+            }
             if thread.status == ThreadStatus::Archived {
                 thread.status = ThreadStatus::Idle;
                 self.inner.store.thread_upsert(&thread)?;
@@ -2436,7 +2446,12 @@ impl Orchestrator {
                 session.cwd
             ));
         }
-        let project = self.add_project(session.cwd.clone(), None, None)?;
+        // A session in a chat folder resumes as a free chat; one claiming
+        // the free-chat root but resolving outside it is refused there.
+        let project = match self.free_chat_project_for_path(&cwd)? {
+            Some(project) => project,
+            None => self.add_project(session.cwd.clone(), None, None)?,
+        };
         let (mut thread, _created) = self
             .adopt_session_history(
                 AdoptSession { project, instance, history, imported_profile, updated_at: Utc::now(), announce_history: true },
@@ -2455,8 +2470,21 @@ impl Orchestrator {
     /// transaction. `created` is false when the session was already imported (the
     /// existing thread comes back untouched). Starts no turn and sends no prompt.
     pub(crate) async fn adopt_session_history(&self, adopt: AdoptSession, settings: &Settings) -> Result<(Thread, bool)> {
-        let AdoptSession { project, instance, history, imported_profile, updated_at, announce_history } = adopt;
+        let AdoptSession { mut project, instance, history, imported_profile, updated_at, announce_history } = adopt;
         let session = history.session;
+        // A session in a chat folder is a free chat whatever project the
+        // caller grouped it under; a claimed free chat outside the root,
+        // or a path escaping it, is refused.
+        match self.classify_free_chat_path(Path::new(&session.cwd))? {
+            Some(_) => project = self.ensure_free_chat_project()?,
+            None if is_free_chat_project(project.id) => {
+                return Err(anyhow!(
+                    "The session folder {} is outside the free-chat folder, so it cannot resume as a free chat.",
+                    session.cwd
+                ));
+            }
+            None => {}
+        }
         // A session in a group folder joins the group like a local chat: every member. Its cwd stays the
         // session's own spelling, which the harness resumes by.
         let members = if project.kind == ProjectKind::Group {
@@ -2499,6 +2527,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -2622,7 +2651,7 @@ impl Orchestrator {
     }
 
     async fn create_thread_with_id(&self, params: methods::ThreadsCreateParams, id: ThreadId) -> Result<Thread> {
-        let free_chat = params.project_id.is_none();
+        let free_chat = params.project_id.is_none_or(is_free_chat_project);
         let mut project = match params.project_id {
             Some(project_id) => self.inner.store.project_get(project_id)?.ok_or_else(|| anyhow!("project not found"))?,
             None => self.ensure_free_chat_project()?,
@@ -2709,7 +2738,17 @@ impl Orchestrator {
             }
             None
         };
-        let cwd = worktree.as_ref().map(|w| w.path.clone()).unwrap_or_else(|| project.path.clone());
+        // A free chat gets its own folder under the shared root, so its
+        // files are invisible to every other free chat.
+        let cwd = if free_chat {
+            self.create_free_chat_folder(&project, id)?.to_string_lossy().into_owned()
+        } else {
+            worktree.as_ref().map(|w| w.path.clone()).unwrap_or_else(|| project.path.clone())
+        };
+        // A local thread records the branch it starts on, so a later resume
+        // after the checkout switched branches can be named first (#199).
+        // Worktree and group threads carry their own branch state.
+        let branch = if worktree.is_none() && members.is_empty() && !free_chat { Repo::new(&cwd).current_branch().await } else { None };
         let thread = Thread {
             id,
             project_id: project.id,
@@ -2734,6 +2773,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: params.quoted_from.clone(),
@@ -2762,6 +2802,7 @@ impl Orchestrator {
     /// The hidden project free chats run in, created on first use (a free chat, or `skills.list` before any).
     pub(crate) fn ensure_free_chat_project(&self) -> Result<Project> {
         if let Some(project) = self.inner.store.project_get(FREE_CHAT_PROJECT_ID)? {
+            std::fs::create_dir_all(&project.path)?;
             return Ok(project);
         }
         let path = self.inner.paths.root.join("free-chat");
@@ -3149,6 +3190,11 @@ impl Orchestrator {
             self.prepare_harness_switch(&current, &selected_target, selected_mode).await?;
         }
         self.restore_worktree_if_cleaned(&current).await?;
+        // The branch this send resumes on, read before the command gate (the
+        // gate is a plain mutex and git is async). Applied only once the send
+        // is admitted below, so a refused send records nothing (#199).
+        let resume_branch =
+            if current.worktree.is_none() && current.members.is_empty() { Repo::new(&current.cwd).current_branch().await } else { None };
         if selected_target.provider == current.provider
             && !matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
             && let Some(mode) = selected_mode
@@ -3295,6 +3341,13 @@ impl Orchestrator {
             thread.title = title_from_message(&message);
         }
         thread.status = ThreadStatus::Running;
+        // Sending resumes the thread on the checkout's current branch: record
+        // it before publishing, so the notice clears and the next switch is
+        // measured from here. A detached or non-git checkout records nothing.
+        if let Some(branch) = resume_branch {
+            self.inner.store.thread_set_branch(thread.id, Some(&branch))?;
+            thread.branch = Some(branch);
+        }
         // Any new turn brings a thread back from Older.
         self.older_turn_started(&mut thread)?;
         let thread = self.update_thread(thread)?;
@@ -6108,6 +6161,10 @@ impl Orchestrator {
             .get(thread.provider.kind)
             .ok_or_else(|| anyhow!("provider {} is not available in this build", thread.provider.kind))?;
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found"))?;
+        // A free chat starts only in its own folder (or the legacy shared
+        // root); a folder escaping the root is refused before any spawn.
+        let session_cwd =
+            if is_free_chat_project(thread.project_id) { self.validate_free_chat_cwd(thread)? } else { PathBuf::from(&thread.cwd) };
         let mut provider_settings =
             crate::settings::provider_settings(&self.inner.settings.get(), thread.provider.kind, Some(&project.path));
         provider_settings.env = self.account_environment(thread)?;
@@ -6250,7 +6307,7 @@ impl Orchestrator {
             }
         }
         let config = SessionConfig {
-            cwd: PathBuf::from(&thread.cwd),
+            cwd: session_cwd,
             model: thread.model.clone(),
             effort: thread.effort.clone(),
             permission_mode: thread.permission_mode,
@@ -8873,7 +8930,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn free_chat_uses_a_hidden_neutral_workspace() {
+    async fn free_chats_each_get_their_own_hidden_folder() {
         let root = std::env::temp_dir().join(format!("koko-free-chat-test-{}", Uuid::now_v7()));
         let paths = Paths::resolve(Some(root.clone())).unwrap();
         let settings = SettingsStore::load(&paths.settings).unwrap();
@@ -8903,11 +8960,57 @@ mod tests {
             .unwrap();
 
         assert_eq!(thread.project_id, FREE_CHAT_PROJECT_ID);
-        assert_eq!(PathBuf::from(&thread.cwd), root.join("free-chat"));
+        assert_eq!(PathBuf::from(&thread.cwd), root.join("free-chat").join(thread.id.to_string()));
         assert!(PathBuf::from(&thread.cwd).is_dir());
         assert!(store.projects_list().unwrap().is_empty(), "the neutral workspace is not a user project");
         assert!(store.project_get(FREE_CHAT_PROJECT_ID).unwrap().is_some());
         assert!(store.project_delete(FREE_CHAT_PROJECT_ID).is_err());
+
+        // A second free chat gets its own folder and cannot see the first
+        // chat's files through its working directory.
+        std::fs::write(PathBuf::from(&thread.cwd).join("experiment.txt"), "one").unwrap();
+        let second = orchestrator
+            .create_thread(methods::ThreadsCreateParams {
+                pin_account: false,
+                project_id: None,
+                provider: ProviderInstance::default_for(ProviderKind::Codex),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                title: Some("Another free chat".into()),
+                message: None,
+                thread_id: None,
+                message_id: None,
+                members: None,
+                base_branches: None,
+                quoted_from: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(PathBuf::from(&second.cwd), root.join("free-chat").join(second.id.to_string()));
+        assert!(!PathBuf::from(&second.cwd).join("experiment.txt").exists());
+
+        // A chat folder is never resolved as belonging to a project, and a
+        // legacy chat in the shared root still validates.
+        assert!(orchestrator.add_project(thread.cwd.clone(), None, None).is_err());
+        let mut legacy = thread.clone();
+        legacy.cwd = root.join("free-chat").to_string_lossy().into_owned();
+        assert!(orchestrator.validate_free_chat_cwd(&legacy).is_ok());
+        let mut escaped = thread.clone();
+        escaped.cwd = root.to_string_lossy().into_owned();
+        assert!(orchestrator.validate_free_chat_cwd(&escaped).is_err());
+
+        // Deleting a chat removes its folder and nothing outside it; the
+        // other chat and the shared root stay.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, PathBuf::from(&thread.cwd).join("linked")).unwrap();
+        orchestrator.delete_thread(thread.id).await.unwrap();
+        assert!(!PathBuf::from(&thread.cwd).exists(), "the deleted chat's folder is gone");
+        assert!(root.join("free-chat").is_dir(), "the shared root stays");
+        assert!(PathBuf::from(&second.cwd).is_dir(), "the other chat's folder stays");
+        assert!(root.join("settings.json").exists() || root.is_dir(), "a symlink inside was not followed");
 
         let rejected = orchestrator
             .create_thread(methods::ThreadsCreateParams {
@@ -9260,6 +9363,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -9685,6 +9789,7 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 diff_layout: None,
+                branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
                 quoted_from: None,
@@ -14109,6 +14214,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
+    include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");

@@ -480,6 +480,14 @@ export interface Thread {
    */
   diff_layout?: DiffLayout | null;
   /**
+   * The branch the checkout was on when this thread last ran, for a local
+   * (non-worktree, single-repository) thread. Clients compare it with the
+   * checkout's current branch and warn before a send resumes the thread on
+   * a different one. Absent for worktree and group threads, a detached or
+   * non-git checkout, and threads that have not run since this was recorded.
+   */
+  branch?: string | null;
+  /**
    * The person's own labels for organizing the sidebar (#307). Absent when
    * untagged; only `threads.update` writes them and they never reach the
    * agent. At most 8 tags of 24 characters (`threadTags.ts`).
@@ -2471,7 +2479,7 @@ export interface ThreadsReadResult {
 export interface ThreadsCreateParams {
   /** Pin the selected account, including the CLI account. */
   pin_account?: boolean;
-  /** Omit to create a free chat in the daemon-owned neutral workspace. */
+  /** Omit to create a free chat in its own daemon-owned folder. */
   project_id?: ProjectId;
   provider: ProviderInstance;
   model?: string;

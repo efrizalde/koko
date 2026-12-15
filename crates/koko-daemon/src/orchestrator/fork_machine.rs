@@ -735,6 +735,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,
             quoted_from: None,

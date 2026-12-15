@@ -899,9 +899,9 @@ impl Orchestrator {
                     return Ok(true);
                 }
                 // Archiving first stops the turn, closes the session, cleans worktrees and tells clients
-                // the thread left their lists; the row and its history go after.
-                self.archive_thread(thread_id).await?;
-                self.inner.store.thread_delete(thread_id)?;
+                // the thread left their lists; the row, its history and a
+                // free chat's own folder go after.
+                self.delete_thread(thread_id).await?;
                 Ok(true)
             }
         }

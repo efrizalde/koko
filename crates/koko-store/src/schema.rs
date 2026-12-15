@@ -1007,6 +1007,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN tags TEXT;
     COMMIT;
     ",
+    // The branch a local thread's checkout was on when it last ran (#199), so
+    // the composer can warn before a send resumes it on a different branch.
+    // NULL for worktree and group threads and threads that have not run since.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN branch TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
