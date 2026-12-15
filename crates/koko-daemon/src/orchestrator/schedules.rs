@@ -1895,7 +1895,7 @@ impl Orchestrator {
                 Ok(result)
             };
             if let Some(check) = &launch.pre_run_check {
-                match self.schedule_command(launch, check, project, CHECK_TIMEOUT).await {
+                match Box::pin(self.schedule_command(launch, check, project, CHECK_TIMEOUT)).await {
                     CommandRun::Exited { code: Some(0), output } => check_output = output,
                     CommandRun::Exited { code, output } => {
                         let reason = match code {
@@ -1920,7 +1920,7 @@ impl Orchestrator {
                 }
             }
             if let Some(script) = &launch.script {
-                let result = match self.schedule_command(launch, script, project, SCRIPT_TIMEOUT).await {
+                let result = match Box::pin(self.schedule_command(launch, script, project, SCRIPT_TIMEOUT)).await {
                     CommandRun::Exited { code: Some(0), output } => ScheduleLaunchResult::ScriptSucceeded { check_output, output },
                     CommandRun::Exited { code, output } => ScheduleLaunchResult::ScriptFailed {
                         reason: match code {
@@ -1962,31 +1962,31 @@ impl Orchestrator {
                 }
                 Some(MoveState::Departed | MoveState::Departing) => {}
                 _ => {
-                    return self.schedule_continue_here(thread_id, &thread, launch, message, check_output).await;
+                    return Box::pin(self.schedule_continue_here(thread_id, &thread, launch, message, check_output)).await;
                 }
             }
         }
         let provider = self.schedule_provider_here(&launch.provider);
-        let thread = self
-            .create_thread(methods::ThreadsCreateParams {
-                pin_account: provider.instance != "default",
-                project_id: Some(project_id),
-                provider,
-                model: launch.model.clone(),
-                effort: launch.effort.clone(),
-                permission_mode: launch.permission_mode,
-                use_worktree: None,
-                base_branch: None,
-                title: Some(launch.schedule_name.clone()),
-                message: Some(message),
-                thread_id: Some(launch.thread_id),
-                message_id: Some(launch.message_id),
-                members: None,
-                base_branches: None,
-                quoted_from: None,
-                comparison_group_id: None,
-            })
-            .await?;
+        // Boxed, as the calls above: inline, these futures made this one big enough to overflow a 2 MB stack.
+        let thread = Box::pin(self.create_thread(methods::ThreadsCreateParams {
+            pin_account: provider.instance != "default",
+            project_id: Some(project_id),
+            provider,
+            model: launch.model.clone(),
+            effort: launch.effort.clone(),
+            permission_mode: launch.permission_mode,
+            use_worktree: None,
+            base_branch: None,
+            title: Some(launch.schedule_name.clone()),
+            message: Some(message),
+            thread_id: Some(launch.thread_id),
+            message_id: Some(launch.message_id),
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+        }))
+        .await?;
         Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output, queued: false })
     }
 
