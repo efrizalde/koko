@@ -303,6 +303,16 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     if let Some(format) = crate::orchestrator::audio_capability::sniff_audio(&body[..body.len().min(64 * 1024)]) {
         media_type = format.media_type.into();
     }
+    // An image is classified by its bytes (#535): a JPEG saved as `.png` is
+    // stored as the JPEG it is, so previews and the model path agree. Bytes
+    // that do not decode keep the reported type here; the send path turns
+    // them into a readable error naming the file instead of inlining them.
+    if crate::orchestrator::image_validation::claims_image(&name, &media_type) {
+        let bytes = body.clone();
+        if let Ok(Ok(mime)) = tokio::task::spawn_blocking(move || crate::orchestrator::image_validation::validate(&bytes)).await {
+            media_type = mime.into();
+        }
+    }
     let id = upload_id.unwrap_or_else(Uuid::now_v7);
     if let Err(e) = std::fs::create_dir_all(&state.paths.assets) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
