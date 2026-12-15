@@ -15,8 +15,11 @@ import {
   reportWithStagedImages,
   stagedImageName,
   stagedImageSize,
+  unrecognizedEventsSection,
   type ProblemReport,
 } from '../../../../packages/koko-client/src/report.ts'
+import type { UnrecognizedEventEntry } from '../../../../packages/koko-client/src/types.ts'
+import { getClient } from '../state.ts'
 import { contentHash } from '../composer/attached.ts'
 import { clipboardAttachments } from '../composer/clipboard.ts'
 import { isStrayPaste } from '../composer/strayTyping.ts'
@@ -55,6 +58,30 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
   const [title, setTitle] = useState(draft.title)
   const [body, setBody] = useState(draft.body)
   const [staged, setStaged] = useState<StagedImage[]>([])
+  // Unrecognized provider events captured on this machine. They join the report only when the
+  // person adds them here, landing in the editable body where they can be checked or removed.
+  const [diagnostics, setDiagnostics] = useState<UnrecognizedEventEntry[]>([])
+  const [diagnosticsAdded, setDiagnosticsAdded] = useState(false)
+  useEffect(() => {
+    let live = true
+    void getClient()
+      ?.call('diagnostics.unrecognized', {})
+      .then((result) => {
+        if (live) setDiagnostics(result.entries ?? [])
+      })
+      .catch(() => {
+        // An older daemon has no diagnostics to offer.
+      })
+    return () => {
+      live = false
+    }
+  }, [])
+  const addDiagnostics = () => {
+    const section = unrecognizedEventsSection(diagnostics)
+    if (!section) return
+    setBody((current) => `${current.trimEnd()}\n\n${section}`)
+    setDiagnosticsAdded(true)
+  }
   const stagedRef = useRef(staged)
   stagedRef.current = staged
   // The whole issue fits on screen when the window allows (it starts with the caret at the end, which scrolls a taller text to its last lines).
@@ -149,6 +176,17 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
       <Label color={t.text} size={17} lineHeight={22} weight={600}>Report a problem</Label>
       <TextField testId="report-title" label="Title" value={title} onChange={setTitle} width="100%" />
       <TextArea testId="report-body" label="Details" value={body} onChange={setBody} minRows={Math.min(rows, Math.max(8, draft.body.split('\n').length))} maxRows={rows} width="100%" style={{ fontSize: 12 }} />
+      {diagnostics.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Label color={t.text} size={13} weight={600}>{`Unrecognized provider events (${diagnostics.length})`}</Label>
+            <Button testId="report-add-diagnostics" variant="ghost" size="sm" disabled={diagnosticsAdded} onClick={addDiagnostics}>{diagnosticsAdded ? 'Added' : 'Add to report'}</Button>
+          </div>
+          <Label color={t.textSecondary} size={12} lineHeight={16}>
+            Event types your harnesses sent that Koko does not map yet, with redacted samples. They are not included unless you add them, and you can edit or remove the added text above before sending.
+          </Label>
+        </div>
+      )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <Label color={t.text} size={13} weight={600}>{staged.length ? `Screenshots (${staged.length})` : 'Screenshots'}</Label>

@@ -556,6 +556,16 @@ expression: schema_for!(NetworkStatus)
         "running": {
           "type": "boolean"
         },
+        "issue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TailscaleIssue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "self_ip": {
           "type": [
             "string",
@@ -608,6 +618,20 @@ expression: schema_for!(NetworkStatus)
       "required": [
         "installed",
         "running"
+      ]
+    },
+    "TailscaleIssue": {
+      "description": "Why this machine cannot use Tailscale for discovery.",
+      "type": "string",
+      "enum": [
+        "missing",
+        "unresponsive",
+        "stopped",
+        "sign_in",
+        "approval",
+        "starting",
+        "offline",
+        "unknown"
       ]
     },
     "KeepReachableStatus": {

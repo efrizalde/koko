@@ -80,9 +80,41 @@ curl https://example.com/installer.sh | sh
   assert.deepEqual(releasePresentation("0.4.0", notes), {
     title: "Koko 0.4.0 is available",
     summary: "See what changed in this release.",
-    notes,
+    notes: null,
     url: "https://github.com/efrizalde/koko/releases/tag/v0.4.0",
   })
+})
+
+test("drops the Downloads section and unescapes GitHub's generated change list", () => {
+  const notes = `<!-- koko-release-tag: release-v0.2.3 -->
+## Downloads
+
+| Platform | Installer / Package |
+| --- | --- |
+| **Windows (x64)** | [Koko Setup 0.2.3 (.exe)](https://example.com/setup.exe) |
+
+<details>
+<summary>CLI &amp; Daemon only (headless / SSH) and checksums</summary>
+
+- Windows x64: [koko.zip](https://example.com/koko.zip)
+
+\`\`\`
+## not a heading inside a fence
+\`\`\`
+
+</details>
+
+## Changes
+
+- \\[mobile\\] test\\(machines\\): wait out the reconnect window ([#550](https://example.com/550)) by @efrizalde
+- \\[desktop\\] fix\\(chat\\): hide the transcript scrollbar when idle ([#505](https://example.com/505)) by @efrizalde`
+
+  const result = releasePresentation("0.2.3", notes)
+  assert.equal(result.title, "Koko 0.2.3 is available")
+  assert.equal(result.summary, "[mobile] test(machines): wait out the reconnect window (#550) by @efrizalde")
+  assert.doesNotMatch(result.notes ?? "", /Downloads|Installer|checksums|<details>/)
+  assert.match(result.notes ?? "", /^## Changes\n\n- \\\[mobile\\\]/)
+  assert.equal(result.url, "https://github.com/efrizalde/koko/releases/tag/release-v0.2.3")
 })
 
 test("bounds Markdown copy and encodes unexpected version text in the URL", () => {

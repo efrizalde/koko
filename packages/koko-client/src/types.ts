@@ -734,6 +734,8 @@ export type RotationReason = "budget" | "idle" | "manual" | "harness_switch";
 
 /** Whether the old session wrote a handoff that passed validation. */
 export type HandoffStatus = { status: "written" } | { status: "missing"; why: string };
+/** Who wrote a harness switch's handoff summary (#218). */
+export type HandoffSource = "previous_harness" | "transcript";
 
 export interface RepoHead {
   repo: string;
@@ -1663,7 +1665,7 @@ export type EventPayload =
   | { kind: "thread_message_resolved"; message_id: MessageId; resolution: HeldResolution }
   | { kind: "turn_started"; message_id: MessageId; message: UserMessage }
   | { kind: "turn_resumed" }
-  | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string }
+  | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string; handoff_summary?: string | null; handoff_source?: HandoffSource | null; carried_facts?: string | null }
   /** `/clear` (`threads.session.clear`): the next turn starts a fresh provider session. Daemons with `session.clear.v1`. */
   | { kind: "session_cleared"; previous_session_id?: string | null; provider: ProviderInstance }
   /** The model or effort changed since the previous turn on the same account; emitted before the turn that uses it. */
@@ -2015,6 +2017,25 @@ export type StorageReclaimStatus =
   | { state: "failed"; message: string };
 
 export const STORAGE_RECLAIM_PROGRESS_NOTIFICATION = "storage.reclaim.progress";
+
+/** One provider event type Koko does not map, captured as bounded, redacted diagnostics on the daemon's machine only. */
+export interface UnrecognizedEventEntry {
+  /** The harness kind, as `ProviderKind` spells it. */
+  harness: string;
+  /** The native frame, notification or event type name. */
+  native_type: string;
+  count: number;
+  /** Unix seconds. */
+  first_seen: number;
+  /** Unix seconds. */
+  last_seen: number;
+  /** At most a few redacted, size-capped structural previews. */
+  samples?: unknown[];
+}
+
+export interface UnrecognizedEvents {
+  entries?: UnrecognizedEventEntry[];
+}
 
 /** What the daemon is holding open right now. */
 export interface DaemonActivity {
@@ -3408,6 +3429,24 @@ export interface TerminalExitedNotification {
 export const TERMINAL_OUTPUT_NOTIFICATION = "terminal.output";
 export const TERMINAL_EXITED_NOTIFICATION = "terminal.exited";
 
+/** What a `terminal.activity` notification reports. It never carries output text. */
+export type TerminalActivityKind = "output" | "command_finished" | "exited";
+
+export interface TerminalActivityNotification {
+  terminal_id: TerminalId;
+  thread_id?: ThreadId | null;
+  /** The program's name as the daemon knows it; a tab's own title wins. */
+  title: string;
+  kind: TerminalActivityKind;
+  exit_code?: number | null;
+  /** How long the finished command ran (`command_finished` only). */
+  duration_ms?: number | null;
+  /** Bytes written since the previous report (`output` only, at most once a second). */
+  output_bytes?: number | null;
+}
+
+export const TERMINAL_ACTIVITY_NOTIFICATION = "terminal.activity";
+
 /** `decision` is `#[serde(flatten)]`ed next to `approval_id`. */
 export type ApprovalsRespondParams = {
   approval_id: ApprovalId;
@@ -3635,6 +3674,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Terminal command finished/failed alerts, independent of `notifications`. Absent from an older daemon (on). */
+  terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
   /** Ask each harness's release feed once a day whether a newer version is out. Absent from older daemons (which never check). */
   check_harness_versions?: boolean;
@@ -4478,8 +4519,21 @@ export interface GitStatus {
   pull_request?: PullRequest | null;
   /** Why a folder that is a repository reads as not git, e.g. git refusing a folder another user owns. */
   issue?: string | null;
+  /** Every changed file with its staged/unstaged state. Absent from an older daemon. */
+  files?: GitFileStatus[];
   /** Group threads: one entry per member in project order, excluded ones too. The fields above are the primary's. */
   repos?: RepoGitStatus[];
+}
+
+/** One changed file: which side of the index its change sits on. */
+export interface GitFileStatus {
+  path: string;
+  /** A staged rename/copy's original path. */
+  old_path?: string;
+  staged?: boolean;
+  unstaged?: boolean;
+  untracked?: boolean;
+  conflicted?: boolean;
 }
 
 /** One member's git state in a group thread (the `GitStatus` fields are flattened in). */
@@ -4546,6 +4600,39 @@ export interface RepoPush {
   repo: string;
   branch: string;
   remote: string;
+}
+
+/** Stage, unstage or discard whole files by repository-relative path. The reply is the fresh status. */
+export interface GitPathsParams {
+  thread_id: ThreadId;
+  paths: string[];
+}
+
+export interface GitStashCreateParams {
+  thread_id: ThreadId;
+  message?: string;
+  include_untracked?: boolean;
+}
+
+export interface GitStashListParams {
+  thread_id: ThreadId;
+}
+
+/** One stash entry, newest first in the list. */
+export interface GitStash {
+  index: number;
+  message: string;
+  /** Unix seconds. */
+  created_at: number;
+}
+
+export interface GitStashListResult {
+  stashes: GitStash[];
+}
+
+export interface GitStashActionParams {
+  thread_id: ThreadId;
+  index: number;
 }
 
 export interface GitPushResult {
@@ -5480,6 +5567,7 @@ export interface FoundMachine {
 export interface TailscaleState {
   installed: boolean;
   running: boolean;
+  issue?: 'missing' | 'unresponsive' | 'stopped' | 'sign_in' | 'approval' | 'starting' | 'offline' | 'unknown' | null;
   self_ip?: string | null;
   self_name?: string | null;
   tailnet?: string | null;
@@ -6468,6 +6556,8 @@ export interface Methods {
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
   "storage.reclaim": [Empty, StorageReclaimStatus];
+  "diagnostics.unrecognized": [Empty, UnrecognizedEvents];
+  "diagnostics.clear": [Empty, Empty];
   "sessions.list": [{ provider: ProviderKind; query?: string; project_id?: ProjectId | null; cursor?: string | null }, SessionsListResult];
   "sessions.resume": [{ provider: ProviderKind; session_id: string; project_id?: ProjectId | null }, Thread];
   "sessions.scan_projects": [{ providers?: ProviderKind[] | null }, SessionsScan];
@@ -6674,6 +6764,14 @@ export interface Methods {
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];
+  "git.stage": [GitPathsParams, GitStatus];
+  "git.unstage": [GitPathsParams, GitStatus];
+  "git.discard": [GitPathsParams, GitStatus];
+  "git.stash_create": [GitStashCreateParams, GitStatus];
+  "git.stash_list": [GitStashListParams, GitStashListResult];
+  "git.stash_apply": [GitStashActionParams, GitStatus];
+  "git.stash_pop": [GitStashActionParams, GitStatus];
+  "git.stash_drop": [GitStashActionParams, GitStatus];
   "github.pr.create": [PrCreateParams, PullRequest];
   "github.pr.create_group": [PrCreateGroupParams, PrCreateGroupResult];
   "github.pr.list": [PrListParams, PrListResult];

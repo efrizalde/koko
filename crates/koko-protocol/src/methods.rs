@@ -263,6 +263,38 @@ method!(StorageStatsGet, "storage.stats", Some(Scope::OrchestrationRead), Empty,
 method!(StorageReclaim, "storage.reclaim", Some(Scope::OrchestrationOperate), Empty, StorageReclaimStatus);
 pub const STORAGE_RECLAIM_PROGRESS_NOTIFICATION: &str = "storage.reclaim.progress";
 
+// ---- unrecognized provider event diagnostics ----
+
+/// One provider event type Koko does not map, captured as bounded, redacted
+/// diagnostics on this machine only. Samples are structural previews with
+/// credentials removed before storage; they leave the machine only when the
+/// person adds them to a problem report in the review sheet.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UnrecognizedEventEntry {
+    /// The harness kind, as `ProviderKind::as_str` spells it.
+    pub harness: String,
+    /// The native frame, notification or event type name.
+    pub native_type: String,
+    /// How many events of this type arrived since capture began.
+    pub count: u64,
+    /// Unix seconds of the first capture.
+    pub first_seen: i64,
+    /// Unix seconds of the most recent capture.
+    pub last_seen: i64,
+    /// At most a few redacted, size-capped structural previews.
+    #[serde(default)]
+    pub samples: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct UnrecognizedEvents {
+    #[serde(default)]
+    pub entries: Vec<UnrecognizedEventEntry>,
+}
+
+method!(DiagnosticsUnrecognized, "diagnostics.unrecognized", Some(Scope::OrchestrationRead), Empty, UnrecognizedEvents);
+method!(DiagnosticsClear, "diagnostics.clear", Some(Scope::OrchestrationOperate), Empty, Empty);
+
 // ---- saved provider sessions ----
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3015,6 +3047,45 @@ pub struct TerminalExitedNotification {
 pub const TERMINAL_OUTPUT_NOTIFICATION: &str = "terminal.output";
 pub const TERMINAL_EXITED_NOTIFICATION: &str = "terminal.exited";
 
+/// What a `terminal.activity` notification reports (#115). It never carries
+/// output text: a client that wants the words subscribes to the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalActivityKind {
+    /// The program wrote output. Sent at most once a second per terminal,
+    /// with the bytes written since the previous report.
+    Output,
+    /// A shell command finished (shell integration reported it), with its
+    /// exit code and how long it ran.
+    CommandFinished,
+    /// The terminal's program exited on its own. A terminal the user closed
+    /// (or the daemon released or shut down) never reports this.
+    Exited,
+}
+
+/// Params of the `terminal.activity` notification: sent to every client that
+/// may operate terminals, subscribed or not, so a background terminal can
+/// still announce that it finished. Name and exit code only, never output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalActivityNotification {
+    pub terminal_id: TerminalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// The program's name as the daemon knows it (`zsh`, a CLI's binary).
+    /// A client with a tab for the terminal prefers the tab's own title.
+    pub title: String,
+    pub kind: TerminalActivityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// How long the finished command ran (`command_finished` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Bytes written since the previous report (`output` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+}
+pub const TERMINAL_ACTIVITY_NOTIFICATION: &str = "terminal.activity";
+
 // ---- settings ----
 
 method!(SettingsGet, "settings.get", Some(Scope::OrchestrationRead), Empty, Settings);
@@ -4395,10 +4466,35 @@ pub struct GitStatus {
     /// (git refuses a folder another user owns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// Every changed file with its staged/unstaged state, so the changes view
+    /// can offer stage, unstage and discard per file truthfully.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<GitFileStatus>,
     /// Group threads: one entry per member in project order, excluded members
     /// included (`included: false`). The fields above are the primary's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoGitStatus>,
+}
+/// One changed file in `git status`: which side of the index its change sits on.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitFileStatus {
+    /// Path relative to the repository root.
+    pub path: String,
+    /// A staged rename/copy's original path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// The index differs from HEAD for this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staged: bool,
+    /// The working tree differs from the index for this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstaged: bool,
+    /// Not tracked by git yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untracked: bool,
+    /// Unmerged: a conflict to resolve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflicted: bool,
 }
 /// One member's git state in a group thread.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -4550,6 +4646,61 @@ pub struct RepoPush {
     pub remote: String,
 }
 method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
+
+/// Stage or unstage whole files. Paths are repository-relative; the daemon
+/// refuses anything that would escape the checkout. The reply is the fresh
+/// status, so the changes view updates from the same round trip.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPathsParams {
+    pub thread_id: ThreadId,
+    pub paths: Vec<String>,
+}
+method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
+method!(GitUnstage, "git.unstage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
+// Discard whole files: tracked files return to HEAD (staged and unstaged
+// changes both go), untracked files are deleted. The client confirms first,
+// naming each file; the daemon never asks.
+method!(GitDiscard, "git.discard", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashCreateParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_untracked: bool,
+}
+method!(GitStashCreate, "git.stash_create", Some(Scope::OrchestrationOperate), GitStashCreateParams, GitStatus);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashListParams {
+    pub thread_id: ThreadId,
+}
+/// One stash entry, newest first in the list.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStash {
+    /// The `stash@{index}` position; shifts as entries are created or dropped.
+    pub index: u32,
+    pub message: String,
+    /// When the stash was created, unix seconds.
+    pub created_at: i64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashListResult {
+    pub stashes: Vec<GitStash>,
+}
+method!(GitStashList, "git.stash_list", Some(Scope::OrchestrationRead), GitStashListParams, GitStashListResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitStashActionParams {
+    pub thread_id: ThreadId,
+    pub index: u32,
+}
+// Apply keeps the stash entry; pop applies and drops it (only when it
+// applies cleanly); drop deletes it without applying.
+method!(GitStashApply, "git.stash_apply", Some(Scope::OrchestrationOperate), GitStashActionParams, GitStatus);
+method!(GitStashPop, "git.stash_pop", Some(Scope::OrchestrationOperate), GitStashActionParams, GitStatus);
+method!(GitStashDrop, "git.stash_drop", Some(Scope::OrchestrationOperate), GitStashActionParams, GitStatus);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PullRequest {
@@ -7577,6 +7728,8 @@ registry!(
     DaemonDrainCancel,
     StorageStatsGet,
     StorageReclaim,
+    DiagnosticsUnrecognized,
+    DiagnosticsClear,
     SessionsList,
     SessionsResume,
     SessionsScanProjects,
@@ -7773,6 +7926,14 @@ registry!(
     GitCommit,
     GitCommitDraft,
     GitPush,
+    GitStage,
+    GitUnstage,
+    GitDiscard,
+    GitStashCreate,
+    GitStashList,
+    GitStashApply,
+    GitStashPop,
+    GitStashDrop,
     PrCreate,
     PrCreateGroup,
     PrList,

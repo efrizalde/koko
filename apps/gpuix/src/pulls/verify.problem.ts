@@ -13,7 +13,7 @@ import { actionFixture } from './verify.fixture.ts'
 const mode = process.argv.includes('--light') ? 'light' : 'dark'
 const out = process.env.KOKO_VERIFY_OUTPUT ?? path.join(import.meta.dir, '../../../../.koko-artifacts/gh-problem')
 mkdirSync(out, { recursive: true })
-const fixture = actionFixture({ problem: 'missing' })
+const fixture = actionFixture({ problem: 'missing', remote: 'github.com/acme/app' })
 const f = await launchFixture(path.join(import.meta.dir, '../main.tsx'), { ...fixture.env, KOKO_APPEARANCE: mode })
 const a = f.app
 const shot = async (name: string) => { const file = path.join(out, `${name}-${mode}.png`); try { captureWindow(f.pid, file) } catch { await a.screenshot({ path: file }) }; console.log(`[problem] ${file}`) }

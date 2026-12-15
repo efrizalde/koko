@@ -1926,7 +1926,10 @@ impl OpencodeSession {
             "todo.updated" => {
                 self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "todo list updated".into(), data: Some(p.clone()) }).await
             }
-            _ => {}
+            // Recognized but deliberately not surfaced: server lifecycle and
+            // session bookkeeping the transcript does not need.
+            "server.connected" | "server.heartbeat" | "session.created" | "session.updated" | "session.deleted" | "session.diff" => {}
+            _ => crate::diagnostics::record_unrecognized("opencode", ty, v),
         }
     }
 

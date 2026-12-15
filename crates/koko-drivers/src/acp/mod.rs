@@ -8,6 +8,8 @@
 //! prompt), permission requests (Koko's own answers, cards and the Accept edits path check), the
 //! agent's extension requests as cards, session updates as driver events, and startup failures.
 //!
+//! - `ingress`: the bounded queue producers admit events into synchronously, so a stalled
+//!   consumer never stalls protocol reads; terminal events have reserved capacity.
 //! - `startup`: the steps a start can fail at, stderr, and handing the failure to `spawn`'s caller.
 //! - `turn`: commands to the worker, how a prompt settles, the replay wait.
 //! - `permission`: Koko's own answers, the Accept edits path check, option picking.
@@ -23,6 +25,7 @@
 mod code_span;
 mod content;
 pub(crate) mod diff;
+mod ingress;
 #[cfg(all(test, unix))]
 mod mcp_skip_tests;
 pub(crate) mod permission;
@@ -161,6 +164,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// the agent's reply to it closes, and a reply it starts with no prompt open is a turn of its own
     /// (`ResponseStarted`), ended the same way. Every reply of such an agent ends with `usage_update`.
     const BACKGROUND_REPLIES: bool = false;
+    /// On V1, keep consecutive named chunks in one message run unless a tool call intervened
+    /// (for agents such as `agy acp` that assign a new `messageId` per internal step without
+    /// `whole` messages). Other flavors keep each agent `messageId` as its own block (T3 Code's
+    /// `appendText`).
+    const MERGE_CONSECUTIVE_V1_MESSAGES: bool = false;
     /// Fail a prompt whose agent says nothing, runs no tool and asks nothing for this long.
     const INACTIVITY_LIMIT: Option<Duration> = None;
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
@@ -359,7 +367,11 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     // Checked before the agent starts, so a refused bridge costs no process.
     let mcp_servers = flavor.mcp_servers(config.native_tool_bridge.as_ref())?;
     let mcp_fallback = flavor.mcp_stdio_fallback(config.native_tool_bridge.as_ref());
-    let (events_tx, events_rx) = mpsc::channel(1024);
+    // Producers admit into the bounded ingress queue synchronously; its forwarder is the only
+    // task that waits on the consumer, through this small channel.
+    let (events_tx, events_rx) = mpsc::channel(16);
+    let ingress = ingress::Ingress::new(ingress::Limits::default());
+    ingress.forward(events_tx);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
     let (bound_tx, bound_rx) = oneshot::channel::<Result<Bound>>();
 
@@ -374,7 +386,7 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     let flavor = Arc::new(flavor);
     let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
     let (stderr_closed_tx, mut stderr_closed) = tokio::sync::watch::channel(false);
-    let shared = Arc::new(Shared::new(events_tx.clone(), config.permission_mode, config.cwd.clone()));
+    let shared = Arc::new(Shared::new(ingress.clone(), config.permission_mode, config.cwd.clone()));
     *shared.lock_config() = Config { model: config.model.clone(), effort: config.effort.clone(), ..Config::default() };
     let (finished, closed) = tokio::sync::watch::channel(());
     let connection = Connection {
@@ -392,7 +404,21 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
         let _finished = finished;
         let outcome = connection.run(cmd_rx, bound_tx).await;
         let error = outcome.err().map(|e| e.to_string());
-        let _ = events_tx.send(DriverEvent::Exited { code: None, error }).await;
+        ingress.emit(DriverEvent::Exited { code: None, error });
+        let snapshot = ingress.snapshot();
+        if snapshot.dropped > 0 || snapshot.evicted > 0 || snapshot.terminal_overflow > 0 {
+            tracing::info!(
+                queued = snapshot.queued,
+                queued_bytes = snapshot.queued_bytes,
+                dropped = snapshot.dropped,
+                evicted = snapshot.evicted,
+                coalesced = snapshot.coalesced,
+                terminal_overflow = snapshot.terminal_overflow,
+                peak_queued = snapshot.peak_queued,
+                peak_bytes = snapshot.peak_bytes,
+                "ACP session exited after event backlog overflow"
+            );
+        }
     }));
 
     let bound = match bound_rx.await {
@@ -431,7 +457,7 @@ struct Config {
 }
 
 struct Shared {
-    events: mpsc::Sender<DriverEvent>,
+    events: ingress::Ingress,
     /// Open cards: Koko's request id -> what it asks and where the answer goes.
     pending: Mutex<HashMap<String, (Ask, oneshot::Sender<ApprovalDecision>)>>,
     /// The mode Koko's own permission answers follow.
@@ -446,7 +472,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(events: mpsc::Sender<DriverEvent>, mode: PermissionMode, cwd: PathBuf) -> Self {
+    fn new(events: ingress::Ingress, mode: PermissionMode, cwd: PathBuf) -> Self {
         Self {
             events,
             pending: Mutex::new(HashMap::new()),
@@ -477,7 +503,7 @@ impl Shared {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(request_id.clone(), (kind, tx));
         self.lock_activity().cards += 1;
-        let _ = self.events.send(event(request_id)).await;
+        self.events.emit(event(request_id));
         rx
     }
 
@@ -493,7 +519,7 @@ impl Shared {
     async fn withdraw_all(&self) {
         let open: Vec<String> = self.pending.lock().await.drain().map(|(id, _)| id).collect();
         for request_id in open {
-            let _ = self.events.send(DriverEvent::PermissionWithdrawn { request_id }).await;
+            self.events.emit(DriverEvent::PermissionWithdrawn { request_id });
         }
     }
 
@@ -529,22 +555,33 @@ struct Connection<F> {
     stderr_closed: tokio::sync::watch::Sender<bool>,
 }
 
-/// Synthetic message ids: one per contiguous run of agent chunks. A run also ends where the agent's
-/// own message id changes, on V1 and V2 (T3 Code's `appendText`), and it keeps what it streamed, so a
-/// V2 whole message can replace it (T3 Code's `replaceText`). A run of another message id than the
-/// last one is `split`, also when a tool call ended the last run: the session marks it with
-/// [`DriverEvent::ResponseBoundary`], so the daemon opens a new message for it and a whole message
-/// replaces only its own text, never the text before the tool (T3 Code's segments by message id).
+/// Synthetic message ids: one per contiguous run of agent chunks. By default a run ends where the
+/// agent's own message id changes (T3 Code's `appendText`), keeping what it streamed so a V2 whole
+/// message can replace it (T3 Code's `replaceText`). When `merge_without_tool` is set (for V1
+/// flavors such as `agy acp` that emit per-step message ids without `whole` messages), consecutive
+/// prose/thinking steps stay in one run when no tool call intervened, splitting only after a tool
+/// call (`saw_tool`). When a split does occur, the session marks it with [`DriverEvent::ResponseBoundary`]
+/// so the daemon opens a new message for it.
 #[derive(Default)]
 struct MessageIds {
     count: u64,
     open: bool,
     /// Another message began since the last run, and the session has not yet said so.
     split: bool,
+    /// A tool call started since the open run began (V1 splits named messages only across tool work).
+    saw_tool: bool,
     /// The agent's message ids of the last run's text and reasoning, kept after it ends.
     sources: [Option<String>; 2],
     /// The open run's text and reasoning.
     streamed: [String; 2],
+}
+
+/// Separate a V1 continuation step from the prior step when they join into one message.
+fn join_message_boundary(previous: &str, next: &str) -> String {
+    if previous.is_empty() || next.is_empty() || next.starts_with('\n') || previous.ends_with("\n\n") {
+        return next.to_owned();
+    }
+    if previous.ends_with('\n') { format!("\n{next}") } else { format!("\n\n{next}") }
 }
 
 /// What a chunk carries: the message's text or its reasoning.
@@ -555,32 +592,43 @@ enum Part {
 }
 
 impl MessageIds {
+    fn close(&mut self) {
+        self.open = false;
+        self.saw_tool = false;
+    }
+
     fn current(&mut self) -> String {
         if !self.open {
             self.count += 1;
             self.open = true;
+            self.saw_tool = false;
             self.sources = Default::default();
             self.streamed = Default::default();
         }
         format!("m{}", self.count)
     }
 
-    /// The run a chunk of `part` belongs to, with `delta` added. `source` is the agent's message id:
-    /// another one than the run's starts a new run.
-    fn chunk(&mut self, part: Part, source: Option<&str>, delta: &str) -> String {
+    /// The run a chunk of `part` belongs to, with `delta` added (possibly prefixed with a paragraph
+    /// break when joining consecutive named steps). When `merge_without_tool` is false (default V1 and
+    /// all V2), a new `source` always starts a new run; when true, a new `source` splits only if a
+    /// tool call started since the run opened.
+    fn chunk(&mut self, part: Part, source: Option<&str>, delta: &str, merge_without_tool: bool) -> (String, String) {
         let slot = part as usize;
-        if let (Some(source), Some(last)) = (source, &self.sources[slot])
-            && source != last
-        {
+        let slot_changed = matches!((source, &self.sources[slot]), (Some(source), Some(last)) if source != last);
+        let any_changed = source.is_some_and(|source| self.sources.iter().flatten().any(|last| last != source));
+        let should_split = if merge_without_tool { self.saw_tool && any_changed } else { slot_changed };
+        if should_split {
             self.split = true;
-            self.open = false;
+            self.close();
         }
+        let continued_new_source = !should_split && merge_without_tool && slot_changed;
         let id = self.current();
         if let Some(source) = source {
             self.sources[slot] = Some(source.to_owned());
         }
-        self.streamed[slot].push_str(delta);
-        id
+        let delta = if continued_new_source { join_message_boundary(&self.streamed[slot], delta) } else { delta.to_owned() };
+        self.streamed[slot].push_str(&delta);
+        (id, delta)
     }
 
     /// A whole message of `part`: it completes the open run it streamed into, replacing that part's
@@ -588,7 +636,7 @@ impl MessageIds {
     fn whole(&mut self, part: Part, source: Option<&str>, text: String) -> DriverEvent {
         let slot = part as usize;
         if self.open && source.is_some() && self.sources[slot].as_deref() == source {
-            self.open = false;
+            self.close();
             self.streamed[slot] = text;
             let [streamed, thinking] = std::mem::take(&mut self.streamed);
             let thinking = (!thinking.is_empty()).then_some(thinking);
@@ -600,21 +648,25 @@ impl MessageIds {
             };
         }
         self.split |= self.open;
-        self.open = false;
-        let message_id = self.chunk(part, source, &text);
+        self.close();
+        let (message_id, delta) = self.chunk(part, source, &text, false);
         match part {
-            Part::Text => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta: text },
-            Part::Thinking => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta: text },
+            Part::Text => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
+            Part::Thinking => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta },
         }
     }
 
-    /// A tool call ends a run of unnamed chunks, unless its text or reasoning stops inside a code fence
-    /// or span, where ending it would break the Markdown (T3 Code's `closeTextStreamsForNewTool` and
-    /// `acpUnnamedTextEndsInsideCode`). A named run goes on past it, so its whole message still replaces
-    /// all of it. Text and reasoning share a run here, so it ends only where T3 Code ends both.
+    /// A tool call marks `saw_tool` on an open named run, and ends a run of unnamed chunks unless its
+    /// text or reasoning stops inside a code fence or span, where ending it would break the Markdown
+    /// (T3 Code's `closeTextStreamsForNewTool` and `acpUnnamedTextEndsInsideCode`). A named run goes on
+    /// past it, so its whole message still replaces all of it. Text and reasoning share a run here, so
+    /// it ends only where T3 Code ends both.
     fn tool_started(&mut self) {
+        if self.open {
+            self.saw_tool = true;
+        }
         if self.sources.iter().zip(&self.streamed).all(|(source, text)| source.is_none() && !code_span::ends_inside_code(text)) {
-            self.open = false;
+            self.close();
         }
     }
 
@@ -902,7 +954,7 @@ impl<F: AcpFlavor> Connection<F> {
         let loading = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_replay: Arc<std::sync::Mutex<Option<tokio::time::Instant>>> = Arc::new(std::sync::Mutex::new(None));
         // The agent's own "this prompt is done" notices, for a prompt whose RPC never answers.
-        let (completions_tx, mut completions) = mpsc::unbounded_channel::<F::Completion>();
+        let (completions_tx, mut completions) = mpsc::channel::<F::Completion>(64);
 
         let on_update = {
             let (flavor, shared, events, messages, loading, last_replay, wire) = (
@@ -958,8 +1010,9 @@ impl<F: AcpFlavor> Connection<F> {
                 }
                 // A reply the agent starts by itself, with no prompt open, is a turn of its own.
                 if F::BACKGROUND_REPLIES && output && shared.open_background_turn() {
-                    let _ = events.send(DriverEvent::ResponseStarted).await;
+                    events.emit(DriverEvent::ResponseStarted);
                 }
+                let merge_without_tool = F::MERGE_CONSECUTIVE_V1_MESSAGES && !v2;
                 let event = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => {
                         if F::AGENT_IMAGES
@@ -968,7 +1021,7 @@ impl<F: AcpFlavor> Connection<F> {
                             let source = format!("data:{};base64,{}", image.mime_type, image.data);
                             let image =
                                 DriverEvent::ImageReceived { id: uuid::Uuid::new_v4().to_string(), origin: EventOrigin::Root, source };
-                            let _ = events.send(image).await;
+                            events.emit(image);
                         }
                         let (source, whole) = chunk_source(&c, v2);
                         // An image Koko shows needs no placeholder; any other block that is not text
@@ -979,7 +1032,8 @@ impl<F: AcpFlavor> Connection<F> {
                             Some(messages.lock().await.whole(Part::Text, source.as_deref(), wire::chunk_text(&c.content)))
                         } else {
                             let delta = wire::chunk_text(&c.content);
-                            let message_id = messages.lock().await.chunk(Part::Text, source.as_deref(), &delta);
+                            let (message_id, delta) =
+                                messages.lock().await.chunk(Part::Text, source.as_deref(), &delta, merge_without_tool);
                             Some(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
@@ -989,8 +1043,9 @@ impl<F: AcpFlavor> Connection<F> {
                         if whole {
                             Some(messages.lock().await.whole(Part::Thinking, source.as_deref(), text))
                         } else {
-                            let message_id = messages.lock().await.chunk(Part::Thinking, source.as_deref(), &text);
-                            Some(DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta: text })
+                            let (message_id, delta) =
+                                messages.lock().await.chunk(Part::Thinking, source.as_deref(), &text, merge_without_tool);
+                            Some(DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta })
                         }
                     }
                     SessionUpdate::ToolCall(tc) => {
@@ -1026,9 +1081,9 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(event) = event {
                     // A new message of the agent's is a new block, not more of the one before.
                     if messages.lock().await.take_split() {
-                        let _ = events.send(DriverEvent::ResponseBoundary).await;
+                        events.emit(DriverEvent::ResponseBoundary);
                     }
-                    let _ = events.send(event).await;
+                    events.emit(event);
                 }
                 Ok(())
             }
@@ -1038,7 +1093,7 @@ impl<F: AcpFlavor> Connection<F> {
             let flavor = flavor.clone();
             async move |n: UntypedMessage, _cx| {
                 if let Some(complete) = flavor.completion(&n.method, &n.params) {
-                    let _ = completions_tx.send(complete);
+                    let _ = completions_tx.try_send(complete);
                 }
                 // Other extension notices (setup phases, MCP status, background tasks) are not used yet.
                 Ok(())
@@ -1049,7 +1104,7 @@ impl<F: AcpFlavor> Connection<F> {
             let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |req: RequestPermissionRequest, responder: Responder<RequestPermissionResponse>, cx: ConnectionTo<Agent>| {
                 if F::BACKGROUND_REPLIES && shared.open_background_turn() {
-                    let _ = shared.events.send(DriverEvent::ResponseStarted).await;
+                    shared.events.emit(DriverEvent::ResponseStarted);
                 }
                 if let Some(ask) = flavor.permission_question(&req) {
                     let rx = shared.ask(ask.kind(), |request_id| ask.card(request_id)).await;
@@ -1084,7 +1139,7 @@ impl<F: AcpFlavor> Connection<F> {
                     shared.card_closed();
                     let (response, notice) = flavor.permission_answer(&options, decision.as_ref());
                     if let Some(text) = notice {
-                        let _ = events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                        events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                     }
                     let _ = responder.respond(response);
                     Ok(())
@@ -1247,12 +1302,12 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(b) = bound.take() {
                     let _ = b.send(Ok(Bound { steers: flavor.steers_with_prompt(&init), guide_in_system_prompt }));
                 }
-                let _ = shared.events.send(DriverEvent::SessionBound { session_id: session_id.to_string(), model }).await;
+                shared.events.emit(DriverEvent::SessionBound { session_id: session_id.to_string(), model });
                 if let Some(text) = model_notice {
-                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                    shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
                 if let Some(text) = mcp_notice {
-                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                    shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
 
                 let silent = || flavor.silent_failure();
@@ -1276,8 +1331,8 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.tools.clear();
                     }
                     shared.withdraw_all().await;
-                    let _ = shared.events.send(event).await;
-                    messages.lock().await.open = false;
+                    shared.events.emit(event);
+                    messages.lock().await.close();
                 };
                 let mut next_command: Option<SessionCommand> = None;
                 let mut process_gone = stderr_closed.clone();
@@ -1344,14 +1399,14 @@ impl<F: AcpFlavor> Connection<F> {
                                         Ok(model) => (model, None),
                                         Err((model, notice)) => (model, Some(notice)),
                                     };
-                                let _ = shared.events.send(DriverEvent::SessionBound { session_id: session_id.to_string(), model }).await;
+                                shared.events.emit(DriverEvent::SessionBound { session_id: session_id.to_string(), model });
                                 if let Some(text) = notice {
-                                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                                    shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                                 }
                             }
                             let mark = flavor.prompt_mark(&session_id.0);
                             let started = std::time::Instant::now();
-                            messages.lock().await.open = false;
+                            messages.lock().await.close();
                             {
                                 let mut activity = shared.lock_activity();
                                 activity.turn_open = true;
@@ -1375,7 +1430,7 @@ impl<F: AcpFlavor> Connection<F> {
                             let event = flavor.prompt_outcome(&session_id.0, mark, settled.event);
                             if let Some(delta) = flavor.released_text() {
                                 let message_id = messages.lock().await.current();
-                                let _ = shared.events.send(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta }).await;
+                                shared.events.emit(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta });
                             }
                             turn_ended(event).await;
                             if settled.close {
@@ -1459,7 +1514,7 @@ impl<F: AcpFlavor> Handle<F> {
     #[cfg(test)]
     pub(crate) fn detached(flavor: F) -> Self {
         let (commands, _) = mpsc::channel(1);
-        let (events, _) = mpsc::channel(1);
+        let events = ingress::Ingress::new(ingress::Limits::default());
         let (_finished, closed) = tokio::sync::watch::channel(());
         let shared = Arc::new(Shared::new(events, PermissionMode::Auto, PathBuf::new()));
         let worker = crate::process_tree::SessionTask(tokio::spawn(async {}));
@@ -1598,20 +1653,91 @@ mod message_ids_tests {
     fn unnamed_text_open_in_a_code_fence_at_a_tool_call_goes_on_past_it() {
         // T3 Code's `closeTextStreamsForNewTool` keeps the segment while `acpUnnamedTextEndsInsideCode`.
         let mut ids = MessageIds::default();
-        let first = ids.chunk(Part::Text, None, "Here is the script:\n```bash\necho 'done.'\n");
+        let (first, _) = ids.chunk(Part::Text, None, "Here is the script:\n```bash\necho 'done.'\n", false);
         ids.tool_started();
-        assert_eq!(ids.chunk(Part::Text, None, "```\n"), first, "the fence stays one message");
+        assert_eq!(ids.chunk(Part::Text, None, "```\n", false).0, first, "the fence stays one message");
         ids.tool_started();
-        assert_ne!(ids.chunk(Part::Text, None, "Next."), first, "a closed fence ends the run at the next tool");
+        assert_ne!(ids.chunk(Part::Text, None, "Next.", false).0, first, "a closed fence ends the run at the next tool");
         assert!(!ids.take_split(), "an unnamed run ends without a boundary, as before");
     }
 
     #[test]
     fn open_reasoning_code_keeps_the_shared_run_and_closed_text_alone_does_not_end_it() {
         let mut ids = MessageIds::default();
-        let first = ids.chunk(Part::Thinking, None, "Try `ls");
-        ids.chunk(Part::Text, None, "Checking.");
+        let (first, _) = ids.chunk(Part::Thinking, None, "Try `ls", false);
+        ids.chunk(Part::Text, None, "Checking.", false);
         ids.tool_started();
-        assert_eq!(ids.chunk(Part::Text, None, " Done."), first, "T3 Code keeps the reasoning open; the run holds both");
+        assert_eq!(ids.chunk(Part::Text, None, " Done.", false).0, first, "T3 Code keeps the reasoning open; the run holds both");
+    }
+
+    #[test]
+    fn v1_consecutive_named_text_messages_without_a_tool_stay_in_one_message() {
+        let mut ids = MessageIds::default();
+        let (first, d1) = ids.chunk(Part::Text, Some("step-76"), "Inspected production.", true);
+        assert_eq!(d1, "Inspected production.");
+        assert!(!ids.take_split());
+
+        // Second step already starts with "\n\n" (as agy acp emits after a background wakeup).
+        let (second, d2) = ids.chunk(Part::Text, Some("step-78"), "\n\nBackground check finished.", true);
+        assert_eq!(second, first);
+        assert_eq!(d2, "\n\nBackground check finished.");
+        assert!(!ids.take_split());
+
+        // Second step without a leading newline gets a paragraph break once, not on later chunks.
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", true);
+        let (cont_id, cont_d1) = ids.chunk(Part::Text, Some("step-2"), "Second part", true);
+        let (cont_id2, cont_d2) = ids.chunk(Part::Text, Some("step-2"), " continues.", true);
+        assert_eq!(cont_id, first);
+        assert_eq!(cont_id2, first);
+        assert_eq!(cont_d1, "\n\nSecond part");
+        assert_eq!(cont_d2, " continues.");
+        assert!(!ids.take_split());
+    }
+
+    #[test]
+    fn v1_named_text_followed_by_thinking_and_text_without_a_tool_stays_in_one_message() {
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "First part.", true);
+        let (think_id, think_d) = ids.chunk(Part::Thinking, Some("step-2"), "Processing wakeup.", true);
+        let (text_id, text_d) = ids.chunk(Part::Text, Some("step-2"), "Second part.", true);
+        assert_eq!(think_id, first);
+        assert_eq!(text_id, first);
+        assert_eq!(think_d, "Processing wakeup.");
+        assert_eq!(text_d, "\n\nSecond part.");
+        assert!(!ids.take_split());
+    }
+
+    #[test]
+    fn v1_named_messages_split_when_a_tool_call_intervenes() {
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", true);
+        ids.tool_started();
+        let (second, d2) = ids.chunk(Part::Text, Some("step-2"), "Found it.", true);
+        assert_ne!(second, first);
+        assert_eq!(d2, "Found it.");
+        assert!(ids.take_split());
+
+        // Thinking first after a tool call also splits.
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("step-1"), "Checking files.", true);
+        ids.tool_started();
+        let (think_id, _) = ids.chunk(Part::Thinking, Some("step-2"), "Analyzing output.", true);
+        assert_ne!(think_id, first);
+        assert!(ids.take_split());
+        let (text_id, _) = ids.chunk(Part::Text, Some("step-2"), "Found it.", true);
+        assert_eq!(text_id, think_id);
+        assert!(!ids.take_split());
+    }
+
+    #[test]
+    fn v2_different_named_messages_still_split_without_a_tool() {
+        // Applies to both default ACP V1 (`MERGE_CONSECUTIVE_V1_MESSAGES = false`) and ACP V2.
+        let mut ids = MessageIds::default();
+        let (first, _) = ids.chunk(Part::Text, Some("m1"), "First.", false);
+        let (second, d2) = ids.chunk(Part::Text, Some("m2"), "Second.", false);
+        assert_ne!(second, first);
+        assert_eq!(d2, "Second.");
+        assert!(ids.take_split());
     }
 }

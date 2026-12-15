@@ -70,7 +70,7 @@ async fn an_unchanged_command_list_is_stored_once_per_session() {
     }
     assert_eq!(count(), 1);
     let instance = ProviderInstance::default_for(ProviderKind::ClaudeCode);
-    let transition = EventPayload::SessionTransitioned { from: instance.clone(), to: instance, native_resume: false, text: "switched".into() };
+    let transition = EventPayload::SessionTransitioned { from: instance.clone(), to: instance, native_resume: false, text: "switched".into(), handoff_summary: None, handoff_source: None, carried_facts: None };
     fixture.orchestrator.emit(thread.id, None, transition).unwrap();
     fixture.orchestrator.handle_driver_event(thread.id, &live, DriverEvent::CommandsUpdated(commands.clone())).await.unwrap();
     assert_eq!(count(), 2, "the first list after a session transition is written");

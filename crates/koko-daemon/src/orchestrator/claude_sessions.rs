@@ -196,6 +196,9 @@ impl Orchestrator {
                 to: thread.provider.clone(),
                 native_resume: false,
                 text: "Claude Code no longer has this conversation, so a new session continues it with the conversation so far.".into(),
+                handoff_summary: None,
+                handoff_source: None,
+                carried_facts: None,
             },
         )?;
         Ok(true)

@@ -75,7 +75,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
   const file = patchOf.file
   const pr = review.detail?.pull_request
   const gitlab = isGitLabMergeRequest(pr?.url)
-  const forge = gitlab ? 'GitLab' : 'GitHub'
+  const forge = gitlab ? 'GitLab' : pr?.url.startsWith('https://bitbucket.org/') ? 'Bitbucket' : 'GitHub'
   const truncated = file?.patch_truncated ?? selected?.patch_truncated
   const openFile = () => { if (pr && selected) void prFileUrl(pr.url, selected.path).then(openUrl) }
   const patch = useMemo(() => file ? `diff --git a/${file.old_path ?? file.path} b/${file.path}\n--- a/${file.old_path ?? file.path}\n+++ b/${file.path}\n${file.patch}` : '', [file])
@@ -141,6 +141,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
               <IconButton icon={glyph(LinkSquare02Icon)} size="sm" glyph={14} label={`Open file on ${forge}`} onClick={openFile} />
             </div>
             {patchOf.loading ? <div style={{ padding: 16 }}><PrLoading label="Loading patch…" rows={5} /></div> : file?.patch ? <diff ref={diffScroll} key={file.path} {...PR_SCROLL_LAYOUT} testId="pr-native-diff" patch={patch} scroll softWrap={wrap} theme={diffTheme} maxLines={visibleLines} onShowMore={() => setVisibleLines(n => n + 600)} onLineClick={e => {
+              if (forge !== 'GitHub') { setLineError('Open the changes in your browser to leave inline comments on ' + forge + '.'); return }
               if (stale) { setLineError('This draft belongs to a different commit. Resolve the previous draft before choosing a new inline anchor.'); return }
               if (pending?.body.trim()) { setLineError('Add this comment to the review or cancel it before choosing another line.'); return }
               const line = e.newLine && e.newLine > 0 ? e.newLine : e.oldLine

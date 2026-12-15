@@ -6,6 +6,7 @@
 // `reportIssueUrl` makes the address (kept short enough for GitHub to accept).
 import type { ProblemView } from "./problems.ts"
 import { graphemePrefix } from "./text.ts"
+import type { UnrecognizedEventEntry } from "./types.ts"
 
 export const REPORT_REPO_URL = "https://github.com/efrizalde/koko"
 
@@ -332,4 +333,41 @@ export function reportWithStagedImages(report: ProblemReport, images: readonly S
     ...images.map((image, index) => `- ${stagedImageName(index, image.mediaType)} (${image.mediaType}, ${stagedImageSize(image.bytes)})`),
   ]
   return { title: report.title, body: `${report.body.trimEnd()}\n${lines.join("\n")}` }
+}
+
+/** How many unrecognized event types one report section lists; the rest are counted, not shown. */
+const MAX_REPORT_DIAGNOSTIC_ENTRIES = 10
+/** Each sample's share of the section. Samples arrive bounded and redacted; this keeps the issue address usable. */
+const DIAGNOSTIC_SAMPLE_LIMIT = 600
+
+/**
+ * The report section for unrecognized provider events, or "" when there are none. Samples were redacted before the
+ * daemon stored them and are redacted again here, like everything else in the report. This text is only ever added
+ * when the person asks for it in the review sheet, where it lands in the editable body for them to check or remove.
+ */
+export function unrecognizedEventsSection(entries: readonly UnrecognizedEventEntry[], names: ReportNames = {}): string {
+  if (!entries.length) return ""
+  const clean = (text: string) => redactForReport(text, names)
+  const lines = ["**Unrecognized provider events**", ""]
+  for (const entry of entries.slice(0, MAX_REPORT_DIAGNOSTIC_ENTRIES)) {
+    const lastSeen = new Date(entry.last_seen * 1000).toISOString()
+    lines.push(`- ${clean(entry.harness)} \`${clean(entry.native_type)}\`: ${entry.count} seen, last ${lastSeen}`)
+    const sample = entry.samples?.[0]
+    if (sample !== undefined) {
+      const text = clip(clean(JSON.stringify(sample)), DIAGNOSTIC_SAMPLE_LIMIT)
+      const fence = fenceFor(text)
+      lines.push(fence, text, fence)
+    }
+  }
+  if (entries.length > MAX_REPORT_DIAGNOSTIC_ENTRIES) {
+    lines.push(`- …and ${entries.length - MAX_REPORT_DIAGNOSTIC_ENTRIES} more types not shown`)
+  }
+  return lines.join("\n")
+}
+
+/** `report` with the unrecognized-events section appended; unchanged when there is nothing to add. */
+export function reportWithUnrecognizedEvents(report: ProblemReport, entries: readonly UnrecognizedEventEntry[], names: ReportNames = {}): ProblemReport {
+  const section = unrecognizedEventsSection(entries, names)
+  if (!section) return report
+  return { title: report.title, body: `${report.body.trimEnd()}\n\n${section}` }
 }

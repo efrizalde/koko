@@ -3000,6 +3000,17 @@ pub enum HandoffStatus {
     },
 }
 
+/// Who wrote a harness switch's handoff summary (#218).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffSource {
+    /// The previous harness wrote it in a Koko-internal turn before the switch.
+    PreviousHarness,
+    /// The previous harness was signed out or unavailable: Koko derived the
+    /// summary from the transcript, and the record says so.
+    Transcript,
+}
+
 /// One repository's HEAD when a rotation happened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RepoHead {
@@ -3349,6 +3360,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// Show OS notifications when a terminal command finishes or fails, or
+    /// a terminal's program exits (#115). Independent of `notifications`.
+    pub terminal_notifications: bool,
     /// Check installed harnesses daily and update them when idle. Opt-in per environment.
     pub auto_update_harnesses: bool,
     /// Ask each harness's release feed once a day whether a newer version is out. Sends only the
@@ -4145,6 +4159,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
             auto_update_daemon: false,
