@@ -44,6 +44,7 @@ mod login_service;
 mod machine_load;
 mod maintenance;
 mod mcp_apps;
+mod memory_pressure;
 mod native_tools_mcp;
 // Transport (N3) is wired in below; the joining flows and `network.*` handlers (N4) use the rest.
 #[allow(dead_code)]

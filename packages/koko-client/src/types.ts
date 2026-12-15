@@ -5745,6 +5745,32 @@ export interface DoctorReport {
   generated_at: DateTime;
 }
 
+/** The operating system's memory-pressure level, where it reports one (macOS). */
+export type MemoryPressure = "normal" | "warning" | "critical" | "unknown";
+
+/** One agent's estimated share of the combined footprint; a shared server is grouped by provider. */
+export interface MemoryContributor {
+  thread_id?: ThreadId | null;
+  title?: string | null;
+  provider?: ProviderKind | null;
+  shared?: boolean;
+  bytes: number;
+  processes: number;
+}
+
+/** What Koko itself is using, estimated per process and counted once each. */
+export interface MachineMemory {
+  pressure: MemoryPressure;
+  warning: boolean;
+  threshold_bytes: number;
+  total_bytes?: number | null;
+  desktop_bytes?: number | null;
+  daemon_bytes?: number | null;
+  agents_bytes?: number | null;
+  terminals_bytes?: number | null;
+  contributors?: MemoryContributor[];
+}
+
 export interface MachineLoad {
   cpu_percent: number | null;
   cpu_count: number;
@@ -5752,6 +5778,7 @@ export interface MachineLoad {
   memory_available_bytes: number;
   disk_total_bytes: number | null;
   disk_free_bytes: number | null;
+  memory?: MachineMemory | null;
 }
 
 /** Per-machine data for the Machines page. Each machine serves it about itself. */
@@ -6809,7 +6836,7 @@ export interface Methods {
   "network.update_all": [Empty, NetworkUpdateAllResult];
   "network.doctor": [{ machine_id?: MachineId | null }, DoctorReport];
   "machines.info": [Empty, MachineInfo];
-  "machines.load": [{ thread_id: ThreadId }, MachineLoad];
+  "machines.load": [{ thread_id?: ThreadId; memory_detail?: boolean }, MachineLoad];
   "network.follow_updates.set": [{ enabled: boolean }, NetworkStatus];
   "network.keep_reachable.set": [{ enabled: boolean }, NetworkStatus];
   "network.relay_page.open": [NetworkRelayPageOpenParams, NetworkRelayPageOpenResult];

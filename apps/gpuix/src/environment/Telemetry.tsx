@@ -13,7 +13,8 @@ import { ProblemLine } from '../problems/Line.tsx'
 import { tokens } from '../shared/lib/format.ts'
 import { contextUsage, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsed, resetIn, staleCaption } from '../shared/lib/providerUsage.ts'
 import { isWindowFocused } from '../shell/window.ts'
-import { requireThreadClient, useApp, useFrozenPane, useThreadLive } from '../state.ts'
+import { breakdownLine, contributorRows, pressureLabel } from '../shell/memoryPressure.ts'
+import { requireThreadClient, selectThread, useApp, useFrozenPane, useThreadLive } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { setUsageAnchor } from '../usage/accounts.ts'
 import { useLimitFillMode } from '../usage/fillMode.ts'
@@ -168,7 +169,7 @@ function Load({ thread, machineId }: Props) {
     let timer: ReturnType<typeof setTimeout> | undefined
     async function read() {
       try {
-        const next = await requireThreadClient(null, machineId).call('machines.load', { thread_id: thread.id })
+        const next = await requireThreadClient(null, machineId).call('machines.load', { thread_id: thread.id, memory_detail: true })
         if (disposed) return
         setSample(next)
         timer = setTimeout(read, next.cpu_percent === null && next.cpu_count > 0 ? 1000 : 5000)
@@ -188,6 +189,24 @@ function Load({ thread, machineId }: Props) {
       tooltip={`${sample.cpu_count} logical ${sample.cpu_count === 1 ? 'CPU' : 'CPUs'}`} />
     <Capacity label="Memory" total={sample.memory_total_bytes} available={sample.memory_available_bytes} />
     <Capacity label="Disk" total={sample.disk_total_bytes} available={sample.disk_free_bytes} />
+    <MemoryPressureRows sample={sample} machineId={machineId} />
+  </>
+}
+
+/** The pressure level and Koko's own estimated footprint, reported whether or
+ * not the low-memory warning is showing. Largest agents link to their threads. */
+function MemoryPressureRows({ sample, machineId }: { sample: MachineLoad; machineId?: string }) {
+  const memory = sample.memory
+  if (!memory) return null
+  const breakdown = breakdownLine(memory)
+  return <>
+    <DetailRow testId="environment-memory-pressure" label="Memory pressure"
+      detail={breakdown ? `${pressureLabel(memory.pressure)} · ${breakdown}` : pressureLabel(memory.pressure)} />
+    {contributorRows(memory, 3).map((row, index) => (
+      <DetailRow key={`${row.label}:${index}`} testId={`environment-memory-agent-${index}`}
+        label={row.label} detail={row.detail}
+        onClick={row.threadId ? () => void selectThread(row.threadId!, machineId) : undefined} />
+    ))}
   </>
 }
 
