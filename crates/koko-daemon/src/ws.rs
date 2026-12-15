@@ -51,7 +51,7 @@ pub async fn upgrade(
     let ws = match deflate {
         Some(deflate) => ClientUpgrade::Deflate(deflate),
         None => match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
-            Ok(ws) => ClientUpgrade::Plain(ws),
+            Ok(ws) => ClientUpgrade::Plain(ws.max_message_size(MAX_INBOUND_MESSAGE_BYTES).max_frame_size(MAX_INBOUND_FRAME_BYTES)),
             Err(rejection) => return rejection.into_response(),
         },
     };
@@ -179,6 +179,23 @@ impl ClientSocket {
 /// Serialized output owns permits until the socket write completes. One
 /// oversized response may use the whole budget, so history is never truncated.
 const OUTBOX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Inbound frame budgets, pinned here instead of inherited from transport defaults so a
+/// dependency upgrade cannot silently raise what one connection may make the daemon buffer.
+/// The message cap matches the compressed path's inflate limit (`ws_deflate`); the frame cap
+/// bounds a single unfragmented frame inside it. Oversized input closes the socket at the
+/// transport, before any JSON parsing or authorization work runs.
+pub(crate) const MAX_INBOUND_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_INBOUND_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// Live event subscriptions one connection may hold. Each subscription is scanned for every
+/// delivered event, so an unbounded set lets one client tax every other client's delivery.
+/// Real clients hold a handful; past this the subscribe is refused, existing ones keep working.
+pub(crate) const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 64;
+
+/// Thread-to-project answers cached per connection for project-scoped principals. Past this,
+/// answers are recomputed instead of cached, so the cache cannot grow without bound.
+const MAX_THREAD_PROJECT_CACHE: usize = 4096;
 struct QueuedFrame {
     text: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -395,14 +412,24 @@ impl ConnectionCtx {
         let Ok(Some(thread)) = state.store.thread_get(thread_id) else {
             return false;
         };
-        self.thread_projects.lock().await.insert(thread_id, thread.project_id);
+        let mut cache = self.thread_projects.lock().await;
+        if cache.len() < MAX_THREAD_PROJECT_CACHE {
+            cache.insert(thread_id, thread.project_id);
+        }
         self.principal.allows_project(thread.project_id)
     }
 
-    pub async fn subscribe(&self, thread_id: Option<ThreadId>, head_seq: EventSeq, include_tool_output: bool) -> SubscriptionId {
+    /// Register a subscription, or `None` when this connection already holds the budget
+    /// ([`MAX_SUBSCRIPTIONS_PER_CONNECTION`]); the caller refuses the request and the
+    /// subscriptions already held are untouched.
+    pub async fn subscribe(&self, thread_id: Option<ThreadId>, head_seq: EventSeq, include_tool_output: bool) -> Option<SubscriptionId> {
+        let mut subs = self.subs.lock().await;
+        if subs.len() >= MAX_SUBSCRIPTIONS_PER_CONNECTION {
+            return None;
+        }
         let id = Uuid::now_v7();
-        self.subs.lock().await.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output });
-        id
+        subs.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output });
+        Some(id)
     }
 
     pub async fn unsubscribe(&self, id: SubscriptionId) {
@@ -461,7 +488,22 @@ impl ConnectionCtx {
         // The head is fixed: a `threads.get` sent after this subscribe may read now.
         drop(ticket);
         let include_tool_output = params.include_tool_output.unwrap_or(true);
-        let subscription_id = self.subscribe(params.thread_id, head_seq, include_tool_output).await;
+        let Some(subscription_id) = self.subscribe(params.thread_id, head_seq, include_tool_output).await else {
+            let _ = self
+                .out
+                .send(ServerFrame::Response(RpcResponse::err(
+                    request_id,
+                    RpcError::new(
+                        codes::CAPACITY_EXCEEDED,
+                        format!(
+                            "This connection already holds {MAX_SUBSCRIPTIONS_PER_CONNECTION} event subscriptions; unsubscribe one first"
+                        ),
+                    )
+                    .ensure_problem(),
+                )))
+                .await;
+            return;
+        };
         let snapshot = match (params.thread_id, params.after_seq, params.gap_snapshot) {
             (Some(thread_id), Some(after), Some(get)) => gap_snapshot(state, thread_id, after, head_seq, get).await,
             _ => None,
@@ -1665,5 +1707,119 @@ mod typed_notification_memory_tests {
         drop(queued);
         assert_eq!(out.budget.available_permits(), OUTBOX_BYTES);
         assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod resource_budget_tests {
+    use super::*;
+
+    fn ctx() -> ConnectionCtx {
+        let (sender, _receiver) = mpsc::channel(64);
+        ConnectionCtx {
+            id: Uuid::now_v7(),
+            principal: Principal {
+                token_id: Uuid::nil(),
+                label: "budget test".into(),
+                scopes: Vec::new(),
+                kind: PrincipalKind::Device,
+                role: None,
+                expires_at: None,
+                allowed_machines: None,
+                allowed_projects: None,
+            },
+            heads: Arc::new(SubscribeHeads::default()),
+            delivery: Mutex::new(()),
+            subs: Mutex::new(HashMap::new()),
+            thread_projects: Mutex::new(HashMap::new()),
+            terminal_subs: Mutex::new(HashMap::new()),
+            out: Outbox {
+                sender,
+                budget: Arc::new(tokio::sync::Semaphore::new(OUTBOX_BYTES)),
+                closed: tokio_util::sync::CancellationToken::new(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn subscriptions_stop_at_the_per_connection_budget_and_unsubscribe_frees_a_slot() {
+        let ctx = ctx();
+        let mut held = Vec::new();
+        for _ in 0..MAX_SUBSCRIPTIONS_PER_CONNECTION {
+            held.push(ctx.subscribe(None, 0, true).await.expect("within budget"));
+        }
+        assert!(ctx.subscribe(None, 0, true).await.is_none(), "past the budget is refused, not queued");
+        assert_eq!(ctx.subs.lock().await.len(), MAX_SUBSCRIPTIONS_PER_CONNECTION);
+        ctx.unsubscribe(held.pop().unwrap()).await;
+        assert!(ctx.subscribe(None, 0, true).await.is_some(), "a freed slot can be taken again");
+    }
+
+    /// Deterministic mutation stress over the exact parsers a client frame meets before
+    /// authorization (`ws_lanes::place`, the subscribe peek, `ClientFrame`): fixed seed,
+    /// no corpus files, so every run covers the same 20k mutated frames. The invariant is
+    /// the one fuzzing would check: no panic, and a parse error never echoes frame content
+    /// back (a malformed frame must not become a way to read secrets out of an error).
+    #[test]
+    fn mutated_client_frames_never_panic_or_echo_content_in_parse_errors() {
+        const SENTINEL: &str = "sentinel-secret-value-21";
+        let seeds: Vec<String> = vec![
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"threads.list","params":{{"token":"{SENTINEL}"}}}}"#),
+            format!(r#"{{"jsonrpc":"2.0","id":"x","method":"events.subscribe","params":{{"after_seq":9,"note":"{SENTINEL}"}}}}"#),
+            format!(r#"{{"jsonrpc":"2.0","method":"terminals.input","params":{{"data":"{SENTINEL}"}}}}"#),
+            format!(r#"[{{"id":1,"method":"daemon.info","params":{{"deep":{{"a":[1,2,{{"b":"{SENTINEL}"}}]}}}}}}]"#),
+        ];
+        // xorshift64*: deterministic across runs and platforms.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        let alphabet: &[u8] = b"{}\",:[]0123456789truefalsenull.\\ \x00\x1f";
+        for round in 0..20_000u32 {
+            let mut frame = seeds[(next() % seeds.len() as u64) as usize].clone().into_bytes();
+            for _ in 0..1 + next() % 8 {
+                match next() % 4 {
+                    0 if !frame.is_empty() => {
+                        let at = (next() % frame.len() as u64) as usize;
+                        frame[at] = alphabet[(next() % alphabet.len() as u64) as usize];
+                    }
+                    1 if !frame.is_empty() => {
+                        let at = (next() % frame.len() as u64) as usize;
+                        frame.remove(at);
+                    }
+                    2 => {
+                        let at = (next() % (frame.len() as u64 + 1)) as usize;
+                        frame.insert(at, alphabet[(next() % alphabet.len() as u64) as usize]);
+                    }
+                    _ => frame.truncate((next() % (frame.len() as u64 + 1)) as usize),
+                }
+            }
+            // Mutations may split a UTF-8 sequence only inside ASCII seeds, so this stays text;
+            // lossy conversion mirrors what a text frame guarantees.
+            let text = String::from_utf8_lossy(&frame);
+            let _ = ws_lanes::place(&text);
+            let _ = is_terminal_input(&text);
+            if let Err(error) = serde_json::from_str::<ClientFrame>(&text) {
+                assert!(!error.to_string().contains(SENTINEL), "round {round}: parse error echoed frame content");
+            }
+        }
+    }
+
+    #[test]
+    fn deeply_nested_and_oversized_frames_are_rejected_by_the_parser_not_the_stack() {
+        // serde_json's recursion limit must turn nesting bombs into parse errors.
+        let nested = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(serde_json::from_str::<ClientFrame>(&nested).is_err());
+        let nested_params =
+            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"x","params":{}}}"#, format!("{}{}", "[".repeat(1_000), "]".repeat(1_000)));
+        assert!(serde_json::from_str::<ClientFrame>(&nested_params).is_err());
+        // A frame at the inbound cap is the transport's to refuse; the parser only ever
+        // sees frames at or under it, and a large-but-legal string field still parses.
+        assert!(MAX_INBOUND_FRAME_BYTES <= MAX_INBOUND_MESSAGE_BYTES);
+        let large = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"threads.send","params":{{"text":"{}"}}}}"#, "x".repeat(1024 * 1024));
+        assert!(large.len() < MAX_INBOUND_FRAME_BYTES);
+        assert!(serde_json::from_str::<ClientFrame>(&large).is_ok());
     }
 }
