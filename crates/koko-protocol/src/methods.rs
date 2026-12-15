@@ -1907,7 +1907,7 @@ pub struct ThreadsCreateParams {
     /// Pin the explicitly selected account, including the regular CLI account.
     #[serde(default)]
     pub pin_account: bool,
-    /// Omit to create a free chat in the daemon-owned neutral workspace.
+    /// Omit to create a free chat in its own daemon-owned folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<ProjectId>,
     pub provider: ProviderInstance,

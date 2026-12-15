@@ -691,8 +691,16 @@ impl Orchestrator {
         }
         let now = Utc::now();
         let title = format!("From {from_name} · {}", display_title(&params.thread_title));
+        let id = Uuid::now_v7();
+        // A project-less inbound thread gets its own chat folder, like a
+        // local free chat, instead of sharing the root with every other.
+        let cwd = if is_free_chat_project(project.id) {
+            self.create_free_chat_folder(project, id).map_err(rpc_internal)?.to_string_lossy().into_owned()
+        } else {
+            project.path.clone()
+        };
         let thread = Thread {
-            id: Uuid::now_v7(),
+            id,
             project_id: project.id,
             title,
             provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -701,7 +709,7 @@ impl Orchestrator {
             permission_mode: PermissionMode::Supervised,
             status: ThreadStatus::Idle,
             worktree: None,
-            cwd: project.path.clone(),
+            cwd,
             provider_session_id: None,
             pinned: false,
             created_at: now,
