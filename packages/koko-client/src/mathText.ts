@@ -25,6 +25,15 @@ export function hasMath(source: string): boolean {
   return source.includes('$') || source.includes('\\[') || source.includes('\\(') || MATH_FENCE_HINT.test(source)
 }
 
+/**
+ * A `\[word\]` body that is a Markdown-escaped bracket label, not a formula: GitHub's generated
+ * release notes write `[mobile] fix(x): ...` as `\[mobile\] fix\(x\): ...`. A bare word of three
+ * or more characters with no TeX in it is a label; `\[x\]`, `\[x^2\]` and `\[\alpha\]` stay math.
+ */
+function isEscapedLabel(tex: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9-]*[A-Za-z]$/.test(tex) && tex.length >= 3
+}
+
 /** The closing `$$` on a line at or after `from`, or -1. An escaped `\$$` is TeX, not a delimiter. */
 function displayDollarClose(line: string, from: number): number {
   for (let i = line.indexOf('$$', from); i >= 0; i = line.indexOf('$$', i + 1)) {
@@ -103,7 +112,7 @@ export function splitMath(source: string): MathSegment[] {
         const afterClose = rest[sameLine + 2]
         const badBoundary = isDollar
           ? /^\s|\s$/.test(tex) || (afterClose !== undefined && /[0-9]/.test(afterClose))
-          : false
+          : isEscapedLabel(tex)
         if (tex.trim() && !badBoundary && tex.length <= DISPLAY_TEX_LIMIT) {
           pushMath(tex, `${openDelim}${tex}${closeDelim}`, false)
           const after = rest.slice(sameLine + 2)
@@ -176,7 +185,7 @@ function sameLineDisplay(line: string): { before: string; tex: string; source: s
       continue
     }
     const tex = line.slice(at + 2, close)
-    if (!tex.trim() || tex.length > DISPLAY_TEX_LIMIT || (kind === 'dollar' && /^\s|\s$/.test(tex))) {
+    if (!tex.trim() || tex.length > DISPLAY_TEX_LIMIT || (kind === 'dollar' ? /^\s|\s$/.test(tex) : isEscapedLabel(tex))) {
       pos = at + 2
       continue
     }
@@ -452,7 +461,7 @@ function rewriteLine(line: string): string {
       const close = line.indexOf('\\)', i + 2)
       if (close > i + 2 && close - (i + 2) <= INLINE_TEX_LIMIT) {
         const inner = line.slice(i + 2, close)
-        if (inner.trim() && !inner.includes('\n')) {
+        if (inner.trim() && !inner.includes('\n') && !isEscapedLabel(inner)) {
           out += wrapCodeSpan(texToUnicode(inner) || inner)
           i = close + 2
           continue
