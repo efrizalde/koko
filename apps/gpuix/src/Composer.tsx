@@ -35,7 +35,7 @@ import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
-import { createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
+import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
 import { findModel, modelQualifier, selectedVariant, selectorEffort, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
 import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
@@ -1476,6 +1476,12 @@ export function ComposerView(input: ComposerViewProps) {
     const chip = completion.addChip(part, reference.token)
     const source = textNow.current
     const at = tokenEditor.current?.selection().end ?? source.length
+    // A caret inside (or directly after) a fenced code block puts the chip outside the block.
+    const fenced = chipInsertionEdit(source, at, at, `${reference.token} `)
+    if (fenced) {
+      if (!edit(fenced.start, fenced.end, fenced.replacement, [chip])) setText(`${source.slice(0, fenced.start)}${fenced.replacement}${source.slice(fenced.end)}`)
+      return
+    }
     const lead = at > 0 && !/\s/.test(source[at - 1]!) ? ' ' : ''
     const trail = /\s/.test(source[at] ?? '') ? '' : ' '
     // A composer whose tab is behind another has no laid-out editor to edit: the text state takes the chip instead.

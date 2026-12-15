@@ -6,6 +6,7 @@
 // place at the head of the message. The shared token builder already places
 // mentioned attachments; this module owns the labels and the head order.
 import {
+  fencedCodeRanges,
   nextAttachmentLabel,
   structuredTokens,
   type AttachmentReference,
@@ -99,12 +100,16 @@ export function appendDraftAttachments(
   ];
 }
 
-/** Distinct `@image1` / `@audio1` / `@file1` labels in `text`, first-appearance order. */
+/** Distinct `@image1` / `@audio1` / `@file1` labels in `text` outside fenced code, first-appearance order. */
 export function attachmentLabelsInText(text: string): string[] {
   const labels: string[] = [];
-  const pattern = /(^|\s)@((?:image|audio|file)[1-9]\d*)(?=[\s,.;:!?]|$)/g;
+  const fences = fencedCodeRanges(text);
+  const pattern = /(^|[\s([{"'“‘])@((?:image|audio|file)[1-9]\d*)(?=[\s,.;:!?)\]}"'”’]|$)/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
+    const start = match.index + match[1]!.length;
+    const end = start + match[2]!.length + 1;
+    if (fences.some((range) => start < range.end && end > range.start)) continue;
     if (!labels.includes(match[2]!)) labels.push(match[2]!);
   }
   return labels;

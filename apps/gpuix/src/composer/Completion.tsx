@@ -46,7 +46,9 @@ import { PriorityGlyph, StatusGlyph } from '../tasks/Glyphs.tsx'
 import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
+  chipInsertionEdit,
   createComposerMentionReference,
+  insideFencedCode,
   skillTriggerAt,
   createComposerPullReference,
   pullReferenceIdentity,
@@ -584,6 +586,14 @@ export function useCompletion({
   const index = sel.sig === signature ? sel.index : Math.max(0, items.findIndex((item) => item === listed[0]))
 
   const replace = (start: number, token: string, added?: TokenReference) => {
+    // A pick made with the caret inside (or directly after) a fenced code block lands outside the block:
+    // the trigger leaves the code and the chip opens a new line after the closing fence.
+    const fenced = chipInsertionEdit(text, start, caret, token)
+    if (fenced) {
+      if (edit) return edit(fenced.start, fenced.end, fenced.replacement, added ? [added] : undefined)
+      setText(`${text.slice(0, fenced.start)}${fenced.replacement}${text.slice(fenced.end)}`)
+      return true
+    }
     // Whitespace already after the caret stands in for the token's own trailing space; the replacement takes it over so
     // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
     const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
@@ -754,6 +764,8 @@ export function useCompletion({
    */
   const insertThreadChip = (target: Thread | PastedThreadLink, range?: readonly [number, number]): boolean => {
     const [start, end] = range ?? [caret, caret]
+    // A link pasted inside a fenced code block is sample text; it stays literal instead of chipping.
+    if (range && insideFencedCode(text, start, end)) return false
     const state = getState()
     const thread = 'provider' in target ? target : state.threads.find((th) => th.id === target.threadId && (!target.machineId || (th as { machineId?: string }).machineId === target.machineId || !(th as { machineId?: string }).machineId))
     const project = thread ? state.projects.find((p) => p.id === thread.project_id) : undefined
@@ -775,7 +787,10 @@ export function useCompletion({
           return { token, part }
         })()
     const token = `${reference.token} `
-    const done = edit ? edit(start, end, token, [threadReference(reference)]) : (setText(`${text.slice(0, start)}${token}${text.slice(end)}`), true)
+    const fenced = chipInsertionEdit(text, start, end, token)
+    const done = fenced
+      ? edit ? edit(fenced.start, fenced.end, fenced.replacement, [threadReference(reference)]) : (setText(`${text.slice(0, fenced.start)}${fenced.replacement}${text.slice(fenced.end)}`), true)
+      : edit ? edit(start, end, token, [threadReference(reference)]) : (setText(`${text.slice(0, start)}${token}${text.slice(end)}`), true)
     if (done) setThreadRefs((list) => [...list.filter((r) => r.part.thread_id !== reference.part.thread_id), reference])
     return done
   }
@@ -789,7 +804,10 @@ export function useCompletion({
       references.push(createComposerMentionReference(part, [...mentionRefs, ...references], threadRefs.map((r) => r.token)))
     }
     const token = references.map((r) => `${r.token} `).join('')
-    const done = edit ? edit(caret, caret, token, references.map((r) => mentionReference(r))) : (setText(`${text.slice(0, caret)}${token}${text.slice(caret)}`), true)
+    const fenced = chipInsertionEdit(text, caret, caret, token)
+    const done = fenced
+      ? edit ? edit(fenced.start, fenced.end, fenced.replacement, references.map((r) => mentionReference(r))) : (setText(`${text.slice(0, fenced.start)}${fenced.replacement}${text.slice(fenced.end)}`), true)
+      : edit ? edit(caret, caret, token, references.map((r) => mentionReference(r))) : (setText(`${text.slice(0, caret)}${token}${text.slice(caret)}`), true)
     if (done) setMentionRefs((list) => [...list.filter((r) => !references.some((next) => next.part.path === r.part.path)), ...references])
     return done
   }
