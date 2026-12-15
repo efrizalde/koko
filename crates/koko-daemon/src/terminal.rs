@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::bounded_broadcast as broadcast;
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
-use koko_protocol::methods::TerminalInfo;
+use koko_protocol::methods::{TerminalActivityKind, TerminalActivityNotification, TerminalInfo};
 use koko_protocol::*;
 use koko_store::{NewCommandHistory, Store};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -275,6 +275,15 @@ pub struct Terminal {
     exited_at: Mutex<Option<Instant>>,
     /// Set by the first `finish`, so the reader and the exit watcher record one exit.
     finished: AtomicBool,
+    /// Where `terminal.activity` reports go (#115): every connection that may
+    /// operate terminals, subscribed to this terminal or not.
+    activity: tokio::sync::broadcast::Sender<TerminalActivityNotification>,
+    /// The last output report and the bytes written since it, so a chatty
+    /// program reports at most once a second however much it writes.
+    output_notice: Mutex<(Option<Instant>, u64)>,
+    /// The user (or the idle sweep, or shutdown) closed this terminal: its
+    /// exit is not news and never reports `exited` activity.
+    closed: AtomicBool,
 }
 
 /// Per-terminal command capture (#113). Two best-effort sources feed it:
@@ -306,6 +315,9 @@ struct CaptureState {
     require_start: bool,
     /// The shell confirmed the current command started (`133;C` seen).
     saw_start: bool,
+    /// When the current command started (typed Enter or `133;C`), for the
+    /// `terminal.activity` duration (#115). Cleared when it finishes.
+    command_started_at: Option<Instant>,
 }
 
 #[derive(Default, PartialEq)]
@@ -755,6 +767,8 @@ pub struct TerminalManager {
     /// Where provider account commands (#295) are planned from, refreshed at
     /// every shell terminal so renames and removals land in the next one.
     account_commands: Arc<Mutex<Option<crate::account_commands::SourceFn>>>,
+    /// `terminal.activity` reports from every terminal this manager owns.
+    activity: tokio::sync::broadcast::Sender<TerminalActivityNotification>,
 }
 
 impl Default for TerminalManager {
@@ -772,7 +786,14 @@ impl TerminalManager {
             budget: Arc::new(ScrollbackBudget::new(total_max)),
             history: Arc::new(Mutex::new(None)),
             account_commands: Arc::new(Mutex::new(None)),
+            activity: tokio::sync::broadcast::channel(1024).0,
         }
+    }
+
+    /// Follow `terminal.activity` (#115): output heartbeats, finished shell
+    /// commands, and programs that exited on their own. No output text.
+    pub fn subscribe_activity(&self) -> tokio::sync::broadcast::Receiver<TerminalActivityNotification> {
+        self.activity.subscribe()
     }
 
     /// Bytes of terminal scrollback retained in memory, for storage stats.
@@ -1005,6 +1026,9 @@ impl TerminalManager {
             last_activity: Mutex::new(Instant::now()),
             exited_at: Mutex::new(None),
             finished: AtomicBool::new(false),
+            activity: self.activity.clone(),
+            output_notice: Mutex::new((None, 0)),
+            closed: AtomicBool::new(false),
         });
         self.terminals.lock().unwrap().insert(id, terminal.clone());
         self.budget.register(&terminal);
@@ -1034,6 +1058,7 @@ impl TerminalManager {
                             let chunk = buf[..n].to_vec();
                             t.touch();
                             t.capture_output(&chunk);
+                            t.note_output(chunk.len());
                             {
                                 let mut sb = t.scrollback.lock().unwrap();
                                 sb.push(&chunk);
@@ -1092,6 +1117,8 @@ impl TerminalManager {
 
     pub fn close(&self, id: TerminalId) -> Result<()> {
         let t = self.terminals.lock().unwrap().remove(&id).ok_or_else(|| anyhow!("terminal not found"))?;
+        // Closed on purpose: the exit that follows is not announced (#115).
+        t.closed.store(true, Ordering::SeqCst);
         self.budget.unregister(id);
         let _ = t.child.lock().unwrap().kill();
         Ok(())
@@ -1100,6 +1127,7 @@ impl TerminalManager {
     pub async fn shutdown(&self) {
         let all: Vec<_> = self.terminals.lock().unwrap().drain().map(|(_, t)| t).collect();
         for t in all {
+            t.closed.store(true, Ordering::SeqCst);
             self.budget.unregister(t.info().id);
             let _ = t.child.lock().unwrap().kill();
         }
@@ -1189,6 +1217,7 @@ impl Terminal {
     /// Record a started command, closing any previous record the shell never
     /// reported an exit for.
     fn record_started(&self, capture: &mut CaptureState, command: String) {
+        capture.command_started_at.get_or_insert_with(Instant::now);
         let Some(sink) = self.history_sink() else { return };
         if let Some(previous) = capture.current.take() {
             sink.finished(previous, None);
@@ -1224,14 +1253,26 @@ impl Terminal {
                     {
                         self.record_started(&mut capture, command);
                     }
+                    // Even a command capture could not record (history recall,
+                    // completion) has a start: its finish still counts (#115).
+                    capture.command_started_at.get_or_insert_with(Instant::now);
                     capture.saw_start = true;
                 }
                 OscEvent::CommandFinished(code) => {
-                    if (!capture.require_start || capture.saw_start)
-                        && let Some(id) = capture.current.take()
-                        && let Some(sink) = self.history_sink()
-                    {
-                        sink.finished(id, code);
+                    if !capture.require_start || capture.saw_start {
+                        if let Some(started) = capture.command_started_at.take() {
+                            self.report_activity(
+                                TerminalActivityKind::CommandFinished,
+                                code,
+                                Some(started.elapsed().as_millis() as u64),
+                                None,
+                            );
+                        }
+                        if let Some(id) = capture.current.take()
+                            && let Some(sink) = self.history_sink()
+                        {
+                            sink.finished(id, code);
+                        }
                     }
                 }
             }
@@ -1261,12 +1302,54 @@ impl Terminal {
         }
         *self.exited_at.lock().unwrap() = Some(Instant::now());
         // A command still open when the shell exits gets no exit code of its own.
+        self.capture.lock().unwrap().command_started_at = None;
         if let Some(id) = self.capture.lock().unwrap().current.take()
             && let Some(sink) = self.history_sink()
         {
             sink.finished(id, None);
         }
         let _ = self.events.send(Arc::new(TerminalEvent::Exited(code)));
+        // A program that ended on its own is news (#115); one the user
+        // closed, the sweep released, or shutdown killed is not.
+        if !self.closed.load(Ordering::SeqCst) {
+            self.report_activity(TerminalActivityKind::Exited, code, None, None);
+        }
+    }
+
+    /// One `terminal.activity` report: the terminal's name and outcome only,
+    /// never output text.
+    fn report_activity(&self, kind: TerminalActivityKind, exit_code: Option<i32>, duration_ms: Option<u64>, output_bytes: Option<u64>) {
+        let info = self.info.lock().unwrap();
+        let _ = self.activity.send(TerminalActivityNotification {
+            terminal_id: info.id,
+            thread_id: info.thread_id,
+            title: info.title.clone(),
+            kind,
+            exit_code,
+            duration_ms,
+            output_bytes,
+        });
+    }
+
+    /// Output was written: report it at most once a second, carrying the
+    /// bytes since the last report, so clients can tell sustained output
+    /// from a short command without receiving the output itself (#115).
+    fn note_output(&self, bytes: usize) {
+        let now = Instant::now();
+        let report = {
+            let mut notice = self.output_notice.lock().unwrap();
+            notice.1 += bytes as u64;
+            match notice.0 {
+                Some(at) if now.saturating_duration_since(at) < Duration::from_secs(1) => None,
+                _ => {
+                    notice.0 = Some(now);
+                    Some(std::mem::take(&mut notice.1))
+                }
+            }
+        };
+        if let Some(output_bytes) = report {
+            self.report_activity(TerminalActivityKind::Output, None, None, Some(output_bytes));
+        }
     }
 
     /// Wait for the process to end, let the reader drain what it wrote, then close the
@@ -2073,6 +2156,75 @@ mod tests {
         assert_eq!(started.len(), 1);
         assert!(started[0].command.contains("printf"), "{:?}", started[0].command);
         assert_eq!(sink.finished.lock().unwrap().as_slice(), [(7, Some(3))]);
+        manager.close(terminal.info().id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activity_reports_output_and_a_program_that_exited_on_its_own() {
+        let manager = TerminalManager::default();
+        let mut activity = manager.subscribe_activity();
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["/bin/sh".into(), "-c".into(), "printf hello; exit 4".into()]),
+            )
+            .unwrap();
+        assert!(wait_until(|| !terminal.info().alive), "command did not exit");
+        let mut kinds = Vec::new();
+        while let Ok(report) = activity.try_recv() {
+            assert_eq!(report.terminal_id, terminal.info().id);
+            kinds.push((report.kind, report.exit_code, report.output_bytes));
+        }
+        assert!(
+            kinds.iter().any(|(kind, _, bytes)| *kind == TerminalActivityKind::Output && bytes.is_some_and(|bytes| bytes >= 5)),
+            "no output heartbeat in {kinds:?}"
+        );
+        assert_eq!(kinds.iter().filter(|(kind, _, _)| *kind == TerminalActivityKind::Exited).count(), 1, "one exit report in {kinds:?}");
+        assert!(kinds.iter().any(|(kind, code, _)| *kind == TerminalActivityKind::Exited && *code == Some(4)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activity_never_reports_a_terminal_the_user_closed() {
+        let manager = TerminalManager::default();
+        let mut activity = manager.subscribe_activity();
+        let terminal =
+            manager.create(None, None, std::env::temp_dir().display().to_string(), 80, 24, Some(vec!["/bin/sh".into()])).unwrap();
+        manager.close(terminal.info().id).unwrap();
+        assert!(wait_until(|| !terminal.info().alive), "closed shell did not exit");
+        while let Ok(report) = activity.try_recv() {
+            assert_ne!(report.kind, TerminalActivityKind::Exited, "a user-closed terminal announced its exit");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activity_reports_a_finished_shell_command_with_its_exit_code() {
+        let manager = TerminalManager::default();
+        let mut activity = manager.subscribe_activity();
+        let terminal = manager.create(None, None, std::env::temp_dir().display().to_string(), 80, 24, None).unwrap();
+        terminal.write(b"printf 'x\\033]133;D;3\\007'\n").unwrap();
+        let mut finished = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while finished.is_none() && Instant::now() < deadline {
+            while let Ok(report) = activity.try_recv() {
+                if report.kind == TerminalActivityKind::CommandFinished {
+                    finished = Some(report);
+                }
+            }
+            if finished.is_none() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        assert!(finished.is_some(), "the OSC command finish never reported");
+        let finished = finished.unwrap();
+        assert_eq!(finished.exit_code, Some(3));
+        assert!(finished.duration_ms.is_some(), "the report carries how long the command ran");
         manager.close(terminal.info().id).unwrap();
     }
 

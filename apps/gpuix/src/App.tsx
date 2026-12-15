@@ -62,6 +62,7 @@ import { PATCHED_NATIVE } from './native/local-build.ts'
 import { TitleBar, usePanelOpen } from './nav/TitleBar.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { startAgentToasts } from './shell/agentToasts.ts'
+import { startTerminalNotifications } from './terminal/notify.ts'
 import { startProactivePanels } from './dock/proactive.ts'
 import { startOsBadge } from './shell/osBadge.ts'
 import { startRequestProgress } from './requests/progress.ts'
@@ -200,6 +201,7 @@ function Workspace() {
   useEffect(() => {
     startLive()
     startAgentToasts()
+    startTerminalNotifications()
     startProactivePanels()
     startOsBadge()
     startRequestProgress()

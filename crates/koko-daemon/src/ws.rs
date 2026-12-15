@@ -720,6 +720,9 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut preview_requests = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_preview_requests());
     let mut request_progress = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.requests().subscribe());
     let mut remote_children = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_remote_children());
+    // Terminal activity (#115) goes to clients that may operate terminals,
+    // whether or not they are subscribed to that terminal's output.
+    let mut terminal_activity = ctx.principal.has(Scope::TerminalOperate).then(|| state.terminals.subscribe_activity());
     // Only the local desktop app attaches as the updater of this machine's app (ADE-125); the notice names one connection.
     let mut app_update_notices = crate::auth::is_bootstrap(&state, &ctx.principal).then(|| state.app_updates.subscribe());
     if !principal_is_active(&state, &ctx.principal) {
@@ -1167,6 +1170,28 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                     }
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => app_update_notices = None,
+                }
+            }
+            activity = async {
+                match terminal_activity.as_mut() {
+                    Some(activity) => activity.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match activity {
+                    Ok(activity) => {
+                        let allowed = match activity.thread_id {
+                            Some(thread_id) => ctx.thread_allowed(&state, thread_id).await,
+                            None => ctx.principal.allowed_projects.is_none(),
+                        };
+                        if allowed {
+                            let _ = ctx.out.notify(koko_protocol::methods::TERMINAL_ACTIVITY_NOTIFICATION, activity).await;
+                        }
+                    }
+                    // Heartbeats repeat and a missed exit still shows in the
+                    // terminal list; never let a slow client stall the loop.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => terminal_activity = None,
                 }
             }
             ev = live.recv() => {

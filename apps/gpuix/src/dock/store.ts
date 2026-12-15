@@ -93,6 +93,8 @@ const listeners = new Set<() => void>()
 const emit = () => { for (const listener of listeners) listener() }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export { subscribe as subscribeDock }
+/** Dock states loaded this session, for following their terminals (#115). A thread never opened has none loaded. */
+export const knownDockStates = (): DockState[] => [...choices.values()]
 function ownerMachine(id: string | null) {
   if (!id) return undefined
   const state = getState()

@@ -3427,6 +3427,24 @@ export interface TerminalExitedNotification {
 export const TERMINAL_OUTPUT_NOTIFICATION = "terminal.output";
 export const TERMINAL_EXITED_NOTIFICATION = "terminal.exited";
 
+/** What a `terminal.activity` notification reports. It never carries output text. */
+export type TerminalActivityKind = "output" | "command_finished" | "exited";
+
+export interface TerminalActivityNotification {
+  terminal_id: TerminalId;
+  thread_id?: ThreadId | null;
+  /** The program's name as the daemon knows it; a tab's own title wins. */
+  title: string;
+  kind: TerminalActivityKind;
+  exit_code?: number | null;
+  /** How long the finished command ran (`command_finished` only). */
+  duration_ms?: number | null;
+  /** Bytes written since the previous report (`output` only, at most once a second). */
+  output_bytes?: number | null;
+}
+
+export const TERMINAL_ACTIVITY_NOTIFICATION = "terminal.activity";
+
 /** `decision` is `#[serde(flatten)]`ed next to `approval_id`. */
 export type ApprovalsRespondParams = {
   approval_id: ApprovalId;
@@ -3654,6 +3672,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Terminal command finished/failed alerts, independent of `notifications`. Absent from an older daemon (on). */
+  terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
   /** Ask each harness's release feed once a day whether a newer version is out. Absent from older daemons (which never check). */
   check_harness_versions?: boolean;

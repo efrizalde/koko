@@ -56,6 +56,7 @@ fn main() {
     add::<PullRequest>(&mut types, "PullRequest");
     add::<TerminalOutputNotification>(&mut types, "TerminalOutputNotification");
     add::<TerminalExitedNotification>(&mut types, "TerminalExitedNotification");
+    add::<TerminalActivityNotification>(&mut types, "TerminalActivityNotification");
     add::<RuntimeTask>(&mut types, "RuntimeTask");
     add::<ThreadActivitySummary>(&mut types, "ThreadActivitySummary");
     add::<TranscriptPageBudget>(&mut types, "TranscriptPageBudget");

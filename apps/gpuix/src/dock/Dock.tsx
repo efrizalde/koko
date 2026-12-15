@@ -13,7 +13,7 @@ import { useDirtyKeys } from './fileBuffers.ts'
 import { popAnimation } from '../kit/Pop.tsx'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { useSidebarWidth, useWindowWidth } from '../shell/layout.ts'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { DOCK_ICONS } from './icons.ts'
 import { Icon } from '../icons.tsx'
@@ -48,7 +48,8 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
 import { leftSource } from '../drag/leave.ts'
 import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabContext, TabSlot, trackTabDrag } from './reorder.tsx'
-import { chooseTab, closeTab, dirtyDockBuffer, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
+import { chooseTab, closeTab, dirtyDockBuffer, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
+import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 
 /**
  * The dock's width (`App.tsx`: stiffness 420, damping 42, mass 0.7, an overdamped spring that is visually done in ~300 ms). The width
@@ -256,6 +257,8 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
   const threads = useApp(s => hasSide ? s.threads : null)
   const children = useNav(s => hasSide ? s.children : null)
   const machine = useApp(s => s.selectedMachineId)
+  // Unseen finished/failed terminals carry a Done/Failed/Idle marker (#115).
+  useSyncExternalStore(terminalAttention.subscribe, () => terminalAttention.version)
   const liveTabs = useMemo(() => dock.tabs.flatMap((id) => {
     const side = sideThreadId(id)
     if (side) {
@@ -271,18 +274,23 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
   const widths = liveTabs.map((panel) => { const node = nodes.current.get(panel.id); return (node && renderer?.getElementBounds?.(node.id)?.width) || panel.width })
   setTabContext({ threadId, ids: liveTabs.map((p) => p.id), widths, icons: liveTabs.map((p) => p.icon), labels: liveTabs.map((p) => p.label), scroll: strip.current, row: strip.current })
   const select = (id: DockTab, instant = false) => chooseTab(threadId, id, instant)
-  const items: TabsItem[] = liveTabs.map((panel) => ({
+  const items: TabsItem[] = liveTabs.map((panel) => {
+    const doc = dockDocument(panel.id)
+    const unseen = doc?.kind === 'terminal' ? terminalAttention.unseenFor(doc.id) : undefined
+    return {
     key: panel.id,
     label: panel.label,
     preview: panel.id === dock.preview,
     dirty: !!dirtyDockBuffer(threadId, panel.id),
-    tooltip: panel.id.startsWith('file:') ? panel.id.slice(panel.id.indexOf(':', 5) + 1) : panel.label,
+    ...(unseen ? { detail: terminalMarker(unseen.outcome) } : {}),
+    tooltip: panel.id.startsWith('file:') ? panel.id.slice(panel.id.indexOf(':', 5) + 1) : panel.label + (unseen ? ` · ${unseen.outcome === 'idle' ? 'output stopped' : unseen.outcome}, not viewed yet` : ''),
     icon: panel.icon,
     testId: `dock-tab-${panel.id}`,
     closeTestId: `dock-tab-close-${panel.id}`,
     ...(panel.id === 'activity' && activeTasks > 0 ? { extra: <Label key={activeTasks} color={t.textSecondary} size={10} paintAnimation={popAnimation()}>{String(activeTasks)}</Label> } : {}),
     ...(panel.id === 'changes' && stats[0] + stats[1] > 0 ? { extra: <div key={`${stats[0]}:${stats[1]}`} style={{ display: 'flex', gap: 3, flexShrink: 0 }}><Label color={t.green} size={10} paintAnimation={popAnimation()}>{`+${stats[0]}`}</Label><Label color={t.red} size={10} paintAnimation={popAnimation()}>{`−${stats[1]}`}</Label></div> } : {}),
-  }))
+    }
+  })
   return <div {...ISLAND} testId="dock-tabs" style={{ display: 'flex', width: '100%', height: 46, alignItems: 'center', gap: 4, paddingLeft: 6, paddingRight: 6, flexShrink: 0, backgroundColor: t.content, borderTopRightRadius: 12, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
     <Tabs
       testId="dock-tab-strip"
