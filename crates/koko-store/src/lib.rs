@@ -4886,7 +4886,11 @@ mod orchestration_tests {
         let thread_id = Uuid::now_v7();
         let (t1, t2, t3) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
         let (m1, m2) = (Uuid::now_v7(), Uuid::now_v7());
-        let started = |text: &str| EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text), interaction_mode: Default::default() };
+        let started = |text: &str| EventPayload::TurnStarted {
+            message_id: Uuid::now_v7(),
+            message: UserMessage::text(text),
+            interaction_mode: Default::default(),
+        };
         let delta = |message_id, text: &str| EventPayload::AssistantTextDelta { message_id, origin: EventOrigin::Root, delta: text.into() };
         let completed = |message_id, text: &str| EventPayload::AssistantMessageCompleted {
             message_id,

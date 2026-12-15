@@ -214,6 +214,22 @@ impl Delegating {
         .await
     }
 
+    /// The `attempt`-th scripted agent (0-based) whose brief mentions
+    /// `needle`: a rebuilt process is a new agent sent the same brief.
+    async fn agent_attempt(&self, needle: &str, attempt: usize) -> ScriptedChild {
+        eventually(|| async {
+            let candidates: Vec<ScriptedChild> = self.spawned.lock().unwrap().clone();
+            let mut matching = Vec::new();
+            for candidate in candidates {
+                if candidate.transcript().await.contains(needle) {
+                    matching.push(candidate);
+                }
+            }
+            matching.into_iter().nth(attempt)
+        })
+        .await
+    }
+
     fn delegation(&self, task_id: &serde_json::Value) -> Thread {
         let task_id = Uuid::parse_str(task_id.as_str().unwrap()).unwrap();
         self.fixture.store.delegation_find_by_task(task_id).unwrap().unwrap()
@@ -1701,12 +1717,16 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
     let model = t.delegate(json!({"task": "model job"})).await;
     let quota = t.delegate(json!({"task": "quota job"})).await;
     t.end_parent_turn().await;
-    t.agent("model job")
-        .await
-        .tx
-        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
-        .await
-        .unwrap();
+    // A model-not-found failure first rebuilds the process and resends,
+    // bounded; only the last attempt's failure is terminal.
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        t.agent_attempt("model job", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
+            .await
+            .unwrap();
+    }
     t.agent("quota job")
         .await
         .tx
