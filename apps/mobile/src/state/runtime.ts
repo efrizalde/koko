@@ -765,7 +765,22 @@ export async function respondApproval(
  */
 export function networkClient(): KokoClient | null {
   if (client?.status === "open") return hub?.primaryMachineId ? hub.set.handleFor(hub.primaryMachineId) : client;
-  return hub?.memberClient(hub.primaryMachineId) ?? null;
+  return standInClient() ?? hub?.memberClient(hub.primaryMachineId) ?? null;
+}
+/** The client of the member standing in for the computer the phone is at, past its reconnect grace (#246). */
+function standInClient(): KokoClient | null {
+  const standIn = hub?.standIn();
+  if (!standIn || !hub) return null;
+  try {
+    return hub.set.clientFor(standIn);
+  } catch {
+    return null;
+  }
+}
+/** The member standing in for the computer the phone is at while it is away (#246), live. */
+export function useStandIn(): MachineId | undefined {
+  const read = useCallback(() => hub?.standIn(), []);
+  return useSyncExternalStore(subscribeConnections, read, read);
 }
 const networkHooks = new Set<(client: KokoClient) => void>();
 /** The computer the phone is at is away and another member answers: read shared data through it here. */
@@ -781,7 +796,8 @@ export function useNetworkLive(): boolean {
 setNetworkRouting({
   network: () => {
     if (client?.status === "open") return { client: hub?.primaryMachineId ? hub.set.handleFor(hub.primaryMachineId) : client, ...(hub?.primaryMachineId ? { machineId: hub.primaryMachineId } : {}) };
-    const member = hub?.memberConnection(hub.primaryMachineId);
+    const standIn = hub?.standIn();
+    const member = (standIn ? hub?.set.connection(standIn) : undefined) ?? hub?.memberConnection(hub.primaryMachineId);
     return member && hub ? { client: hub.set.clientFor(member.record.machineId), machineId: member.record.machineId } : hub?.primaryMachineId ? { client: hub.set.handleFor(hub.primaryMachineId), machineId: hub.primaryMachineId } : null;
   },
   machine: (machineId) =>
@@ -824,6 +840,29 @@ export function rpc<M extends MethodName>(
       return hub.clientFor(target).call(method, params);
     } catch (e) {
       return Promise.reject(e);
+    }
+  }
+  // Past the grace of the computer the phone is at, a live member stands in for it (#246): a thread no list knows is
+  // looked for on the live members, and any other unrouted call goes to the stand-in. While it answers, nothing here runs.
+  // A new chat is made where the composer chose (`machineTarget.ts`), never moved here.
+  if (!target && hub && client?.status !== "open" && hub.machineCount > 1 && method !== "threads.create") {
+    const standIn = hub.standIn();
+    if (standIn) {
+      const threadId = (params as { thread_id?: unknown } | null)?.thread_id;
+      const own = client;
+      if (typeof threadId === "string")
+        return hub.locateThread(threadId).then((owner) =>
+          owner && owner !== hub?.primaryMachineId && hub
+            ? hub.clientFor(owner).call(method, params)
+            : own
+              ? own.call(method, params)
+              : Promise.reject(new Error("Connect to your computer to continue.")),
+        );
+      try {
+        return hub.clientFor(standIn).call(method, params);
+      } catch (e) {
+        return Promise.reject(e);
+      }
     }
   }
   if (!client)
