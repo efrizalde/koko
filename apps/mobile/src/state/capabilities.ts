@@ -1,4 +1,5 @@
 import {
+  chipInsertionEdit,
   isSkillTriggerQuery,
   partToken,
 } from "../../../../packages/koko-client/src/composerTokens.ts";
@@ -66,6 +67,14 @@ export function insertComposerPart(
   const trigger = replaceTrigger ? composerTrigger(text, selection) : null;
   const start = Math.min(trigger?.start ?? selection.start, text.length);
   const end = Math.min(trigger?.end ?? selection.end, text.length);
+  // A pick made with the caret inside (or directly after) a fenced code block
+  // lands outside the block, on a new line after the closing fence.
+  const fenced = chipInsertionEdit(text, start, end, literal.endsWith(" ") ? literal : `${literal} `);
+  if (fenced)
+    return {
+      text: text.slice(0, fenced.start) + fenced.replacement + text.slice(fenced.end),
+      caret: fenced.start + fenced.replacement.length,
+    };
   const before = text.slice(0, start);
   const after = text.slice(end);
   const prefix = before && !/\s$/.test(before) ? " " : "";

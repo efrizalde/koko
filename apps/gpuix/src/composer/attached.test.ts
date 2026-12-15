@@ -96,3 +96,10 @@ test('a pasted image is "Pasted image N" and every image has a thumbnail; a file
   expect(attachmentView({ label: 'image2', name: 'design.png', media_type: 'image/png', path: '/Users/me/design.png' })).toEqual({ title: 'design.png', preview: '/Users/me/design.png' })
   expect(attachmentView({ label: 'file1', name: 'spec.pdf', media_type: 'application/pdf', path: '/Users/me/spec.pdf' })).toEqual({ title: 'spec.pdf', preview: null })
 })
+
+test('a token inside a fenced block does not stand as attached', () => {
+  const text = '```\n@a.ts\n```'
+  expect(tokenRanges(text, '@a.ts')).toEqual([])
+  expect(standingTokens(text, ['@a.ts'])).toEqual(new Set())
+  expect(hasToken(`${text}\n@a.ts`, '@a.ts')).toBe(true)
+})

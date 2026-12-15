@@ -20,6 +20,111 @@ export type StructuredSegment = { kind: "text"; text: string } | { kind: "token"
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
+ * A fenced code block in composer text: from the start of its opening fence
+ * line to the end of its closing fence line (or the end of the input when
+ * the fence never closes). Tokens inside stay literal code, in the painting
+ * and in the sent parts alike, so a pasted sample that mentions a path or a
+ * skill never becomes context the user did not pick.
+ */
+export interface FencedCodeRange {
+  start: number
+  end: number
+  closed: boolean
+  /** The opening fence run (``` or ~~~, possibly longer), for closing an unclosed block. */
+  marker: string
+}
+
+// A fence line, CommonMark style: up to three leading spaces, then a run of
+// three or more backticks or tildes and an info string. A list item or quote
+// may carry the fence (`- ``` `, `> ``` `), so those prefixes may lead it.
+const FENCE_LINE = /^ {0,3}(?:(?:> ?|[-*+] |\d{1,9}[.)] ) {0,3})*(`{3,}|~{3,})(.*)$/
+
+/** Every fenced code block in `value`, in order. An unclosed fence runs to the end of the input. */
+export function fencedCodeRanges(value: string): FencedCodeRange[] {
+  if (!value.includes("```") && !value.includes("~~~")) return []
+  const ranges: FencedCodeRange[] = []
+  let open: { start: number; marker: string } | null = null
+  let at = 0
+  while (at <= value.length) {
+    const newline = value.indexOf("\n", at)
+    const lineEnd = newline === -1 ? value.length : newline
+    const line = value.slice(at, lineEnd).replace(/\r$/, "")
+    const match = FENCE_LINE.exec(line)
+    if (match) {
+      const marker = match[1]!
+      const info = match[2]!
+      if (open) {
+        // A closing fence carries no info string and is at least as long as its opener.
+        if (marker[0] === open.marker[0] && marker.length >= open.marker.length && !info.trim()) {
+          ranges.push({ start: open.start, end: at + line.length, closed: true, marker: open.marker })
+          open = null
+        }
+      } else if (marker[0] === "~" || !info.includes("`")) {
+        // A backtick fence's info string cannot itself contain a backtick; that line is inline code.
+        open = { start: at, marker }
+      }
+    }
+    if (newline === -1) break
+    at = newline + 1
+  }
+  if (open) ranges.push({ start: open.start, end: value.length, closed: false, marker: open.marker })
+  return ranges
+}
+
+/** Whether `[start, end)` overlaps a fenced code block in `value` (a caret is the empty range). */
+export function insideFencedCode(value: string, start: number, end = start): boolean {
+  return fencedCodeRanges(value).some((range) => start < range.end && end > range.start)
+}
+
+export interface ChipInsertionEdit {
+  start: number
+  end: number
+  replacement: string
+}
+
+/**
+ * The edit that inserts a picked chip `insertion` (replacing the trigger or
+ * selection `[start, end)`) outside a fenced code block, or null when the
+ * caret is not in or directly after one and the ordinary in-place edit
+ * stands. Inside a closed block the token lands on a new line after the
+ * closing fence; a trigger typed on the closing fence's own line would turn
+ * that line into an info string, so it moves too. An unclosed block is
+ * closed first, so the token is prose again. The fence text between the
+ * trigger and the insertion point rides along verbatim, so the whole move
+ * is one undoable edit and the caret ends after the chip.
+ */
+export function chipInsertionEdit(value: string, start: number, end: number, insertion: string): ChipInsertionEdit | null {
+  if (!insertion) return null
+  const ranges = fencedCodeRanges(value)
+  // A trigger typed after a closing fence on its own line (` ``` @qu `) has already turned that line into
+  // fence content, so the block reads unclosed; the pick restores the closing fence and lands after it.
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1
+  const wouldClose = /^ {0,3}(?:(?:> ?|[-*+] |\d{1,9}[.)] ) {0,3})*(`{3,}|~{3,})[ \t]+$/.exec(value.slice(lineStart, start))
+  if (wouldClose) {
+    const marker = wouldClose[1]!
+    const open = ranges.find((range) => !range.closed && range.start < lineStart && range.marker[0] === marker[0] && marker.length >= range.marker.length)
+    if (open) return { start: lineStart + wouldClose[0].indexOf(marker) + marker.length, end, replacement: `\n${insertion}` }
+  }
+  for (const range of ranges) {
+    if (start >= range.start && start <= range.end && (end < range.end || start === end || !range.closed)) {
+      if (!range.closed) {
+        const body = value.slice(end)
+        const separated = body ? body.endsWith("\n") : start === 0 || value[start - 1] === "\n"
+        return { start, end: value.length, replacement: `${body}${separated ? "" : "\n"}${range.marker}\n${insertion}` }
+      }
+      if (start === range.end && end === range.end) return { start, end, replacement: `\n${insertion}` }
+      return { start, end: range.end, replacement: `${value.slice(end, range.end)}\n${insertion}` }
+    }
+  }
+  return null
+}
+
+/** What may stand before a token: the start, whitespace, an opening bracket or a quote. Capture group 1 is that prefix. */
+const TOKEN_BEFORE = String.raw`(^|[\s([{"'“‘])`
+/** What may end a token: whitespace, sentence punctuation, a closing bracket or a closing quote. */
+const TOKEN_AFTER = String.raw`(?=[\s,.;:!?)\]}"'”’]|$)`
+
+/**
  * A picked mention that is not in the skill catalog (a Koko note or task),
  * shown in the composer as `@"Title"` and sent as its `mention` part.
  */
@@ -154,7 +259,7 @@ export function structuredSegments(value: string, mentionedPaths: ReadonlySet<st
 export function structuredTokens(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = [], pullReferences: readonly ComposerPullReference[] = []): StructuredToken[] {
   const tokens: StructuredToken[] = []
   for (const reference of attachmentReferences) {
-    const pattern = new RegExp(`(^|\\s)${escapeRegExp(reference.token)}(?=[\\s,.;:!?]|$)`, "g")
+    const pattern = new RegExp(`${TOKEN_BEFORE}${escapeRegExp(reference.token)}${TOKEN_AFTER}`, "g")
     let match: RegExpExecArray | null
     while ((match = pattern.exec(value))) {
       const start = match.index + match[1]!.length
@@ -173,7 +278,7 @@ export function structuredTokens(value: string, mentionedPaths: ReadonlySet<stri
   for (const reference of pullReferences) addReference(reference.token, `pull:${pullReferenceIdentity(reference.part)}`, reference.part)
   for (const [token, reference] of references) {
     if (!reference) continue
-    const pattern = new RegExp(`(^|\\s)${escapeRegExp(token)}(?=[\\s,.;:!?]|$)`, "g")
+    const pattern = new RegExp(`${TOKEN_BEFORE}${escapeRegExp(token)}${TOKEN_AFTER}`, "g")
     let match: RegExpExecArray | null
     while ((match = pattern.exec(value))) {
       const start = match.index + match[1]!.length
@@ -181,7 +286,7 @@ export function structuredTokens(value: string, mentionedPaths: ReadonlySet<stri
     }
   }
   for (const path of [...mentionedPaths].sort((a, b) => b.length - a.length)) {
-    const pattern = new RegExp(`(^|\\s)@${escapeRegExp(path)}(?=[\\s,.;:!?]|$)`, "g")
+    const pattern = new RegExp(`${TOKEN_BEFORE}@${escapeRegExp(path)}${TOKEN_AFTER}`, "g")
     let match: RegExpExecArray | null
     while ((match = pattern.exec(value))) {
       const start = match.index + match[1]!.length
@@ -200,7 +305,7 @@ export function structuredTokens(value: string, mentionedPaths: ReadonlySet<stri
     .flatMap((item) => pluginMentionNames(item).map((alias) => ({ alias, item })))
     .sort((left, right) => right.alias.length - left.alias.length)
   for (const { alias, item } of pluginNames) {
-    const pattern = new RegExp(`(^|\\s)@${escapeRegExp(alias)}(?=[\\s,.;:!?]|$)`, "gi")
+    const pattern = new RegExp(`${TOKEN_BEFORE}@${escapeRegExp(alias)}${TOKEN_AFTER}`, "gi")
     let match: RegExpExecArray | null
     while ((match = pattern.exec(value))) {
       const start = match.index + match[1]!.length
@@ -213,7 +318,7 @@ export function structuredTokens(value: string, mentionedPaths: ReadonlySet<stri
   }
   const orderedSkills = [...skills.values()].sort((left, right) => right.name.length - left.name.length)
   for (const item of orderedSkills) {
-    const pattern = new RegExp(`(^|\\s)\\$${escapeRegExp(item.name)}(?=[\\s,.;:!?]|$)`, "gi")
+    const pattern = new RegExp(`${TOKEN_BEFORE}\\$${escapeRegExp(item.name)}${TOKEN_AFTER}`, "gi")
     let match: RegExpExecArray | null
     while ((match = pattern.exec(value))) {
       const start = match.index + match[1]!.length
@@ -222,7 +327,9 @@ export function structuredTokens(value: string, mentionedPaths: ReadonlySet<stri
   }
 
   tokens.sort((left, right) => left.start - right.start || right.end - left.end)
-  return tokens
+  // Code is literal: a token inside a fenced block is sample text, not context.
+  const fences = fencedCodeRanges(value)
+  return fences.length ? tokens.filter((token) => !fences.some((range) => token.start < range.end && token.end > range.start)) : tokens
 }
 
 /** The literal text a structured part occupies in the message ("$skill", "@path"). */
@@ -265,7 +372,12 @@ export function nextAttachmentLabel(mediaType: string, taken: Iterable<string>):
 /** Whether `text` has a standalone `/name` token that could be a typed skill. Paths such as
  * `/src/app.ts` do not count, so sending them never waits on the skill catalog. */
 export function hasTypedSlashCandidate(text: string): boolean {
-  return /(^|\s)\/[A-Za-z0-9][\w.:-]*(?=[\s,;!?]|[.:](?:\s|$)|$)/.test(text)
+  const fences = fencedCodeRanges(text)
+  for (const match of text.matchAll(/(^|[\s([{"'“‘])\/[A-Za-z0-9][\w.:-]*(?=[\s,;!?)}\]"'”’]|[.:](?:\s|$)|$)/g)) {
+    const start = match.index + match[1]!.length
+    if (!fences.some((range) => start < range.end && start + match[0].length - match[1]!.length > range.start)) return true
+  }
+  return false
 }
 
 export function convertTypedSlashSkills(parts: readonly ContentPart[], skillItems: readonly SkillInfo[]): ContentPart[] {
@@ -275,7 +387,7 @@ export function convertTypedSlashSkills(parts: readonly ContentPart[], skillItem
   }
   if (!skills.size) return [...parts]
   const names = [...skills.values()].map((item) => item.name).sort((left, right) => right.length - left.length).map(escapeRegExp)
-  const pattern = new RegExp(`(^|\\s)/(${names.join("|")})(?=[\\s,.;:!?]|$)`, "gi")
+  const pattern = new RegExp(`${TOKEN_BEFORE}/(${names.join("|")})${TOKEN_AFTER}`, "gi")
   const out: ContentPart[] = []
   let converted = false
   const pushText = (value: string) => {
@@ -292,8 +404,12 @@ export function convertTypedSlashSkills(parts: readonly ContentPart[], skillItem
     let last = 0
     let match: RegExpExecArray | null
     pattern.lastIndex = 0
+    const fences = fencedCodeRanges(part.text)
     while ((match = pattern.exec(part.text))) {
       const start = match.index + match[1]!.length
+      const end = start + match[2]!.length + 1
+      // A `/name` inside a fenced block is code, not a typed skill.
+      if (fences.some((range) => start < range.end && end > range.start)) continue
       const skill = skills.get(match[2]!.toLowerCase())!
       // Spaces around the token stay, as they do around a picked `$skill`: the chip and the
       // words beside it read apart in the bubble and in the provider's copy.

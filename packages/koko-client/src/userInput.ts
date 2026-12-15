@@ -156,10 +156,13 @@ export const TASK_MENTION_PREFIX = "koko://task/"
 export const PROJECT_MENTION_PREFIX = "koko://project/"
 /** Models mentioned in a prompt: `koko://model/<kind>/<instance>/<model>` names the harness and model a delegation should use. */
 export const MODEL_MENTION_PREFIX = "koko://model/"
+/** Folders mentioned in a prompt: `koko://folder/<path>`, the whole path percent-encoded so spaces and parentheses survive intact. A relative path is inside the thread's workspace; an absolute one names a folder on the thread's own machine. */
+export const FOLDER_MENTION_PREFIX = "koko://folder/"
 
 export const noteMentionPath = (id: string): string => `${NOTE_MENTION_PREFIX}${id}`
 export const taskMentionPath = (id: string): string => `${TASK_MENTION_PREFIX}${id}`
 export const projectMentionPath = (id: string): string => `${PROJECT_MENTION_PREFIX}${id}`
+export const folderMentionPath = (path: string): string => `${FOLDER_MENTION_PREFIX}${encodeURIComponent(path)}`
 
 /** A model reference: the harness kind and instance, and the model selector that harness accepts. */
 export interface ModelReference {
@@ -174,9 +177,17 @@ export const modelMentionPath = (reference: ModelReference): string =>
 /** What a Koko mention path points at, or null for a plugin or any other path. */
 export function parseKokoMention(
   path: string,
-): { kind: "note" | "task" | "project"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "computer" } | null {
+): { kind: "note" | "task" | "project"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "folder"; path: string } | { kind: "computer" } | null {
   path = path.replace(/^koko:\/\//, "koko://")
   if (path === COMPUTER_MENTION_PATH) return { kind: "computer" }
+  if (path.startsWith(FOLDER_MENTION_PREFIX)) {
+    try {
+      const folder = decodeURIComponent(path.slice(FOLDER_MENTION_PREFIX.length))
+      return folder.trim() ? { kind: "folder", path: folder } : null
+    } catch {
+      return null
+    }
+  }
   if (path.startsWith(MODEL_MENTION_PREFIX)) {
     const segments = path.slice(MODEL_MENTION_PREFIX.length).split("/")
     if (segments.length !== 3) return null
@@ -214,6 +225,16 @@ export function taskMentionPart(task: { id: string; key: string; title: string }
 export function projectMentionPart(project: { id: string; name: string }): MentionPart {
   const name = mentionLabel(project.name, "Project")
   return { type: "mention", name, path: projectMentionPath(project.id), display_name: name }
+}
+
+/**
+ * The mention part for a folder. The chip reads as the folder's name (or
+ * `label`, for the project root); the part carries the intact path.
+ */
+export function folderMentionPart(path: string, label?: string): MentionPart {
+  const trimmed = path.replace(/[/\\]+$/, "") || path
+  const name = mentionLabel(label ?? (trimmed === "." ? "Project folder" : trimmed.split(/[/\\]/).pop() ?? trimmed), "Folder")
+  return { type: "mention", name, path: folderMentionPath(path), display_name: name }
 }
 
 /**

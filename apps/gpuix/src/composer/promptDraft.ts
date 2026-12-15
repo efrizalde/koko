@@ -6,6 +6,7 @@
 import {
   createComposerMentionReference,
   createComposerPullReference,
+  fencedCodeRanges,
   nextAttachmentLabel,
   pullReferenceIdentity,
   type ComposerMentionReference,
@@ -75,12 +76,18 @@ const pickedSkill = (name: string, path: string): [string, SkillInfo] => [
   { name, path, scope: 'user', enabled: true },
 ]
 
-/** `@image1` / `@file2` tokens the text carries, distinct, in first-appearance order. */
+/** `@image1` / `@file2` tokens the text carries outside fenced code, distinct, in first-appearance order. */
 function attachmentTokens(text: string): string[] {
   const seen: string[] = []
-  const pattern = /(^|\s)@((?:image|file)\d+)(?=[\s,.;:!?]|$)/g
+  const fences = fencedCodeRanges(text)
+  const pattern = /(^|[\s([{"'“‘])@((?:image|file)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g
   let match: RegExpExecArray | null
-  while ((match = pattern.exec(text))) if (!seen.includes(match[2]!)) seen.push(match[2]!)
+  while ((match = pattern.exec(text))) {
+    const start = match.index + match[1]!.length
+    const end = start + match[2]!.length + 1
+    if (fences.some((range) => start < range.end && end > range.start)) continue
+    if (!seen.includes(match[2]!)) seen.push(match[2]!)
+  }
   return seen
 }
 

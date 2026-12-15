@@ -25,6 +25,12 @@ impl Orchestrator {
     pub(crate) async fn thread_busy(&self, thread_id: ThreadId) -> bool {
         let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
         match live {
+            // A degraded event pump is not quiet (#149): its silence is
+            // Koko failing to record the provider, so cleanup must not
+            // settle the thread as if the provider had gone idle.
+            Some(live) if live.pump_health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).snapshot().blocks_quiet_settlement() => {
+                true
+            }
             Some(live) => !self.session_parked(thread_id, &live).await.unwrap_or(false),
             None => false,
         }

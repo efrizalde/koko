@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { hashAtCaret, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
+import { hashAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
 import type { PullRequest } from '../../../../../packages/koko-client/src/types.ts'
 
 const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): PullRequest => ({
@@ -77,5 +77,13 @@ describe('rankMentionModels', () => {
     expect(ranked.map((r) => r.model.model)).toEqual(['sonnet', 'opus', 'gpt-5', 'openai/gpt-5'])
     expect(ranked.map((r) => r.ambiguous)).toEqual([false, false, true, true])
     expect(rankMentionModels(models, 'gpt', 'claude-code').map((r) => r.model.model)).toEqual(['gpt-5', 'openai/gpt-5'])
+  })
+})
+
+describe('parseMentionQuery', () => {
+  test('folder: and folders: scope to the directory picker', () => {
+    expect(parseMentionQuery('folder:src')).toEqual({ kind: 'folder', prefixLength: 7, term: 'src' })
+    expect(parseMentionQuery('folders:')).toEqual({ kind: 'folder', prefixLength: 8, term: '' })
+    expect(parseMentionQuery('src')).toEqual({ kind: null, prefixLength: 0, term: 'src' })
   })
 })

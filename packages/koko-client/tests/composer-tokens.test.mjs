@@ -136,3 +136,91 @@ test("project and model mentions round-trip as mention parts", () => {
   assert.equal(parseKokoMention("koko://model/codex/default"), null);
   assert.equal(parseKokoMention("koko://model//default/gpt"), null);
 });
+
+import {
+  chipInsertionEdit,
+  convertTypedSlashSkills,
+  fencedCodeRanges,
+  hasTypedSlashCandidate,
+} from "../src/composerTokens.ts";
+
+const skill = { name: "review", path: "/skills/review/SKILL.md", scope: "user", enabled: true };
+
+test("tokens inside a fenced block send as one literal text part", () => {
+  const text = "look:\n```ts\n@some/path $review @image1\n```";
+  const parts = buildStructuredTextParts(
+    text,
+    new Set(["some/path"]),
+    [skill],
+    [],
+    [{ token: "@image1", part: attachment("a") }],
+  );
+  assert.deepEqual(parts, [{ type: "text", text }]);
+  assert.deepEqual(
+    structuredSegments(text, new Set(["some/path"]), [skill]).map((segment) => segment.kind),
+    ["text"],
+  );
+});
+
+test("tokens after a closing fence are recognized again, tilde and info fences included", () => {
+  const text = "~~~md\n@some/path\n~~~\n@some/path and $review";
+  const parts = buildStructuredTextParts(text, new Set(["some/path"]), [skill]);
+  assert.deepEqual(parts.map((part) => part.type), ["text", "file_mention", "text", "skill"]);
+  assert.equal(parts[0].text, "~~~md\n@some/path\n~~~\n");
+});
+
+test("an unclosed fence runs to the end of the input", () => {
+  const text = "before @some/path\n```\n@some/path $review";
+  const parts = buildStructuredTextParts(text, new Set(["some/path"]), [skill]);
+  assert.deepEqual(parts.map((part) => part.type), ["text", "file_mention", "text"]);
+  assert.equal(parts[2].text, "\n```\n@some/path $review");
+  assert.deepEqual(fencedCodeRanges(text), [{ start: 18, end: text.length, closed: false, marker: "```" }]);
+});
+
+test("a shorter run does not close a longer fence, and inline code keeps its behavior", () => {
+  const text = "````\n```\n@some/path\n````\n`@some/path`";
+  const parts = buildStructuredTextParts(text, new Set(["some/path"]), []);
+  // Inside the fence: literal. Inline code spans keep their current behavior (a backtick is no token boundary).
+  assert.deepEqual(parts, [{ type: "text", text }]);
+});
+
+test("a skill followed by a closing bracket or quote is recognized", () => {
+  for (const text of ["($review)", "[$review]", '"$review"', "'$review'", "“$review”"]) {
+    const parts = buildStructuredTextParts(text, new Set(), [skill]);
+    assert.deepEqual(parts.map((part) => part.type), ["text", "skill", "text"], text);
+  }
+});
+
+test("a typed slash skill inside a fence stays code", () => {
+  const parts = [{ type: "text", text: "```\n/review\n```\n/review" }];
+  assert.deepEqual(convertTypedSlashSkills(parts, [skill]).map((part) => part.type), ["text", "skill"]);
+  assert.equal(hasTypedSlashCandidate("```\n/review\n```"), false);
+  assert.equal(hasTypedSlashCandidate("(/review)"), true);
+});
+
+test("picking a chip inside a fence inserts it after the closing fence", () => {
+  const text = "```ts\nconst x = @qu\n```\nafter";
+  const start = text.indexOf("@qu");
+  const edit = chipInsertionEdit(text, start, start + 3, "@some/path ");
+  const next = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  assert.equal(next, "```ts\nconst x = \n```\n@some/path \nafter");
+});
+
+test("picking a chip directly after a closing fence opens a new line", () => {
+  const text = "```\ncode\n```";
+  const edit = chipInsertionEdit(text, text.length, text.length, "$review ");
+  assert.equal(text.slice(0, edit.start) + edit.replacement + text.slice(edit.end), "```\ncode\n```\n$review ");
+  // A trigger typed on the closing fence's own line moves with it.
+  const typed = "```\ncode\n``` @qu";
+  const move = chipInsertionEdit(typed, typed.indexOf("@qu"), typed.length, "@some/path ");
+  assert.equal(typed.slice(0, move.start) + move.replacement + typed.slice(move.end), "```\ncode\n```\n@some/path ");
+  // A caret on the line after the fence is ordinary prose.
+  assert.equal(chipInsertionEdit("```\ncode\n```\n", 13, 13, "$review "), null);
+});
+
+test("picking a chip inside an unclosed fence closes it first", () => {
+  const text = "~~~\ncode @qu";
+  const start = text.indexOf("@qu");
+  const edit = chipInsertionEdit(text, start, text.length, "@some/path ");
+  assert.equal(text.slice(0, edit.start) + edit.replacement + text.slice(edit.end), "~~~\ncode \n~~~\n@some/path ");
+});

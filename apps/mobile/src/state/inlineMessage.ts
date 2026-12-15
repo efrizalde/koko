@@ -1,6 +1,7 @@
 import {
   createComposerMentionReference,
   createComposerPullReference,
+  fencedCodeRanges,
   partToken,
   pullReferenceIdentity,
   type ComposerMentionReference,
@@ -50,6 +51,7 @@ export type InlineTokenKind =
   | "note"
   | "task"
   | "project"
+  | "folder"
   | "model"
   | "pull"
   | "file"
@@ -120,7 +122,7 @@ export function partTokenLabel(part: ContentPart, token: string): string {
   return token.slice(1);
 }
 
-const ATTACHMENT_LABEL = /(^|\s)(@(image|file|audio)\d+)(?=[\s,.;:!?)\]}]|$)/g;
+const ATTACHMENT_LABEL = /(^|[\s([{"'“‘])(@(image|file|audio)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g;
 const ATTACHMENT_KINDS = {
   image: "photo",
   file: "document",
@@ -135,9 +137,13 @@ const ATTACHMENT_KINDS = {
 function attachmentLabelRuns(text: string, carried: boolean): InlineRun[] {
   if (!carried) return [{ text, highlighted: false }];
   const runs: InlineRun[] = [];
+  const fences = fencedCodeRanges(text);
   let last = 0;
   for (const match of text.matchAll(ATTACHMENT_LABEL)) {
     const start = match.index + match[1]!.length;
+    // A label inside a fenced code block is sample text, not a mention.
+    const tokenEnd = start + match[2]!.length;
+    if (fences.some((range) => start < range.end && tokenEnd > range.start)) continue;
     if (start > last)
       runs.push({ text: text.slice(last, start), highlighted: false });
     const token = match[2]!;

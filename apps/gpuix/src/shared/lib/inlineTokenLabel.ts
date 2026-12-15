@@ -2,10 +2,10 @@
 
 import { parseComposerChip, parseKokoMention } from "./userInput.ts"
 
-export type InlineTokenKind = "skill" | "plugin" | "computer" | "thread" | "note" | "task" | "project" | "model" | "pull" | "file" | "attachment" | "secret" | "anchor"
+export type InlineTokenKind = "skill" | "plugin" | "computer" | "thread" | "note" | "task" | "project" | "folder" | "model" | "pull" | "file" | "attachment" | "secret" | "anchor"
 
-/** The chip kind for a `mention` part's path: `@Computer`, a Koko note, task, project or model, or a plugin. */
-export function mentionTokenKind(path: string): "computer" | "note" | "task" | "project" | "model" | "plugin" | "secret" | "anchor" {
+/** The chip kind for a `mention` part's path: `@Computer`, a Koko note, task, project, folder or model, or a plugin. */
+export function mentionTokenKind(path: string): "computer" | "note" | "task" | "project" | "folder" | "model" | "plugin" | "secret" | "anchor" {
   return parseKokoMention(path)?.kind ?? parseComposerChip(path)?.kind ?? "plugin"
 }
 
@@ -13,7 +13,7 @@ export function mentionTokenKind(path: string): "computer" | "note" | "task" | "
 export function inlineTokenLabel(kind: InlineTokenKind, text: string): string {
   if (kind === "pull") return text
   const body = text.slice(1)
-  if ((kind === "thread" || kind === "note" || kind === "task" || kind === "project" || kind === "model" || kind === "anchor") && body.startsWith('"')) {
+  if ((kind === "thread" || kind === "note" || kind === "task" || kind === "project" || kind === "folder" || kind === "model" || kind === "anchor") && body.startsWith('"')) {
     try {
       return JSON.parse(body) as string
     } catch {
