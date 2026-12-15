@@ -3,7 +3,7 @@ import { createServer, createConnection } from 'node:net'
 import { bodyFraming, openRelay, rewriteRelayHead } from './relay.ts'
 
 test('relay keeps the page credentials, rejects foreign origins and authority-form targets', () => {
-  const head = rewriteRelayHead('POST /api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:5321\r\nCookie: page=1\r\nAuthorization: Bearer app\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\n', '127.0.0.1:4237', '/preview-proxy/T1', 5321)
+  const head = rewriteRelayHead('POST /api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:5321\r\nCookie: page=1\r\nRange: bytes=2-5\r\nIf-Range: \"abc\"\r\nAuthorization: Bearer app\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\n', '127.0.0.1:4237', '/preview-proxy/T1', 5321)
   expect(head).toContain('POST /preview-proxy/T1/api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:4237')
   expect(head).toContain('cookie: page=1'); expect(head).toContain('range: bytes=2-5'); expect(head).toContain('if-range: "abc"') // a media seek's validator reaches the daemon (#471) expect(head).toContain('authorization: Bearer app'); expect(head).toContain('Connection: keep-alive')
   expect(head.match(/connection:/gi)).toHaveLength(1)
