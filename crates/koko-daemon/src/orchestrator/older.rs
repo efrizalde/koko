@@ -140,7 +140,16 @@ impl Orchestrator {
     /// `threads.unarchive`: the thread is idle again, at the top of its project's list, out of Older with its
     /// inactivity clock restarted. A worktree that cleanup removed comes back with the next message
     /// (`restore_worktree_if_cleaned`). Delegated agents and subagent threads it had stay archived.
+    #[cfg(test)]
     pub fn unarchive_thread(&self, thread_id: ThreadId) -> Result<Thread> {
+        self.unarchive_thread_restoring(thread_id, None)
+    }
+
+    /// `threads.unarchive` with an optional pre-archive `updated_at` to restore
+    /// (the archive Undo): the thread keeps its exact prior place in the lists
+    /// until it genuinely changes again, instead of jumping to the top. An
+    /// explicit Unarchive passes `None` and keeps the go-to-top behavior.
+    pub fn unarchive_thread_restoring(&self, thread_id: ThreadId, restore_updated_at: Option<DateTime<Utc>>) -> Result<Thread> {
         let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         if current.subagent.is_some() {
             return Err(subagents::subagent_thread_refused(&self.inner.store, &current));
@@ -152,8 +161,17 @@ impl Orchestrator {
             return Ok(current);
         }
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
-        self.inner.store.thread_unarchive(thread_id, Utc::now())?;
-        self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)
+        match restore_updated_at {
+            Some(updated_at) => {
+                self.inner.store.thread_unarchive_restoring_place(thread_id, Utc::now(), updated_at)?;
+                // Publish as stored, keeping the restored time (and place).
+                self.publish_thread_quietly(thread_id)
+            }
+            None => {
+                self.inner.store.thread_unarchive(thread_id, Utc::now())?;
+                self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)
+            }
+        }
     }
 }
 

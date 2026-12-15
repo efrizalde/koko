@@ -26,6 +26,14 @@ expression: schema_for!(PeerSchedulesReportParams)
         "string",
         "null"
       ]
+    },
+    "delivered": {
+      "description": "The prompt reached the agent after waiting in the queue (#531): the run leaves its queued\nstate but its turn has not ended. Sent only to a home machine listing `schedules.steer.v1`,\nsince an older home would read any report as the turn ending.",
+      "type": "boolean"
+    },
+    "queued": {
+      "description": "A steer the agent did not take went back to the thread's queue (#531): the run is queued\nagain until delivery. Sent only to a home machine listing `schedules.steer.v1`.",
+      "type": "boolean"
     }
   },
   "required": [

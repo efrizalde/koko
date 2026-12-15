@@ -119,6 +119,12 @@ impl DriverError {
         match self {
             DriverError::ProcessExited(_) | DriverError::Protocol(_) => true,
             DriverError::Io(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied),
+            // A process that started on a broken or stale model catalog can
+            // succeed when rebuilt; the caller's attempt bound still applies,
+            // so a genuinely unknown model surfaces after it.
+            DriverError::Unsupported(text) => failure::is_model_catalog_failure(text),
+            DriverError::Problem { detail, .. } => failure::is_model_catalog_failure(detail),
+            DriverError::Other(error) => failure::is_model_catalog_failure(&format!("{error:#}")),
             _ => false,
         }
     }
@@ -626,6 +632,11 @@ pub trait AgentSession: Send + Sync {
     /// Queue a user turn. `message_id` is koko's id for the message; drivers that
     /// accept a client-chosen id use it so rewinds can reference the turn.
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> Result<()>;
+    /// The ACP idle-progress bound for turns sent after this call (the user's
+    /// `acp_idle_limit` setting). The daemon sets it before each turn, so a change
+    /// never shortens or removes the bound of a turn already running. Harnesses
+    /// that are not ACP keep their own stall handling and ignore it.
+    fn set_acp_idle_limit(&self, _limit: AcpIdleLimit) {}
     /// Deliver explicit user input to the current turn without interrupting it.
     async fn steer(&self, _message_id: &str, _message: &UserMessage) -> Result<()> {
         Err(DriverError::Unsupported(NO_STEERING.into()))

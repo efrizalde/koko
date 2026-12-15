@@ -59,6 +59,7 @@ mod schedule_tests {
                 timing,
                 time_zone: "UTC".into(),
                 thread_policy: policy,
+                delivery: ScheduleDelivery::Queue,
                 missed,
                 enabled: true,
             }
@@ -248,6 +249,7 @@ mod schedule_tests {
             machine_name: String::new(),
             thread_id: Some(Uuid::now_v7()),
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             ended_at: None,
             check_output: None,
@@ -285,6 +287,7 @@ mod schedule_tests {
             message_id,
             continue_thread: None,
             fresh_session: false,
+            delivery: ScheduleDelivery::Queue,
             run_id: None,
             unattended: false,
         };
@@ -391,6 +394,8 @@ mod schedule_tests {
             diff_layout: None,
             tags: None,
             interaction_mode: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
         };
         t.fixture.orchestrator.update_thread_fields(pin(true)).unwrap();
         agent.finish("").await;
@@ -497,6 +502,99 @@ mod schedule_tests {
         t.fixture.store.schedule_save(&schedule).unwrap();
         t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
         t.settled(id).await.into_iter().find(|run| run.due_at == Some(due)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn steer_or_start_joins_the_running_turn_and_queues_when_unsafe() {
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let t = Scheduled::new();
+        let mut draft = t.draft(timing(), ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce);
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        assert_eq!(schedule.delivery, ScheduleDelivery::SteerOrStart);
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        // Wait until the live session exists, so steering is not refused while the agent starts.
+        for _ in 0..200 {
+            if t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let driver_count = t.drivers.lock().unwrap().len();
+        let session_keys: Vec<_> = t.fixture.orchestrator.inner.sessions.lock().await.keys().copied().collect();
+        assert!(
+            session_keys.contains(&thread_id),
+            "no live session: first {first:?}, threads {:?}, drivers {driver_count}, sessions {session_keys:?}, events {:?}",
+            t.threads(),
+            t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
+        );
+        // The turn is still running: the next run steers into it instead of waiting behind it.
+        let steered = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(
+            (steered.outcome, steered.queued, steered.thread_id),
+            (ScheduleRunOutcome::Started, false, Some(thread_id)),
+            "reason {:?}, thread {:?}",
+            steered.reason,
+            t.threads().into_iter().find(|thread| thread.id == thread_id)
+        );
+        assert_eq!(t.turns_started(thread_id), 1, "no second turn was started");
+        assert!(t.fixture.store.queue_list(Some(thread_id)).unwrap().is_empty(), "nothing queued");
+        let events = t.fixture.store.events_for_thread(thread_id).unwrap();
+        assert_eq!(
+            events.iter().filter(|event| matches!(event.payload, EventPayload::MessageSteered { .. })).count(),
+            1,
+            "the prompt joined the running turn"
+        );
+        t.finish_turn().await;
+        let mut ended = None;
+        for _ in 0..200 {
+            ended = t.runs(schedule.id).into_iter().find(|run| run.id == steered.id && run.ended_at.is_some());
+            if ended.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let ended = ended.unwrap_or_else(|| {
+            panic!(
+                "steered run never ended: runs {:?}, threads {:?}, events {:?}",
+                t.runs(schedule.id),
+                t.threads(),
+                t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
+            )
+        });
+        assert_eq!(ended.outcome, ScheduleRunOutcome::Started);
+
+        // Unsafe to steer (the schedule now names another model): the run queues, shows queued,
+        // and a further run is skipped instead of stacking a duplicate.
+        let t = Scheduled::new();
+        let mut draft = t.draft(timing(), ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce);
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        let mut edit = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().draft();
+        edit.model = Some("another-model".into());
+        t.fixture.orchestrator.schedule_update(SchedulesUpdateParams { id: schedule.id, draft: edit }).unwrap();
+        let queued = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!((queued.outcome, queued.queued), (ScheduleRunOutcome::Starting, true), "queued, not started or succeeded");
+        assert_eq!(t.fixture.store.queue_list(Some(thread_id)).unwrap().len(), 1);
+        let duplicate = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(duplicate.outcome, ScheduleRunOutcome::Skipped);
+        assert_eq!(t.fixture.store.queue_list(Some(thread_id)).unwrap().len(), 1, "the queued copy is the only one");
+        // A restart keeps the queued run queued instead of failing it.
+        t.restarted().schedules_recover().await;
+        let kept = t.runs(schedule.id).into_iter().find(|run| run.id == queued.id).unwrap();
+        assert_eq!((kept.outcome, kept.queued), (ScheduleRunOutcome::Starting, true));
+        // Late delivery flips it to started, once.
+        t.finish_turn().await;
+        t.fixture.orchestrator.drain_queues().await.unwrap();
+        eventually(|| async { (t.turns_started(thread_id) == 2).then_some(()) }).await;
+        let delivered = eventually(|| async {
+            t.runs(schedule.id).into_iter().find(|run| run.id == queued.id && run.outcome == ScheduleRunOutcome::Started && !run.queued)
+        })
+        .await;
+        assert_eq!(delivered.thread_id, Some(thread_id));
     }
 
     #[tokio::test]
@@ -701,7 +799,7 @@ mod schedule_tests {
             if !self.online.lock().unwrap().contains(&target) {
                 return Err(CallFailure::Offline("gone".into()));
             }
-            Ok(serde_json::to_value(ScheduleLaunchResult::Started { thread_id: Uuid::now_v7(), check_output: None }).unwrap())
+            Ok(serde_json::to_value(ScheduleLaunchResult::Started { thread_id: Uuid::now_v7(), check_output: None, queued: false }).unwrap())
         }
         fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
             tokio::sync::broadcast::channel(1).1
@@ -1141,6 +1239,7 @@ mod schedule_tests {
             machine_name: String::new(),
             thread_id: Some(Uuid::now_v7()),
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             ended_at: None,
             check_output: None,
@@ -1183,6 +1282,7 @@ mod schedule_tests {
                 machine_name: String::new(),
                 thread_id: None,
                 outcome: ScheduleRunOutcome::Started,
+                queued: false,
                 reason: None,
                 ended_at: None,
                 check_output: None,

@@ -173,14 +173,12 @@ impl Orchestrator {
 
     /// Why each queued message is held, for `queue.list`. A message is held
     /// only when neither its queued target nor the thread's current target
-    /// can take its images or its audio: dispatch retries against the
-    /// current target, so a model switch releases it.
+    /// can take its images or its audio, or when its target died since the
+    /// pick (#496) and the current target cannot take it either: dispatch
+    /// retries against the current target, so a model switch releases it.
     pub(crate) async fn queue_blocked(&self, messages: &[methods::QueuedMessage]) -> Vec<methods::QueueBlocked> {
         let mut blocked = Vec::new();
         for queued in messages {
-            if image_parts(&queued.message).0 == 0 && super::audio_capability::audio_parts(&queued.message).0 == 0 {
-                continue;
-            }
             let Some(thread) = self.inner.store.thread_get(queued.thread_id).ok().flatten() else { continue };
             let queued_target = self
                 .inner
@@ -190,6 +188,25 @@ impl Orchestrator {
                 .flatten()
                 .and_then(|saved| serde_json::from_str::<SessionTarget>(&saved).ok());
             let current_target = self.thread_target(queued.thread_id).map(|state| state.target).ok();
+            // A dead queued target holds the message with guidance, unless
+            // the person already picked a live target dispatch can use.
+            if let Some(target) = queued_target.clone().or_else(|| current_target.clone())
+                && let Err(unavailable) = self.send_target_usable(&thread, &target).await
+            {
+                let mut released = false;
+                if let Some(current) = &current_target
+                    && *current != target
+                {
+                    released = self.send_target_usable(&thread, current).await.is_ok();
+                }
+                if !released {
+                    blocked.push(methods::QueueBlocked { message_id: queued.id, reason: unavailable.guidance() });
+                    continue;
+                }
+            }
+            if image_parts(&queued.message).0 == 0 && super::audio_capability::audio_parts(&queued.message).0 == 0 {
+                continue;
+            }
             let mut refusal = None;
             let mut released = false;
             for target in [queued_target, current_target].into_iter().flatten() {

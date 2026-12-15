@@ -12,6 +12,36 @@ struct Binding {
     through: EventSeq,
 }
 
+/// A send stopped at revalidation because its next-turn target is no longer
+/// usable (#496): the provider was disabled, the account was deleted, signed
+/// out or disconnected, or the effort is no longer offered. Typed so a queued
+/// message held by it stays queued with guidance, and a direct send with a
+/// pending pick queues instead of sending to a dead target. A model the
+/// catalog no longer lists is not refused here: custom model ids are a
+/// supported pick, so an unlisted id cannot be told from a removed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TargetUnavailable {
+    pub reason: String,
+}
+
+impl TargetUnavailable {
+    /// The explanation shown wherever the message waits.
+    pub fn guidance(&self) -> String {
+        format!(
+            "{}. Check the connection or pick another model or account. This message stays queued and sends nothing until then.",
+            self.reason.trim_end_matches('.')
+        )
+    }
+}
+
+impl std::fmt::Display for TargetUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.guidance())
+    }
+}
+
+impl std::error::Error for TargetUnavailable {}
+
 /// The selection a thread was last admitted with, and the model and effort its
 /// row held for it. A provider may rewrite the row's model to its canonical id
 /// (Claude Code runs `opus` as `claude-opus-5-5`), so a target compared with
@@ -104,9 +134,65 @@ impl Orchestrator {
             .transpose()
     }
 
+    /// Whether a manually chosen next-turn target is stored for `thread` and
+    /// differs from what it runs now (#496).
+    pub(super) fn has_pending_next_turn(&self, thread: &Thread) -> Result<bool> {
+        let Some(stored) = self.stored_target(thread)? else { return Ok(false) };
+        // The stored instance may be a placeholder while the account follows
+        // defaults; the resolved target is what the next send would use.
+        let resolved = self.thread_target(thread.id).map(|state| state.target).unwrap_or(stored);
+        self.target_differs(thread, &resolved)
+    }
+
+    /// Revalidate a send's target at send time (#496): a provider disabled,
+    /// an account deleted, signed out or disconnected, or an effort the
+    /// catalog no longer offers since the pick refuses here, before anything
+    /// is admitted, so the thread keeps its current model.
+    pub(super) async fn revalidate_target(&self, thread: &Thread, target: &SessionTarget) -> Result<(), TargetUnavailable> {
+        if let Some(reason) = self.unavailable_reason(&target.provider) {
+            return Err(TargetUnavailable { reason });
+        }
+        self.validate_provider_selection(thread.project_id, &target.provider, target.model.as_deref(), target.effort.as_deref())
+            .await
+            .map_err(|error| TargetUnavailable { reason: error.to_string() })
+    }
+
+    /// Whether a send may proceed on `target`: what the thread already runs
+    /// is never refused here (a held borrowed login keeps working while its
+    /// lender is offline, for one); only a target that differs from the
+    /// running one is revalidated (#496).
+    pub(super) async fn send_target_usable(&self, thread: &Thread, target: &SessionTarget) -> Result<(), TargetUnavailable> {
+        if !self.target_differs(thread, target).unwrap_or(true) {
+            return Ok(());
+        }
+        self.revalidate_target(thread, target).await
+    }
+
+    /// The send that used the pending pick consumes it exactly once (#496):
+    /// clear the stored record when it is still the selection this send
+    /// admitted. A newer pick made while this message waited (a different
+    /// model, effort, harness, or pinned account) is left for its own send.
+    /// The account pin stays: it is also what keeps a thread on its account
+    /// before a native session binds, and with no stored target it no longer
+    /// reads as pending.
+    pub(super) fn consume_pending_target(&self, thread_id: ThreadId, selected: &SessionTarget) -> Result<()> {
+        let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(()) };
+        let Some(stored) = self.stored_target(&thread)? else { return Ok(()) };
+        let override_id = self.inner.store.meta_get(&format!("account_override:{thread_id}"))?.filter(|s| !s.is_empty());
+        let same_pick = stored.provider.kind == selected.provider.kind
+            && stored.model == selected.model
+            && stored.effort == selected.effort
+            && (stored.provider.instance == selected.provider.instance || override_id.is_none());
+        if same_pick {
+            self.inner.store.meta_set(&format!("target:{thread_id}"), "")?;
+        }
+        Ok(())
+    }
+
     pub fn thread_target(&self, thread_id: ThreadId) -> Result<methods::ThreadTargetState> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         let stored = self.stored_target(&thread)?;
+        let has_stored = stored.is_some();
         let override_id = self.inner.store.meta_get(&format!("account_override:{}", thread.id))?.filter(|s| !s.is_empty());
         let mut target = stored.unwrap_or(SessionTarget {
             provider: thread.provider.clone(),
@@ -118,6 +204,10 @@ impl Orchestrator {
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found."))?;
         let chosen = override_id.clone().or_else(|| Self::account_it_ran_on(&thread, &target.provider, &provider));
         target.provider.instance = crate::provider_accounts::resolve(&provider, Some(&project.path), chosen.as_deref());
+        // A stored pick that differs from what the thread runs is the pending
+        // next-turn choice (#496). An account that only follows defaults, or a
+        // pick the thread already runs (aliases included), is not pending.
+        let pending_next_turn = has_stored && self.target_differs(&thread, &target).unwrap_or(false);
         // An account that is not on this machine is reported, not an error: the thread offers another.
         let account_unavailable = self.unavailable_reason(&target.provider).is_some();
         if account_unavailable {
@@ -132,6 +222,7 @@ impl Orchestrator {
                 suggested_account,
                 waiting_until: None,
                 waiting_account: None,
+                pending_next_turn,
                 target,
             });
         }
@@ -143,6 +234,7 @@ impl Orchestrator {
         let suggested_account = if quota_limited { self.cached_suggestion(&thread)? } else { None };
         Ok(methods::ThreadTargetState {
             target,
+            pending_next_turn,
             native_session_id,
             account_override: override_id.is_some(),
             effective_permission_mode: thread.permission_mode,
@@ -234,6 +326,9 @@ impl Orchestrator {
         }
         let receiving = self.resolved_provider(&thread)?;
         self.record_unavailable_switch(thread.id, &outgoing, &receiving)?;
+        // Picking another model or account can release a message queued
+        // behind a dead pending target (#496); let the queue worker retry.
+        self.inner.queue_wakeup.notify_one();
         self.thread_target(thread.id)
     }
 
@@ -1018,7 +1113,7 @@ pub(super) fn quota_failure(error: &str) -> bool {
 /// it back, since the receiving harness keeps no copy of the earlier conversation.
 fn bounded_context(thread_id: ThreadId, through: EventSeq, items: &[(EventSeq, String)], cap: usize) -> String {
     let header = format!(
-        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, and old attachments were not transferred; activity outcomes are summarized inline. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
+        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, and old attachments were not transferred; activity outcomes are summarized inline and show work already done, so do not redo or roll back completed work. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
     );
     let mut budget = cap.saturating_sub(header.len() + 256);
     let mut selected = vec![false; items.len()];
