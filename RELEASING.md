@@ -40,6 +40,43 @@ Stable GPUIX retrieves [latest.json](https://github.com/efrizalde/koko/releases/
 
 The desktop updater pins the minisign key in its updater configuration, with daemon-side installs enforcing their configured key. macOS, Linux, and remote installers accept `--version X.Y.Z` for stable, a full nightly tag, or an explicit legacy `vX.Y.Z` tag. Packaged desktop releases carry their full tag for SSH installation so the archive and signature come from the same source. Legacy builds without tag metadata keep their historical pin. Desktop and daemon ship together at the tagged version.
 
+## Verify a downloaded release
+
+Every public release carries one CycloneDX SBOM per platform
+(`koko-<platform>.cdx.json`, plus `koko-android.cdx.json` for the APK) and an
+`integrity.json` manifest. The SBOMs are generated from the checked-in
+lockfiles by [release-sbom.mjs](scripts/release-sbom.mjs): the locked
+dependency superset for the platform, with JavaScript native packages
+filtered by the os/cpu constraints pnpm records, and the commit, tag,
+workflow, and build-input hashes recorded in each document. The integrity
+manifest hashes every published asset and names the same commit, tag, and
+workflow run. SBOMs and the manifest are signed (`.koko.sig`) and attested
+with the rest of the assets, and publication gates on their presence: a
+release missing an SBOM, the manifest, or any signature does not publish.
+The APK is attached by its own workflow after the host manifest is signed, so
+it is covered by its own signature and attestation rather than the manifest.
+
+To verify a downloaded set, resolve the tag to its commit first, then check
+the manifest, signatures, and SBOM association together. Use the release
+public key provisioned independently of the download (see below), never a key
+fetched beside the assets:
+
+```sh
+commit=$(git rev-list -n 1 release-vX.Y.Z)
+node scripts/release-sbom.mjs verify --dir <downloaded-assets> \
+  --tag release-vX.Y.Z --commit "$commit" \
+  --public-key ~/.config/koko/release-public.pem
+gh attestation verify <downloaded-assets>/integrity.json \
+  --repo efrizalde/koko \
+  --signer-workflow efrizalde/koko/.github/workflows/release.yml \
+  --source-digest "$commit" --source-ref refs/tags/release-vX.Y.Z
+```
+
+Repeat the attestation check for any asset you install. Verification fails
+when an asset was altered, a signature or SBOM is missing, an unlisted file
+is present, or the manifest and SBOMs name a different commit than the tag
+resolves to.
+
 ## Protect credentials before publishing
 
 The destination must enforce protected tags, separate deployment reviewers, and GitHub artifact attestations. Use a repository and plan that can enforce all three.
