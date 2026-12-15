@@ -5,6 +5,7 @@ import { CompactionSection } from './Compaction.tsx'
 import { HelperHealthNotice } from './HelperHealth.tsx'
 import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
 import { InstalledAgents } from './InstalledAgents.tsx'
+import { DiagnosticsSection } from './Diagnostics.tsx'
 import { AudioSupportSection, ImageSupportSection } from './ImageSupport.tsx'
 import { AcpAgents } from './AcpAgents.tsx'
 import { load, save } from '../shell/persist.ts'
@@ -182,6 +183,7 @@ export function Agents() {
     </Section>
     <CoordinatorMcpTools />
     <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
+    <DiagnosticsSection />
     <ImageSupportSection />
     <AudioSupportSection />
     <AcpAgents />

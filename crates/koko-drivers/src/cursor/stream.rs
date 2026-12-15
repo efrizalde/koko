@@ -373,7 +373,9 @@ impl Stream {
             "summary-completed" if scope == "root" => {
                 out.push(DriverEvent::Notice { level: NoticeLevel::Info, text: "Cursor compacted the conversation".into(), data: None })
             }
-            _ => {}
+            // Recognized bookkeeping with nothing to show.
+            "step-started" | "user-message-appended" | "summary-started" | "summary-completed" => {}
+            _ => crate::diagnostics::record_unrecognized("cursor", kind, update),
         }
     }
 
@@ -613,7 +615,7 @@ impl Stream {
                 }),
                 &mut out,
             ),
-            _ => {}
+            _ => crate::diagnostics::record_unrecognized("cursor", value["type"].as_str().unwrap_or(""), value),
         }
         out
     }

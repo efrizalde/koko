@@ -16,6 +16,10 @@ expression: scopes
   - "orchestration:read"
 - - storage.reclaim
   - "orchestration:operate"
+- - diagnostics.unrecognized
+  - "orchestration:read"
+- - diagnostics.clear
+  - "orchestration:operate"
 - - sessions.list
   - "orchestration:read"
 - - sessions.resume
