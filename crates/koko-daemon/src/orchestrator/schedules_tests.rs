@@ -1069,7 +1069,7 @@ mod schedule_tests {
             assert!(detail.schedule.waiting_reason.as_deref().is_some_and(|reason| reason.starts_with("Waiting for a slot")), "{:?}", detail.schedule.waiting_reason);
         }
         // Pausing a waiting schedule stops its waiting run.
-        orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: due_schedules[1].id, enabled: false }).unwrap();
+        orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: due_schedules[1].id, enabled: false }).await.unwrap();
         let detail = orchestrator.schedule_detail(SchedulesGetParams { id: due_schedules[1].id, run_limit: None }).unwrap();
         assert_eq!(detail.schedule.waiting_reason, None);
         // A busy run ends: the next due in order takes the slot, nothing lost or doubled.
