@@ -852,7 +852,15 @@ the same values on both platforms.
   badge, banner, or animation marks the moment, and the thread's
   failed state stays visible in the thread itself. Blocked and
   finished-unseen claims never expire by age. Expiry never touches the
-  thread, its failure record, or its history.
+  thread, its failure record, or its history. A manual "mark unread" is
+  the daemon's, scoped to the device that made it and reflected on every
+  client of the thread's machine; it is hidden while a thread waits or
+  errored, and only a read receipt carrying that mark's token clears it,
+  so another device's viewing never clears it. When waiting or unread
+  threads sit below the sidebar's fold, one small pill floats over the
+  list naming the count (waiting before unread, one mark per thread)
+  and scrolls to the first; it tracks rows entering and leaving live
+  and disappears when none remain below.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's

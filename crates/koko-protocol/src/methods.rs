@@ -2381,6 +2381,47 @@ pub struct ThreadsPinsSetParams {
 }
 method!(ThreadsPinsSet, "threads.pins.set", Some(Scope::OrchestrationOperate), ThreadsPinsSetParams, Vec<MessagePin>);
 
+/// One device's manual "mark unread" on a thread (#50). The daemon keeps the
+/// marks, so every client of the thread's machine reflects them and they
+/// survive restarts. A mark is scoped to the device that made it: viewing
+/// the thread on that device clears its own mark, another device's mark
+/// stands until it is viewed there. `token` names this instance of the
+/// mark; a read receipt must carry it to clear the mark, so a delayed or
+/// tokenless receipt from another client cannot clear a newer mark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManualUnreadMark {
+    pub thread_id: ThreadId,
+    /// The marking device's stable id (the phone's or desktop's own).
+    pub device_id: String,
+    /// This instance of the mark; minted fresh on every mark.
+    pub token: String,
+    pub marked_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsUnreadSetParams {
+    pub thread_id: ThreadId,
+    pub device_id: String,
+    pub unread: bool,
+    /// The mark instance a read receipt answers. Clearing without it, or
+    /// with a token that is not the device's current mark, changes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+method!(ThreadsUnreadList, "threads.unread.list", Some(Scope::OrchestrationRead), Empty, Vec<ManualUnreadMark>);
+method!(ThreadsUnreadSet, "threads.unread.set", Some(Scope::OrchestrationOperate), ThreadsUnreadSetParams, Vec<ManualUnreadMark>);
+
+/// Notification method delivered to every client that can read orchestration
+/// state after a manual unread mark changes. It carries the whole list, so
+/// a missed one is covered by the next. Older clients ignore it.
+pub const THREADS_UNREAD_CHANGED_NOTIFICATION: &str = "threads.unread.changed";
+
+/// Params of the `threads.unread.changed` notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsUnreadChangedNotification {
+    pub marks: Vec<ManualUnreadMark>,
+}
+
 /// A generated summary of a thread's settled history, cached with the thread.
 /// It is a reading aid only: it never replaces or alters the transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -7858,6 +7899,8 @@ registry!(
     QueueMove,
     QueueMerge,
     ThreadsPinsSet,
+    ThreadsUnreadList,
+    ThreadsUnreadSet,
     ThreadsRelease,
     ThreadsCompact,
     ThreadsAnswer,

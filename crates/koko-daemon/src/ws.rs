@@ -701,6 +701,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut revoked = state.revoked_tokens.subscribe();
     // Notes are orchestration state: only clients that may read it hear about changes.
     let mut notes = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_notes());
+    let mut unread = ctx.principal.has(Scope::OrchestrationRead).then(|| state.manual_unread.subscribe());
     let mut tasks = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_tasks());
     let mut schedules = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_schedules());
     let mut usage = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.usage().subscribe());
@@ -858,6 +859,31 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                         tracing::warn!(conn = %ctx.id, lagged = n, "client missed note changes");
                     }
                     Err(_) => notes = None,
+                }
+            }
+            changed = async {
+                match unread.as_mut() {
+                    Some(unread) => unread.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(mut changed) => {
+                        if ctx.principal.allowed_projects.is_some() {
+                            changed.marks.retain(|mark| {
+                                state
+                                    .store
+                                    .thread_get(mark.thread_id)
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|thread| ctx.principal.allows_project(thread.project_id))
+                            });
+                        }
+                        let _ = ctx.out.notify(koko_protocol::methods::THREADS_UNREAD_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // Each notification carries the whole list; the next one catches up.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => unread = None,
                 }
             }
             task = async {

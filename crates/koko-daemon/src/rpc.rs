@@ -1232,6 +1232,31 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let pins = state.orchestrator.set_message_pin(p.thread_id, p.message_id, p.pinned).map_err(bad)?;
             ok(pins)
         }
+        ThreadsUnreadList::NAME => {
+            let marks = state.manual_unread.list().map_err(internal)?;
+            // A client restricted to some projects only sees those threads' marks.
+            let marks = if ctx.principal.allowed_projects.is_some() {
+                marks
+                    .into_iter()
+                    .filter(|mark| {
+                        state
+                            .store
+                            .thread_get(mark.thread_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|thread| ctx.principal.allows_project(thread.project_id))
+                    })
+                    .collect()
+            } else {
+                marks
+            };
+            ok(marks)
+        }
+        ThreadsUnreadSet::NAME => {
+            let p: ThreadsUnreadSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.manual_unread.set(&p).map_err(bad)?)
+        }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
