@@ -37,7 +37,7 @@ import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
-import { agentImageSource } from "../state/machineRequests";
+import { agentImageSource, agentImageThumbnailSource } from "../state/machineRequests";
 import { type Block, type ThreadState } from "../state/transcript";
 import type { TurnRow } from "../state/turnRows";
 import { turnFooterText } from "../state/format";
@@ -474,17 +474,19 @@ function AgentImage({ block, threadId }: { block: Extract<Block, { kind: "image"
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   const source = agentImageSource(threadId, block.source);
+  const thumb = agentImageThumbnailSource(threadId, block.source);
   return (
     <>
       <Tap label="Image from the agent. Open full screen" onPress={() => setOpen(true)} feedback="none">
         <AuthedImage
-          source={source}
+          source={thumb ?? source}
+          fallbackSource={thumb ? source : undefined}
           accessibilityIgnoresInvertColors
           style={{ width: "100%", height: 240, borderRadius: radius.md, backgroundColor: colors.card }}
           resizeMode="contain"
         />
       </Tap>
-      {open && <Lightbox source={source} label="Image from the agent" onClose={() => setOpen(false)} />}
+      {open && <Lightbox source={source} thumbnailSource={thumb} label="Image from the agent" onClose={() => setOpen(false)} />}
     </>
   );
 }

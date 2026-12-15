@@ -67,6 +67,11 @@ export function assetSource(assetId: string, owner: RequestOwner = {}): RequestS
   return machineSource(`/assets/${encodeURIComponent(assetId)}`, owner);
 }
 
+/** The daemon's thumbnail of an asset (`/assets/<id>/thumb`, metadata stripped): what a tile loads first. */
+export function assetThumbnailSource(assetId: string, owner: RequestOwner = {}): RequestSource | undefined {
+  return machineSource(`/assets/${encodeURIComponent(assetId)}/thumb`, owner);
+}
+
 /**
  * Where an agent image loads from: an image stored outside the event log (`koko://asset/<hash>`, #298) from the
  * thread's machine's asset route; anything else through that machine's thread image route, as before.
@@ -75,6 +80,17 @@ export function agentImageSource(threadId: string, source: string, machineId?: M
   const asset = assetPath(source);
   if (asset) return machineSource(asset, { threadId, ...(machineId ? { machineId } : {}) });
   return threadImageSource(threadId, source, machineId);
+}
+
+/**
+ * The thumbnail of an agent image stored as an asset, or undefined when the
+ * image is not a stored asset (a file in the thread's folder has no daemon
+ * thumbnail route; its tile loads the image itself).
+ */
+export function agentImageThumbnailSource(threadId: string, source: string, machineId?: MachineId): RequestSource | undefined {
+  const asset = assetPath(source);
+  if (!asset) return undefined;
+  return machineSource(`${asset}/thumb`, { threadId, ...(machineId ? { machineId } : {}) });
 }
 
 /** An image a thread's agent mentions, resolved by that thread's machine against its folder. */
