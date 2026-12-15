@@ -605,8 +605,11 @@ mouse-down or the whole message source; streaming replies and images
 get no menu. A quote chip names whose message it came from, and its
 comment editor shows visible Save and Send with their chords. A chat
 started from a selection records its source and shows one quiet source
-line with a way back. On mobile the long-press menu carries Quote and
-New chat for the whole message.
+line with a way back. Escape in a comment editor closes it like Save,
+keeping the comment on the chip. On mobile the long-press menu carries
+Quote and New chat for the whole message, including a reply still
+streaming; Quote holds the same citation chip above the composer, with
+its comment editor, remove, and a tap back to the source message.
 **Diffs.** Layout is a per-review choice: the display menu in a thread
 offers Default (naming the current default), Unified, and Side by side,
 and picking one remembers it for that thread only, on the thread itself

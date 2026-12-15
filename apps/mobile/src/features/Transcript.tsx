@@ -439,7 +439,9 @@ function answerMenu(
   regenerable = false,
   shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
   pin?: { messageId: string; pinned: boolean },
+  sourceTurnId = "",
 ): MenuItem[] {
+  const source = { threadId, seq, messageId: pin?.messageId ?? "", turnId: sourceTurnId, role: "assistant" as const };
   return [
     ...(pin
       ? [{
@@ -455,8 +457,8 @@ function answerMenu(
       icon: "doc.on.doc",
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
-    { title: "Quote", icon: "text.bubble", onPress: () => quoteMessage(threadId, text, "assistant") },
-    { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(threadId, seq, text, "assistant") },
+    { title: "Quote", icon: "text.bubble", onPress: () => quoteMessage(text, source) },
+    { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(text, source) },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
     ...(shareImage
       ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId) }]
@@ -575,9 +577,18 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           {!!block.text && <StreamedMarkdown text={block.text} complete={block.complete} active={active} />}
         </View>
       );
-      if (!block.complete || !block.text) return body;
+      if (!block.text) return body;
+      // While the turn runs, a long-press still quotes what has arrived so
+      // far (#39); the settled-only actions wait for the finished answer.
+      const source = { threadId, seq: block.seq, messageId: block.messageId, turnId: block.turnId, role: "assistant" as const };
+      const items = block.complete
+        ? answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned }, block.turnId)
+        : [
+            { title: "Quote", icon: "text.bubble" as const, onPress: () => quoteMessage(block.text, source) },
+            { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
+          ];
       return (
-        <ContextMenu items={answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned })} title="Response">
+        <ContextMenu items={items} title="Response">
           {({ onLongPress }) => (
             <LongPressArea onLongPress={onLongPress} hint="Long-press for Copy, Share and more">
               {body}
