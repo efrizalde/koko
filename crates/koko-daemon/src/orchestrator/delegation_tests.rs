@@ -1319,13 +1319,16 @@ async fn a_clean_checkout_seeds_the_worktree_from_head_without_a_snapshot_commit
     init_project_repo(&t.fixture.root);
     assert_eq!(run_git(&t.fixture.root, &["status", "--porcelain"]), "", "the fixture checkout is clean");
     let head = run_git(&t.fixture.root, &["rev-parse", "HEAD"]);
-    let commits_before = run_git(&t.fixture.root, &["rev-list", "--all", "--count"]);
+    // Branch-reachable commits only: the child's own turn checkpoints land
+    // under refs/koko/ while it runs, and those snapshot commits are not
+    // the seeding snapshot this test is about.
+    let commits_before = run_git(&t.fixture.root, &["rev-list", "--branches", "--count"]);
 
     let result = t.delegate(json!({"task": "Clean seed", "workspace": "worktree"})).await;
     let child = t.delegation(&result["task_id"]);
     let info = child.delegation.clone().unwrap();
     assert_eq!(info.base_commit.as_deref(), Some(head.as_str()), "based directly on HEAD");
-    assert_eq!(run_git(&t.fixture.root, &["rev-list", "--all", "--count"]), commits_before, "no snapshot commit was created");
+    assert_eq!(run_git(&t.fixture.root, &["rev-list", "--branches", "--count"]), commits_before, "no snapshot commit was created");
 
     // The result carries the base commit and the integration guidance.
     let dir = PathBuf::from(child.worktree.clone().unwrap().path);
