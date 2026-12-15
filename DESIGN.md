@@ -605,8 +605,11 @@ mouse-down or the whole message source; streaming replies and images
 get no menu. A quote chip names whose message it came from, and its
 comment editor shows visible Save and Send with their chords. A chat
 started from a selection records its source and shows one quiet source
-line with a way back. On mobile the long-press menu carries Quote and
-New chat for the whole message.
+line with a way back. Escape in a comment editor closes it like Save,
+keeping the comment on the chip. On mobile the long-press menu carries
+Quote and New chat for the whole message, including a reply still
+streaming; Quote holds the same citation chip above the composer, with
+its comment editor, remove, and a tap back to the source message.
 **Diffs.** Layout is a per-review choice: the display menu in a thread
 offers Default (naming the current default), Unified, and Side by side,
 and picking one remembers it for that thread only, on the thread itself
@@ -653,6 +656,16 @@ bundled at build time; the dialog never waits on the network and never
 blocks startup work. Settings › About carries the full release history
 offline: one row per version with its date, the running version marked,
 notes on demand.
+
+**Failed starts and read-only threads.** A new chat whose agent fails to start keeps its tab and
+its prompt bubble, with a failure row naming it as label plus detail ("This chat could not
+start", then what to do) and short Retry / Edit / Dismiss actions. Retry reuses the same chat;
+text typed while the failure showed is never dropped or substituted for the first prompt: it
+carries into the retried chat's composer, and a follow-up sent from that composer goes behind
+the retried first prompt. Dismiss hides only the failure row; the prompt stays readable and
+copyable. A thread that can no longer be continued (archived, moved, inbound, a subagent
+record, or daemon-marked read-only) opens with the composer replaced or disabled and a plain
+explanation, decided from the thread's durable state, never from a transient load failure.
 
 **Problems.** Three registers: page (`ProblemState`), section
 (`ProblemRow`), background (toast). Tone icon, plain headline, one
