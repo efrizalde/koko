@@ -255,6 +255,9 @@ export function sweepStagedAttachments(): void {
     });
     if (plan.skipped) {
       sweepFailures++;
+      if (sweepFailures >= 3) {
+        console.warn(`[koko cache] staged attachment sweep held ${sweepFailures} times: ${lastSweepError ?? "manifest unreadable"}`);
+      }
       return;
     }
     const doomed = new Set(plan.deleteUris);
