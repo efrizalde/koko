@@ -75,6 +75,7 @@ import { UploadFailedError } from "../state/attachmentUploadsModel";
 import { Busy } from "../ui/Busy";
 import { useMachineTarget } from "../state/machineTarget";
 import {
+  Button,
   ErrorBanner,
   Icon,
   IconButton,
@@ -82,6 +83,18 @@ import {
   T,
   Tap,
 } from "../ui/primitives";
+import { randomUUID } from "expo-crypto";
+import {
+  adjustFoldedPastes,
+  draftWithPasteSentinels,
+  expandFoldedPastes,
+  pastePreview,
+  pastedTextName,
+  scanLargePaste,
+  withPasteInline,
+  type FoldedPaste,
+} from "../state/largePaste";
+import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
 import { gutter, radius, useTextScale, useTheme, useType } from "../ui/theme";
 import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
@@ -521,6 +534,11 @@ export const Composer = memo(function Composer({
   // Draft attachments carry their stable `@image1` label with them (#244);
   // pre-uploads carry theirs in the queue manifest, across remounts.
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  // Very large pastes folded out of the draft (#41): each chip is anchored
+  // where it was pasted and sends as pasted text content from there. The
+  // notice names the newest fold until it is kept or put back inline.
+  const [foldedPastes, setFoldedPastes] = useState<FoldedPaste[]>([]);
+  const [pasteNoticeId, setPasteNoticeId] = useState<string | null>(null);
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
@@ -675,6 +693,7 @@ export const Composer = memo(function Composer({
       );
     }
     if (inline.length) {
+      setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
       setText(next.text);
       moveCaret(next.caret);
     }
@@ -691,6 +710,8 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!seed) return;
     clearComposerSeed(thread?.id ?? "new");
+    // The seed lands above the draft, so folded pastes shift down with it.
+    setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
     setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
     input.current?.focus();
   }, [seed, thread?.id]);
@@ -699,6 +720,10 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (prompt && prompt !== lastPrompt.current) {
       lastPrompt.current = prompt;
+      // An edited message replaces the draft whole; its folded pastes go
+      // with the draft they were anchored in.
+      setFoldedPastes([]);
+      setPasteNoticeId(null);
       setText(prompt);
       input.current?.focus();
     }
@@ -737,7 +762,7 @@ export const Composer = memo(function Composer({
       sendLock.current ||
       disabled ||
       busy ||
-      (!text.trim() && !attachments.length && !uploads.length)
+      (!text.trim() && !attachments.length && !uploads.length && !foldedPastes.length)
     )
       return;
     sendLock.current = true;
@@ -746,6 +771,8 @@ export const Composer = memo(function Composer({
     setError("");
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const sentText = text;
+    const sentPastes = foldedPastes;
+    const sentNoticeId = pasteNoticeId;
     const baseAttachments = attachments;
     const sentUploadIds = uploads.map((entry) => entry.id);
     // Send adopts the in-flight pre-uploads instead of restarting them; a
@@ -776,25 +803,32 @@ export const Composer = memo(function Composer({
       })),
     ];
     const sentRefs = attachmentReferences(sentDraft);
-    const visualMessage: UserMessage = {
+    // Folded pastes ride through the token builder as sentinels at their
+    // anchors and expand into pasted text parts, so a paste sends as text
+    // content where it was pasted and its own tokens stay literal (#41).
+    const buildMessage = (skillItems: SkillInfo[]): UserMessage => ({
       parts: assembleMessageParts(
         sentDraft,
-        convertTypedSlashSkills(
-          buildStructuredTextParts(
-            sentText,
-            tokenSources.mentions,
-            [...skillCatalog, ...tokenSources.skills],
-            tokenSources.threads,
-            sentRefs,
-            tokenSources.mentionRefs,
-            tokenSources.pulls,
+        expandFoldedPastes(
+          convertTypedSlashSkills(
+            buildStructuredTextParts(
+              draftWithPasteSentinels(sentText, sentPastes),
+              tokenSources.mentions,
+              [...skillItems, ...tokenSources.skills],
+              tokenSources.threads,
+              sentRefs,
+              tokenSources.mentionRefs,
+              tokenSources.pulls,
+            ),
+            skillItems,
           ),
-          skillCatalog,
+          sentPastes,
         ),
         sentText,
         sentRefs,
       ),
-    };
+    });
+    const visualMessage = buildMessage(skillCatalog);
     // `$skill`, `@mention` and a typed `/skill` all need the computer's skill list.
     const structured = /(?:^|\s)[$@/#]/.test(sentText) || selectedParts.length > 0;
     let outgoingId: number | undefined;
@@ -852,6 +886,8 @@ export const Composer = memo(function Composer({
         setDeparted(true);
         setText("");
         setAttachments([]);
+        setFoldedPastes([]);
+        setPasteNoticeId(null);
         // The flight dismisses the keyboard when its destination is ready,
         // so detachment and keyboard movement begin together.
         if (!reduced)
@@ -871,25 +907,7 @@ export const Composer = memo(function Composer({
             })
           ).skills
         : [];
-      const message: UserMessage = {
-        parts: assembleMessageParts(
-          sentDraft,
-          convertTypedSlashSkills(
-            buildStructuredTextParts(
-              sentText,
-              tokenSources.mentions,
-              [...skillItems, ...tokenSources.skills],
-              tokenSources.threads,
-              sentRefs,
-              tokenSources.mentionRefs,
-              tokenSources.pulls,
-            ),
-            skillItems,
-          ),
-          sentText,
-          sentRefs,
-        ),
-      };
+      const message = buildMessage(skillItems);
       const receipt = await (steering ? onSteer! : onSend)(message);
       if (outgoingId !== undefined) {
         if (receipt) sendTransition.confirm(outgoingId, receipt, message);
@@ -898,6 +916,8 @@ export const Composer = memo(function Composer({
         if (receipt) sendTransition.start(receipt, message, sources);
         setText("");
         setAttachments([]);
+        setFoldedPastes([]);
+        setPasteNoticeId(null);
       }
       setSelectedParts([]);
       attachmentQueue(queueKey).forgetDone(sentUploadIds);
@@ -909,6 +929,8 @@ export const Composer = memo(function Composer({
         sendTransition.cancel(outgoingId);
         setText(sentText);
         setAttachments(baseAttachments);
+        setFoldedPastes(sentPastes);
+        setPasteNoticeId(sentNoticeId);
         moveCaret(sentText.length);
       }
       setError(problemFor(e, { action: "send your message", note: "Your message is still here." }, { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
@@ -1032,6 +1054,7 @@ export const Composer = memo(function Composer({
   function runAction(name: string) {
     if (trigger) {
       const next = replaceComposerTrigger(text, trigger);
+      setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
       setText(next.text);
       moveCaret(next.caret);
     }
@@ -1157,7 +1180,24 @@ export const Composer = memo(function Composer({
     },
     ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
   ];
-  const empty = !text.trim() && !attachments.length && !uploads.length;
+  const empty = !text.trim() && !attachments.length && !uploads.length && !foldedPastes.length;
+  const pasteNotice = foldedPastes.find((paste) => paste.id === pasteNoticeId) ?? null;
+  // The inline undo: the chip goes away and the text returns to where it
+  // was pasted, anchored pastes after it shifting with the restored text.
+  const pasteInline = (paste: FoldedPaste) => {
+    const restored = withPasteInline(text, paste);
+    setFoldedPastes((prev) =>
+      adjustFoldedPastes(prev.filter((entry) => entry.id !== paste.id), text, restored.text),
+    );
+    if (pasteNoticeId === paste.id) setPasteNoticeId(null);
+    setText(restored.text);
+    moveCaret(restored.caret);
+    input.current?.focus();
+  };
+  const removeFoldedPaste = (paste: FoldedPaste) => {
+    setFoldedPastes((prev) => prev.filter((entry) => entry.id !== paste.id));
+    if (pasteNoticeId === paste.id) setPasteNoticeId(null);
+  };
   return (
     <View
       style={{
@@ -1235,6 +1275,7 @@ export const Composer = memo(function Composer({
               { type: "text", text: `@${label}` },
               true,
             );
+            setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
             input.current?.focus();
@@ -1257,6 +1298,7 @@ export const Composer = memo(function Composer({
             }
             const literal = pickedToken(part, selectedParts) ?? undefined;
             const next = insertComposerPart(text, selection, part, true, literal);
+            setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
             if (partToken(part) !== null)
@@ -1288,7 +1330,7 @@ export const Composer = memo(function Composer({
           },
         ]}
       >
-        {!departed && (attachments.length > 0 || uploads.length > 0) && (
+        {!departed && (attachments.length > 0 || uploads.length > 0 || foldedPastes.length > 0) && (
           <View>
             <ScrollView
               ref={attachmentScroll}
@@ -1485,6 +1527,49 @@ export const Composer = memo(function Composer({
                   onPreview={() => setPreviewingUpload(entry.id)}
                 />
               ))}
+              {foldedPastes.map((paste) => (
+                <Animated.View
+                  key={`paste:${paste.id}`}
+                  layout={reduced || busy ? undefined : COMPOSER_REFLOW}
+                  entering={ATTACH_ENTER}
+                  exiting={busy ? undefined : ATTACH_EXIT}
+                >
+                  <View
+                    style={{
+                      borderRadius: 16,
+                      backgroundColor: colors.raised,
+                      overflow: "hidden",
+                      maxWidth: Math.min(300, windowWidth - 72),
+                    }}
+                  >
+                    <Tap
+                      label={`Preview folded paste ${paste.name}, ${formatBytes(paste.bytes)}`}
+                      disabled={busy}
+                      onPress={() => setPasteNoticeId(paste.id)}
+                      style={{ paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+                    >
+                      <View style={styles.line}>
+                        <Icon name="doc.text" size={14} />
+                        <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
+                          {paste.name}
+                        </T>
+                        <T variant="footnote" tone="secondary">
+                          {formatBytes(paste.bytes)}
+                        </T>
+                      </View>
+                    </Tap>
+                    <Tap
+                      label={`Remove folded paste ${paste.name}`}
+                      disabled={busy}
+                      onPress={() => removeFoldedPaste(paste)}
+                      hitSlop={10}
+                      style={{ position: "absolute", right: 3, top: 3, borderRadius: 12, padding: 5 }}
+                    >
+                      <Icon name="xmark" size={11} />
+                    </Tap>
+                  </View>
+                </Animated.View>
+              ))}
             </ScrollView>
             <T
               variant="caption"
@@ -1529,6 +1614,60 @@ export const Composer = memo(function Composer({
             />
           )}
 
+        {!departed && pasteNotice && (
+          <View
+            style={{
+              borderRadius: 16,
+              backgroundColor: colors.raised,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              gap: 4,
+              marginHorizontal: 4,
+              marginBottom: 4,
+            }}
+          >
+            <View style={styles.line}>
+              <Icon name="doc.text" size={14} />
+              <T variant="footnote" style={{ flexShrink: 1 }}>
+                {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
+              </T>
+            </View>
+            <T variant="footnote" tone="secondary" numberOfLines={2}>
+              {pastePreview(pasteNotice.text)}
+            </T>
+            <View style={[styles.line, { gap: 16, flexWrap: "wrap" }]}>
+              <Button
+                role="plain"
+                size="small"
+                label={`Paste ${pasteNotice.name} inline instead`}
+                disabled={busy}
+                onPress={() => pasteInline(pasteNotice)}
+              >
+                Paste inline instead
+              </Button>
+              <Button
+                role="plain"
+                size="small"
+                label={`Remove folded paste ${pasteNotice.name}`}
+                disabled={busy}
+                onPress={() => removeFoldedPaste(pasteNotice)}
+              >
+                Remove
+              </Button>
+              <View style={{ flex: 1 }} />
+              <Button
+                role="tinted"
+                size="small"
+                label={`Keep ${pasteNotice.name} folded`}
+                disabled={busy}
+                onPress={() => setPasteNoticeId(null)}
+              >
+                Keep folded
+              </Button>
+            </View>
+          </View>
+        )}
+
         <View
           ref={inputBounds}
           collapsable={false}
@@ -1559,13 +1698,48 @@ export const Composer = memo(function Composer({
             onChangeText={(value) => {
               if (sendLock.current) return;
               setRequestedSelection(undefined);
+              // A very large paste folds into a chip instead of landing
+              // inline (#41); the notice names its size and offers the
+              // inline undo, so nothing converts silently. Clipboard
+              // pastes come through here, so the scan reads what was
+              // inserted, the same insert the thread-link scan reads.
+              const folded = scanLargePaste(text, value);
+              if (folded) {
+                const paste: FoldedPaste = {
+                  id: randomUUID(),
+                  name: pastedTextName([
+                    ...attachments.flatMap((entry) =>
+                      entry.part.type === "attachment" ? [entry.part.name] : [],
+                    ),
+                    ...uploads.map((entry) => entry.meta.name),
+                    ...foldedPastes.map((entry) => entry.name),
+                  ]),
+                  text: folded.text,
+                  bytes: folded.bytes,
+                  lines: folded.lines,
+                  at: folded.at,
+                };
+                setFoldedPastes((prev) => [
+                  ...adjustFoldedPastes(prev, text, folded.draft),
+                  paste,
+                ]);
+                setPasteNoticeId(paste.id);
+                setText(folded.draft);
+                moveCaret(folded.at);
+                setDismissed("");
+                return;
+              }
               // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
               const converted = convertPastedThreadLinks(text, value, selectedParts);
               if (converted) {
+                setFoldedPastes((prev) => adjustFoldedPastes(prev, text, converted.text));
                 setText(converted.text);
                 setSelectedParts(converted.parts);
                 moveCaret(converted.caret);
-              } else setText(value);
+              } else {
+                setFoldedPastes((prev) => adjustFoldedPastes(prev, text, value));
+                setText(value);
+              }
               setDismissed("");
             }}
             onSelectionChange={(event) => {
