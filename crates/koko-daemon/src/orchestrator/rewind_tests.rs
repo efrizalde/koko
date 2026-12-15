@@ -269,7 +269,7 @@ async fn restart_recovery_closes_the_last_live_turn_not_a_rewound_one() {
             .event_append(
                 thread.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text) },
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text), interaction_mode: Default::default() },
             )
             .unwrap();
     }

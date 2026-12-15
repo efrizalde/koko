@@ -3066,6 +3066,87 @@ export interface TaskItemsFollowupParams {
   message?: UserMessage;
 }
 
+// ---- MCP gateway ("mcp_gateway.*", #201) ----
+
+/** MCP servers configured once on this machine and offered to its threads' agents through Koko's own
+ * `koko` server, as `<server>__<tool>`. Off by default. Secret values live in the daemon's secret
+ * store: views carry `secret: true` and no value, and a save with an empty secret keeps the stored one. */
+export const MCP_GATEWAY_MAX_SERVERS = 30;
+
+export interface McpGatewayValue {
+  value?: string | null;
+  secret?: boolean;
+}
+
+export type McpGatewayTransport =
+  | { kind: "stdio"; command: string; args?: string[]; cwd?: string | null; env?: Record<string, McpGatewayValue> }
+  | { kind: "http"; url: string; headers?: Record<string, McpGatewayValue> };
+
+/** Each list narrows the threads that see the server; a missing list does not narrow. */
+export interface McpGatewayScope {
+  projects?: ProjectId[] | null;
+  threads?: ThreadId[] | null;
+  harnesses?: ProviderKind[] | null;
+}
+
+export interface McpGatewayServer {
+  /** Lowercase letter first, then lowercase letters, digits, `-` or `_`; not starting with "koko". */
+  name: string;
+  enabled?: boolean;
+  transport: McpGatewayTransport;
+  scope?: McpGatewayScope;
+}
+
+export type McpGatewayServerState = "connected" | "needs_sign_in" | "failed" | "not_running" | "off" | "unknown";
+
+export interface McpGatewayServerStatus {
+  state: McpGatewayServerState;
+  problem?: string | null;
+  tools?: string[];
+  omitted_tools?: string[];
+  missing_secrets?: string[];
+  checked_at?: string | null;
+}
+
+export interface McpGatewayServerView {
+  server: McpGatewayServer;
+  status: McpGatewayServerStatus;
+}
+
+export interface McpGatewayView {
+  enabled: boolean;
+  servers: McpGatewayServerView[];
+  max_servers: number;
+}
+
+export type McpGatewayOperationState = "running" | "completed" | "failed" | "interrupted";
+
+/** One tool call, journaled before it is sent. An interrupted call was never sent again. */
+export interface McpGatewayOperation {
+  id: string;
+  server: string;
+  tool: string;
+  thread_id: ThreadId;
+  state: McpGatewayOperationState;
+  started_at: string;
+  finished_at?: string | null;
+  problem?: string | null;
+}
+
+/** Adding a server found in an agent's own settings copies its secret values inside the daemon. */
+export interface McpGatewayFoundRef {
+  harness: ProviderKind;
+  name: string;
+}
+
+/** A server an agent's own settings name. Literal header and environment values come back as secrets with no value. */
+export interface McpGatewayFoundServer {
+  harness: ProviderKind;
+  name: string;
+  server: McpGatewayServer;
+  added?: boolean;
+}
+
 // ---- schedules ("schedules.*", #297) ----
 
 export const SCHEDULES_CHANGED_NOTIFICATION = "schedules.changed";
@@ -6613,6 +6694,19 @@ export interface Methods {
   "notes.tidy_offer": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_snooze": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_start": [{ project_id: ProjectId }, { thread_id: ThreadId; notes: number }];
+  "mcp_gateway.get": [Empty, McpGatewayView];
+  "mcp_gateway.set_enabled": [{ enabled: boolean }, McpGatewayView];
+  "mcp_gateway.save_server": [
+    { server: McpGatewayServer; previous_name?: string | null; found?: McpGatewayFoundRef | null },
+    McpGatewayView,
+  ];
+  "mcp_gateway.remove_server": [{ name: string }, McpGatewayView];
+  "mcp_gateway.check": [{ name: string }, McpGatewayServerView];
+  "mcp_gateway.operations": [
+    { server?: string | null; thread_id?: ThreadId | null; limit?: number | null },
+    { operations: McpGatewayOperation[] },
+  ];
+  "mcp_gateway.found": [Empty, { servers: McpGatewayFoundServer[] }];
   "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
   "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
   "schedules.create": [ScheduleDraft, Schedule];

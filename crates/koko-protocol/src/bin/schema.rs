@@ -422,6 +422,13 @@ fn main() {
     method::<PeerGitImport>(&mut methods);
     method::<PeerThreadCreate>(&mut methods);
     method::<PeerThreadSend>(&mut methods);
+    method::<McpGatewayGet>(&mut methods);
+    method::<McpGatewaySetEnabled>(&mut methods);
+    method::<McpGatewaySaveServer>(&mut methods);
+    method::<McpGatewayRemoveServer>(&mut methods);
+    method::<McpGatewayCheck>(&mut methods);
+    method::<McpGatewayOperations>(&mut methods);
+    method::<McpGatewayFound>(&mut methods);
     method::<SchedulesList>(&mut methods);
     method::<SchedulesGet>(&mut methods);
     method::<SchedulesCreate>(&mut methods);

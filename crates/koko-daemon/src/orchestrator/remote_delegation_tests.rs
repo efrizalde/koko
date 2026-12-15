@@ -377,7 +377,7 @@ async fn a_remote_model_unavailable_ending_receipts_its_reason_once() {
     p.end_parent_turn().await;
     agent
         .tx
-        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None })
+        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
         .await
         .unwrap();
     eventually(|| async { Some(p.results()).filter(|items| !items.is_empty()) }).await;
