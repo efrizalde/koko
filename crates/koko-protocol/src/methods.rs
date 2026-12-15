@@ -3015,6 +3015,45 @@ pub struct TerminalExitedNotification {
 pub const TERMINAL_OUTPUT_NOTIFICATION: &str = "terminal.output";
 pub const TERMINAL_EXITED_NOTIFICATION: &str = "terminal.exited";
 
+/// What a `terminal.activity` notification reports (#115). It never carries
+/// output text: a client that wants the words subscribes to the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalActivityKind {
+    /// The program wrote output. Sent at most once a second per terminal,
+    /// with the bytes written since the previous report.
+    Output,
+    /// A shell command finished (shell integration reported it), with its
+    /// exit code and how long it ran.
+    CommandFinished,
+    /// The terminal's program exited on its own. A terminal the user closed
+    /// (or the daemon released or shut down) never reports this.
+    Exited,
+}
+
+/// Params of the `terminal.activity` notification: sent to every client that
+/// may operate terminals, subscribed or not, so a background terminal can
+/// still announce that it finished. Name and exit code only, never output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalActivityNotification {
+    pub terminal_id: TerminalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// The program's name as the daemon knows it (`zsh`, a CLI's binary).
+    /// A client with a tab for the terminal prefers the tab's own title.
+    pub title: String,
+    pub kind: TerminalActivityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// How long the finished command ran (`command_finished` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Bytes written since the previous report (`output` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+}
+pub const TERMINAL_ACTIVITY_NOTIFICATION: &str = "terminal.activity";
+
 // ---- settings ----
 
 method!(SettingsGet, "settings.get", Some(Scope::OrchestrationRead), Empty, Settings);
