@@ -5,6 +5,8 @@ expression: names
 - daemon.info
 - daemon.shutdown
 - daemon.activity
+- daemon.drain
+- daemon.drain_cancel
 - storage.stats
 - storage.reclaim
 - sessions.list
@@ -201,6 +203,8 @@ expression: names
 - git.log
 - git.branches
 - git.commit
+- git.commit_draft
+- git.push
 - github.pr.create
 - github.pr.create_group
 - github.pr.list

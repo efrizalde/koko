@@ -21,6 +21,41 @@ expression: schema_for!(GitStatus)
       "format": "uint32",
       "minimum": 0
     },
+    "staged_files": {
+      "description": "Files with staged changes (index differs from HEAD).",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "unstaged_files": {
+      "description": "Files with unstaged or untracked changes.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "conflicted_files": {
+      "description": "Files with merge conflicts.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "operation": {
+      "description": "A git operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `bisect`); writes pause while one runs.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remote": {
+      "description": "The remote a push goes to (`origin` when present, else the first remote).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "ahead": {
       "type": "integer",
       "format": "uint32",
@@ -357,6 +392,41 @@ expression: schema_for!(GitStatus)
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "staged_files": {
+          "description": "Files with staged changes (index differs from HEAD).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "unstaged_files": {
+          "description": "Files with unstaged or untracked changes.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "conflicted_files": {
+          "description": "Files with merge conflicts.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "operation": {
+          "description": "A git operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `bisect`); writes pause while one runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remote": {
+          "description": "The remote a push goes to (`origin` when present, else the first remote).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ahead": {
           "type": "integer",

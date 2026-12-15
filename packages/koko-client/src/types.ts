@@ -2019,6 +2019,30 @@ export interface DaemonActivity {
   keep_awake?: KeepAwakeStatus;
 }
 
+/** One category of in-flight work that can hold a restart or update back. */
+export type DaemonDrainCategory = "turns" | "queue_writes" | "interactions" | "scheduler" | "terminals" | "background" | "remote";
+
+/** How much of one category is still in flight; absent count means unknown, never zero. */
+export interface DaemonDrainBlocker {
+  category: DaemonDrainCategory;
+  count?: number | null;
+  detail: string;
+}
+
+export interface DaemonDrainParams {
+  timeout_ms?: number | null;
+  reason?: string | null;
+}
+
+/** Exactly one of settled, deferred, and cancelled holds. */
+export interface DaemonDrainReport {
+  epoch: number;
+  settled: boolean;
+  deferred: boolean;
+  cancelled: boolean;
+  blockers: DaemonDrainBlocker[];
+}
+
 /** Whether the daemon is holding the host awake for running agent work. */
 export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
@@ -4419,6 +4443,16 @@ export interface GitStatus {
   is_git: boolean;
   branch?: string | null;
   dirty_files: number;
+  /** Files with staged changes. Absent from an older daemon. */
+  staged_files?: number;
+  /** Files with unstaged or untracked changes. Absent from an older daemon. */
+  unstaged_files?: number;
+  /** Files with merge conflicts. Absent from an older daemon. */
+  conflicted_files?: number;
+  /** A git operation in progress (`merge`, `rebase`, ...); writes pause while one runs. */
+  operation?: string | null;
+  /** The remote a push goes to (`origin` when present, else the first remote). */
+  remote?: string | null;
   ahead: number;
   behind: number;
   upstream?: string | null;
@@ -4467,7 +4501,42 @@ export interface GitBranchesResult {
 
 export interface GitCommitParams {
   thread_id: ThreadId;
+  /** Omit to generate a message. A given message is committed exactly as written. */
   message?: string;
+  /** Stage every change first. Omit or true: all changes; false: staged only. */
+  include_unstaged?: boolean;
+}
+
+export interface GitCommitDraftParams {
+  thread_id: ThreadId;
+}
+
+export interface GitCommitDraftResult {
+  /** The generated draft to prefill, editable. Empty for a group thread (each member generates its own). */
+  message: string;
+}
+
+export interface GitPushParams {
+  thread_id: ThreadId;
+  /** Force push (`--force-with-lease`); needs both confirmations naming the branch and remote. */
+  force?: boolean;
+  confirm_branch?: string;
+  confirm_remote?: string;
+}
+
+export interface RepoPush {
+  repo: string;
+  branch: string;
+  remote: string;
+}
+
+export interface GitPushResult {
+  branch: string;
+  remote: string;
+  ahead?: number;
+  forced?: boolean;
+  /** Group threads: every member pushed, in project order. */
+  repos?: RepoPush[];
 }
 
 export interface GitCommitResult {
@@ -4476,6 +4545,8 @@ export interface GitCommitResult {
   message: string;
   /** Group threads: every member committed, in project order. */
   commits?: RepoCommit[];
+  /** Commits on HEAD that no remote branch has yet. */
+  ahead?: number;
 }
 
 export interface RepoCommit {
@@ -6371,6 +6442,8 @@ export interface Methods {
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
+  "daemon.drain": [DaemonDrainParams, DaemonDrainReport];
+  "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
   "storage.reclaim": [Empty, StorageReclaimStatus];
   "sessions.list": [{ provider: ProviderKind; query?: string; project_id?: ProjectId | null; cursor?: string | null }, SessionsListResult];
@@ -6577,6 +6650,8 @@ export interface Methods {
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
   "git.commit": [GitCommitParams, GitCommitResult];
+  "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
+  "git.push": [GitPushParams, GitPushResult];
   "github.pr.create": [PrCreateParams, PullRequest];
   "github.pr.create_group": [PrCreateGroupParams, PrCreateGroupResult];
   "github.pr.list": [PrListParams, PrListResult];

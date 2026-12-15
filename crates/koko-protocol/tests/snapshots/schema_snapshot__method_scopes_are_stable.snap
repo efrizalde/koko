@@ -8,6 +8,10 @@ expression: scopes
   - "access:write"
 - - daemon.activity
   - "orchestration:read"
+- - daemon.drain
+  - "access:write"
+- - daemon.drain_cancel
+  - "access:write"
 - - storage.stats
   - "orchestration:read"
 - - storage.reclaim
@@ -399,6 +403,10 @@ expression: scopes
 - - git.branches
   - "orchestration:read"
 - - git.commit
+  - "orchestration:operate"
+- - git.commit_draft
+  - "orchestration:operate"
+- - git.push
   - "orchestration:operate"
 - - github.pr.create
   - "orchestration:operate"
