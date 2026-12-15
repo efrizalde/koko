@@ -1,6 +1,6 @@
 // The local shell owns startup, not the WebSocket transport. Mirrors
 // desktop/src-tauri/src/lib.rs, including the pre-recovery announcement.
-import { existsSync, closeSync, openSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, closeSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { executableName, pathPlan, withPath } from '../platform/os.ts'
@@ -174,9 +174,14 @@ export function daemonRpc<T>(endpoint: Endpoint, method: string, timeoutMs = 750
 export interface LocalDaemonOptions { root: string; url?: string; token?: string; binary?: string; version?: string; port?: string; allowRestart?: boolean }
 export interface DaemonDependencies {
   rpc: typeof daemonRpc
-  launch: (binary: string, args: string[], root: string) => Promise<ChildProcess>
+  /** `path` is the login-shell PATH lookup started by `prepare()` on a cold start; a launch without it looks it up itself. */
+  launch: (binary: string, args: string[], root: string, path?: Promise<string>) => Promise<ChildProcess>
   sleep: typeof sleep
   now: () => number
+  /** The login-shell PATH lookup (tests count it); defaults to the memoized `daemonPath`. */
+  pathLookup: () => Promise<string>
+  platform: NodeJS.Platform
+  alive: (pid: number) => boolean
 }
 
 let loginPath: Promise<string> | undefined
@@ -190,11 +195,11 @@ function daemonPath() {
   })
 }
 const defaults: DaemonDependencies = {
-  rpc: daemonRpc, sleep, now: Date.now,
-  launch: async (binary, args, root) => {
+  rpc: daemonRpc, sleep, now: Date.now, pathLookup: daemonPath, platform: process.platform, alive: processAlive,
+  launch: async (binary, args, root, pathLookup) => {
     const log = openSync(path.join(root, 'daemon.log'), 'a', 0o600)
     try {
-      const env: NodeJS.ProcessEnv = withPath(daemonLaunchEnv(process.env), await daemonPath())
+      const env: NodeJS.ProcessEnv = withPath(daemonLaunchEnv(process.env), await (pathLookup ?? daemonPath()))
       delete env.CARGO_TARGET_DIR
       // kokod runs detached with no console on Windows: every background child it starts uses `no_window`
       // (koko-protocol `process.rs`). It is not hosted by `conhost.exe --headless`, which newer Windows builds
@@ -212,6 +217,51 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
   let resolving: Promise<Endpoint> | undefined
   let starting: { endpoint: Endpoint; at: number; child: ChildProcess } | undefined
   const info = (endpoint: Endpoint, timeoutMs?: number) => deps.rpc<DaemonInfo>(endpoint, 'daemon.info', timeoutMs).catch(() => null)
+  // A cold local start, decided once before the window is created (#530): no daemon running and no other window
+  // starting. The check is synchronous and conservative (any doubt is warm); the startup lock claim makes it
+  // atomic across windows, so a second window never starts its own PATH lookup. The lock and the authenticated
+  // probe in `resolve()` still decide who actually launches. On a cold start the login-shell PATH lookup starts
+  // here, during window setup, and the launch below reuses that same lookup; on Windows there is no lookup to
+  // start, but the cold hint still stands for the cached-chat resume (`state.ts`).
+  let prepared: { cold: boolean; path?: Promise<string>; unlock?: () => Promise<void> } | undefined
+  const readSync = (name: string) => { try { return readFileSync(path.join(options.root, name), 'utf8') } catch { return undefined } }
+  /** A daemon is running, or another window is already starting one, as far as the data folder can say. */
+  function runningOrStarting(): boolean {
+    const pending = readSync('.gpuix-starting.json')
+    if (pending) {
+      try {
+        const { port, pid, at } = JSON.parse(pending) as { port: number; pid: number; at: number }
+        if (deps.now() - at < 10000 && at <= deps.now() && Number.isInteger(port) && port > 0 && port < 65536 && pid > 0 && deps.alive(pid)) return true
+      } catch { /* a torn announcement proves nothing; the lock and probe still decide */ }
+    }
+    const pid = Number(readSync('daemon.pid')?.trim())
+    if (pid > 0) return deps.alive(pid)
+    // An older daemon writes no pid file: its port file is the only sign, and a stale one only costs the overlap.
+    return existsSync(path.join(options.root, 'daemon.port'))
+  }
+  function prepare(): { cold: boolean } {
+    if (prepared) return { cold: prepared.cold }
+    prepared = { cold: false }
+    if (options.url !== undefined) return { cold: false }
+    const lockFile = path.join(options.root, '.gpuix-startup-lock')
+    try {
+      mkdirSync(options.root, { recursive: true })
+      if (runningOrStarting()) return { cold: false }
+      // Any existing lock is another window starting (or a dead one's, which `resolve()`'s lock wait clears):
+      // doubt is warm, and never removing it keeps the claim below atomic between simultaneous windows.
+      if (existsSync(lockFile)) return { cold: false }
+      const owner = `${process.pid}:${crypto.randomUUID()}`
+      let fd: number
+      try { fd = openSync(lockFile, 'wx', 0o600) } catch { return { cold: false } }
+      try { writeSync(fd, owner) } finally { closeSync(fd) }
+      prepared.unlock = async () => { if (await readFile(lockFile, 'utf8').catch(() => '') === owner) await rm(lockFile, { force: true }) }
+      // A daemon started outside the lock (a login service, the CLI) may have appeared while claiming it.
+      if (runningOrStarting()) return { cold: false }
+      prepared.cold = true
+      if (deps.platform !== 'win32') prepared.path = deps.pathLookup()
+      return { cold: true }
+    } catch { return { cold: false } }
+  }
   async function resolve(): Promise<Endpoint> {
     if (starting && deps.now() - starting.at < 10000) {
       if (starting.child.exitCode !== null || starting.child.signalCode !== null) { starting = undefined; throw Error('kokod exited during startup. Check daemon.log and reconnect.') }
@@ -225,7 +275,7 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
     if (!configured) {
       try {
         const pending = JSON.parse(await readFile(path.join(root, '.gpuix-starting.json'), 'utf8')) as { port: number; pid: number; at: number }
-        if (deps.now() - pending.at < 10000 && pending.at <= deps.now() && Number.isInteger(pending.port) && pending.port > 0 && pending.port < 65536 && pending.pid > 0 && processAlive(pending.pid)) return { url: `ws://127.0.0.1:${pending.port}/ws`, token: (await readFile(path.join(root, 'daemon.token'), 'utf8')).trim() }
+        if (deps.now() - pending.at < 10000 && pending.at <= deps.now() && Number.isInteger(pending.port) && pending.port > 0 && pending.port < 65536 && pending.pid > 0 && deps.alive(pending.pid)) return { url: `ws://127.0.0.1:${pending.port}/ws`, token: (await readFile(path.join(root, 'daemon.token'), 'utf8')).trim() }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error }
     }
     let endpoint: Endpoint | undefined
@@ -282,7 +332,7 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
       }
     }
     const id = `${process.pid}-${crypto.randomUUID()}`, announcement = path.join(root, `.desktop-startup-${id}.json`)
-    const child = await deps.launch(binary, ['--data-dir', root, '--port', String(port), '--desktop-startup-id', id], root)
+    const child = await deps.launch(binary, ['--data-dir', root, '--port', String(port), '--desktop-startup-id', id], root, prepared?.path)
     try {
       const deadline = deps.now() + 10000
       while (deps.now() < deadline) {
@@ -304,10 +354,14 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
       throw Error('kokod did not announce its startup endpoint in time. Check daemon.log and reconnect.')
     } finally { await rm(announcement, { force: true }) }
   }
-  return () => resolving ??= (async () => {
+  const resolver = () => resolving ??= (async () => {
     if (options.url !== undefined) return resolve()
     await mkdir(options.root, { recursive: true })
-    const unlock = await startupLock(options.root, deps)
+    // The first resolve reuses the lock `prepare()` claimed before the window existed; later ones lock as usual.
+    const held = prepared?.unlock
+    if (prepared) prepared.unlock = undefined
+    const unlock = held ?? await startupLock(options.root, deps)
     try { return await resolve() } finally { await unlock() }
   })().finally(() => { resolving = undefined })
+  return Object.assign(resolver, { prepare })
 }

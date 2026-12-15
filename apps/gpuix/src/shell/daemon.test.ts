@@ -263,3 +263,73 @@ test('a running daemon bound to IPv6 loopback is reached at that address', () =>
   expect((await resolver()).url).toBe('ws://[::1]:4321/ws')
   expect(urls).toEqual(['ws://[::1]:4321/ws'])
 }))
+
+test('a cold start begins the PATH lookup at prepare and launches with that same PATH', () => fixture(async (root, binary) => {
+  let lookups = 0
+  const launched: string[] = []
+  const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, {
+    platform: 'linux',
+    pathLookup: async () => { lookups++; return '/login/bin:/usr/bin' },
+    rpc: (async () => { throw Error('not running') }) as typeof daemonRpc,
+    launch: async (_binary, args, _root, pathLookup) => {
+      launched.push(await pathLookup!)
+      await writeFile(path.join(root, 'daemon.token'), 'fixture')
+      await writeFile(path.join(root, `.desktop-startup-${args.at(-1)}.json`), JSON.stringify({ port: 4321, protocol_version: 1 }))
+      return fakeChild()
+    },
+  })
+  expect(resolver.prepare()).toEqual({ cold: true })
+  expect(lookups).toBe(1)
+  expect(resolver.prepare()).toEqual({ cold: true })
+  expect(lookups).toBe(1)
+  expect((await resolver()).url).toBe('ws://127.0.0.1:4321/ws')
+  expect(launched).toEqual(['/login/bin:/usr/bin'])
+  expect(lookups).toBe(1)
+}))
+
+test('a running daemon and a second window trigger no extra PATH lookup or launch', () => fixture(async (root, binary) => {
+  let lookups = 0
+  const deps: Partial<DaemonDependencies> = {
+    platform: 'darwin',
+    pathLookup: async () => { lookups++; return '/login/bin' },
+    alive: () => true,
+    rpc: (async () => info) as typeof daemonRpc,
+    launch: async () => { throw Error('must never launch') },
+  }
+  await writeFile(path.join(root, 'daemon.port'), '4321'); await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  await writeFile(path.join(root, 'daemon.pid'), '4242')
+  const warm = createLocalDaemonResolver({ root, binary, version: info.version }, deps)
+  expect(warm.prepare()).toEqual({ cold: false })
+  expect(lookups).toBe(0)
+  expect((await warm()).url).toBe('ws://127.0.0.1:4321/ws')
+  expect(lookups).toBe(0)
+
+  // A second window while the first holds the startup lock: warm, and no lookup of its own.
+  await rm(path.join(root, 'daemon.pid')); await rm(path.join(root, 'daemon.port'))
+  const first = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, deps)
+  const second = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, deps)
+  expect(first.prepare()).toEqual({ cold: true })
+  expect(second.prepare()).toEqual({ cold: false })
+  expect(lookups).toBe(1)
+}))
+
+test('a cold start on Windows carries the cold hint without a PATH lookup', () => fixture(async (root, binary) => {
+  let lookups = 0
+  const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, {
+    platform: 'win32',
+    pathLookup: async () => { lookups++; return 'C:\\login' },
+  })
+  expect(resolver.prepare()).toEqual({ cold: true })
+  expect(lookups).toBe(0)
+}))
+
+test('a stale daemon pid file does not hide a cold start', () => fixture(async (root, binary) => {
+  await writeFile(path.join(root, 'daemon.port'), '4321'); await writeFile(path.join(root, 'daemon.pid'), '4242')
+  let lookups = 0
+  const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, {
+    platform: 'linux', alive: () => false,
+    pathLookup: async () => { lookups++; return '/login/bin' },
+  })
+  expect(resolver.prepare()).toEqual({ cold: true })
+  expect(lookups).toBe(1)
+}))
