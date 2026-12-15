@@ -1977,7 +1977,7 @@ impl Orchestrator {
     /// no client shows a done marker or sends a completion notification for it. Anything that
     /// cannot be proven quiet stays a normal completion.
     pub(super) fn schedule_quiet_settle(&self, thread_id: ThreadId, turn_id: Option<TurnId>, payload: &mut EventPayload) {
-        let EventPayload::TurnCompleted { stop_reason: StopReason::Completed, terminal_message_id, quiet } = payload else { return };
+        let EventPayload::TurnCompleted { stop_reason: StopReason::Completed, terminal_message_id, quiet, .. } = payload else { return };
         if terminal_message_id.is_some() {
             return;
         }
