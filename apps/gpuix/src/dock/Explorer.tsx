@@ -21,6 +21,7 @@ import type { FileEntry, FilesReadResult } from '../../../../packages/koko-clien
 
 import { ISLAND } from '../MatrixLoader.tsx'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
+import { directoryMissKey, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -78,13 +79,31 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   // Folders and files "Show in Koko Explorer" asked for that a listing leaves out (dist, build, target, dot-folders…): the daemon
   // lists such a folder when asked by name, it only never offers it as a child, so the tree adds the row itself.
   const [pinned, setPinned] = useState<Record<string, 'directory' | 'file'>>({})
-  const fetchDir = useCallback((dir: string): Promise<FileEntry[]> => {
+  const fetchDir = useCallback((dir: string, explicit = false): Promise<FileEntry[]> => {
+    // A deleted or denied directory is remembered at directory level for a short window (#479),
+    // scoped to this account, device and normalized path: remounts serve the error instead of
+    // re-probing, while Retry and "Show in Koko Explorer" (explicit) always probe again.
+    const account = activeEnvironment().id
+    const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+    const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
+    const remembered = sharedNegativeCache.lookup(account, missKey, explicit)
+    if (remembered) {
+      const failure = Object.assign(Error(remembered.kind === 'permission' ? 'Permission denied' : 'No such directory'), {
+        data: { problem: { kind: remembered.kind, detail: dir || root } },
+      })
+      if (live.current) { setError(failure); setListings((previous) => ({ ...previous, [dir]: 'error' })) }
+      return Promise.reject(failure)
+    }
+    const probe = sharedNegativeCache.begin(account)
     setListings((previous) => ({ ...previous, [dir]: 'loading' }))
     // `callThread` rejects for an away machine ("SatyaMas is offline" in the tree's error) instead of throwing into the dock.
     return callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) }).then((result) => {
+      sharedNegativeCache.forget(account, missKey)
       if (live.current) setListings((previous) => ({ ...previous, [dir]: result.entries }))
       return result.entries
     }, (e) => {
+      const miss = permanentMissKind(e)
+      if (miss) sharedNegativeCache.record(probe, missKey, miss)
       if (live.current) { setError(asError(e)); setListings((previous) => ({ ...previous, [dir]: 'error' })) }
       throw e
     })
@@ -92,7 +111,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   const load = useCallback((dir: string, retry = false) => {
     if (!retry && requested.current.has(dir)) return
     requested.current.add(dir)
-    void fetchDir(dir).catch(() => {})
+    void fetchDir(dir, retry).catch(() => {})
   }, [fetchDir])
   useEffect(() => { load('') }, [load])
   useEffect(() => {
@@ -109,7 +128,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         for (const [index, part] of parts.entries()) {
           const dir = real.join('/'), last = index === parts.length - 1
           requested.current.add(dir)
-          const entries = await fetchDir(dir)
+          const entries = await fetchDir(dir, true)
           const entry = entries.find(e => e.name === part) ?? entries.find(e => same(e.name, part))
           // A listing hides dot-names and some folders, never an ordinary file: that one is gone.
           if (!entry && last && !part.startsWith('.')) { toast(`Couldn’t find ${part} in the ${rootKind === 'thread' ? 'worktree' : 'project'}. It may have been moved or deleted.`); return }
