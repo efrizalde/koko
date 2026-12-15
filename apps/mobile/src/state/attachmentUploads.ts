@@ -12,6 +12,7 @@ import { useSyncExternalStore } from "react";
 import {
   AttachmentUploadQueue,
   parseUploads,
+  planStagedSweep,
   serializeUploads,
   type UploadEntry,
 } from "./attachmentUploadsModel";
@@ -54,8 +55,33 @@ function validResult(result: unknown): result is AttachmentPart {
   return r.type === "attachment" && typeof r.asset_id === "string" && typeof r.name === "string";
 }
 
+/**
+ * Composers whose manifest could not be read at restore (#475). Their manifest
+ * file is left exactly as found: persisting this session's queue over it (or
+ * deleting it as empty) would destroy the resume record, and the sweep below
+ * holds while any manifest is unreadable. A later launch retries the restore.
+ */
+const restoreBlocked = new Set<string>();
+let sweepFailures = 0;
+let lastSweepError: string | undefined;
+
+/** Staged-media cache health: persistent manifest failures surface here instead of silently skipping. */
+export function stagedCacheHealth(): {
+  sweepFailures: number;
+  persistent: boolean;
+  restoreBlocked: string[];
+  lastError?: string;
+} {
+  return {
+    sweepFailures,
+    persistent: sweepFailures >= 3 || restoreBlocked.size > 0,
+    restoreBlocked: [...restoreBlocked],
+    ...(lastSweepError !== undefined ? { lastError: lastSweepError } : {}),
+  };
+}
+
 function persist(key: string, entries: readonly AttachmentUpload[]): void {
-  if (Platform.OS === "web") return;
+  if (Platform.OS === "web" || restoreBlocked.has(key)) return;
   try {
     const file = manifestFile(key);
     if (!entries.length) {
@@ -114,7 +140,10 @@ export function attachmentQueue(
     try {
       const file = manifestFile(key);
       if (file.exists) {
-        const restored = parseUploads(JSON.parse(file.textSync()), validMeta, validResult).filter(
+        const parsed: unknown = JSON.parse(file.textSync());
+        // A manifest that is not a list is unreadable, not empty (#475).
+        if (!Array.isArray(parsed)) throw new Error("Upload manifest is not a list");
+        const restored = parseUploads(parsed, validMeta, validResult).filter(
           // A staged copy that is gone cannot resume; a finished upload needs no copy.
           (item) => item.state === "done" || new File(item.meta.uri).exists,
         );
@@ -134,8 +163,12 @@ export function attachmentQueue(
           });
         }
       }
-    } catch {
-      // A damaged manifest loses the resume, not the composer.
+    } catch (error) {
+      // A manifest that cannot be read loses this session's resume, not the
+      // composer, and never the manifest itself: hold persists for this key
+      // so the file and its staged copies survive for a later launch (#475).
+      restoreBlocked.add(key);
+      lastSweepError = error instanceof Error ? error.message : String(error);
     }
   }
   restoring = false;
@@ -186,33 +219,54 @@ export async function stageAttachment(
 
 /**
  * Sweep staged copies no queue or manifest names (a kill between staging and
- * persisting, a cleanup that failed). Runs once, after queues restore.
+ * persisting, a cleanup that failed). Runs once, after queues restore, and
+ * only on a fully successful manifest read (#475): if any manifest cannot be
+ * read or parsed it may still name copies, so the sweep deletes nothing,
+ * records the failure for `stagedCacheHealth()`, and retries on the next
+ * composer mount instead of treating everything as unreferenced.
  */
 let swept = false;
 export function sweepStagedAttachments(): void {
   if (swept || Platform.OS === "web") return;
-  swept = true;
   try {
     const named = new Set<string>();
     for (const queue of queues.values())
       for (const entry of queue.entries()) named.add(entry.meta.uri);
+    let manifestFailures = 0;
     // Manifests for composers not opened yet still name their copies.
     for (const entry of new Directory(Paths.document).list()) {
       if (!(entry instanceof File) || !entry.name.startsWith("koko-uploads-") || !entry.name.endsWith(".json")) continue;
       try {
-        for (const item of parseUploads(JSON.parse(entry.textSync()), validMeta, validResult))
+        const parsed: unknown = JSON.parse(entry.textSync());
+        if (!Array.isArray(parsed)) throw new Error("Upload manifest is not a list");
+        for (const item of parseUploads(parsed, validMeta, validResult))
           named.add(item.meta.uri);
-      } catch {
-        // A damaged manifest names nothing.
+      } catch (error) {
+        manifestFailures++;
+        lastSweepError = error instanceof Error ? error.message : String(error);
       }
     }
     const dir = stagingDir();
-    if (!dir.exists) return;
-    for (const entry of dir.list()) {
-      if (entry instanceof File && !named.has(entry.uri)) entry.delete();
+    const staged = dir.exists ? dir.list().filter((entry): entry is File => entry instanceof File) : [];
+    const plan = planStagedSweep({
+      stagedUris: staged.map((entry) => entry.uri),
+      namedUris: named,
+      manifestFailures,
+    });
+    if (plan.skipped) {
+      sweepFailures++;
+      return;
     }
-  } catch {
-    // Sweeping is housekeeping; never block composing on it.
+    const doomed = new Set(plan.deleteUris);
+    for (const entry of staged) if (doomed.has(entry.uri)) entry.delete();
+    swept = true;
+    sweepFailures = 0;
+    lastSweepError = undefined;
+  } catch (error) {
+    // Sweeping is housekeeping; never block composing on it, and never let a
+    // failed listing count as "nothing is referenced" (#475).
+    sweepFailures++;
+    lastSweepError = error instanceof Error ? error.message : String(error);
   }
 }
 
