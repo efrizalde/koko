@@ -312,7 +312,6 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
               ? `What should we work on in ${projectName ?? 'this project'}?`
               : undefined
       }
-      above={armed ? <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} /> : undefined}
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
       onStop={() => void interruptThread(threadId).catch(() => {})}
@@ -354,7 +353,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<BranchNotice thread={thread} active={running} />}
+      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
     />
   )

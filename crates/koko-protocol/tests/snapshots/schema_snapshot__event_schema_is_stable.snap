@@ -1107,6 +1107,31 @@ expression: schema_for!(ThreadEvent)
         "text": {
           "type": "string"
         },
+        "handoff_summary": {
+          "description": "An ordinary thread's harness switch (#218): the handoff summary the\nreceiving harness was given, shown to the user on this record.\nAbsent for account switches and records from before it existed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handoff_source": {
+          "description": "Who wrote `handoff_summary`: the previous harness, or Koko from\nthe transcript when that harness could not (`transcript`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "carried_facts": {
+          "description": "The facts Koko carried with the summary (files changed, open\ntasks, permission mode), as the receiving harness read them.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "type": "string",
           "const": "session_transitioned"
@@ -4847,6 +4872,21 @@ expression: schema_for!(ThreadEvent)
       "required": [
         "name",
         "description"
+      ]
+    },
+    "HandoffSource": {
+      "description": "Who wrote a harness switch's handoff summary (#218).",
+      "oneOf": [
+        {
+          "description": "The previous harness wrote it in a Koko-internal turn before the switch.",
+          "type": "string",
+          "const": "previous_harness"
+        },
+        {
+          "description": "The previous harness was signed out or unavailable: Koko derived the\nsummary from the transcript, and the record says so.",
+          "type": "string",
+          "const": "transcript"
+        }
       ]
     },
     "AccountSwitchReason": {
