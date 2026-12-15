@@ -1217,7 +1217,7 @@ impl Orchestrator {
             // (or the turn's end) settles the run then. Keep following its message.
             if run.queued && (!run.machine_id.is_empty() || self.inner.store.queue_is_pending(message_id).unwrap_or(false)) {
                 if run.machine_id.is_empty() {
-                    self.track_schedule_message(message_id, run.id);
+                    self.track_schedule_message(message_id, run.id, run.trigger != ScheduleRunTrigger::Manual);
                 }
                 self.publish_schedule(run.schedule_id);
                 continue;
