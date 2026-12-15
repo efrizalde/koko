@@ -59,6 +59,9 @@ pub struct CreateArgs {
     /// Continue one thread, each run in a new agent session (implies --keep-thread).
     #[arg(long)]
     fresh_session: bool,
+    /// With --keep-thread, steer into the thread's running turn when safe instead of queueing behind it.
+    #[arg(long)]
+    steer: bool,
     /// Skip runs missed while the daemon was off, instead of running once when it's back.
     #[arg(long)]
     skip_missed: bool,
@@ -223,6 +226,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 time_zone,
                 keep_thread,
                 fresh_session,
+                steer,
                 skip_missed,
                 paused,
                 check,
@@ -257,6 +261,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 } else {
                     ScheduleThreadPolicy::NewEach
                 },
+                delivery: if steer { ScheduleDelivery::SteerOrStart } else { ScheduleDelivery::Queue },
                 missed: if skip_missed { ScheduleMissed::Skip } else { ScheduleMissed::RunOnce },
                 enabled: !paused,
             };
@@ -269,6 +274,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&run)?);
             } else {
                 match (run.outcome, run.thread_id) {
+                    _ if run.queued => println!("queued behind the turn in progress"),
                     (ScheduleRunOutcome::Started, Some(thread)) => println!("started thread {thread}"),
                     (ScheduleRunOutcome::Succeeded, _) => {
                         println!("script finished");

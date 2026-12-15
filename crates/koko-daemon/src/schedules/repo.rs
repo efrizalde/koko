@@ -28,8 +28,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use koko_protocol::{
-    PermissionMode, ProjectId, ProviderInstance, ProviderKind, REPO_SCHEDULES_FILE, Schedule, ScheduleDraft, ScheduleMachine,
-    ScheduleMissed, ScheduleThreadPolicy, ScheduleTiming,
+    PermissionMode, ProjectId, ProviderInstance, ProviderKind, REPO_SCHEDULES_FILE, Schedule, ScheduleDelivery, ScheduleDraft,
+    ScheduleMachine, ScheduleMissed, ScheduleThreadPolicy, ScheduleTiming,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -90,6 +90,9 @@ pub struct RepoEntry {
     pub time_zone: String,
     #[serde(default, skip_serializing_if = "is_default")]
     pub thread_policy: ScheduleThreadPolicy,
+    /// Steer into the kept thread's running turn when safe (#531); absent queues, as before.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub delivery: ScheduleDelivery,
     #[serde(default, skip_serializing_if = "is_default")]
     pub missed: ScheduleMissed,
 }
@@ -267,6 +270,7 @@ pub fn draft(key: &str, entry: &RepoEntry, project_id: ProjectId) -> ScheduleDra
         timing: entry.timing.clone(),
         time_zone: entry.time_zone.clone(),
         thread_policy: entry.thread_policy,
+        delivery: entry.delivery,
         missed: entry.missed,
         enabled: false,
     }
@@ -297,6 +301,7 @@ pub fn entry_for(schedule: &Schedule) -> Result<RepoEntry, String> {
         timing: schedule.timing.clone(),
         time_zone: schedule.time_zone.clone(),
         thread_policy: schedule.thread_policy,
+        delivery: schedule.delivery,
         missed: schedule.missed,
     };
     check_entry(entry).map_err(|message| {

@@ -3190,6 +3190,8 @@ export interface SchedulesDeleteResult {
   unreachable?: string[];
 }
 export type ScheduleMissed = "run_once" | "skip";
+/** How a run for a kept thread is delivered while a turn is in progress (#531). Absent means `"queue"`. */
+export type ScheduleDelivery = "queue" | "steer_or_start";
 
 export interface ScheduleDraft {
   /** Empty: the prompt's first line. */
@@ -3210,6 +3212,8 @@ export interface ScheduleDraft {
   /** IANA name; empty for the home machine's zone. */
   time_zone: string;
   thread_policy: ScheduleThreadPolicy;
+  /** Absent from older daemons and for the default: queue behind the running turn. */
+  delivery?: ScheduleDelivery;
   missed: ScheduleMissed;
   enabled: boolean;
 }
@@ -3231,6 +3235,8 @@ export interface ScheduleRun {
   machine_name: string;
   thread_id?: ThreadId | null;
   outcome: ScheduleRunOutcome;
+  /** A steer-or-start prompt waiting in the thread's queue: outcome stays `"starting"` until delivery. */
+  queued?: boolean;
   reason?: string | null;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
@@ -3483,6 +3489,8 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
+  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
 }
