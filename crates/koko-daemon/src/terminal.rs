@@ -423,7 +423,14 @@ fn osc7_path(uri: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok().filter(|path| !path.is_empty())
+    let path = String::from_utf8(out).ok().filter(|path| !path.is_empty())?;
+    // A Windows drive path arrives as `/C:/work` (the slash after the host
+    // in `file://localhost/C:/work`); record the plain drive form.
+    let bytes = path.as_bytes();
+    if bytes.len() > 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' && bytes[3] == b'/' {
+        return Some(path[1..].to_string());
+    }
+    Some(path)
 }
 
 impl CaptureState {
@@ -871,9 +878,11 @@ impl TerminalManager {
         // Shell integration for command history (#113), prepared per program
         // so a fallback shell gets its own hooks: fish takes hooks on its
         // command line; zsh gets a wrapper ZDOTDIR; bash gets PS0 and
-        // PROMPT_COMMAND markers. PowerShell's prompt wrapping stays out for
-        // now — its terminals record command text, and OSC 133 when the
-        // user's own prompt emits it.
+        // PROMPT_COMMAND markers; PowerShell gets a prompt wrapper installed
+        // after the user's profile loads. The returned flag is whether a
+        // finish marker only counts after a start marker: PowerShell has no
+        // pre-command hook, so its wrapper reports finishes only and guards
+        // the first and empty prompts itself, by history id.
         let prepare = |program: &str| -> (Vec<String>, BTreeMap<String, String>, bool) {
             let mut args = args.clone();
             let mut env_map = terminal_environment(env, thread_id);
@@ -931,6 +940,14 @@ impl TerminalManager {
                         }
                         Err(error) => tracing::debug!(%error, "zsh history wrapper unavailable"),
                     }
+                }
+                // PowerShell: `-NoExit` with an encoded command runs after
+                // the profile, so the wrapper wraps whatever prompt the
+                // profile (or a prompt theme) installed instead of
+                // replacing it. Encoded form avoids command-line quoting
+                // of the script text entirely.
+                if is_powershell(program_name) {
+                    args.extend(powershell_history_args());
                 }
             }
             (args, env_map, shell_integration)
@@ -1504,6 +1521,82 @@ fn script_interpreter(path: &std::path::Path) -> Option<String> {
     if first.rsplit('/').next() == Some("env") { parts.next().map(str::to_string) } else { Some(first.to_string()) }
 }
 
+/// Whether a program name is PowerShell (`powershell.exe` on Windows,
+/// `pwsh` for the cross-platform build), case-insensitively: Windows paths
+/// are not reliably lower-case.
+fn is_powershell(program_name: &str) -> bool {
+    let name = program_name.to_ascii_lowercase();
+    name.starts_with("powershell") || name.starts_with("pwsh")
+}
+
+/// The prompt wrapper installed in PowerShell terminals for command history
+/// (#113). It runs after the user's profile, captures the prompt function
+/// the profile installed, and replaces it with one that first reports the
+/// previous command's exit code (`133;D`) and the working directory
+/// (OSC 7), then calls the captured prompt, so prompt themes keep working.
+///
+/// - A finish is reported only when the history id moved, so the first
+///   prompt and empty Enters report nothing, and a command typed while the
+///   profile was still loading still gets its exit code.
+/// - The code is 0 on success; on failure it is `$LASTEXITCODE` for a
+///   native program, or 1 when the failure was a PowerShell error (whose
+///   error record carries this command's history id), so a stale
+///   `$LASTEXITCODE` from an earlier program is never reported.
+/// - `$?` is restored before the captured prompt runs, so a theme that
+///   reads it still sees the user's last command, not the wrapper.
+/// - Every step is guarded: a wrapper failure leaves a plain working
+///   prompt and history falls back to command text only. UNC and
+///   non-filesystem locations skip the OSC 7 report.
+const POWERSHELL_HISTORY_SCRIPT: &str = r#"
+try {
+  if ($null -eq (Get-Variable -Name __koko_history_wrapped -Scope Global -ValueOnly -ErrorAction SilentlyContinue)) {
+    $global:__koko_history_wrapped = $true
+    $__koko_prompt_item = Get-Item -Path function:prompt -ErrorAction SilentlyContinue
+    $global:__koko_orig_prompt = if ($null -ne $__koko_prompt_item) { $__koko_prompt_item.ScriptBlock } else { $null }
+    $global:__koko_last_history_id = -1
+    $__koko_history = Get-History -Count 1
+    if ($null -ne $__koko_history) { $global:__koko_last_history_id = $__koko_history.Id }
+    function global:prompt {
+      $__koko_ok = $?
+      try {
+        $__koko_history = Get-History -Count 1
+        if ($null -ne $__koko_history -and $__koko_history.Id -ne $global:__koko_last_history_id) {
+          $global:__koko_last_history_id = $__koko_history.Id
+          $__koko_code = 0
+          if (-not $__koko_ok) {
+            $__koko_code = 1
+            $__koko_last = Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+            $__koko_ps_error = $Error.Count -gt 0 -and $null -ne $Error[0].InvocationInfo -and $Error[0].InvocationInfo.HistoryId -eq $__koko_history.Id
+            if (-not $__koko_ps_error -and $null -ne $__koko_last -and $__koko_last -ne 0) { $__koko_code = $__koko_last }
+          }
+          [Console]::Write("$([char]27)]133;D;$__koko_code$([char]7)")
+        }
+        $__koko_path = $executionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+        if ($__koko_path -match '^[A-Za-z]:\\') {
+          $__koko_parts = $__koko_path -split '\\' | ForEach-Object { if ($_ -match '^[A-Za-z]:$') { $_ } else { [uri]::EscapeDataString($_) } }
+          [Console]::Write("$([char]27)]7;file://localhost/$($__koko_parts -join '/')$([char]7)")
+        } elseif ($__koko_path.StartsWith('/')) {
+          $__koko_parts = $__koko_path -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }
+          [Console]::Write("$([char]27)]7;file://localhost$($__koko_parts -join '/')$([char]7)")
+        }
+      } catch {}
+      if (-not $__koko_ok) { Write-Error '' -ErrorAction Ignore } else { $__koko_ok = $true }
+      if ($null -ne $global:__koko_orig_prompt) { return & $global:__koko_orig_prompt }
+      return "PS $($executionContext.SessionState.Path.CurrentLocation)> "
+    }
+  }
+} catch {}
+"#;
+
+/// Arguments that keep PowerShell interactive after installing the history
+/// prompt wrapper. The script travels encoded (UTF-16LE base64, the form
+/// `-EncodedCommand` expects) so no command-line quoting touches it.
+fn powershell_history_args() -> Vec<String> {
+    use base64::Engine;
+    let bytes: Vec<u8> = POWERSHELL_HISTORY_SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    vec!["-NoExit".into(), "-EncodedCommand".into(), base64::engine::general_purpose::STANDARD.encode(bytes)]
+}
+
 /// The zsh wrapper directory for command-history hooks (#113), written once
 /// per daemon process. Each startup file sources the user's own file of the
 /// same name from `KOKO_ZDOTDIR_ORIG`; `.zshrc` then installs preexec/precmd
@@ -2030,6 +2123,50 @@ mod tests {
             let body = std::fs::read_to_string(dir.join(name)).unwrap();
             assert!(body.contains(&format!("source \"$KOKO_ZDOTDIR_ORIG/{name}\"")), "{name}: {body}");
         }
+    }
+
+    #[test]
+    fn powershell_terminals_get_a_prompt_wrapper_for_exit_codes() {
+        for name in ["powershell.exe", "PowerShell.exe", "pwsh", "pwsh.exe"] {
+            assert!(is_powershell(name), "{name}");
+        }
+        for name in ["cmd.exe", "bash", "zsh", "fish"] {
+            assert!(!is_powershell(name), "{name}");
+        }
+        let args = powershell_history_args();
+        assert_eq!(args[..2], ["-NoExit", "-EncodedCommand"]);
+        // The encoded form round-trips to the wrapper script.
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&args[2]).unwrap();
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        let script = String::from_utf16(&units).unwrap();
+        assert_eq!(script, POWERSHELL_HISTORY_SCRIPT);
+        // The wrapper wraps the profile's prompt instead of replacing it,
+        // reports finishes only for a new history entry, distinguishes a
+        // PowerShell error from a native exit code, and restores `$?`
+        // before the captured prompt runs.
+        for needle in [
+            "__koko_orig_prompt",
+            "Get-History -Count 1",
+            "__koko_last_history_id",
+            "]133;D;",
+            "]7;file://localhost/",
+            "HistoryId -eq $__koko_history.Id",
+            "Write-Error '' -ErrorAction Ignore",
+            "return & $global:__koko_orig_prompt",
+        ] {
+            assert!(script.contains(needle), "missing {needle} in {script}");
+        }
+    }
+
+    #[test]
+    fn osc7_windows_drive_paths_record_the_plain_drive_form() {
+        let mut capture = CaptureState::new("C:/work".into(), false);
+        let events = capture.feed_output(b"\x1b]7;file://localhost/C:/work/my%20proj\x07");
+        assert!(matches!(events.first(), Some(OscEvent::CwdChanged(path)) if path == "C:/work/my proj"));
+        // A Unix path keeps its leading slash.
+        let events = capture.feed_output(b"\x1b]7;file://host/work/proj\x07");
+        assert!(matches!(events.first(), Some(OscEvent::CwdChanged(path)) if path == "/work/proj"));
     }
 
     #[test]
