@@ -18,6 +18,11 @@ export function cachedRead(owner: string, path: string): FilesReadResult | undef
   return reads.get(readKey(owner, path))
 }
 
+/** Forget a read whose file left the disk, so reopening the tab cannot show the deleted text (#591). */
+export function forgetRead(owner: string, path: string) {
+  reads.delete(readKey(owner, path))
+}
+
 export function rememberRead(owner: string, path: string, file: FilesReadResult) {
   const key = readKey(owner, path)
   reads.delete(key)
