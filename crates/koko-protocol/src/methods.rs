@@ -717,6 +717,10 @@ pub struct AccountSummary {
     /// the user's terminal uses too.
     #[serde(default)]
     pub terminal: bool,
+    /// When this status was last checked (#478). A seeded last-known status
+    /// carries its original time, so staleness is visible, not silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
