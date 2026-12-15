@@ -45,7 +45,7 @@ test("filterThreads scopes by space, archived, agent and search, pinned first", 
     thread("b", { pinned: true, updated_at: at(50) }),
     thread("c", { project_id: "p2" }),
     thread("d", { status: "archived" }),
-    thread("e", { provider: { kind: "codex", instance: "default" }, status: "running" }),
+    thread("e", { provider: { kind: "codex", instance: "default" }, status: "running", tags: ["Urgent"] }),
     thread("child", { delegation: { status: "running" }, parent_thread_id: "a" }),
   ];
   const ids = (filter, spaceId = "s1") =>
@@ -58,6 +58,9 @@ test("filterThreads scopes by space, archived, agent and search, pinned first", 
   assert.deepEqual(ids({ agent: "codex" }), ["e"]);
   assert.deepEqual(ids({ query: "KOK" }), ["b", "a", "e"]);
   assert.deepEqual(ids({ query: "codex" }), ["e"]);
+  assert.deepEqual(ids({ tag: "urgent" }), ["e"], "the tag filter matches case-insensitively");
+  assert.deepEqual(ids({ tag: "waiting" }), []);
+  assert.deepEqual(ids({ query: "urgent" }), ["e"], "search finds tags too");
 });
 
 test("filterThreads search is accent-insensitive, exact matches first", () => {

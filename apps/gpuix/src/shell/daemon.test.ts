@@ -250,3 +250,16 @@ test('bundledCommand prefers bin/koko and never returns macOS Koko itself', () =
   const fallback = bundledCommand('koko', { PATH: '', KOKO_BUNDLED_CLI: path.join(root, 'koko') }, gui, 'darwin')
   expect(fallback?.toLowerCase()).not.toBe(gui.toLowerCase())
 }))
+
+test('a running daemon bound to IPv6 loopback is reached at that address', () => fixture(async (root, binary) => {
+  await writeFile(path.join(root, 'daemon.port'), '4321')
+  await writeFile(path.join(root, 'daemon.listen'), '[::1]:4321')
+  await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  const urls: string[] = []
+  const resolver = createLocalDaemonResolver({ root, binary, version: info.version }, {
+    rpc: (async (endpoint) => { urls.push(endpoint.url); return info }) as typeof daemonRpc,
+    launch: async () => { throw Error('must never launch') },
+  })
+  expect((await resolver()).url).toBe('ws://[::1]:4321/ws')
+  expect(urls).toEqual(['ws://[::1]:4321/ws'])
+}))

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { bootstrapPlan, checkRelease, cliStatus, compareVersions, installCli, networkBootstrapPlan, parseSshTarget, shellQuote, sshConfigHosts, uninstallCli } from './platform.ts'
+import { bootstrapPlan, checkRelease, cliStatus, compareVersions, endpointCandidates, installCli, networkBootstrapPlan, parseListenAddress, parseSshTarget, shellQuote, sshConfigHosts, tunnelPlan, uninstallCli } from './platform.ts'
 
 test('SSH plans preserve desktop target validation and loopback-only forwarding', () => {
   expect(parseSshTarget('ssh://deploy@10.0.0.4:2222')).toEqual({ target: 'deploy@10.0.0.4', port: 2222 })
@@ -89,4 +89,30 @@ test('SSH installer plans forward a validated release repository', () => {
     if (saved === undefined) delete process.env.KOKO_REPO
     else process.env.KOKO_REPO = saved
   }
+})
+
+test('SSH targets and tunnels accept bracketed IPv6 and the address the daemon bound', () => {
+  expect(parseSshTarget('deploy@[2001:db8::1]:2222')).toEqual({ target: 'deploy@[2001:db8::1]', port: 2222 })
+  expect(parseSshTarget('ssh://[::1]')).toEqual({ target: '[::1]' })
+  for (const input of ['deploy@[not-an-ip]', 'deploy@[::1', 'deploy@::1', '[::1]:70000']) expect(() => parseSshTarget(input)).toThrow()
+  // ssh itself takes the literal without brackets; the forward destination keeps them.
+  const plan = tunnelPlan({ target: 'deploy@[2001:db8::1]', port: 2222, localPort: 50001, remotePort: 4173, remoteHost: '::1' })
+  expect(plan.args).toContain('127.0.0.1:50001:[::1]:4173')
+  expect(plan.args.at(-1)).toBe('deploy@2001:db8::1')
+  expect(tunnelPlan({ target: 'host', localPort: 50001, remotePort: 4173, remoteHost: '192.168.1.2' }).args).toContain('127.0.0.1:50001:192.168.1.2:4173')
+  expect(() => tunnelPlan({ target: 'host', localPort: 50001, remotePort: 4173, remoteHost: 'evil.example' })).toThrow('not an IP')
+  expect(bootstrapPlan({ target: 'host', localPort: 50001, remotePort: 4173 }).probe.stdin).toContain('daemon.listen')
+})
+
+test('probe candidates follow the recorded bind, then both loopbacks', () => {
+  expect(parseListenAddress('[::1]:4173')).toEqual({ host: '::1', port: 4173, family: 6 })
+  expect(parseListenAddress('daemon.example:4173')).toBeUndefined()
+  expect(endpointCandidates('127.0.0.1:4173', 4173).map(c => c.host)).toEqual(['127.0.0.1'])
+  expect(endpointCandidates('[::1]:4173', 4173).map(c => c.host)).toEqual(['::1'])
+  expect(endpointCandidates('192.168.1.2:4173', 4173).map(c => c.host)).toEqual(['192.168.1.2'])
+  expect(endpointCandidates('[2001:db8::2]:4173', 4173).map(c => c.host)).toEqual(['2001:db8::2'])
+  expect(endpointCandidates('0.0.0.0:4173', 4173).map(c => c.host)).toEqual(['127.0.0.1'])
+  expect(endpointCandidates('[::]:4173', 4173).map(c => c.host)).toEqual(['::1', '127.0.0.1'])
+  expect(endpointCandidates(undefined, 4199)).toEqual([{ host: '127.0.0.1', port: 4199, family: 4 }, { host: '::1', port: 4199, family: 6 }])
+  expect(endpointCandidates('garbage', 4199).map(c => c.host)).toEqual(['127.0.0.1', '::1'])
 })

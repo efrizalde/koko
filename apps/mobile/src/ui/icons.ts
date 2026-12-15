@@ -87,6 +87,7 @@ export const androidIcons = {
   "slider.horizontal.3": "tune",
   sparkle: "auto_awesome",
   sparkles: "auto_awesome",
+  tag: "sell",
   square: "check_box_outline_blank",
   "square.and.arrow.up": "ios_share",
   "square.and.pencil": "edit_square",

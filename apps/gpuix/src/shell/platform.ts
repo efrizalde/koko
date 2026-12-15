@@ -2,17 +2,27 @@
 // All inputs are explicit: tests never inspect ~/.ssh, PATH or installed apps.
 // `environments/ssh.ts` executes the SSH plans (bootstrap, tunnel keeper).
 import { lstat, mkdir, readlink, realpath, symlink, unlink } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import path from 'node:path'
 import remoteInstaller from '../../../../scripts/install-remote.sh' with { type: 'text' }
 
 export interface SshTarget { target: string; port?: number }
-export interface SshConfig extends SshTarget { remotePort: number; localPort: number; dataDir?: string }
+export interface SshConfig extends SshTarget { remotePort: number; localPort: number; dataDir?: string; /** The address the remote daemon actually listens on, when discovery learned it. */ remoteHost?: string }
 export interface CommandPlan { command: string; args: string[]; stdin?: string; timeoutMs?: number }
 export const UPDATE_MANIFEST_URL = 'https://github.com/efrizalde/koko/releases/latest/download/latest.json'
 
 export function parseSshTarget(input: string): SshTarget {
   let target = input.trim().replace(/^ssh:\/\//, '').replace(/\/+$/, '')
   if (!target) throw Error('Enter the machine as user@host')
+  // A bracketed IPv6 literal, with an optional user and SSH port: user@[::1]:2222.
+  const bracketed = /^(?:([a-z\d_.][a-z\d_.-]*)@)?\[([^\]]+)\](?::(\d+))?$/i.exec(target)
+  if (bracketed) {
+    if (isIP(bracketed[2]!) !== 6) throw Error('Enter the machine as user@host, or user@[ipv6-address] for an IPv6 literal')
+    const port = bracketed[3] === undefined ? undefined : Number(bracketed[3])
+    if (port !== undefined && (port < 1 || port > 65535)) throw Error('Enter an SSH port between 1 and 65535')
+    return { target: `${bracketed[1] ? `${bracketed[1]}@` : ''}[${bracketed[2]!.toLowerCase()}]`, ...(port ? { port } : {}) }
+  }
+  if (target.includes('[') || target.includes(']')) throw Error('Enter the machine as user@host, or user@[ipv6-address] for an IPv6 literal')
   let port: number | undefined
   const match = /^(.*):(\d+)$/.exec(target)
   if (match) {
@@ -36,6 +46,35 @@ export function sshConfigHosts(text: string): string[] {
   return [...hosts]
 }
 
+/** The destination as ssh itself wants it: an IPv6 literal without its brackets. */
+export const sshDestination = (target: string) => target.replace(/\[([^\]]+)\]$/, '$1')
+export interface ListenAddress { host: string; port: number; family: 4 | 6 }
+/** A recorded listen address (`daemon.listen`): `127.0.0.1:4173`, `[::1]:4173`, `192.168.1.2:4173`. IP literals only. */
+export function parseListenAddress(value: string | undefined): ListenAddress | undefined {
+  const text = value?.trim()
+  if (!text) return undefined
+  const bracketed = /^\[([^\]]+)\]:(\d+)$/.exec(text)
+  const plain = bracketed ? undefined : /^(\d+\.\d+\.\d+\.\d+):(\d+)$/.exec(text)
+  const host = (bracketed?.[1] ?? plain?.[1])?.toLowerCase(), port = Number(bracketed?.[2] ?? plain?.[2])
+  const family = host ? isIP(host) : 0
+  if (!host || (family !== 4 && family !== 6) || !Number.isInteger(port) || port < 1 || port > 65535) return undefined
+  return { host, port, family }
+}
+export const formatHost = (host: string) => isIP(host) === 6 ? `[${host}]` : host
+export const describeEndpoint = (host: string, port: number) => `IPv${isIP(host)} ${formatHost(host)}:${port}`
+/**
+ * The addresses worth probing for a daemon, in order. A recorded listen address names the one
+ * address that answers (a wildcard maps to its own family's loopback, with the other family
+ * behind it for dual-stack wildcards). Without one, probe IPv4 loopback, then IPv6 loopback.
+ */
+export function endpointCandidates(listen: string | undefined, fallbackPort: number): ListenAddress[] {
+  const bound = parseListenAddress(listen)
+  const at = (host: string, port: number): ListenAddress => ({ host, port, family: isIP(host) as 4 | 6 })
+  if (!bound) return [at('127.0.0.1', fallbackPort), at('::1', fallbackPort)]
+  if (bound.host === '0.0.0.0') return [at('127.0.0.1', bound.port)]
+  if (bound.host === '::') return [at('::1', bound.port), at('127.0.0.1', bound.port)]
+  return [bound]
+}
 export const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 const portNumber = (value: number) => { if (!Number.isInteger(value) || value < 1 || value > 65535) throw Error('Choose a port between 1 and 65535'); return value }
 const publishedVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.(0|[1-9]\d*))?$(?![\s\S])/
@@ -54,11 +93,13 @@ export function remoteScript(config: SshConfig, script: string, timeoutMs: numbe
   const data = config.dataDir ? shellQuote(config.dataDir) : '"$HOME/.koko"'
   const repo = process.env.KOKO_REPO
   if (repo && !/^[a-z\d_.-]+\/[a-z\d_.-]+$/i.test(repo)) throw Error('KOKO_REPO must be an owner/repository name')
-  return { command: 'ssh', args: [...sshArguments(config), config.target, 'sh'], timeoutMs,
+  return { command: 'ssh', args: [...sshArguments(config), sshDestination(config.target), 'sh'], timeoutMs,
     stdin: `PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH\nKOKO_DATA_DIR=${data}; export KOKO_DATA_DIR\n${repo ? `KOKO_REPO=${shellQuote(repo)}; export KOKO_REPO\n` : ""}${script}\n` }
 }
 export function tunnelPlan(config: SshConfig): CommandPlan {
-  return { command: 'ssh', args: [...sshArguments(config), '-o', 'ExitOnForwardFailure=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-N', '-L', `127.0.0.1:${portNumber(config.localPort)}:127.0.0.1:${portNumber(config.remotePort)}`, config.target] }
+  const remoteHost = config.remoteHost?.trim().toLowerCase() || '127.0.0.1'
+  if (!isIP(remoteHost)) throw Error('The saved remote address is not an IP address. Add the machine again.')
+  return { command: 'ssh', args: [...sshArguments(config), '-o', 'ExitOnForwardFailure=yes', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-N', '-L', `127.0.0.1:${portNumber(config.localPort)}:${formatHost(remoteHost)}:${portNumber(config.remotePort)}`, sshDestination(config.target)] }
 }
 
 /** Trusted network setup embeds the verified installer and pins it to the desktop release.
@@ -158,6 +199,7 @@ if command -v kokod >/dev/null 2>&1; then
 fi
 command -v curl >/dev/null 2>&1 && echo curl=1
 [ -f "$KOKO_DATA_DIR/daemon.port" ] && printf 'port=%s\n' "$(cat "$KOKO_DATA_DIR/daemon.port")"
+[ -f "$KOKO_DATA_DIR/daemon.listen" ] && printf 'listen=%s\n' "$(cat "$KOKO_DATA_DIR/daemon.listen")"
 [ -f "$KOKO_DATA_DIR/daemon.token" ] && printf 'token=%s\n' "$(cat "$KOKO_DATA_DIR/daemon.token")"
 exit 0
 `

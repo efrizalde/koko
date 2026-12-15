@@ -4,12 +4,13 @@ import path from 'node:path'
 import type { Endpoint } from '../../../../packages/koko-client/src/client.ts'
 import { normalizeDaemonUrl } from '../../../../packages/koko-client/src/address.ts'
 import { readCredential } from './credentials.ts'
+import { endpointCandidates, formatHost } from '../shell/platform.ts'
 import { desktopConfigDir, osLabels } from '../platform/os.ts'
 
 export interface EnvironmentProfile {
   id: string; name: string; url?: string | null; environment_id?: string | null; hostname?: string | null; local: boolean
   allowLanCleartext?: boolean
-  ssh?: { target: string; port?: number; remote_port: number; local_port: number; data_dir?: string | null }
+  ssh?: { target: string; port?: number; remote_port: number; local_port: number; data_dir?: string | null; remote_host?: string | null }
 }
 export interface Registry { selected_id: string; environments: EnvironmentProfile[] }
 export const localDataDir = process.env.KOKO_DATA_DIR ?? path.join(homedir(), '.koko')
@@ -50,7 +51,11 @@ export function localEndpoint(): Endpoint {
   }
   const port = readFileSync(path.join(localDataDir, 'daemon.port'), 'utf8').trim()
   const token = readFileSync(path.join(localDataDir, 'daemon.token'), 'utf8').trim()
-  return { url: `ws://127.0.0.1:${port}/ws`, token }
+  // The daemon may listen on IPv6 loopback or one specific address, not IPv4 loopback.
+  let listen: string | undefined
+  try { listen = readFileSync(path.join(localDataDir, 'daemon.listen'), 'utf8') } catch { /* older daemon: loopback below */ }
+  const bound = endpointCandidates(listen, Number(port)).find(candidate => candidate.port === Number(port)) ?? endpointCandidates(undefined, Number(port))[0]!
+  return { url: `ws://${formatHost(bound.host)}:${bound.port}/ws`, token }
 }
 /** A saved machine's endpoint. The device token comes from the credential store (`machine:<id>`, else the saved profile's), which is asynchronous off macOS. */
 export function profileEndpoint(profile: EnvironmentProfile): Endpoint | Promise<Endpoint> {

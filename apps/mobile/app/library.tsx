@@ -1,4 +1,5 @@
 import { attentionItems } from "../../../packages/koko-client/src/threadAttention";
+import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
 import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
 import { router } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -191,6 +192,7 @@ export default function Library() {
   );
   const attention = useMemo(() => attentionItems(spaceThreads, attentionSignals(list)), [spaceThreads, list]);
   const agents = useMemo(() => threadAgents(spaceThreads, filter.agent), [spaceThreads, filter.agent]);
+  const tags = useMemo(() => allThreadTags(spaceThreads), [spaceThreads]);
   const agentName = filter.agent ? (providerDisplayName(filter.agent) ?? filter.agent) : undefined;
 
   const ctx = useMemo<ThreadRowContext>(
@@ -244,6 +246,23 @@ export default function Library() {
         })),
       ],
     },
+    ...(tags.length
+      ? [
+          {
+            title: "Tag",
+            icon: "tag" as const,
+            subtitle: filter.tag ?? "All tags",
+            children: [
+              { title: "All tags", checked: !filter.tag, onPress: () => setFilter((f) => ({ ...f, tag: null })) },
+              ...tags.map<MenuItem>((tag) => ({
+                title: tag,
+                checked: filter.tag === tag,
+                onPress: () => setFilter((f) => ({ ...f, tag })),
+              })),
+            ],
+          },
+        ]
+      : []),
     {
       title: "Show archived",
       icon: "archivebox",
@@ -336,6 +355,13 @@ export default function Library() {
                   first
                   title={`${agentName} only`}
                   action={{ title: "Show all", label: "Show every agent", onPress: () => setFilter((f) => ({ ...f, agent: null })) }}
+                />
+              ) : null}
+              {filter.tag && !filter.archived ? (
+                <SectionHeader
+                  first={!agentName}
+                  title={`Tagged ${filter.tag}`}
+                  action={{ title: "Show all", label: "Show every tag", onPress: () => setFilter((f) => ({ ...f, tag: null })) }}
                 />
               ) : null}
               <ErrorBanner error={error} onRetry={() => void reload()} />

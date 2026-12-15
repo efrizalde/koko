@@ -31,11 +31,11 @@ export function errorText(error: unknown): string {
 function replaceThread(thread: Thread) {
   // Keep what only the listed row knows (its machine, its reply preview); a
   // reset diff layout arrives absent and must clear the remembered choice.
-  set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
+  set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
 }
 
 /** Rename, pin, move out of Older, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null }) {
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[] }) {
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.
