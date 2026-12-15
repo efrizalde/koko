@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import { ghProblem } from '../../../../packages/koko-client/src/prReview.ts'
 import { GH_SIGN_IN, ghInstallCommand } from './ghSetup.ts'
-import { partialCopy, problemCopy, reviewProblem } from './problemCopy.ts'
+import { partialCopy, problemCopy, reviewGuidance, reviewProblem } from './problemCopy.ts'
 
 const daemonError = (message: string, problem: object) => new RpcCallError({ code: -32003, message, data: { problem } })
 
@@ -87,4 +87,48 @@ test('only a confirmed GitHub remote gets gh setup, even with a stale typed erro
   }
   expect(problemCopy(reviewProblem(auth, 'github.com/acme/app'), 'pull requests').action).toBe('sign-in-gh')
   expect(problemCopy(reviewProblem(missing, 'git@github.com:acme/app.git'), 'pull requests').action).toBe('install-gh')
+})
+
+describe('review provider guidance', () => {
+  const copy = (message: string, remote?: string) => problemCopy(reviewProblem(new Error(message), remote), 'pull requests', remote)
+
+  test('only the remote host is visible and stale setup advice stays hidden', () => {
+    const remote = 'https://user:secret@code.example.org:8443/team/sub/app.git'
+    const view = copy('run gh', remote)
+    expect(view.body).toContain('code.example.org:8443')
+    expect(view.body).not.toMatch(/user|secret|team|GitHub|glab|signed out/i)
+    expect(view.action).toBeNull()
+    expect(copy('unknown').body).toContain('Git remote')
+    expect(copy('unknown', 'github.com/org/repo').body).toContain('GitHub')
+    expect(copy('unknown', 'gitlab.com/org/repo').body).toContain('GitLab')
+    expect(copy('unknown', 'bitbucket.org/org/repo').body).toContain('Bitbucket Cloud')
+  })
+
+  test('GitLab distinguishes sign-in, access, host registration and rate limits', () => {
+    const gitlab = (error: string) => copy(error, 'git@code.example.org:team/sub/app.git').body
+    expect(gitlab('Unknown Git host code.example.org.')).toContain('register the host')
+    expect(gitlab('GitLab authentication is unavailable for code.example.org.')).toContain('glab')
+    const rejected = gitlab('GitLab authentication was rejected. GitLab said: private text')
+    expect(rejected).toContain('GitLab on code.example.org rejected')
+    expect(rejected).not.toContain('private text')
+    expect(gitlab('GitLab refused this operation for the configured account.')).toContain('permissions')
+    expect(gitlab('GitLab could not find this project or resource.')).toContain('project URL')
+    expect(gitlab('GitLab rate-limited this request; try again later.')).toContain('Wait')
+  })
+
+  test('Bitbucket gives a token check without assuming a missing sign-in', () => {
+    const advice = reviewGuidance('Bitbucket could not access this resource. Check repository access.')
+    expect(partialCopy(['docs'], true, advice).body).toContain('Bitbucket token')
+    expect(reviewGuidance('Bitbucket API tokens require BITBUCKET_EMAIL.')).toContain('BITBUCKET_EMAIL')
+    expect(reviewGuidance('Bitbucket rate limit reached. Try again later.')).toContain('Wait')
+  })
+
+  test('network and offline failures direct users to the project machine', () => {
+    expect(copy("This project's machine is offline. Try again when it's back.").body).toContain('offline')
+    expect(copy('gh pr list: no such host', 'github.com/acme/app').body).toContain('reach GitHub')
+    expect(copy('Bitbucket request failed', 'bitbucket.org/org/repo').body).toContain('network')
+    expect(copy('GitLab returned HTTP 503.', 'gitlab.com/org/repo').body).toContain('GitLab returned a server error')
+    expect(copy('GitLab authentication was rejected.', 'bitbucket.org/acme/app').body).not.toContain('GitLab')
+    expect(copy('HTTP 429').body).toContain('Wait')
+  })
 })

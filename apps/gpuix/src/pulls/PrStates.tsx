@@ -1,10 +1,11 @@
+import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { useApp } from '../state.ts'
 import { ProblemRow, ProblemState } from '../kit/Problem.tsx'
 import { problemLook } from '../problems/props.ts'
 import { TerminalSheetView } from '../onboarding/TerminalSheet.tsx'
 import { closeGhSheet, GH_INSTALL_URL, ghSheet, ghSheetExited, installGh, signInGh } from './ghSetup.ts'
 import { usePullMachine } from './client.ts'
-import { partialCopy, problemCopy, reviewProblem } from './problemCopy.ts'
+import { partialCopy, problemCopy, reviewGuidance, reviewProblem } from './problemCopy.ts'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -22,7 +23,7 @@ export function Problem({ error, refresh, projectId, noun = 'pull requests' }: {
     return project?.kind === 'group' ? undefined : project?.repo?.remote
   })
   const problem = reviewProblem(error, remote)
-  const copy = problemCopy(problem, noun)
+  const copy = problemCopy(problem, noun, remote)
   const machine = usePullMachine(projectId)
   const fix = copy.action === 'install-gh' ? () => projectId ? installGh(projectId, refresh, machine) : openUrl(GH_INSTALL_URL)
     : copy.action === 'sign-in-gh' && projectId ? () => signInGh(projectId, refresh, machine) : undefined
@@ -32,8 +33,9 @@ export function Problem({ error, refresh, projectId, noun = 'pull requests' }: {
 }
 
 /** Projects or repositories whose pull requests didn't list, as a row above the ones that did: which ones, and a way to retry. */
-export function PartialProblem({ failures, anyLoaded, refresh }: { failures: readonly { name: string; text: string }[]; anyLoaded: boolean; refresh: () => void }) {
-  const copy = partialCopy(failures.map((failure) => failure.name), anyLoaded)
+export function PartialProblem({ failures, anyLoaded, refresh }: { failures: readonly { name: string; text: string; error: unknown }[]; anyLoaded: boolean; refresh: () => void }) {
+  const advice = failures.length === 1 ? reviewGuidance(errorMessage(failures[0]!.error)) : undefined
+  const copy = partialCopy(failures.map((failure) => failure.name), anyLoaded, advice)
   return <ProblemRow testId="pr-problem-partial" tone="warning" icon="alert" title={copy.title} body={copy.body}
     detail={failures.map((failure) => failure.text).join('\n')} primary={{ label: 'Try again', onClick: refresh }} />
 }
