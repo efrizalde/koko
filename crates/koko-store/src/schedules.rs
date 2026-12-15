@@ -4,7 +4,8 @@
 use anyhow::Result;
 use chrono::{DateTime, SecondsFormat, Utc};
 use koko_protocol::{
-    MovedThreadTarget, Schedule, ScheduleDraft, ScheduleId, ScheduleRepoSource, ScheduleRun, ScheduleRunId, ScheduleRunOutcome, ThreadId,
+    MovedThreadTarget, Schedule, ScheduleDraft, ScheduleId, ScheduleProposal, ScheduleRepoSource, ScheduleRun, ScheduleRunId,
+    ScheduleRunOutcome, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -38,8 +39,8 @@ pub struct ScheduleClaim {
     pub message_id: Uuid,
 }
 
-const COLUMNS: &str =
-    "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo";
+const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, \
+     proposal, seen_at";
 
 fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
     let id: ScheduleId = parse_uuid(r.get(0)?)?;
@@ -53,6 +54,13 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         .optional()?
         .map(|json| serde_json::from_str::<ScheduleRun>(&json).map_err(other))
         .transpose()?;
+    // Failed runs since a person last opened it (#106): all of them until it was opened once.
+    let seen_at: Option<String> = r.get(12)?;
+    let unseen_failed_runs: u32 = c.query_row(
+        "SELECT COUNT(*) FROM schedule_runs WHERE schedule_id = ?1 AND outcome = 'failed' AND (?2 IS NULL OR started_at > ?2)",
+        params![id.to_string(), seen_at],
+        |r| r.get(0),
+    )?;
     Ok(Schedule {
         id,
         name: draft.name,
@@ -84,15 +92,24 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
             .map(|json| serde_json::from_str::<MovedThreadTarget>(&json).map_err(other))
             .transpose()?,
         repo: r.get::<_, Option<String>>(10)?.map(|json| serde_json::from_str::<ScheduleRepoSource>(&json).map_err(other)).transpose()?,
+        proposal: r.get::<_, Option<String>>(11)?.map(|json| serde_json::from_str::<ScheduleProposal>(&json).map_err(other)).transpose()?,
+        unseen_failed_runs,
     })
 }
 
-/// The `repo`, `repo_key` and `runnable` columns of a schedule (#300).
-fn repo_columns(schedule: &Schedule) -> Result<(Option<String>, Option<String>, i64)> {
-    Ok(match &schedule.repo {
-        Some(repo) => (Some(serde_json::to_string(repo)?), Some(repo.key.clone()), repo.approved() as i64),
-        None => (None, None, 1),
-    })
+/// The `repo`, `repo_key`, `runnable` and `proposal` columns of a schedule.
+type GateColumns = (Option<String>, Option<String>, i64, Option<String>);
+
+/// The gate columns of a schedule. A shared schedule (#300) and an agent's proposal (#106) are runnable only while a
+/// person approved their current content.
+fn gate_columns(schedule: &Schedule) -> Result<GateColumns> {
+    let (repo, repo_key, repo_ok) = match &schedule.repo {
+        Some(repo) => (Some(serde_json::to_string(repo)?), Some(repo.key.clone()), repo.approved()),
+        None => (None, None, true),
+    };
+    let proposal_ok = schedule.proposal.as_ref().is_none_or(ScheduleProposal::approved);
+    let proposal = schedule.proposal.as_ref().map(serde_json::to_string).transpose()?;
+    Ok((repo, repo_key, (repo_ok && proposal_ok) as i64, proposal))
 }
 
 fn config_json(schedule: &Schedule) -> Result<String> {
@@ -104,11 +121,11 @@ fn config_json(schedule: &Schedule) -> Result<String> {
 
 impl Store {
     pub fn schedule_insert(&self, schedule: &Schedule) -> Result<()> {
-        let (repo, repo_key, runnable) = repo_columns(schedule)?;
+        let (repo, repo_key, runnable, proposal) = gate_columns(schedule)?;
         self.with(|c| {
             c.execute(
-                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, repo_key, runnable)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, repo_key, runnable, proposal)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     schedule.id.to_string(),
                     schedule.project_id.to_string(),
@@ -124,6 +141,7 @@ impl Store {
                     repo,
                     repo_key,
                     runnable,
+                    proposal,
                 ],
             )?;
             Ok(())
@@ -132,12 +150,12 @@ impl Store {
 
     /// Write what a person changed: the settings, `enabled`, `next_run_at` and the kept thread.
     pub fn schedule_save(&self, schedule: &Schedule) -> Result<bool> {
-        let (repo, repo_key, runnable) = repo_columns(schedule)?;
+        let (repo, repo_key, runnable, proposal) = gate_columns(schedule)?;
         self.with(|c| {
             let changed = c.execute(
                 "UPDATE schedules SET project_id = ?2, config = ?3, enabled = ?4, next_run_at = ?5, thread_id = ?6,
                         thread_machine_id = ?7, updated_at = ?8, paused_reason = ?9, moved_thread = ?10, repo = ?11,
-                        repo_key = ?12, runnable = ?13
+                        repo_key = ?12, runnable = ?13, proposal = ?14
                  WHERE id = ?1",
                 params![
                     schedule.id.to_string(),
@@ -153,6 +171,7 @@ impl Store {
                     repo,
                     repo_key,
                     runnable,
+                    proposal,
                 ],
             )?;
             Ok(changed == 1)
@@ -179,13 +198,13 @@ impl Store {
     /// Store a schedule another machine handed over, with its runs, in one transaction. A copy stored under the same
     /// id before (a repeated hand-over) is replaced, runs included.
     pub fn schedule_adopt(&self, schedule: &Schedule, runs: &[ScheduleRun]) -> Result<()> {
-        let (repo, repo_key, runnable) = repo_columns(schedule)?;
+        let (repo, repo_key, runnable, proposal) = gate_columns(schedule)?;
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             tx.execute("DELETE FROM schedules WHERE id = ?1", [schedule.id.to_string()])?;
             tx.execute(
-                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, repo_key, runnable)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, repo_key, runnable, proposal)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     schedule.id.to_string(),
                     schedule.project_id.to_string(),
@@ -201,6 +220,7 @@ impl Store {
                     repo,
                     repo_key,
                     runnable,
+                    proposal,
                 ],
             )?;
             for run in runs.iter().filter(|run| run.schedule_id == schedule.id) {
@@ -221,6 +241,32 @@ impl Store {
             }
             tx.commit()?;
             Ok(())
+        })
+    }
+
+    /// A person opened the schedule: its failed runs so far are seen (#106).
+    pub fn schedule_mark_seen(&self, id: ScheduleId, at: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| Ok(c.execute("UPDATE schedules SET seen_at = ?2 WHERE id = ?1", params![id.to_string(), ts(at)])? == 1))
+    }
+
+    /// A person discarded a proposal from this thread (#106): its agent proposes no more unless asked to.
+    pub fn schedule_proposal_declined(&self, thread_id: ThreadId, at: DateTime<Utc>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO schedule_proposal_declines(thread_id, declined_at) VALUES (?1, ?2)
+                 ON CONFLICT(thread_id) DO UPDATE SET declined_at = excluded.declined_at",
+                params![thread_id.to_string(), ts(at)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether a person discarded a proposal from this thread before.
+    pub fn schedule_proposals_declined(&self, thread_id: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT 1 FROM schedule_proposal_declines WHERE thread_id = ?1", [thread_id.to_string()], |_| Ok(()))
+                .optional()?
+                .is_some())
         })
     }
 
@@ -478,6 +524,8 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
             moved_thread: None,
             repo: None,
         };
@@ -570,6 +618,8 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
             moved_thread: None,
             repo: Some(ScheduleRepoSource {
                 key: "nightly".into(),
@@ -618,5 +668,89 @@ mod tests {
         store.schedule_save(&schedule).unwrap();
         assert!(!store.schedule_claim(&run(), &now_claim).unwrap());
         assert_eq!(store.schedule_runs(schedule.id, 10).unwrap().len(), 1);
+    }
+    #[test]
+    fn an_agent_proposal_claims_nothing_until_approved_and_counts_unseen_failures() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-proposal', 1, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let due = at("2026-12-01T02:00:00Z");
+        let thread_id = Uuid::now_v7();
+        let mut schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Open PRs".into(),
+            prompt: "Summarize open PRs".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "02:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            missed: ScheduleMissed::Skip,
+            enabled: true,
+            next_run_at: Some(due),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: due,
+            updated_at: due,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            proposal: Some(ScheduleProposal { thread_id, proposed_at: due, revision: 1, content_hash: "aa".into(), approved_hash: None }),
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let run = |outcome| ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: None,
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Manual,
+            started_at: Utc::now(),
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome,
+            reason: None,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let now_claim = || ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+        assert!(!store.schedule_claim(&run(ScheduleRunOutcome::Starting), &now_claim()).unwrap(), "a proposal is inert");
+        // Approved for exactly its content: it runs; a later revision is held again.
+        schedule.proposal.as_mut().unwrap().approved_hash = Some("aa".into());
+        store.schedule_save(&schedule).unwrap();
+        let failed = run(ScheduleRunOutcome::Starting);
+        assert!(store.schedule_claim(&failed, &now_claim()).unwrap());
+        store.schedule_run_update(&ScheduleRun { outcome: ScheduleRunOutcome::Failed, ..failed }).unwrap();
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().unseen_failed_runs, 1);
+        assert!(store.schedule_mark_seen(schedule.id, Utc::now() + chrono::Duration::seconds(1)).unwrap());
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().unseen_failed_runs, 0);
+        schedule.proposal.as_mut().unwrap().content_hash = "bb".into();
+        store.schedule_save(&schedule).unwrap();
+        assert!(!store.schedule_claim(&run(ScheduleRunOutcome::Starting), &now_claim()).unwrap(), "a new revision waits");
+        assert_eq!(store.schedule_runs(schedule.id, 10).unwrap().len(), 1, "history stays across revisions");
+        // A discarded proposal is remembered for its thread.
+        assert!(!store.schedule_proposals_declined(thread_id).unwrap());
+        store.schedule_proposal_declined(thread_id, due).unwrap();
+        store.schedule_proposal_declined(thread_id, due).unwrap();
+        assert!(store.schedule_proposals_declined(thread_id).unwrap());
     }
 }

@@ -97,7 +97,10 @@ use super::remote_delegation::CallFailure;
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
+mod proposal;
 mod shared;
+
+pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 
 /// A run later than this after its due time counts as missed.
 pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
@@ -648,6 +651,8 @@ impl Orchestrator {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
             moved_thread: None,
             repo: None,
         };
@@ -667,6 +672,7 @@ impl Orchestrator {
         let mut schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         Self::refuse_shared_edit(&schedule)?;
         let now = Utc::now();
+        let proposal = Self::proposal_after_edit(&schedule, &draft)?;
         // Only a change to when it runs (or resuming) moves the next due time; a new prompt keeps it.
         let timing_changed = schedule.timing != draft.timing || schedule.time_zone != draft.time_zone || schedule.enabled != draft.enabled;
         // Switching between the two one-thread modes keeps the thread (T3 Code's rule).
@@ -692,6 +698,7 @@ impl Orchestrator {
             enabled: draft.enabled,
             next_run_at: next,
             updated_at: now,
+            proposal,
             ..schedule
         };
         if policy_changed {
@@ -1007,6 +1014,10 @@ impl Orchestrator {
             )
             .into());
         }
+        // Deleting an agent's proposal before approving it declines it: that thread proposes no more (#106).
+        if let Some(proposal) = schedule.proposal.as_ref().filter(|proposal| proposal.approved_hash.is_none()) {
+            self.inner.store.schedule_proposal_declined(proposal.thread_id, Utc::now())?;
+        }
         if schedule.enabled {
             let mut paused = schedule.clone();
             paused.enabled = false;
@@ -1299,6 +1310,9 @@ impl Orchestrator {
                 _ => "Review and approve this schedule from the repository before it runs.",
             };
             return Err(ScheduleError::Invalid(reason.into()).into());
+        }
+        if schedule.proposal.as_ref().is_some_and(|proposal| !proposal.approved()) {
+            return Err(ScheduleError::Invalid(proposal::NEEDS_APPROVAL.into()).into());
         }
         // Bounded parallel runs (#299): Run now waits for a free slot too, visibly. Pausing (when it was
         // on) or deleting the schedule stops the wait; a run of an already-paused schedule still goes.

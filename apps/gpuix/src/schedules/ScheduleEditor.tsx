@@ -44,8 +44,8 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
-import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
+import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
+import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
@@ -324,18 +324,26 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     }
   }
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
-  const review = schedule ? repoReview(schedule, `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
+  const reviewAgent = `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`
+  const review = schedule ? (repoReview(schedule, reviewAgent) ?? proposalReview(schedule, reviewAgent)) : null
+  const proposed = !schedule?.repo && !!review
   const [approving, setApproving] = useState(false)
-  // Approves the content this page shows: the hash it was read with. A newer edit to the file is refused by the daemon.
+  // Approves the content this page shows: the hash it was read with. A newer edit (to the file, or the agent's revision) is
+  // refused by the daemon. Unsaved changes here would not be what gets approved, so approving waits until they are saved or undone.
   const approve = async () => {
-    if (!schedule?.repo || approving) return
+    const hash = schedule?.repo?.content_hash ?? schedule?.proposal?.content_hash
+    if (!schedule || !hash || approving || dirty) return
     setApproving(true)
     try {
-      await approveSchedule(schedule, schedule.repo.content_hash)
+      await approveSchedule(schedule, hash)
     } finally {
       setApproving(false)
     }
   }
+  // Opening a schedule clears its count of failed runs nobody has seen (#106).
+  useEffect(() => {
+    if (schedule && !schedule.unavailable && (schedule.unseen_failed_runs ?? 0) > 0) void markScheduleSeen(schedule)
+  }, [schedule?.id, schedule?.unseen_failed_runs])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -356,13 +364,13 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {review && (
         <div style={{ paddingTop: 10 }}>
           <ProblemRow
-            testId="schedule-shared"
+            testId={proposed ? 'schedule-proposed' : 'schedule-shared'}
             tone={review.tone}
-            icon={N.folder}
+            icon={proposed ? N.schedules : N.folder}
             title={review.title}
-            body={review.body}
-            detail={review.detail}
-            primary={review.approve ? { label: 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
+            body={dirty && review.approve ? `${review.body} Save or undo your changes to approve it.` : review.body}
+            detail={'detail' in review ? review.detail : undefined}
+            primary={review.approve && !dirty ? { label: proposed ? 'Approve' : 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
           />
         </div>
       )}

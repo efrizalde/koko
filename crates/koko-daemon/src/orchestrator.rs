@@ -500,6 +500,9 @@ impl Orchestrator {
             if name == thread_rename::TOOL {
                 return self.execute_thread_rename(thread, arguments);
             }
+            if name == schedules::SCHEDULE_PROPOSE_TOOL {
+                return self.execute_schedule_propose(thread, arguments);
+            }
             let mut value = self.inner.app_tools.execute(thread_id, name, arguments).await?;
             if name == "koko_thread_context" {
                 let cached = self.cached_provider_statuses(thread.project_id).await?;

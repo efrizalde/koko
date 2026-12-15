@@ -337,6 +337,7 @@ expression: names
 - peer.schedules.sessions
 - schedules.approve
 - schedules.share
+- schedules.mark_seen
 - threads.fork_note
 - threads.fork_to_machine
 - peer.fork

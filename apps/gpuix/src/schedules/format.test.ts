@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
+import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, proposalReview, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -152,5 +152,27 @@ describe('repoReview', () => {
     expect(repoReview(shared({ key: 'k', content_hash: 'a', approved_hash: 'a' }), 'x')).toMatchObject({ approve: false, tone: 'info' })
     expect(repoReview(shared({ key: 'k', content_hash: '', approved_hash: 'a', problem: 'Unknown field `foo`.' }), 'x')).toMatchObject({ approve: false, tone: 'danger' })
     expect(repoReview(shared({ key: 'k', content_hash: 'a', approved_hash: 'a', retired_at: '2026-12-12T00:00:00Z' }), 'x')).toMatchObject({ approve: false, tone: 'neutral' })
+  })
+})
+
+describe('proposalReview', () => {
+  const proposed = (proposal: Schedule['proposal'], patch: Partial<Schedule> = {}) => ({ ...draft(), name: 'Nightly', prompt: 'p', permission_mode: 'supervised', proposal, ...patch }) as Schedule
+  const waiting = { thread_id: 't', proposed_at: '2026-12-15T00:00:00Z', revision: 1, content_hash: 'a' }
+  test('a schedule nobody proposed, or one already approved, has no banner', () => {
+    expect(proposalReview(proposed(null), 'Claude Code')).toBeNull()
+    expect(proposalReview(proposed({ ...waiting, approved_hash: 'a' }), 'Claude Code')).toBeNull()
+  })
+  test('a waiting proposal says what approving lets it do, and a revision says so', () => {
+    const review = proposalReview(proposed(waiting), 'Claude Code')!
+    expect(review).toMatchObject({ approve: true, tone: 'warning', title: 'An agent proposed this schedule' })
+    expect(review.body).toContain('Claude Code runs the prompt below in this project every weekday')
+    expect(proposalReview(proposed({ ...waiting, revision: 2 }), 'x')!.title).toBe('An agent revised this schedule')
+    expect(proposalReview(proposed(waiting, { permission_mode: 'full-access' }), 'x')!.tone).toBe('danger')
+  })
+  test('the list line asks for approval first, then counts failures nobody has seen', () => {
+    expect(listLine(proposed(waiting))).toEqual({ text: 'Needs your approval', tone: 'danger' })
+    const approved = proposed({ ...waiting, approved_hash: 'a' })
+    expect(listLine({ ...approved, unseen_failed_runs: 3 })).toEqual({ text: '3 failed runs since you looked', tone: 'danger' })
+    expect(listLine({ ...approved, unseen_failed_runs: 1, last_run: { outcome: 'failed', thread_id: 't' } as Schedule['last_run'] }).text).toBe('Last run failed')
   })
 })

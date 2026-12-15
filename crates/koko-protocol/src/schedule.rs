@@ -201,6 +201,40 @@ pub struct Schedule {
     /// file, and it runs only while approved on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<ScheduleRepoSource>,
+    /// Set when an agent proposed this schedule (#106). It runs only while a person approved its current content; an
+    /// agent's revision or an edit of what it runs or when changes that content, so it waits for approval again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ScheduleProposal>,
+    /// Failed runs since a person last opened this schedule (#106). Opening it (`schedules.mark_seen`) clears the count.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unseen_failed_runs: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// An agent's proposal behind a schedule (#106), and whether a person approved its current content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleProposal {
+    /// The thread whose agent proposed it.
+    pub thread_id: ThreadId,
+    /// When the latest revision was proposed or edited.
+    pub proposed_at: DateTime<Utc>,
+    /// 1 for the first proposal; each change to what it runs or when adds one. Its runs keep their history across revisions.
+    pub revision: u32,
+    /// SHA-256 (hex) of what the schedule runs and when, as it is now.
+    pub content_hash: String,
+    /// The content hash a person approved. The schedule runs only while it equals `content_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_hash: Option<String>,
+}
+
+impl ScheduleProposal {
+    /// Approved for exactly what it runs now: the only state that runs.
+    pub fn approved(&self) -> bool {
+        !self.content_hash.is_empty() && self.approved_hash.as_deref() == Some(self.content_hash.as_str())
+    }
 }
 
 /// A shared schedule's entry in [`REPO_SCHEDULES_FILE`], and whether this machine approved it (#300).
@@ -386,8 +420,9 @@ pub struct RepoScheduleProblem {
     pub message: String,
 }
 
-/// `schedules.approve`: let a shared schedule (#300) run on this machine. `content_hash` is the hash of the content the
-/// person reviewed; the approval fails when the file changed since, so what runs is exactly what they saw.
+/// `schedules.approve`: let a shared schedule (#300) or an agent's proposed schedule (#106) run on this machine.
+/// `content_hash` is the hash of the content the person reviewed; the approval fails when it changed since, so what runs
+/// is exactly what they saw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SchedulesApproveParams {
     pub id: ScheduleId,

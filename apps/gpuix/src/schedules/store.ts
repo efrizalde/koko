@@ -420,6 +420,18 @@ export async function approveSchedule(schedule: ListedSchedule, contentHash: str
   }
 }
 
+/**
+ * A person opened the schedule (#106): its failed runs are no longer news. Best effort; an older daemon has no such call.
+ */
+export async function markScheduleSeen(schedule: ListedSchedule) {
+  try {
+    putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.mark_seen', { id: schedule.id }))
+    publish()
+  } catch {
+    // The count stays until the next time it is opened.
+  }
+}
+
 /** Write a schedule into its project's `.koko/schedules.json`, so everyone with the repository sees it (#300). */
 export async function shareSchedule(schedule: ListedSchedule) {
   try {
