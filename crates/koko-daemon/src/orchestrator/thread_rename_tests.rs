@@ -172,6 +172,7 @@ async fn a_forwarded_rename_needs_a_thread_id_and_follows_the_fence() {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,

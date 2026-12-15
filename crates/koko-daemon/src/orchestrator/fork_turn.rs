@@ -252,6 +252,7 @@ impl Orchestrator {
             members,
             forked_from: Some(lineage),
             diff_layout: None,
+            branch: None,
             // The fork starts with a copy of the source's tags, then edits its own.
             tags: source.tags.clone(),
             quoted_from: None,

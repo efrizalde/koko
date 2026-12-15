@@ -1206,6 +1206,16 @@ impl Store {
         })
     }
 
+    /// Record the branch a local thread's checkout is on as it starts a turn
+    /// (#199), so a later resume on another branch can be named first. A
+    /// thread upsert never clears it; only this and creation write it.
+    pub fn thread_set_branch(&self, id: ThreadId, branch: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE threads SET branch = ?2 WHERE id = ?1", params![id.to_string(), branch])?;
+            Ok(())
+        })
+    }
+
     /// Replace this thread's tags (already normalized by the caller); an
     /// empty list clears them back to no tags.
     pub fn thread_set_tags(&self, id: ThreadId, tags: &[String]) -> Result<()> {
@@ -2661,7 +2671,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2816,6 +2826,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
+        branch: r.get(31)?,
         // A stored list this build cannot read is no tags, never a lost row.
         tags: r
             .get::<_, Option<String>>(30)?
@@ -3018,8 +3029,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -3034,7 +3045,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
                     origin = COALESCE(threads.origin, excluded.origin),
                     inbound = COALESCE(threads.inbound, excluded.inbound),
                     forked_from = COALESCE(excluded.forked_from, threads.forked_from),
-                    quoted_from = COALESCE(threads.quoted_from, excluded.quoted_from)",
+                    quoted_from = COALESCE(threads.quoted_from, excluded.quoted_from),
+                    branch = COALESCE(excluded.branch, threads.branch)",
         params![
             t.id.to_string(),
             t.project_id.to_string(),
@@ -3062,6 +3074,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.inbound.as_ref().map(serde_json::to_string).transpose()?,
             t.forked_from.as_ref().map(serde_json::to_string).transpose()?,
             t.quoted_from.as_ref().map(serde_json::to_string).transpose()?,
+            t.branch,
         ],
     )?;
     Ok(())
@@ -3375,6 +3388,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -3453,6 +3467,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -3589,6 +3604,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -3704,6 +3720,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -4469,6 +4486,7 @@ mod orchestration_tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
@@ -4644,6 +4662,15 @@ mod orchestration_tests {
         store.thread_set_diff_layout(id, None).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
 
+        assert_eq!(store.thread_get(id).unwrap().unwrap().branch, None, "no branch recorded yet");
+        store.thread_set_branch(id, Some("feat/reading-position")).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().branch.as_deref(), Some("feat/reading-position"));
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(
+            store.thread_get(id).unwrap().unwrap().branch.as_deref(),
+            Some("feat/reading-position"),
+            "an upsert of a stale copy keeps the recorded branch"
+        );
         assert!(store.thread_get(id).unwrap().unwrap().tags.is_empty(), "untagged yet");
         store.thread_set_tags(id, &["urgent".into(), "waiting".into()]).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().tags, ["urgent", "waiting"]);
@@ -5129,6 +5156,7 @@ mod coordinator_upgrade_tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
