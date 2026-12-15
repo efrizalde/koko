@@ -149,18 +149,12 @@ fn comparison_group_id_round_trips_and_never_changes() {
     let mut thread = fixture(&store);
     thread.comparison_group_id = Some("group-42".to_string());
     store.thread_upsert(&thread).unwrap();
-    assert_eq!(
-        store.thread_get(thread.id).unwrap().unwrap().comparison_group_id.as_deref(),
-        Some("group-42")
-    );
+    assert_eq!(store.thread_get(thread.id).unwrap().unwrap().comparison_group_id.as_deref(), Some("group-42"));
     // Written once at creation: a later upsert without it keeps the group, so
     // siblings stay cross-linked however the thread is updated afterwards.
     thread.comparison_group_id = None;
     store.thread_upsert(&thread).unwrap();
-    assert_eq!(
-        store.thread_get(thread.id).unwrap().unwrap().comparison_group_id.as_deref(),
-        Some("group-42")
-    );
+    assert_eq!(store.thread_get(thread.id).unwrap().unwrap().comparison_group_id.as_deref(), Some("group-42"));
 }
 
 #[test]
