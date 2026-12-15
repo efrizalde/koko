@@ -1,0 +1,547 @@
+//! The gateway's MCP client: one connection to one configured server, over stdio or Streamable
+//! HTTP. Only what the gateway needs: initialize, list tools, call a tool. Requests a server sends
+//! back (roots, sampling, elicitation) are declined; notifications are ignored.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures::StreamExt;
+use koko_protocol::process::NoWindow;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, oneshot};
+
+/// The protocol version the gateway asks for. Servers answer with the one they speak.
+pub(crate) const PROTOCOL_VERSION: &str = "2025-06-18";
+/// A server's line or response body larger than this is refused.
+const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// The last lines a stdio server wrote to its error output, kept to explain a failed start.
+const STDERR_TAIL_BYTES: usize = 2048;
+/// Pages of `tools/list` read before giving up.
+const MAX_TOOL_PAGES: usize = 20;
+
+/// Why a connection failed, when the reason changes what the person should do.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ClientError {
+    /// HTTP 401: the server wants credentials Koko does not have.
+    #[error("The server refused Koko's credentials (HTTP 401). Add its token as a secret header, then check it again.")]
+    Unauthorized,
+}
+
+/// A tool as the server lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ServerTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// How to start or reach a server, with every value already resolved.
+#[derive(Clone)]
+pub(crate) enum Endpoint {
+    Stdio { program: std::path::PathBuf, args: Vec<String>, cwd: Option<String>, env: BTreeMap<String, String> },
+    Http { url: String, headers: BTreeMap<String, String> },
+}
+
+impl std::fmt::Debug for Endpoint {
+    // Values may be secrets: show only the shape.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Endpoint::Stdio { program, args, .. } => f.debug_struct("Stdio").field("program", program).field("args", &args.len()).finish(),
+            Endpoint::Http { .. } => f.write_str("Http"),
+        }
+    }
+}
+
+pub(crate) struct Connection {
+    transport: Transport,
+    next_id: AtomicU64,
+}
+
+enum Transport {
+    Stdio(Stdio),
+    Http(Http),
+}
+
+impl Connection {
+    /// Start or reach the server and finish the handshake.
+    pub(crate) async fn open(endpoint: Endpoint, timeout: Duration) -> Result<Self> {
+        let transport = match endpoint {
+            Endpoint::Stdio { program, args, cwd, env } => Transport::Stdio(Stdio::spawn(&program, &args, cwd.as_deref(), &env)?),
+            Endpoint::Http { url, headers } => Transport::Http(Http::new(url, headers)?),
+        };
+        let connection = Self { transport, next_id: AtomicU64::new(1) };
+        let handshake = async {
+            let params = json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "Koko", "version": env!("CARGO_PKG_VERSION") },
+            });
+            let result = connection.request("initialize", params).await?;
+            let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION).to_owned();
+            if let Transport::Http(http) = &connection.transport {
+                *http.version.lock().await = Some(version);
+            }
+            connection.notify("notifications/initialized", json!({})).await
+        };
+        match tokio::time::timeout(timeout, handshake).await {
+            Ok(Ok(())) => Ok(connection),
+            Ok(Err(error)) => Err(connection.explain(error).await),
+            Err(_) => Err(connection.explain(anyhow!("The server didn't finish starting within {} seconds.", timeout.as_secs())).await),
+        }
+    }
+
+    /// Whether the connection can still carry requests.
+    pub(crate) fn alive(&self) -> bool {
+        match &self.transport {
+            Transport::Stdio(stdio) => !stdio.closed.load(Ordering::Relaxed),
+            Transport::Http(_) => true,
+        }
+    }
+
+    pub(crate) async fn list_tools(&self) -> Result<Vec<ServerTool>> {
+        let mut tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_TOOL_PAGES {
+            let params = match &cursor {
+                Some(cursor) => json!({ "cursor": cursor }),
+                None => json!({}),
+            };
+            let page = self.request("tools/list", params).await?;
+            for tool in page.get("tools").and_then(Value::as_array).into_iter().flatten() {
+                let Some(name) = tool.get("name").and_then(Value::as_str) else { continue };
+                tools.push(ServerTool {
+                    name: name.to_owned(),
+                    description: tool.get("description").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                    input_schema: tool.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" })),
+                });
+            }
+            cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
+            if cursor.is_none() {
+                return Ok(tools);
+            }
+        }
+        Ok(tools)
+    }
+
+    /// `tools/call`. The result is the server's own (`content`, `isError`, ...).
+    pub(crate) async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
+        self.request("tools/call", json!({ "name": name, "arguments": arguments })).await
+    }
+
+    pub(crate) async fn close(&self) {
+        if let Transport::Stdio(stdio) = &self.transport {
+            stdio.kill().await;
+        }
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let reply = match &self.transport {
+            Transport::Stdio(stdio) => stdio.request(id, message).await?,
+            Transport::Http(http) => http.request(id, method, message).await?,
+        };
+        if let Some(error) = reply.get("error") {
+            let text = error.get("message").and_then(Value::as_str).unwrap_or("unknown error");
+            bail!("The server answered {method} with an error: {}", bounded(text, 400));
+        }
+        reply.get("result").cloned().ok_or_else(|| anyhow!("The server's answer to {method} had no result."))
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.send(&message).await,
+            Transport::Http(http) => http.notify(method, message).await,
+        }
+    }
+
+    /// Add what a failed stdio server said on its way out.
+    async fn explain(&self, error: anyhow::Error) -> anyhow::Error {
+        let Transport::Stdio(stdio) = &self.transport else { return error };
+        // Give a crashing program a moment to finish writing.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let tail = stdio.stderr.lock().await.clone();
+        stdio.kill().await;
+        let said = last_words(&tail);
+        if said.is_empty() { error } else { anyhow!("{error} It said: {said}") }
+    }
+}
+
+/// The last few lines a failing server wrote, joined: a message such as cmd.exe's "'…' is not
+/// recognized as an internal or external command, operable program or batch file." spans two lines,
+/// and only the first names what is broken.
+pub(crate) fn last_words(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let mut picked: Vec<&str> = Vec::new();
+    let mut length = 0;
+    for line in lines.iter().rev().take(3) {
+        if !picked.is_empty() && length + line.len() > 400 {
+            break;
+        }
+        length += line.len() + 1;
+        picked.push(line);
+    }
+    picked.reverse();
+    bounded(&picked.join(" "), 500)
+}
+
+pub(crate) fn bounded(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+
+struct Stdio {
+    child: Mutex<Option<tokio::process::Child>>,
+    /// Everything the server started: a `.cmd` launcher's `node`, a `npx` child. Stopping the root
+    /// alone leaves those running, on Windows above all, where killing `cmd.exe` keeps its children.
+    tree: std::sync::Mutex<Option<koko_drivers::process_tree::ProcessTree>>,
+    stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    pending: Pending,
+    closed: Arc<AtomicBool>,
+    stderr: Arc<Mutex<String>>,
+}
+
+impl Stdio {
+    fn spawn(program: &std::path::Path, args: &[String], cwd: Option<&str>, env: &BTreeMap<String, String>) -> Result<Self> {
+        let mut command = launch_command(program, args)?.no_window();
+        command
+            .envs(env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        // Its own process group, so a stop reaches every process the server started.
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().with_context(|| format!("Koko couldn't start {}.", program.display()))?;
+        let tree = child.id().map(koko_drivers::process_tree::ProcessTree::new);
+        let stdin = child.stdin.take().context("the server's input is unavailable")?;
+        let stdout = child.stdout.take().context("the server's output is unavailable")?;
+        let stderr_pipe = child.stderr.take();
+        let pending: Pending = Arc::default();
+        let closed = Arc::new(AtomicBool::new(false));
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        {
+            let (pending, closed) = (pending.clone(), closed.clone());
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    match (&mut lines).take(MAX_MESSAGE_BYTES as u64 + 1).read_until(b'\n', &mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if line.len() > MAX_MESSAGE_BYTES => break,
+                        Ok(_) => {}
+                    }
+                    let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
+                    route(&pending, &reply_tx, message);
+                }
+                closed.store(true, Ordering::Relaxed);
+                // Every waiting request learns the server is gone.
+                pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            });
+        }
+        if let Some(mut pipe) = stderr_pipe {
+            let stderr = stderr.clone();
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 1024];
+                while let Ok(read) = pipe.read(&mut buffer).await {
+                    if read == 0 {
+                        break;
+                    }
+                    let mut tail = stderr.lock().await;
+                    tail.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    if tail.len() > STDERR_TAIL_BYTES {
+                        let mut cut = tail.len() - STDERR_TAIL_BYTES;
+                        while !tail.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        tail.drain(..cut);
+                    }
+                }
+            });
+        }
+        let stdin = Arc::new(Mutex::new(stdin));
+        // Answers to the server's own requests go out through the same input.
+        let writer = stdin.clone();
+        tokio::spawn(async move {
+            while let Some(reply) = reply_rx.recv().await {
+                if write_line(&writer, &reply).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { child: Mutex::new(Some(child)), tree: std::sync::Mutex::new(tree), stdin, pending, closed, stderr })
+    }
+
+    async fn send(&self, message: &Value) -> Result<()> {
+        write_line(&self.stdin, message).await
+    }
+
+    async fn request(&self, id: u64, message: Value) -> Result<Value> {
+        if self.closed.load(Ordering::Relaxed) {
+            bail!("The server stopped.");
+        }
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        if let Err(error) = self.send(&message).await {
+            self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            return Err(error);
+        }
+        let reply = rx.await.map_err(|_| anyhow!("The server stopped before it answered."));
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        reply
+    }
+
+    /// Stop the server and everything it started.
+    async fn kill(&self) {
+        let tree = self.tree.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let child = self.child.lock().await.take();
+        // The whole group or job first: on Windows the root's children can't be found once it is gone.
+        if let Some(tree) = tree {
+            tree.kill_now();
+        }
+        if let Some(mut child) = child {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
+        self.closed.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The program as the operating system starts it. A Windows `.cmd` or `.bat` (such as `npx`) needs
+/// `cmd.exe` to run, with a command line Koko writes itself: see [`batch_command_line`].
+fn launch_command(program: &std::path::Path, args: &[String]) -> Result<tokio::process::Command> {
+    #[cfg(windows)]
+    if is_batch(program) {
+        let program = program.to_str().context("The server's path isn't valid text.")?;
+        let mut command = tokio::process::Command::new("cmd.exe");
+        command.raw_arg(batch_command_line(program, args)?);
+        return Ok(command);
+    }
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    Ok(command)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_batch(program: &std::path::Path) -> bool {
+    matches!(program.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("cmd" | "bat"))
+}
+
+/// What follows `cmd.exe` to run a batch file with `args` passed through as they are:
+/// `/e:ON /v:OFF /d /c ""<script>" <arg> ..."`. cmd.exe removes the outer pair of quotes, so a
+/// script path with spaces stays one word even when an argument has spaces too. An argument with a
+/// space or a character cmd.exe treats specially is quoted, a `"` in it is doubled, and each `%` is
+/// written as `%%cd:~,%`, which cmd.exe turns back into `%` without expanding a variable, so
+/// `%USERNAME%` reaches the server as typed. Line breaks and NUL can't be passed safely and are refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn batch_command_line(script: &str, args: &[String]) -> Result<String> {
+    if script.contains(['"', '\r', '\n', '\0']) {
+        bail!("The server's path can't contain quotes or line breaks.");
+    }
+    let mut line = String::from("/e:ON /v:OFF /d /c \"\"");
+    line.push_str(script);
+    line.push('"');
+    for arg in args {
+        if arg.contains(['\r', '\n', '\0']) {
+            bail!("An argument can't contain a line break when the server is a .cmd or .bat file.");
+        }
+        line.push(' ');
+        let quote = arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || "&|<>^()!\"%,;=".contains(c));
+        if quote {
+            line.push('"');
+        }
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => {
+                    backslashes += 1;
+                    line.push(c);
+                    continue;
+                }
+                '"' => {
+                    // Backslashes before a quote are doubled, then the quote is doubled.
+                    line.extend(std::iter::repeat_n('\\', backslashes));
+                    line.push_str("\"\"");
+                }
+                '%' => line.push_str("%%cd:~,%"),
+                c => line.push(c),
+            }
+            backslashes = 0;
+        }
+        if quote {
+            // Trailing backslashes would escape the closing quote.
+            line.extend(std::iter::repeat_n('\\', backslashes));
+            line.push('"');
+        }
+    }
+    line.push('"');
+    Ok(line)
+}
+
+/// Deliver a reply to its waiting request, or answer a request the server sent.
+fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>, message: Value) {
+    let id = message.get("id").filter(|id| !id.is_null());
+    let is_request = message.get("method").is_some();
+    match (id, is_request) {
+        (Some(id), false) => {
+            if let Some(waiter) = id.as_u64().and_then(|id| pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)) {
+                let _ = waiter.send(message);
+            }
+        }
+        (Some(id), true) => {
+            let reply = if message.get("method").and_then(Value::as_str) == Some("ping") {
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            } else {
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Koko's gateway does not offer this" } })
+            };
+            let _ = replies.send(reply);
+        }
+        _ => {}
+    }
+}
+
+async fn write_line(stdin: &Mutex<tokio::process::ChildStdin>, message: &Value) -> Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    let mut stdin = stdin.lock().await;
+    stdin.write_all(&line).await.context("the server stopped reading its input")?;
+    stdin.flush().await.context("the server stopped reading its input")?;
+    Ok(())
+}
+
+struct Http {
+    client: reqwest::Client,
+    url: String,
+    headers: reqwest::header::HeaderMap,
+    session: Mutex<Option<String>>,
+    version: Mutex<Option<String>>,
+}
+
+impl Http {
+    fn new(url: String, headers: BTreeMap<String, String>) -> Result<Self> {
+        let mut map = reqwest::header::HeaderMap::new();
+        for (name, value) in headers {
+            let name =
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).with_context(|| format!("{name} is not a valid header name"))?;
+            let mut value = reqwest::header::HeaderValue::from_str(&value)
+                .map_err(|_| anyhow!("The {name} header has a character HTTP can't carry."))?;
+            value.set_sensitive(true);
+            map.insert(name, value);
+        }
+        let client =
+            reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build()?;
+        Ok(Self { client, url, headers: map, session: Mutex::new(None), version: Mutex::new(None) })
+    }
+
+    async fn post(&self, method: &str, message: &Value) -> Result<reqwest::Response> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .headers(self.headers.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+            .body(message.to_string());
+        if let Some(version) = self.version.lock().await.clone() {
+            request = request.header("mcp-protocol-version", version);
+        }
+        if let Some(session) = self.session.lock().await.clone() {
+            request = request.header("mcp-session-id", session);
+        }
+        let response = request.send().await.map_err(|error| anyhow!("Koko couldn't reach the server ({}).", without_url(&error)))?;
+        if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+            *self.session.lock().await = Some(session.to_owned());
+        }
+        match response.status() {
+            reqwest::StatusCode::UNAUTHORIZED => Err(ClientError::Unauthorized.into()),
+            status if status.is_success() => Ok(response),
+            status => bail!("The server answered {method} with HTTP {}.", status.as_u16()),
+        }
+    }
+
+    async fn notify(&self, method: &str, message: Value) -> Result<()> {
+        self.post(method, &message).await.map(drop)
+    }
+
+    async fn request(&self, id: u64, method: &str, message: Value) -> Result<Value> {
+        let response = self.post(method, &message).await?;
+        let is_stream = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/event-stream"));
+        if !is_stream {
+            let bytes = response.bytes().await.context("the server's answer was cut off")?;
+            if bytes.len() > MAX_MESSAGE_BYTES {
+                bail!("The server's answer is too large.");
+            }
+            let value: Value = serde_json::from_slice(&bytes).context("the server's answer is not JSON")?;
+            let found = match value {
+                Value::Array(batch) => batch.into_iter().find(|item| answers(item, id)),
+                value => Some(value).filter(|value| answers(value, id)),
+            };
+            return found.ok_or_else(|| anyhow!("The server's answer to {method} didn't match the request."));
+        }
+        let mut buffer = String::new();
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.context("the server's answer was cut off")?;
+            buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
+            if buffer.len() > MAX_MESSAGE_BYTES {
+                bail!("The server's answer is too large.");
+            }
+            while let Some(end) = buffer.find("\n\n") {
+                let event: String = buffer.drain(..end + 2).collect();
+                if let Some(value) = event_json(&event).filter(|value| answers(value, id)) {
+                    return Ok(value);
+                }
+            }
+        }
+        event_json(&buffer)
+            .filter(|value| answers(value, id))
+            .ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
+    }
+}
+
+fn answers(message: &Value, id: u64) -> bool {
+    message.get("id").and_then(Value::as_u64) == Some(id) && message.get("method").is_none()
+}
+
+fn event_json(event: &str) -> Option<Value> {
+    let data: String = event
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
+        .collect::<Vec<_>>()
+        .join("\n");
+    serde_json::from_str::<Value>(&data).ok().filter(Value::is_object)
+}
+
+/// A request error without its address, which may carry a key in its query.
+fn without_url(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "it timed out".into()
+    } else if error.is_connect() {
+        "the connection was refused or could not be made".into()
+    } else {
+        "the request failed".into()
+    }
+}

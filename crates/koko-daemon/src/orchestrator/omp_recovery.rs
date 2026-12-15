@@ -16,6 +16,10 @@ impl Orchestrator {
             !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
             "Stop the active turn before recovering historical OMP output."
         );
+        ensure!(
+            !super::rewind_guard::removed_turn_ids(&self.inner.store.events_for_thread(thread.id)?).contains(&params.turn_id),
+            "That turn was rewound away. Recovery left the transcript unchanged."
+        );
         let events = self.inner.store.omp_recovery_events(thread.id, params.turn_id)?;
         if let Some(event) = events.iter().find(|event| matches!(event.payload, EventPayload::AssistantMessageBlocksRecovered { .. }))
             && let EventPayload::AssistantMessageBlocksRecovered { native_entry_id, blocks, .. } = &event.payload

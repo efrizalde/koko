@@ -327,3 +327,29 @@ export function parseUploads<Meta, Result>(
   }
   return out;
 }
+
+// --- The staged-file sweep ---------------------------------------------------
+// Staged copies are deleted only when every manifest was read successfully
+// (#475): a manifest that cannot be read or parsed may still name copies, so
+// treating it as naming nothing would delete media a composer still needs.
+// A skipped sweep deletes nothing and is retried on a later cycle.
+
+export interface StagedSweepPlan {
+  /** Staged copies no queue or manifest names; empty whenever the sweep is skipped. */
+  deleteUris: string[];
+  /** True when a manifest failure held the sweep: nothing may be deleted this cycle. */
+  skipped: boolean;
+}
+
+export function planStagedSweep(input: {
+  stagedUris: readonly string[];
+  namedUris: Iterable<string>;
+  manifestFailures: number;
+}): StagedSweepPlan {
+  if (input.manifestFailures > 0) return { deleteUris: [], skipped: true };
+  const named = new Set(input.namedUris);
+  return {
+    deleteUris: [...new Set(input.stagedUris)].filter((uri) => !named.has(uri)),
+    skipped: false,
+  };
+}

@@ -17,9 +17,9 @@ import {
   type SettingChange,
   type SettingsProposalInput,
 } from "./types.ts";
+import { approvalEndKind } from "./approvalOutcome.ts";
 
 /** Why the daemon closes a card nobody answered. */
-const TURN_ENDED = "turn ended";
 const TIMED_OUT = "timed out";
 
 type Card = Pick<ApprovalRequest, "tool_name" | "input">;
@@ -205,7 +205,7 @@ export type CoordinatorCardOutcome = "pending" | "done" | "declined" | "ended";
 
 export function coordinatorCardOutcome(decision: ApprovalDecision | null): CoordinatorCardOutcome {
   if (!decision) return "pending";
-  if (decision.decision === "deny") return decision.reason === TURN_ENDED || decision.reason === TIMED_OUT ? "ended" : "declined";
+  if (decision.decision === "deny") return approvalEndKind(decision) ? "ended" : "declined";
   return "done";
 }
 

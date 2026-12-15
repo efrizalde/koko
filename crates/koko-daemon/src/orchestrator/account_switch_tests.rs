@@ -29,7 +29,7 @@ fn codex_accounts(fixture: &Fixture) -> Thread {
     let turn = Uuid::now_v7();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task") })
+        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() })
         .unwrap();
     fixture
         .orchestrator
@@ -239,7 +239,7 @@ async fn a_new_message_ends_the_wait() {
     assert!(fixture.orchestrator.pending_wait(thread.id).unwrap().is_some());
     fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("something else"), message_id: None })
+        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("something else"), message_id: None,  interaction_mode: None, })
         .await
         .unwrap();
     assert!(fixture.orchestrator.pending_wait(thread.id).unwrap().is_none());
@@ -263,7 +263,7 @@ async fn an_account_missing_here_is_offered_never_replaced() {
     // and sends nothing (#496); the offer above still names Spare.
     let result = fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("hi"), message_id: None })
+        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("hi"), message_id: None,  interaction_mode: None, })
         .await
         .unwrap();
     assert!(result.queued, "the message stays queued behind the dead pick");

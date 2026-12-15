@@ -1020,7 +1020,7 @@ mod session {
         assert_eq!(problem.title.as_deref(), Some("Antigravity hit a temporary error"));
         // A poisoned thinking signature names itself, so the daemon's recovery takes over.
         let poisoned = send(&*session, &mut rx, "signature").await;
-        let DriverEvent::TurnFailed { error, problem } = end(&poisoned) else { panic!() };
+        let DriverEvent::TurnFailed { error, problem, .. } = end(&poisoned) else { panic!() };
         assert!(
             crate::antigravity::is_invalid_thinking_signature(error)
                 || problem.as_ref().and_then(|p| p.detail.as_deref()).is_some_and(crate::antigravity::is_invalid_thinking_signature),

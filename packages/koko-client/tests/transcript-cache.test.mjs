@@ -195,7 +195,7 @@ test("the SQLite store maps rows through a minimal SQL surface", async () => {
       );
     },
     all() {
-      return [...table.values()].map((row) => ({ machine_id: row[0], thread_id: row[1], bytes: row[4], used_at: row[5] }));
+      return [...table.values()].map((row) => ({ machine_id: row[0], thread_id: row[1], schema: row[2], bytes: row[4], used_at: row[5] }));
     },
   };
   const store = sqliteTranscriptCacheStore(db);
@@ -279,4 +279,58 @@ test("hot in-memory LRU serves warm reopens without re-reading the store and inv
   await cache.forget("mac", "t1");
   assert.equal(await cache.load("mac", "t1"), undefined);
   assert.equal(reads, 1);
+});
+
+test("a failed or partial index read deletes nothing and eviction resumes on the next good read (#475)", async () => {
+  const store = memoryTranscriptCacheStore();
+  let now = 0;
+  const seed = new TranscriptCache(store, { schema: 1, now: () => ++now, limits: { maxEntries: 2 } });
+  for (const n of [1, 2]) {
+    seed.schedule("mac", `t${n}`, () => ({ lastSeq: n, data: page(n) }));
+    await seed.flush();
+  }
+  assert.deepEqual(ids(store), ["t1", "t2"]);
+
+  // Transient failure: the index read throws. A write that would evict must
+  // delete nothing, and the failure is counted, not silently skipped.
+  const errors = [];
+  const realIndex = store.index.bind(store);
+  store.index = () => { throw new Error("storage hiccup"); };
+  const cache = new TranscriptCache(store, {
+    schema: 1, now: () => ++now, limits: { maxEntries: 2 }, onError: (e) => errors.push(e.message),
+  });
+  cache.schedule("mac", "t3", () => ({ lastSeq: 3, data: page(3) }));
+  await cache.flush();
+  assert.deepEqual(ids(store), ["t1", "t2"], "failed index read deletes nothing");
+  assert.equal(cache.indexHealth().failures, 1);
+  assert.equal(cache.indexHealth().persistent, false);
+  assert.deepEqual(errors, ["storage hiccup"]);
+
+  // Partial/corrupt index: a NaN size would make every bound check false and
+  // evict everything but the newest if it ever reached eviction.
+  store.index = async () => (await realIndex()).map((row) => ({ ...row, bytes: Number.NaN }));
+  cache.schedule("mac", "t3", () => ({ lastSeq: 3, data: page(3) }));
+  await cache.flush();
+  assert.deepEqual(ids(store), ["t1", "t2"], "corrupt index row deletes nothing");
+  assert.equal(cache.indexHealth().failures, 2);
+
+  // Persistent failure is diagnosable; explicit clear still works as the reset.
+  await cache.setLimits({ maxEntries: 1 });
+  assert.deepEqual(ids(store), ["t1", "t2"]);
+  assert.equal(cache.indexHealth().persistent, true);
+  assert.match(cache.indexHealth().lastError, /partial or corrupt/);
+
+  // The next successful read resumes normal eviction and clears the health.
+  store.index = realIndex;
+  await cache.setLimits({ maxEntries: 2 });
+  cache.schedule("mac", "t3", () => ({ lastSeq: 3, data: page(3) }));
+  await cache.flush();
+  assert.deepEqual(ids(store), ["t2", "t3"], "eviction resumes after recovery");
+  assert.deepEqual(cache.indexHealth(), { failures: 0, persistent: false, loaded: true });
+
+  // Explicit wipe never depends on the index loading.
+  store.index = () => { throw new Error("storage hiccup"); };
+  const cold = new TranscriptCache(store, { schema: 1 });
+  await cold.wipeMachine("mac");
+  assert.deepEqual(ids(store), [], "manual wipe works with an unreadable index");
 });

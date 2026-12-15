@@ -1,4 +1,4 @@
-use koko_protocol::methods::TranscriptPageBudget;
+use koko_protocol::methods::{TranscriptOpeningGap, TranscriptPageBudget};
 use koko_protocol::{EventSeq, TranscriptEntry, TurnId};
 use std::borrow::Borrow;
 
@@ -160,6 +160,47 @@ fn page_budget_sorted<T: Borrow<TranscriptEntry>>(
         .cloned()
         .collect();
     (page, cursor)
+}
+
+/// An opening page (#532) that holds only the tail of one long turn also
+/// carries that turn's starting message, with the skipped middle described as
+/// a gap the client draws between the two. Only a page made entirely of that
+/// one turn qualifies: a notice or another turn after it means the reader
+/// opening at the end is not inside the long turn, so nothing is pulled in.
+/// The cursor is untouched, so older paging fills the gap first.
+pub fn with_opening_prompt(
+    entries: &[TranscriptEntry],
+    mut page: Vec<TranscriptEntry>,
+    cursor: Option<EventSeq>,
+) -> (Vec<TranscriptEntry>, Option<TranscriptOpeningGap>) {
+    let Some(before_seq) = cursor else { return (page, None) };
+    let Some(first) = page.first() else { return (page, None) };
+    let only = turn(first);
+    if only.is_nil() || page.iter().any(|entry| turn(entry) != only || seq(entry) < before_seq) {
+        return (page, None);
+    }
+    // The page tail starts at the cursor; everything of this turn before it
+    // was skipped, and its first row must be the starting message.
+    let tail = entries.partition_point(|entry| seq(entry) < before_seq);
+    let mut start = tail;
+    while start > 0 && turn(&entries[start - 1]) == only {
+        start -= 1;
+    }
+    if start == tail || !matches!(entries[start], TranscriptEntry::User { .. }) {
+        return (page, None);
+    }
+    let skipped_rows = tail - start - 1;
+    if skipped_rows == 0 {
+        return (page, None);
+    }
+    let gap = TranscriptOpeningGap {
+        turn_id: only,
+        after_seq: seq(&entries[start]),
+        before_seq,
+        skipped_rows: skipped_rows.min(u32::MAX as usize) as u32,
+    };
+    page.insert(0, entries[start].clone());
+    (page, Some(gap))
 }
 
 fn turn(entry: &TranscriptEntry) -> TurnId {
@@ -540,5 +581,54 @@ mod tests {
                 "before={before:?}",
             );
         }
+    }
+    #[test]
+    fn an_opening_page_of_one_long_turn_carries_its_prompt_and_gap() {
+        let mut rows = vec![TranscriptEntry::User {
+            id: koko_protocol::MessageId::from_u128(9),
+            turn_id: TurnId::from_u128(2),
+            seq: 4,
+            message: koko_protocol::UserMessage::text("start here"),
+            at: Utc::now(),
+        }];
+        rows.extend(turn_entries(&(5..=20).map(|seq| (2, seq)).collect::<Vec<_>>()));
+        // The newest five rows are all of turn 2; its prompt is pulled in.
+        let (page, cursor) = transcript_page_ref(&rows, Some(5), None);
+        let (page, gap) = with_opening_prompt(&rows, page, cursor);
+        assert_eq!(page.iter().map(seq).collect::<Vec<_>>(), [4, 16, 17, 18, 19, 20]);
+        let gap = gap.expect("gap");
+        assert_eq!((gap.after_seq, gap.before_seq, gap.skipped_rows), (4, 16, 11));
+        assert_eq!(cursor, Some(16), "paging still fills the gap first");
+        // Filling the gap with whole-turn paging repeats no row and reaches the prompt.
+        let (older, next) = transcript_page_ref_with(&rows, Some(120), cursor, true);
+        let mut seqs: Vec<_> = page.iter().chain(older.iter()).map(seq).collect();
+        seqs.sort_unstable();
+        seqs.dedup();
+        assert_eq!(seqs, (4..=20).collect::<Vec<_>>());
+        assert_eq!(next, None, "the whole turn is loaded, so no cursor remains");
+    }
+
+    #[test]
+    fn a_notice_or_another_turn_after_the_long_turn_pulls_nothing_in() {
+        let mut rows = vec![TranscriptEntry::User {
+            id: koko_protocol::MessageId::from_u128(9),
+            turn_id: TurnId::from_u128(2),
+            seq: 1,
+            message: koko_protocol::UserMessage::text("start here"),
+            at: Utc::now(),
+        }];
+        rows.extend(turn_entries(&(2..=20).map(|seq| (2, seq)).collect::<Vec<_>>()));
+        for tail in [turn_entries(&[(0, 21)]), turn_entries(&[(3, 21)])] {
+            let mut all = rows.clone();
+            all.extend(tail);
+            let (page, cursor) = transcript_page_ref(&all, Some(5), None);
+            let (page, gap) = with_opening_prompt(&all, page, cursor);
+            assert!(gap.is_none());
+            assert_eq!(page.iter().map(seq).collect::<Vec<_>>(), [17, 18, 19, 20, 21]);
+        }
+        // A page that already starts at the prompt has no gap.
+        let (page, cursor) = transcript_page_ref(&rows, Some(500), None);
+        let (_, gap) = with_opening_prompt(&rows, page, cursor);
+        assert!(gap.is_none());
     }
 }

@@ -94,6 +94,18 @@ impl Orchestrator {
             || self.pending_permission_for(thread, &thread.provider)? == Some(PermissionMode::FullAccess))
     }
 
+    /// The interaction mode one turn runs in (#111): the mode pinned when
+    /// the turn started (a per-turn override, or the thread's mode then), so
+    /// changing the thread's mode mid-turn steers the next turn only. Turns
+    /// with nothing pinned (recorded before modes, or a fixture) follow the
+    /// thread's current mode.
+    pub(super) fn turn_interaction_mode(&self, turn_id: TurnId, thread: &Thread) -> InteractionMode {
+        match self.inner.store.meta_get(&format!("turn_interaction:{turn_id}")) {
+            Ok(Some(saved)) if !saved.is_empty() => InteractionMode::from_stored(Some(&saved)),
+            _ => thread.interaction_mode,
+        }
+    }
+
     pub(super) fn pending_permission_for(&self, thread: &Thread, provider: &ProviderInstance) -> Result<Option<PermissionMode>> {
         let owner = self
             .inner
@@ -548,6 +560,11 @@ impl Orchestrator {
         if thread.coordinator_project_id.is_some() && super::lead::lead_restrictions_enforced(thread.provider.kind) {
             let allowed = self.inner.settings.get().coordinator_mcp_servers.get(&thread.provider.kind).cloned().unwrap_or_default();
             input.extend(serde_json::to_vec(&allowed)?);
+        }
+        // MCP gateway servers in scope (#201): a change starts a new session on the next turn. A thread
+        // the gateway gives nothing keeps the identity it had.
+        if let Some(digest) = self.inner.mcp_gateway.scope_digest(thread) {
+            input.extend(format!("mcp-gateway:{digest}").into_bytes());
         }
         let bytes = Sha256::digest(input);
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())

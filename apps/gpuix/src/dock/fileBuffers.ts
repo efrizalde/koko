@@ -27,6 +27,8 @@ export interface FileBuffer {
   saving: boolean
   /** The file changed on disk while there were unsaved edits. */
   conflict: { content: string; version: string | null } | null
+  /** The file is gone from disk (a checkout that deletes it, #591): edits are kept, never saved over the move. */
+  gone: boolean
   /** The save that failed, as caught, so its words come from `describeProblem` (`ErrorLine`). */
   error: Error | null
 }
@@ -68,7 +70,7 @@ export function openBuffer(root: FileRoot, path: string, file: FilesReadResult):
   const key = bufferKey(root, path)
   const existing = buffers.get(key)
   if (existing) return existing
-  const created: FileBuffer = { root, path, base: file.content, version: file.version ?? null, text: file.content, dirty: false, saving: false, conflict: null, error: null }
+  const created: FileBuffer = { root, path, base: file.content, version: file.version ?? null, text: file.content, dirty: false, saving: false, conflict: null, gone: false, error: null }
   discarded.delete(key)
   buffers.set(key, created)
   emit()
@@ -102,22 +104,30 @@ export function adoptRead(key: string, file: FilesReadResult): string | null {
   if (!buffer || file.unchanged || file.binary || file.truncated) return null
   const version = file.version ?? null
   if (file.content === buffer.base) {
-    if (version !== buffer.version) patch(key, { version, conflict: null })
+    if (version !== buffer.version || buffer.gone) patch(key, { version, conflict: null, gone: false })
     return null
   }
   if (!buffer.dirty || file.content === buffer.text) {
-    patch(key, { base: file.content, version, text: file.content, dirty: false, conflict: null })
+    patch(key, { base: file.content, version, text: file.content, dirty: false, conflict: null, gone: false })
     return file.content
   }
-  if (buffer.conflict?.version !== version) patch(key, { conflict: { content: file.content, version } })
+  if (buffer.conflict?.version !== version || buffer.gone) patch(key, { conflict: { content: file.content, version }, gone: false })
   return null
+}
+
+/** The file left the disk (a checkout move deleted it): keep any edits and mark the buffer gone, so
+ * autosave and save stay off until it returns or the edits are discarded. A returning file clears
+ * this through `adoptRead`, as a conflict when the edits no longer match what came back. */
+export function noteGone(key: string) {
+  const buffer = buffers.get(key)
+  if (buffer && !buffer.gone) patch(key, { gone: true, conflict: null })
 }
 
 /** "Reload": take the disk's text, dropping the unsaved edits. Returns the text to show. */
 export function reloadBuffer(key: string): string | null {
   const conflict = buffers.get(key)?.conflict
   if (!conflict) return null
-  patch(key, { base: conflict.content, version: conflict.version, text: conflict.content, dirty: false, conflict: null, error: null })
+  patch(key, { base: conflict.content, version: conflict.version, text: conflict.content, dirty: false, conflict: null, gone: false, error: null })
   return conflict.content
 }
 
@@ -125,7 +135,7 @@ export function reloadBuffer(key: string): string | null {
 export function keepMine(key: string) {
   const buffer = buffers.get(key)
   if (!buffer?.conflict) return
-  patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null, error: null })
+  patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null, gone: false, error: null })
 }
 
 /** "Overwrite": the explicit conflict action — keep the edits and save them over the newer file now. */
@@ -170,7 +180,7 @@ export async function saveBuffer(key: string): Promise<boolean> {
     await running.catch(() => false)
     if (discarded.has(key)) return false
     const buffer = buffers.get(key)
-    if (!buffer || buffer.conflict) return false
+    if (!buffer || buffer.conflict || buffer.gone) return false
     if (!buffer.dirty) return !buffer.error
     return saveBuffer(key)
   }
@@ -182,7 +192,7 @@ export async function saveBuffer(key: string): Promise<boolean> {
 /** ⌘S. A file that changed on disk since the buffer's version is not overwritten: the conflict bar offers Reload / Overwrite. */
 async function writeBuffer(key: string): Promise<boolean> {
   const buffer = buffers.get(key)
-  if (!buffer || buffer.conflict) return false
+  if (!buffer || buffer.conflict || buffer.gone) return false
   if (!buffer.dirty) return !buffer.error
   const text = buffer.text
   patch(key, { saving: true, error: null })
@@ -192,7 +202,7 @@ async function writeBuffer(key: string): Promise<boolean> {
       ? await route(buffer.root).client.call('files.write', { project_id: route(buffer.root).projectId, ...params })
       : await requireThreadClient(buffer.root.threadId).call('threads.files.write', { thread_id: buffer.root.threadId, ...params })
     const now = buffers.get(key)
-    patch(key, { saving: false, base: text, version: saved.version, dirty: !!now && now.text !== text })
+    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: !!now && now.text !== text })
     return true
   } catch (error) {
     if ((error as { code?: number }).code === CONFLICT || /changed on disk/.test(errorMessage(error))) {
