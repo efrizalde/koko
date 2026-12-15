@@ -14,6 +14,7 @@ fn snooze_update(thread: &Thread, snoozed_until: Option<Option<chrono::DateTime<
         tags: None,
         snoozed_until,
         snooze_indefinitely,
+        interaction_mode: None,
     }
 }
 
