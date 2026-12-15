@@ -268,6 +268,7 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -829,6 +830,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -858,7 +860,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
     };
     let open_turn = |thread: &Thread| {
         let turn = Uuid::now_v7();
-        orchestrator.emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Tool calls from caller") }).unwrap();
+        orchestrator.emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Tool calls from caller"), interaction_mode: Default::default() }).unwrap();
         turn
     };
 
@@ -938,7 +940,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             diff_layout: None,
             tags: None,
             move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .unwrap_err();
     typed(&error);
     let error = orchestrator
@@ -953,7 +956,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             diff_layout: None,
             tags: None,
             move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await
         .unwrap_err();
     typed(&error);

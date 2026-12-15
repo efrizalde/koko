@@ -2280,6 +2280,10 @@ pub struct ThreadsUpdateParams {
     /// `normalize_thread_tags`): at most 8 tags of 24 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    /// The thread's interaction mode (#111). Absent leaves it as it is;
+    /// `default` returns the thread to today's behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 
@@ -2305,6 +2309,10 @@ pub struct ThreadsSendParams {
     /// Stable client identity for retrying a send after a lost response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<MessageId>,
+    /// Interaction mode for this turn only (#111), overriding the thread's
+    /// persisted mode without changing it. Absent uses the thread's mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_mode: Option<crate::InteractionMode>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsSendResult {

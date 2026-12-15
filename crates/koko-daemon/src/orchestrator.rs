@@ -2214,6 +2214,8 @@ impl Orchestrator {
             thread.branch = current.branch;
             // Only `threads.update`'s tag edit changes them; a stale copy must not undo it.
             thread.tags = current.tags;
+            // Only `threads.update`'s interaction-mode choice changes it; a stale copy must not undo it.
+            thread.interaction_mode = current.interaction_mode;
         }
         thread.updated_at = Utc::now();
         self.inner.store.thread_upsert(&thread)?;
@@ -2538,6 +2540,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -2644,7 +2647,7 @@ impl Orchestrator {
         let Some(message) = message else { return Ok(thread) };
         match message_id {
             Some(message_id) => {
-                self.send_with_id(thread.id, message_id, message, false, true).await?;
+                self.send_with_id(thread.id, message_id, message, false, true, None).await?;
             }
             None => {
                 let started = self
@@ -2784,6 +2787,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -2804,7 +2808,7 @@ impl Orchestrator {
         self.inner.store.thread_upsert(&thread)?;
         if let Some(message) = params.message {
             let retryable = params.message_id.is_some();
-            self.send_with_id(thread.id, params.message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable).await?;
+            self.send_with_id(thread.id, params.message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable, None).await?;
             thread = self.inner.store.thread_get(thread.id)?.unwrap_or(thread);
         }
         Ok(thread)
@@ -2912,7 +2916,7 @@ impl Orchestrator {
         if t.inbound.is_some() {
             return Err(inbound::record_thread_refused(&t));
         }
-        let only_quiet = (params.diff_layout.is_some() || params.tags.is_some())
+        let only_quiet = (params.diff_layout.is_some() || params.tags.is_some() || params.interaction_mode.is_some())
             && params.title.is_none()
             && params.pinned.is_none()
             && params.permission_mode.is_none()
@@ -2942,6 +2946,10 @@ impl Orchestrator {
         }
         if let Some(tags) = params.tags {
             self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
+        }
+        if let Some(mode) = params.interaction_mode {
+            self.inner.store.thread_set_interaction_mode(t.id, mode)?;
+            t.interaction_mode = mode;
         }
         // A layout choice or a tag edit alone is organizing, not activity: publish it
         // without bringing the thread to the top of its list or restarting its
@@ -3025,7 +3033,7 @@ impl Orchestrator {
     }
 
     pub async fn send(&self, thread_id: ThreadId, message: UserMessage) -> Result<(TurnId, MessageId)> {
-        let (turn_id, message_id, _admission) = self.send_with_id(thread_id, Uuid::now_v7(), message, false, false).await?;
+        let (turn_id, message_id, _admission) = self.send_with_id(thread_id, Uuid::now_v7(), message, false, false, None).await?;
         Ok((turn_id, message_id))
     }
 
@@ -3037,7 +3045,8 @@ impl Orchestrator {
         self.retry_borrow_before_send(params.thread_id).await;
         self.ensure_account_available(params.thread_id)?;
         self.ensure_attachments_here(&params.message)?;
-        let (turn_id, message_id, admission) = self.send_with_id(params.thread_id, message_id, params.message, false, retryable).await?;
+        let (turn_id, message_id, admission) =
+            self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
         Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued })
     }
 
@@ -3049,6 +3058,7 @@ impl Orchestrator {
         mut message: UserMessage,
         queued: bool,
         retryable: bool,
+        interaction_override: Option<InteractionMode>,
     ) -> Result<(TurnId, MessageId, Admission)> {
         // Drain epoch (#305): captured as the send arrives and checked where
         // work is created, so a send admitted before a drain cannot create
@@ -3365,7 +3375,13 @@ impl Orchestrator {
         self.older_turn_started(&mut thread)?;
         let thread = self.update_thread(thread)?;
         let startup_started = std::time::Instant::now();
-        self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone() })?;
+        // The turn's interaction mode (#111): a per-turn override wins over
+        // the thread's persisted mode and does not change it. Pinned in meta
+        // so a mode change mid-turn steers the next turn, not this one; the
+        // approval gate and the provider copy both read it from here.
+        let interaction_mode = interaction_override.unwrap_or(thread.interaction_mode);
+        self.inner.store.meta_set(&format!("turn_interaction:{turn_id}"), interaction_mode.as_str())?;
+        self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode })?;
         // The user is back (or Koko compacts now): a compaction planned for the idle thread is moot.
         self.inner.idle_compactions.cancel(thread_id);
         if selected_mode.is_some() && self.pending_permission_for(&thread, &thread.provider)? == selected_mode {
@@ -3574,7 +3590,7 @@ impl Orchestrator {
     /// deliver the message as an ordinary follow-up: start the next turn if the
     /// previous one already finished, or queue it for `drain_queues` while busy.
     async fn fallback_steer_to_followup(&self, message: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
-        match self.send_with_id(message.thread_id, message.id, message.message.clone(), false, true).await {
+        match self.send_with_id(message.thread_id, message.id, message.message.clone(), false, true, None).await {
             Ok((turn_id, message_id, Admission::Queued)) => Ok(methods::ThreadsSendResult { turn_id, message_id, queued: true }),
             Ok((turn_id, message_id, _)) => Ok(methods::ThreadsSendResult { turn_id, message_id, queued: false }),
             Err(error) if error.downcast_ref::<ThreadBusy>().is_some() => {
@@ -3696,6 +3712,7 @@ impl Orchestrator {
                     thread_id: thread.id,
                     message: params.message,
                     message_id: Some(params.id),
+                    interaction_mode: None,
                 })
                 .await;
         }
@@ -4168,7 +4185,7 @@ impl Orchestrator {
                 continue;
             };
             self.schedule_before_queued_send(thread.id, claimed).await;
-            if let Err(error) = self.send_with_id(thread.id, claimed, queued.message, true, false).await {
+            if let Err(error) = self.send_with_id(thread.id, claimed, queued.message, true, false, None).await {
                 // Held at the head because its model cannot see its images:
                 // keep checking back so a model switch or a settings
                 // declaration releases it without a resend.
@@ -4350,6 +4367,13 @@ impl Orchestrator {
                         None
                     });
                     let provider_message = self.provider_message_for(&thread, kickoff.as_ref().unwrap_or(&workspace_message), &live).await;
+                    // Plan/Debug steering (#111) rides in front of the
+                    // provider's copy only; the transcript keeps the
+                    // person's own words, and `turn_started` records the mode.
+                    let provider_message = match self.turn_interaction_mode(turn_id, &thread).instruction() {
+                        Some(instruction) => lead::with_brief_update(&provider_message, instruction),
+                        None => provider_message,
+                    };
                     let updates: Vec<&str> = [
                         brief_update.as_ref().map(|(_, text)| text.as_str()),
                         settings_update.as_ref().map(|(_, text)| text.as_str()),
@@ -4885,7 +4909,7 @@ impl Orchestrator {
             }
         } else {
             // Queued during a context refresh: the answer has no turn until it starts one.
-            match self.send_with_id(params.thread_id, message_id, message.clone(), false, false).await? {
+            match self.send_with_id(params.thread_id, message_id, message.clone(), false, false, None).await? {
                 (_, _, Admission::Queued) => None,
                 (turn_id, ..) => Some(turn_id),
             }
@@ -5962,7 +5986,7 @@ impl Orchestrator {
                 },
             )?;
         }
-        let (turn_id, message_id, admission) = self.send_with_id(thread_id, Uuid::now_v7(), message, false, false).await?;
+        let (turn_id, message_id, admission) = self.send_with_id(thread_id, Uuid::now_v7(), message, false, false, None).await?;
         if admission == Admission::Started {
             self.inner.regenerating.lock().await.insert(thread_id, (turn_id, message_id, session_restarted));
         }
@@ -7363,6 +7387,46 @@ impl Orchestrator {
                 // safety checks, for one), so allow it here and record that.
                 // Questions and forms keep asking.
                 let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
+                // Plan mode (#111) refuses approval-gated mutations itself,
+                // whatever the permission mode: the instruction steers, this
+                // gate enforces. Questions and forms still ask, so the agent
+                // can clarify the plan. The refusal is recorded like any
+                // resolved approval, with the reason the agent reads.
+                if !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation()) {
+                    let turn_id = turn_id.expect("checked above");
+                    let approval = ApprovalRequest {
+                        id: Uuid::now_v7(),
+                        thread_id,
+                        turn_id,
+                        tool_call_id,
+                        tool_name,
+                        input,
+                        summary,
+                        suggestions,
+                        created_at: Utc::now(),
+                        questions: Vec::new(),
+                    }
+                    .with_questions();
+                    let decision = ApprovalDecision::Deny {
+                        reason: Some(
+                            "Plan mode: this turn only inspects and proposes a plan. Do not mutate; finish with the proposed plan instead."
+                                .into(),
+                        ),
+                    };
+                    drop(turn_guard);
+                    self.inner.store.approval_insert(&approval)?;
+                    self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                    if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
+                        tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
+                    }
+                    self.inner.store.approval_resolve(approval.id, &decision)?;
+                    self.emit(
+                        thread_id,
+                        Some(turn_id),
+                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                    )?;
+                    return Ok(());
+                }
                 if !asks_user(&tool_name) && self.allows_without_asking(&thread)? {
                     let anchor = match turn_id {
                         Some(turn_id) => Some(turn_id),
@@ -8088,7 +8152,11 @@ mod tests {
             .event_append(
                 thread.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: user_id, message: UserMessage::text("Keep this decision") },
+                EventPayload::TurnStarted {
+                    message_id: user_id,
+                    message: UserMessage::text("Keep this decision"),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         fixture
@@ -8210,6 +8278,7 @@ mod tests {
                 thread_id: thread.id,
                 message: UserMessage::text("during the drain"),
                 message_id: Some(message_id),
+                interaction_mode: None,
             })
         };
         let error = send().await.unwrap_err();
@@ -8315,6 +8384,7 @@ mod tests {
                 thread_id: thread.id,
                 message: image_message(),
                 message_id: Some(message_id),
+                interaction_mode: None,
             })
             .await
             .unwrap_err();
@@ -8360,6 +8430,7 @@ mod tests {
                 thread_id: thread.id,
                 message: image_message(),
                 message_id: Some(message_id),
+                interaction_mode: None,
             })
         };
         send().await.unwrap();
@@ -8434,6 +8505,7 @@ mod tests {
                 thread_id: thread.id,
                 message: audio_message(),
                 message_id: Some(Uuid::now_v7()),
+                interaction_mode: None,
             })
             .await
             .unwrap_err();
@@ -9178,6 +9250,7 @@ mod tests {
                     thread_id: thread.id,
                     message: UserMessage::text("after the update"),
                     message_id: Some(message_id),
+                    interaction_mode: None,
                 })
                 .await
         });
@@ -9198,8 +9271,12 @@ mod tests {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let message_id = Uuid::now_v7();
-        let params =
-            methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("do not launch"), message_id: Some(message_id) };
+        let params = methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("do not launch"),
+            message_id: Some(message_id),
+            interaction_mode: None,
+        };
         let mut gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
         let orchestrator = fixture.orchestrator.clone();
         let sending_params = params.clone();
@@ -9233,8 +9310,12 @@ mod tests {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let message_id = Uuid::now_v7();
-        let params =
-            methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("still updating"), message_id: Some(message_id) };
+        let params = methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("still updating"),
+            message_id: Some(message_id),
+            interaction_mode: None,
+        };
         fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
         let error = fixture.orchestrator.send_client_message(params.clone()).await.unwrap_err();
@@ -9395,6 +9476,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -9410,7 +9492,15 @@ mod tests {
         let orchestrator = Orchestrator::new(store.clone(), DriverRegistry::default(), events_tx, paths, settings);
         let turn_id = Uuid::now_v7();
         orchestrator
-            .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("test") })
+            .emit(
+                thread.id,
+                Some(turn_id),
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text("test"),
+                    interaction_mode: Default::default(),
+                },
+            )
             .unwrap();
         let task = RuntimeTask {
             id: "agent-1".into(),
@@ -9822,6 +9912,7 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 diff_layout: None,
+                interaction_mode: Default::default(),
                 branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
@@ -12525,7 +12616,7 @@ mod tests {
         let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
         assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, second.id]);
         // Model a worker that selected the item immediately before it was edited.
-        fixture.orchestrator.send_with_id(thread.id, first.id, first.message, true, false).await.unwrap();
+        fixture.orchestrator.send_with_id(thread.id, first.id, first.message, true, false, None).await.unwrap();
         live.turn_ready.notified().await;
         tokio::time::timeout(Duration::from_secs(2), async {
             while messages.lock().await.is_empty() {
@@ -12763,6 +12854,7 @@ mod tests {
                 thread_id: thread.id,
                 message: UserMessage::text("follow-up"),
                 message_id: Some(Uuid::now_v7()),
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -13062,7 +13154,11 @@ mod tests {
             .emit(
                 thread.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("original prompt") },
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text("original prompt"),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         let request = AsyncQuestionRequest {
@@ -13976,6 +14072,7 @@ for line in sys.stdin:
                 diff_layout: None,
                 tags: None,
                 move_out_of_older: false,
+                interaction_mode: None,
             })
             .is_err()
         );
@@ -14256,6 +14353,7 @@ for line in sys.stdin:
     include!("orchestrator/tags_tests.rs");
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");
+    include!("orchestrator/interaction_mode_tests.rs");
     include!("orchestrator/groups_tests.rs");
     include!("orchestrator/project_map_tests.rs");
     include!("orchestrator/rotation_tests.rs");

@@ -8,7 +8,7 @@ fn switch_target(kind: ProviderKind) -> SessionTarget {
 fn conversation(fixture: &Fixture, thread: &Thread) {
     let turn = Uuid::now_v7();
     let emit = |payload: EventPayload| fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();
-    emit(EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Fix the parser") });
+    emit(EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Fix the parser"), interaction_mode: Default::default() });
     emit(EventPayload::ToolCallStarted {
         call: ToolCall {
             id: "edit-1".into(),
@@ -133,7 +133,8 @@ async fn a_send_executes_the_switch_with_a_transcript_summary_when_signed_out() 
             thread_id: thread.id,
             message: UserMessage::text("now the tests"),
             message_id: None,
-        })
+        interaction_mode: None,
+    })
         .await
         .unwrap();
 

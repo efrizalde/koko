@@ -736,6 +736,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -810,7 +811,11 @@ impl Orchestrator {
             pump_health: Default::default(),
         });
         let message = UserMessage::text(format!("Tool calls from {from_name} · {}", display_title(&thread.title)));
-        self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message })?;
+        self.emit(
+            thread.id,
+            Some(turn_id),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message, interaction_mode: Default::default() },
+        )?;
         self.inner.sessions.lock().await.insert(thread.id, live.clone());
         self.inner
             .inbound

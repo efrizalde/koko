@@ -187,7 +187,7 @@ impl Log {
 
     fn turn(&mut self, message: UserMessage, reply: &str) -> TurnId {
         let turn = Uuid::now_v7();
-        self.push(Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message });
+        self.push(Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message, interaction_mode: Default::default() });
         let message_id = Uuid::now_v7();
         self.push(
             Some(turn),
@@ -243,7 +243,10 @@ fn log_with_anchor() -> (Log, TurnId) {
 
 fn send(log: &mut Log, text: &str) -> TurnId {
     let turn = Uuid::now_v7();
-    log.push(Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text) });
+    log.push(
+        Some(turn),
+        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text), interaction_mode: Default::default() },
+    );
     turn
 }
 

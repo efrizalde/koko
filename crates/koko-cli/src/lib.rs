@@ -2413,6 +2413,7 @@ pub async fn run() -> Result<()> {
                     thread_id,
                     message: UserMessage::text(prompt),
                     message_id: Some(uuid::Uuid::now_v7()),
+                    interaction_mode: None,
                 })
                 .await?;
             eprintln!("turn {}", r.turn_id);

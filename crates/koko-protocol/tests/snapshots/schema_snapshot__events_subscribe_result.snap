@@ -581,6 +581,10 @@ expression: schema_for!(EventsSubscribeResult)
             }
           ]
         },
+        "interaction_mode": {
+          "description": "The interaction mode chosen for this thread (#111): `plan` or `debug`\nsteer every turn until changed; absent on the wire means `default`.\nOnly `threads.update` writes it; a thread upsert never touches it, and\na single turn may override it through `threads.send`.",
+          "$ref": "#/$defs/InteractionMode"
+        },
         "branch": {
           "description": "The branch the checkout was on when this thread last ran, for a local\n(non-worktree, single-repository) thread: clients compare it with the\ncheckout's current branch and warn before a send resumes the thread\non a different one. Absent for worktree and group threads, a detached\nor non-git checkout, and threads that have not run since this was\nrecorded. Only thread creation and a send write it; a thread upsert\nnever clears it.",
           "type": [
@@ -1567,6 +1571,15 @@ expression: schema_for!(EventsSubscribeResult)
       "enum": [
         "unified",
         "split"
+      ]
+    },
+    "InteractionMode": {
+      "description": "How a turn itself should work, orthogonal to [`PermissionMode`] (#111):\n`default` is today's behavior, `plan` inspects and proposes without\nmutating, and `debug` follows an evidence-first loop. The mode never\ngrants permission; it only steers the turn and, for `plan`, refuses\napproval-gated mutations. Persisted per thread, overridable per turn, and\nrecorded on `turn_started` so transcripts explain themselves.",
+      "type": "string",
+      "enum": [
+        "default",
+        "plan",
+        "debug"
       ]
     },
     "TranscriptEntry": {

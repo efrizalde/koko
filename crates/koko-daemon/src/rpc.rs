@@ -1420,6 +1420,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     diff_layout: None,
                     tags: None,
                     move_out_of_older: false,
+                    interaction_mode: None,
                 })
                 .map_err(bad)?;
             ok(thread)

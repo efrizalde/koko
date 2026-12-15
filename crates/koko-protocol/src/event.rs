@@ -107,6 +107,10 @@ pub enum EventPayload {
     TurnStarted {
         message_id: MessageId,
         message: UserMessage,
+        /// The interaction mode this turn ran in (#111); absent means
+        /// `default`, including turns recorded before modes existed.
+        #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+        interaction_mode: InteractionMode,
     },
     /// Native provider output resumed a settled turn without a new user message.
     /// Its next completion replaces the summary with cumulative accounting.

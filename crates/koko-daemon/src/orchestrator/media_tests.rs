@@ -19,7 +19,7 @@ async fn a_large_pasted_image_reaches_the_agent_inline_is_stored_as_a_reference_
             ContentPart::Image { media_type: "image/png".into(), data: pasted_png(60_000) },
         ],
     };
-    let params = || methods::ThreadsSendParams { thread_id: thread.id, message: message.clone(), message_id: None };
+    let params = || methods::ThreadsSendParams { thread_id: thread.id, message: message.clone(), message_id: None,  interaction_mode: None, };
     let message_id = Uuid::now_v7();
     let send = |id: Uuid| {
         let mut params = params();
@@ -101,7 +101,7 @@ async fn an_attached_document_reaches_the_agent_as_a_readable_file_and_stays_a_c
     let message = UserMessage { parts: vec![ContentPart::Text { text: "continue from this".into() }, attachment.clone()] };
     fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message, message_id: None })
+        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message, message_id: None,  interaction_mode: None, })
         .await
         .unwrap();
     eventually(|| async { (!messages.lock().await.is_empty()).then_some(()) }).await;
