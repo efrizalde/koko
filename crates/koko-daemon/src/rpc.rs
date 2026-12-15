@@ -3189,7 +3189,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     state.store.fill_reply_previews(std::slice::from_mut(&mut thread)).map_err(internal)?;
     let id = p.thread_id;
     let projection = state.thread_projections.transcript(state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let (mut transcript, next_before_seq) = match p.page_budget {
+    let (transcript, next_before_seq) = match p.page_budget {
         Some(budget) => koko_store::transcript_page_budget_ref(
             projection.transcript.rows(),
             TranscriptPageBudget {
