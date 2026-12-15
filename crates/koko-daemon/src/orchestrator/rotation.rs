@@ -517,7 +517,12 @@ impl Orchestrator {
     }
 
     /// Send `prompt` as a Koko-internal turn and wait for its assistant text.
-    async fn internal_turn(&self, live: &Arc<LiveSession>, provider: ProviderKind, prompt: &str) -> std::result::Result<String, String> {
+    pub(super) async fn internal_turn(
+        &self,
+        live: &Arc<LiveSession>,
+        provider: ProviderKind,
+        prompt: &str,
+    ) -> std::result::Result<String, String> {
         let (done, outcome) = tokio::sync::oneshot::channel();
         let id = Uuid::now_v7();
         {
@@ -862,7 +867,7 @@ impl Orchestrator {
         Ok(out)
     }
 
-    fn task_facts(&self, thread: &Thread, carried: &mut RotationCarried) -> Result<String> {
+    pub(super) fn task_facts(&self, thread: &Thread, carried: &mut RotationCarried) -> Result<String> {
         let mut family: HashSet<ThreadId> = self.delegation_descendants(thread.id)?.into_iter().map(|child| child.id).collect();
         family.insert(thread.id);
         let lines: Vec<String> = self
@@ -1134,7 +1139,7 @@ async fn rotation_heads(thread: &Thread) -> Vec<RepoHead> {
 }
 
 /// The pull requests this lead opened with `koko_git` and has not merged.
-fn pull_request_facts(events: &[ThreadEvent], carried: &mut RotationCarried) -> String {
+pub(super) fn pull_request_facts(events: &[ThreadEvent], carried: &mut RotationCarried) -> String {
     let mut git_calls = HashSet::new();
     let mut open: Vec<(u64, String)> = Vec::new();
     for event in events {

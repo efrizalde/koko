@@ -342,7 +342,7 @@ export function ComposerOptions({
         });
         await Promise.all([refresh(), loadThread(thread.id)]);
       }
-      showToast(next.kind === kind ? (ran && inst === "default" ? "Using the CLI account" : `Using the ${accountLabel(inst)} account`) : `Switched to ${next.display_name}`);
+      showToast(next.kind === kind ? (ran && inst === "default" ? "Using the CLI account" : `Using the ${accountLabel(inst)} account`) : coordinator ? `Switched to ${next.display_name}` : `Switch to ${next.display_name} on send`);
     });
     setModelQuery("");
   }

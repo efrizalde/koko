@@ -42,6 +42,7 @@ pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
 mod groups;
+mod harness_switch;
 mod idle_compaction;
 pub(crate) mod image_capability;
 pub(crate) mod inbound;
@@ -3139,6 +3140,14 @@ impl Orchestrator {
                 audio_model_label = audio_label;
             }
         }
+        // An armed harness switch executes on this send (#218): the current
+        // harness writes its handoff first (or Koko derives one), under the
+        // admission gate so the arm cannot change underneath it. A compact
+        // request is not a switch send, and a message the target cannot take
+        // (an image for a text-only model) refuses before any handoff turn.
+        if !is_compact_message(&message) && !held_by(image_capability, audio_capability, &message) {
+            self.prepare_harness_switch(&current, &selected_target, selected_mode).await?;
+        }
         self.restore_worktree_if_cleaned(&current).await?;
         if selected_target.provider == current.provider
             && !matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
@@ -4367,6 +4376,7 @@ impl Orchestrator {
         }
         if !is_compact_message(&message) {
             self.inner.store.meta_set(&format!("handoff:{}", thread.id), "")?;
+            self.switch_context_delivered(thread.id)?;
             if let Some(sequence) = workspace_transition {
                 self.workspace_transition_delivered(thread.id, sequence)?;
             }
@@ -14111,4 +14121,5 @@ for line in sys.stdin:
     include!("orchestrator/rewind_tests.rs");
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
+    include!("orchestrator/harness_switch_tests.rs");
 }

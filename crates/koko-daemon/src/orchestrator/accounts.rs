@@ -175,15 +175,49 @@ impl Orchestrator {
         )
         .await?;
         let outgoing = self.resolved_provider(&thread)?;
+        // An empty ordinary thread switches immediately in place, with no
+        // record (#218): the authoritative row takes the new harness, model
+        // and effort now, atomically with the stored target. A thread with a
+        // conversation only arms the switch; its next send executes it, and
+        // picking the current harness again cancels the arm untouched.
+        // A mode the new harness cannot take keeps the switch armed instead,
+        // so the person can change the mode before sending.
+        let immediate = thread.coordinator_project_id.is_none()
+            && !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+            && !self.thread_has_conversation(thread.id)?
+            && self.validate_mode(&params.target.provider, None, thread.permission_mode).is_ok();
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+            if immediate {
+                let mut switched = thread.clone();
+                switched.provider = params.target.provider.clone();
+                switched.model = params.target.model.clone();
+                switched.effort = params.target.effort.clone();
+                switched.provider_session_id = None;
+                let switched = self.update_thread(switched)?;
+                self.record_admitted(&switched, &params.target)?;
+            }
             let target_key = format!("target:{}", thread.id);
             let override_key = format!("account_override:{}", thread.id);
-            let target_json = serde_json::to_string(&params.target)?;
-            self.inner.store.meta_set_many(&[
-                (&target_key, &target_json),
-                (&override_key, if params.inherit_account { "" } else { &params.target.provider.instance }),
-            ])?;
+            let prepared_key = format!("switch_handoff:{}", thread.id);
+            // Picking exactly what the thread already runs cancels an armed
+            // switch and leaves everything untouched (#218): no stored target,
+            // no pinned account, no prepared handoff.
+            let cancels = !immediate
+                && params.target.provider == thread.provider
+                && params.target.model == thread.model
+                && params.target.effort == thread.effort;
+            if cancels {
+                self.inner.store.meta_set_many(&[(&target_key, ""), (&override_key, ""), (&prepared_key, "")])?;
+            } else {
+                let target_json = serde_json::to_string(&params.target)?;
+                self.inner.store.meta_set_many(&[
+                    (&target_key, &target_json),
+                    (&override_key, if params.inherit_account { "" } else { &params.target.provider.instance }),
+                    // A new pick supersedes any handoff prepared for the old arm.
+                    (&prepared_key, ""),
+                ])?;
+            }
         }
         let receiving = self.resolved_provider(&thread)?;
         self.record_unavailable_switch(thread.id, &outgoing, &receiving)?;
@@ -515,6 +549,13 @@ impl Orchestrator {
         receiving.provider = target.provider.clone();
         receiving.provider_session_id = self.compatible_native_session(thread, &receiving.provider)?;
         self.validate_permission_recorded(thread, &receiving, receiving.permission_mode)?;
+        // The handoff prepared for exactly this switch (#218), consumed only
+        // now that validation passed; a superseded preparation is dropped.
+        let switch_handoff = if provider_changed && thread.provider.kind != target.provider.kind {
+            self.take_switch_handoff(thread, &target)?
+        } else {
+            None
+        };
         self.save_account_binding(thread)?;
         let previous = thread.provider.clone();
         let shared_history = provider_changed && previous.kind == target.provider.kind && self.shares_history(thread, &target.provider);
@@ -542,12 +583,31 @@ impl Orchestrator {
                 thread.id,
                 None,
                 EventPayload::SessionTransitioned {
-                    from: previous,
+                    from: previous.clone(),
                     to: thread.provider.clone(),
                     native_resume: thread.provider_session_id.is_some(),
+                    handoff_summary: switch_handoff.as_ref().map(|handoff| handoff.summary.clone()),
+                    handoff_source: switch_handoff.as_ref().map(|handoff| handoff.source),
+                    carried_facts: switch_handoff.as_ref().map(|handoff| handoff.facts.clone()),
                     // An account switch within one harness whose accounts share the conversation
                     // changes nothing the person reads: the "Switched to" line already says it all.
+                    // An empty thread switching harness leaves no record either (#218).
                     text: if shared_history && thread.provider_session_id.is_some() {
+                        String::new()
+                    } else if let Some(handoff) = &switch_handoff {
+                        format!(
+                            "Switched from {} to {}. {} Conversation and workspace stay in this thread.",
+                            previous.kind.display_name(),
+                            thread.provider.kind.display_name(),
+                            match handoff.source {
+                                HandoffSource::PreviousHarness => format!("{} wrote the handoff summary.", previous.kind.display_name()),
+                                HandoffSource::Transcript => format!(
+                                    "Koko derived the handoff summary from the transcript{}.",
+                                    handoff.why.as_deref().map(|why| format!(" ({why})")).unwrap_or_default()
+                                ),
+                            },
+                        )
+                    } else if previous.kind != thread.provider.kind && !self.thread_has_conversation(thread.id)? {
                         String::new()
                     } else {
                         format!(
@@ -570,8 +630,13 @@ impl Orchestrator {
     }
 
     pub(super) fn portable_message(&self, thread: &Thread, message: &UserMessage) -> Result<UserMessage> {
+        let switch_context = self.switch_context(thread.id)?;
         let Some(range) = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|s| !s.is_empty()) else {
-            return Ok(message.clone());
+            let mut copy = message.clone();
+            if let Some(context) = switch_context {
+                copy.parts.insert(0, ContentPart::Text { text: context });
+            }
+            return Ok(copy);
         };
         let (after, through): (EventSeq, EventSeq) = serde_json::from_str(&range)?;
         let events = self.inner.store.events_for_thread(thread.id)?;
@@ -579,13 +644,22 @@ impl Orchestrator {
         let after = after.max(super::session_clear::cleared_through(&events, through));
         let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
         let mut items = Vec::new();
-        for entry in entries {
+        // A schedule's same instruction every run is carried once (#218).
+        let mut seen_instructions = std::collections::HashSet::new();
+        for entry in &entries {
             let item = match entry {
-                TranscriptEntry::User { seq, turn_id, message, .. } if seq > after => Some((seq, turn_id, "User", message.plain_text())),
-                TranscriptEntry::Assistant { seq, turn_id, origin: EventOrigin::Root, text, .. } if seq > after && !text.is_empty() => {
-                    Some((seq, turn_id, "Assistant", text))
+                TranscriptEntry::User { seq, turn_id, message, .. } if *seq > after => {
+                    let text = message.plain_text();
+                    seen_instructions.insert(text.clone()).then_some((*seq, *turn_id, "User", text))
                 }
-                _ => None,
+                TranscriptEntry::Assistant { seq, turn_id, origin: EventOrigin::Root, text, .. } if *seq > after && !text.is_empty() => {
+                    Some((*seq, *turn_id, "Assistant", text.clone()))
+                }
+                // Key activity outcomes ride with the words (#218): what ran,
+                // whether it failed, and the head of what it said.
+                _ => super::harness_switch::activity_outcome(entry)
+                    .filter(|(seq, _, _)| *seq > after)
+                    .map(|(seq, turn_id, text)| (seq, turn_id, "Activity", text)),
             };
             if let Some((seq, turn_id, role, text)) = item {
                 let source = self.inner.store.meta_get(&format!("turn_target:{turn_id}"))?.unwrap_or_else(|| "previous session".into());
@@ -593,7 +667,11 @@ impl Orchestrator {
             }
         }
         let mut copy = message.clone();
-        if !items.is_empty() {
+        if items.is_empty() {
+            if let Some(context) = switch_context {
+                copy.parts.insert(0, ContentPart::Text { text: context });
+            }
+        } else {
             let attachment_reserve =
                 message.parts.iter().filter(|part| !matches!(part, ContentPart::Text { .. })).count().saturating_mul(8192);
             let capacity_key = format!(
@@ -608,9 +686,12 @@ impl Orchestrator {
             // an explicit conservative 32k-token estimate, charged at one byte
             // per token instead of assuming English's usual four-byte ratio.
             let capacity = advertised_tokens.unwrap_or(32_000);
-            let remaining = capacity.saturating_sub(8_000 + message.plain_text().len() + attachment_reserve);
+            // The switch summary and facts ride in front and count against
+            // the same budget; recent portable history fills what is left.
+            let context_len = switch_context.as_ref().map_or(0, |context| context.len());
+            let remaining = capacity.saturating_sub(8_000 + message.plain_text().len() + attachment_reserve + context_len);
             ensure!(
-                remaining >= 1024,
+                remaining >= 1024 || switch_context.is_some(),
                 "The target has too little estimated capacity for portable context. Compact the conversation or choose a larger-context model before trying again."
             );
             let mut text = bounded_context(thread.id, through, &items, remaining.min(16_000).saturating_sub(120));
@@ -622,6 +703,9 @@ impl Orchestrator {
                     "Target context capacity is unknown; using a conservative 32k-token estimate.\n"
                 },
             );
+            if let Some(context) = switch_context {
+                text = format!("{context}\n\n{text}");
+            }
             copy.parts.insert(0, ContentPart::Text { text });
         }
         Ok(copy)
@@ -916,7 +1000,7 @@ pub(super) fn quota_failure(error: &str) -> bool {
 /// it back, since the receiving harness keeps no copy of the earlier conversation.
 fn bounded_context(thread_id: ThreadId, through: EventSeq, items: &[(EventSeq, String)], cap: usize) -> String {
     let header = format!(
-        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, tool state, and old attachments were not transferred. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
+        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, and old attachments were not transferred; activity outcomes are summarized inline. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
     );
     let mut budget = cap.saturating_sub(header.len() + 256);
     let mut selected = vec![false; items.len()];
