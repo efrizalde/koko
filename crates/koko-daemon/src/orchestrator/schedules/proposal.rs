@@ -86,6 +86,7 @@ impl Orchestrator {
             timing: args.timing,
             time_zone: args.time_zone.unwrap_or_default(),
             thread_policy: args.thread_policy.unwrap_or_default(),
+            delivery: ScheduleDelivery::Queue,
             missed: ScheduleMissed::default(),
             enabled: false,
         };
