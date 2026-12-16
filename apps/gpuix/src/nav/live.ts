@@ -24,6 +24,7 @@ import { isChildThread, isInboundThread, isRemoteChildThread } from '../../../..
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compaction.ts'
 import {
+  TERMINAL_VISIBILITY_FEATURE,
   THREADS_UNREAD_CHANGED_NOTIFICATION,
   USAGE_LIMITS_CHANGED_NOTIFICATION,
   type Settings,
@@ -528,6 +529,15 @@ export function startLive() {
     void loadProviders().catch(() => {})
   }))
   stops.push(onThreadActivity(activity => { if (getClient() === client) applyActivity(activity) }))
+  // Terminal visibility vote: the daemon pauses terminal polling only while
+  // every connected client is hidden, so this window reports its own state
+  // and never freezes a phone that is still watching. Sent on open (a fresh
+  // connection starts visible on the daemon) and on every change.
+  const voteVisibility = (visible: boolean) => {
+    if (getClient() !== client || !client.info?.features?.includes(TERMINAL_VISIBILITY_FEATURE)) return
+    void client.call('terminals.visibility', { visible }).catch(() => {})
+  }
+  stops.push(onWindowVisibility(voteVisibility))
   const cursorUpdate = followCursorUpdate({
     status: () => client.call('cursor.status', {}),
     reload: () => { if (getClient() === client) { void loadProviders(true).catch(() => {}); reloadComposerCatalogs() } },
@@ -537,6 +547,7 @@ export function startLive() {
   stops.push(cursorUpdate.stop)
   stops.push(subscribeNav(() => cursorUpdate.observe(getNav().providers)))
   const onOpen = () => {
+    voteVisibility(isWindowVisible())
     void loadProviders().catch(() => { if (getClient() === client) setNav({ providersLoaded: true }) })
     askLimits()
     void loadSpaces()

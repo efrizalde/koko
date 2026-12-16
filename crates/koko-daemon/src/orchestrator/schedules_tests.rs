@@ -329,11 +329,11 @@ mod schedule_tests {
             outcome: ScheduleRunOutcome::Starting,
             queued: false,
             reason: None,
+            late_note: None,
+            after_sleep: false,
             ended_at: None,
             check_output: None,
             output: None,
-            late_note: None,
-            after_sleep: false,
         };
         let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(utc("2026-11-30T09:00:00Z")), message_id };
         assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());

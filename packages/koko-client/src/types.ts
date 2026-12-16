@@ -3651,6 +3651,14 @@ export interface TerminalsSubscribeParams {
   terminal_id: TerminalId;
   replay?: boolean;
 }
+/** This connection's visibility vote. Daemons with `terminal.visibility.v1`. */
+export interface TerminalsVisibilityParams {
+  visible: boolean;
+}
+export interface TerminalsVisibilityResult {
+  /** Polling is paused because every open connection voted hidden. */
+  paused: boolean;
+}
 
 /** `terminals.activity.set` (#655): whether this connection wants `terminal.activity` reports. Daemons with `terminals.activity.v1`. */
 export interface TerminalsActivitySetParams {
@@ -4529,6 +4537,8 @@ export type AccountSwitchReason = "limit" | "unavailable";
 export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 /** The daemon has `threads.session.clear` (`/clear`) and its transcript rows. */
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
+/** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
+export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
 export const ACCOUNTS_WRITE_FEATURE = "accounts.write.v1";
 /** A daemon that continues a thread waiting for its limit to reset on request (`threads.account_wait.continue`). */
@@ -7061,6 +7071,8 @@ export interface Methods {
   "terminals.close": [TerminalsCloseParams, Empty];
   "terminals.subscribe": [TerminalsSubscribeParams, Empty];
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
+  /** Vote this connection visible or hidden. Daemons with `terminal.visibility.v1`. */
+  "terminals.visibility": [TerminalsVisibilityParams, TerminalsVisibilityResult];
   "terminals.activity.set": [TerminalsActivitySetParams, Empty];
   "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
   "terminals.history.clear": [Empty, TerminalsHistoryClearResult];

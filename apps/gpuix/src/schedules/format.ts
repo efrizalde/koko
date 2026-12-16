@@ -13,7 +13,8 @@ function sameDay(a: Date, b: Date) {
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-const fullFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const fullOptions: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+const fullFormat = new Intl.DateTimeFormat(undefined, fullOptions)
 const longDateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
 const shortDateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
 const weekdayLong = new Intl.DateTimeFormat(undefined, { weekday: 'long' })
@@ -44,7 +45,10 @@ export function whenPhrase(iso: string, now = new Date()): string {
   return `${longDateFormat.format(at)} at ${time}`
 }
 
-export function fullWhen(iso: string): string {
+export function fullWhen(iso: string, timeZone?: string): string {
+  if (timeZone) {
+    return new Intl.DateTimeFormat(undefined, { ...fullOptions, timeZone }).format(new Date(iso))
+  }
   return fullFormat.format(new Date(iso))
 }
 
@@ -271,7 +275,7 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
   return { headline, detail: draft.timing.kind === 'once' ? missed : `${often} ${missed}`, next }
 }
 
-const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, string> = {
+export const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, string> = {
   supervised: 'asks before it edits files or runs commands',
   'accept-edits': 'edits files without asking, and asks before it runs commands',
   auto: 'asks only before actions it detects as unsafe',

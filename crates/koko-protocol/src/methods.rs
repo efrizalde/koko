@@ -3151,6 +3151,23 @@ fn default_true() -> bool {
 method!(TerminalsSubscribe, "terminals.subscribe", Some(Scope::TerminalOperate), TerminalsSubscribeParams, Empty);
 method!(TerminalsUnsubscribe, "terminals.unsubscribe", Some(Scope::TerminalOperate), TerminalsCloseParams, Empty);
 
+/// Params of `terminals.visibility`: this connection's vote on whether its
+/// client can see its terminals. A connection starts visible, and a client
+/// that never sends this counts as visible, so only a daemon whose every
+/// open connection has voted hidden pauses terminal polling. Read scope is
+/// enough: a view-only client's vote only counts together with everyone
+/// else's, and the vote dies with its connection.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsVisibilityParams {
+    pub visible: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsVisibilityResult {
+    /// Whether terminal polling is now paused because every open
+    /// connection has voted hidden.
+    pub paused: bool,
+}
+method!(TerminalsVisibility, "terminals.visibility", Some(Scope::OrchestrationRead), TerminalsVisibilityParams, TerminalsVisibilityResult);
 /// Whether this connection wants `terminal.activity` reports (#655). A desktop
 /// in Light background sync turns them off for a computer nobody has opened
 /// yet, so its terminals cost nothing until it is shown; turning them back on
@@ -8144,6 +8161,7 @@ registry!(
     TerminalsClose,
     TerminalsSubscribe,
     TerminalsUnsubscribe,
+    TerminalsVisibility,
     TerminalsActivitySet,
     SettingsGet,
     SettingsUpdate,
