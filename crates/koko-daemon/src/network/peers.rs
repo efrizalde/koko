@@ -573,7 +573,7 @@ impl Peers {
         let status = inner.status.entry(machine_id.to_string()).or_default();
         status.failures = status.failures.saturating_add(1);
         status.last_error = Some(error);
-        let wait = backoff(timing, status.failures).max(hint_wait(&mut inner, machine_id));
+        let wait = backoff(timing, status.failures).max(hint_wait(&inner, machine_id));
         inner.next_attempt.insert(machine_id.to_string(), Instant::now() + wait);
     }
 
@@ -581,8 +581,10 @@ impl Peers {
     /// member back that long, capped so a hint can never park it for good. The hold survives
     /// wakes and backoff resets; `due` honors it directly.
     pub(super) fn note_retry_hint(&self, machine_id: &str, hint: Duration) {
-        let until = Instant::now() + hint.min(MAX_RETRY_HINT);
+        let now = Instant::now();
+        let until = now + hint.min(MAX_RETRY_HINT);
         let mut inner = self.lock();
+        inner.retry_not_before.retain(|_, at| *at > now);
         let entry = inner.retry_not_before.entry(machine_id.to_string()).or_insert(until);
         *entry = (*entry).max(until);
     }
@@ -594,7 +596,7 @@ impl Peers {
         let status = inner.status.entry(machine_id.to_string()).or_default();
         status.failures = status.failures.saturating_add(1);
         status.last_error = Some(error);
-        let wait = backoff(timing, status.failures).max(timing.offline_retry).max(hint_wait(&mut inner, machine_id));
+        let wait = backoff(timing, status.failures).max(timing.offline_retry).max(hint_wait(&inner, machine_id));
         inner.next_attempt.insert(machine_id.to_string(), Instant::now() + wait);
     }
 
@@ -836,10 +838,11 @@ impl Peers {
 /// The longest a server retry hint may hold a member back (#600).
 const MAX_RETRY_HINT: Duration = Duration::from_secs(600);
 
-/// How much of a member's retry hint is still to run, consuming it: a failure's wait is at
-/// least this long, however short the backoff schedule would be.
-fn hint_wait(inner: &mut PeersInner, machine_id: &str) -> Duration {
-    inner.retry_not_before.remove(machine_id).map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
+/// How much of a member's retry hint is still to run: a failure's wait is at least this
+/// long, however short the backoff schedule would be. The hint itself stays recorded until
+/// it expires, so a wake resetting the backoff wait cannot drop it.
+fn hint_wait(inner: &PeersInner, machine_id: &str) -> Duration {
+    inner.retry_not_before.get(machine_id).map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
 }
 
 /// `backoff_min * 2^(failures - 1)`, capped: 2, 4, 8 … 300 s with the defaults.
