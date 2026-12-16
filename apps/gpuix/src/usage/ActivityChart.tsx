@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { ProviderKind, UsageRow } from '../../../../packages/koko-client/src/types.ts'
 import { tokens, usd } from '@/lib/format'
 import { PROVIDER_NAMES } from '@/lib/providerUsage'
@@ -63,11 +63,12 @@ function curve(buckets: Bucket[], key: string, width: number, height: number, sc
 }
 
 type Props = {
+  emptyMessage?: ReactNode;
   timeline: UsageRow[]; providers: UsageRow[]; total: UsageRow; period: Period; now: number
   metric: Metric; onMetric: (value: Metric) => void; provider: string; onProvider: (value: string) => void
 }
 
-export function ActivityChart({ timeline, providers, period, now, total, metric, onMetric, provider, onProvider }: Props) {
+export function ActivityChart({ emptyMessage, timeline, providers, period, now, total, metric, onMetric, provider, onProvider }: Props) {
   const t = useTheme()
   const light = t.variant === 'light'
   const [plot, measured] = useBoxWidth()
@@ -93,12 +94,13 @@ export function ActivityChart({ timeline, providers, period, now, total, metric,
   const axis = (n: number) => metric === 'cost' && n ? dollars(n) : tokens(n)
   const cost = missing(total, 'cost') ? 'Partial cost' : `${dollars(total.cost_usd)}${total.unpriced ? '+' : ''}`
   const note = metric === 'cost' ? total.unpriced ? 'Partial cost · see Prices' : total.cost_estimated ? 'API estimate' : 'Reported cost' : `${cost} API equivalent`
-  const headline = missing(total, metric) ? '—' : format(value, metric)
+  const headline = missing(total, metric) ? '—' : metric === 'cost' && !total.turns && !value ? '$0' : format(value, metric)
   return <div style={{ ...row, alignItems: 'flex-start', gap: 28, flexWrap: 'wrap', paddingTop: 4, paddingBottom: unknown || hourly ? 40 : 24, borderBottomWidth: 1, borderColor: t.border }}>
     <div testId="usage-stats" style={{ ...column, width: 288, height: frame, justifyContent: 'space-between' }}>
       <div style={{ ...column, gap: 4 }}>
+        {emptyMessage && <Label color={t.textSecondary} size={13}>{metric === 'cost' ? 'Total usage cost' : metric === 'tokens' ? 'Total tokens' : 'Total turns'}</Label>}
         <Label color={t.text} size={36} weight={600} lineHeight={44}>{headline}</Label>
-        <Label color={t.textSecondary} size={12}>{`${metric === 'turns' ? `${tokensText(total, tokens)} tokens` : `${total.turns.toLocaleString()} turns`} · ${note}`}</Label>
+        <Label color={t.textSecondary} size={12}>{emptyMessage ? '0 recorded turns' : `${metric === 'turns' ? `${tokensText(total, tokens)} tokens` : `${total.turns.toLocaleString()} turns`} · ${note}`}</Label>
         {!!total.unmeasured_turns && <Label color={t.warning} size={11}>{`${total.unmeasured_turns.toLocaleString()} turns without usage`}</Label>}
       </div>
       {visible.map(p => {
@@ -148,7 +150,10 @@ export function ActivityChart({ timeline, providers, period, now, total, metric,
           {active && <div style={{ position: 'absolute', left: last ? hover! * width / last : width / 2, height, width: 1, backgroundColor: ink(t, .3), pointerEvents: 'none' }}>
             {lines.map(({ key }) => !active.missingProviders?.has(key) && <div key={key} style={{ position: 'absolute', top: height - (active.parts.get(key) ?? 0) * height / (top || 1) - 4, left: -4, width: 8, height: 8, borderRadius: 4, backgroundColor: providerColor(key, light) }} />)}
           </div>}
-          {buckets.map((b, i) => {
+          {emptyMessage && <div style={{ ...column, position: 'absolute', left: 0, right: 0, top: 0, height, justifyContent: 'center', alignItems: 'center' }}>
+            <div style={{ ...column, gap: 8, alignItems: 'center', maxWidth: '100%', padding: 16, backgroundColor: t.content }}>{emptyMessage}</div>
+          </div>}
+          {!emptyMessage && buckets.map((b, i) => {
             const amounts = lines.map(({ key }) => `${providerName(key)}: ${b.missingProviders?.has(key) ? 'Unknown' : format(b.parts.get(key) ?? 0, metric)}`)
             const help = [`${b.key.replace('T', ' ')}${hourly ? ':00' : ''} UTC`, ...amounts, b.incomplete && 'Partial data'].filter(Boolean).join(' · ')
             return <div key={b.key} style={{ position: 'absolute', left: last ? Math.max(0, i - .5) * width / last : 0, width: last ? width / last * (i === 0 || i === last ? .5 : 1) : width }}>

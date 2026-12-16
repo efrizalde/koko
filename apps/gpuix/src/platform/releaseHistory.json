@@ -1,5 +1,321 @@
 [
   {
+    "version": "0.2.5",
+    "channel": "Stable",
+    "date": "2026-12-15",
+    "summary": "Finished child threads now archive with their parent, MCP servers can be set up once in a gateway and scoped to threads, and agents can propose schedules that run only after approval. Manual settling is recorded in the daemon, one prompt can run on several models in parallel, side chats start read-only with a promote path, and threads can be snoozed until later with Undo for sidebar actions. Silent ACP turns fail for every agent under a configurable bound, math formulas render in replies and Markdown previews, and Plan and Debug interaction modes sit orthogonal to permission mode. The Markdown dialect remainders land on mobile and desktop, dictation gains a shared core behind a user-chosen destination gate, and settings recovery is offered when the daemon rejects settings.json. A turn recovers once when the login token expires, tables and SVG files preview safely in the file pane, and mobile gains thumbnail tiles with an attachment budget, diff palette and whitespace settings, large-paste folding, prompt stash, transcript density, and citation chips. Schedules auto-pause after unattended permission blocks, steer into a running turn when safe, settle no-reply checks quietly, and list across machines on mobile. Startup overlaps daemon setup and resumes unchanged cached chats, follow-up sends stop scanning whole thread history, and full thread history search arrives with results, dates and paging. Releases gain per-platform SBOMs with an integrity manifest, and a long tail of fixes covers clipboard on Windows, memory-pressure warnings, rewound replies, oversized requests, and pairing invitations.",
+    "links": [
+      {
+        "label": "Archive finished child threads with their parent",
+        "url": "https://github.com/efrizalde/koko/pull/662"
+      },
+      {
+        "label": "MCP gateway: set up MCP servers once and scope them to threads",
+        "url": "https://github.com/efrizalde/koko/pull/674"
+      },
+      {
+        "label": "Agents propose schedules that run only after approval",
+        "url": "https://github.com/efrizalde/koko/pull/698"
+      },
+      {
+        "label": "Record manual settling in the daemon",
+        "url": "https://github.com/efrizalde/koko/pull/647"
+      },
+      {
+        "label": "Run one prompt on several models in parallel",
+        "url": "https://github.com/efrizalde/koko/pull/632"
+      },
+      {
+        "label": "Start side chats read-only and add promote",
+        "url": "https://github.com/efrizalde/koko/pull/631"
+      },
+      {
+        "label": "Snooze threads until later, with Undo for sidebar actions",
+        "url": "https://github.com/efrizalde/koko/pull/630"
+      },
+      {
+        "label": "Fail silent ACP turns for every agent, with a configurable bound",
+        "url": "https://github.com/efrizalde/koko/pull/619"
+      },
+      {
+        "label": "Render math formulas in replies and Markdown previews on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/620"
+      },
+      {
+        "label": "Plan and Debug interaction modes, orthogonal to permission mode",
+        "url": "https://github.com/efrizalde/koko/pull/622"
+      },
+      {
+        "label": "Finish the Markdown dialect remainders on mobile and desktop",
+        "url": "https://github.com/efrizalde/koko/pull/624"
+      },
+      {
+        "label": "Shared dictation core with a user-chosen destination gate",
+        "url": "https://github.com/efrizalde/koko/pull/625"
+      },
+      {
+        "label": "Offer settings recovery when the daemon rejects settings.json",
+        "url": "https://github.com/efrizalde/koko/pull/621"
+      },
+      {
+        "label": "Recover a turn once when the login token expires",
+        "url": "https://github.com/efrizalde/koko/pull/626"
+      },
+      {
+        "label": "Preview tables and SVG files safely in the file pane",
+        "url": "https://github.com/efrizalde/koko/pull/627"
+      },
+      {
+        "label": "Load thumbnails in tiles and show the attachment budget on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/623"
+      },
+      {
+        "label": "Honor diff palette and whitespace settings on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/628"
+      },
+      {
+        "label": "Fold very large pastes into a chip in the mobile composer",
+        "url": "https://github.com/efrizalde/koko/pull/629"
+      },
+      {
+        "label": "Sync manual unread marks across clients",
+        "url": "https://github.com/efrizalde/koko/pull/633"
+      },
+      {
+        "label": "Mobile prompt stash and the finished recall walk",
+        "url": "https://github.com/efrizalde/koko/pull/634"
+      },
+      {
+        "label": "Transcript density setting on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/635"
+      },
+      {
+        "label": "Settings keyboard recorder for bindable commands",
+        "url": "https://github.com/efrizalde/koko/pull/636"
+      },
+      {
+        "label": "Quote long-pressed messages as citation chips on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/637"
+      },
+      {
+        "label": "Pick elements from the chrome into the composer",
+        "url": "https://github.com/efrizalde/koko/pull/639"
+      },
+      {
+        "label": "Make task lists editable in Markdown file previews",
+        "url": "https://github.com/efrizalde/koko/pull/640"
+      },
+      {
+        "label": "Reproducible performance baseline runner",
+        "url": "https://github.com/efrizalde/koko/pull/641"
+      },
+      {
+        "label": "Per-platform SBOMs and an integrity manifest for releases",
+        "url": "https://github.com/efrizalde/koko/pull/642"
+      },
+      {
+        "label": "Document the forwarded-port fast path and slow-link behavior",
+        "url": "https://github.com/efrizalde/koko/pull/643"
+      },
+      {
+        "label": "Enforce per-connection resource budgets on the WebSocket",
+        "url": "https://github.com/efrizalde/koko/pull/644"
+      },
+      {
+        "label": "Speed up branch selection and control provider usage tracking",
+        "url": "https://github.com/efrizalde/koko/pull/645"
+      },
+      {
+        "label": "Count .NET designer and source-generated C# as generated",
+        "url": "https://github.com/efrizalde/koko/pull/646"
+      },
+      {
+        "label": "Extract lender policy into broker/policy",
+        "url": "https://github.com/efrizalde/koko/pull/648"
+      },
+      {
+        "label": "Expose row descriptions to assistive tech in menus",
+        "url": "https://github.com/efrizalde/koko/pull/663"
+      },
+      {
+        "label": "Version byte-range media serving so a replaced file cannot mix revisions",
+        "url": "https://github.com/efrizalde/koko/pull/664"
+      },
+      {
+        "label": "Auto-pause schedules after unattended permission blocks",
+        "url": "https://github.com/efrizalde/koko/pull/665"
+      },
+      {
+        "label": "Accept the first message on empty or sparse-only worktree commits",
+        "url": "https://github.com/efrizalde/koko/pull/666"
+      },
+      {
+        "label": "Fail ACP turns that make no progress",
+        "url": "https://github.com/efrizalde/koko/pull/667"
+      },
+      {
+        "label": "Copy and paste through user32 on Windows instead of PowerShell",
+        "url": "https://github.com/efrizalde/koko/pull/668"
+      },
+      {
+        "label": "Overlap daemon setup at startup and resume unchanged cached chats",
+        "url": "https://github.com/efrizalde/koko/pull/669"
+      },
+      {
+        "label": "Indexed runtime-task lookup for compaction and worktree checks",
+        "url": "https://github.com/efrizalde/koko/pull/670"
+      },
+      {
+        "label": "Never delete cached mobile content on a failed index read",
+        "url": "https://github.com/efrizalde/koko/pull/671"
+      },
+      {
+        "label": "Keep fullscreen to the tab laid out in the panel",
+        "url": "https://github.com/efrizalde/koko/pull/672"
+      },
+      {
+        "label": "Name usage limits in plain words",
+        "url": "https://github.com/efrizalde/koko/pull/673"
+      },
+      {
+        "label": "Stop scanning whole thread history on follow-up sends",
+        "url": "https://github.com/efrizalde/koko/pull/675"
+      },
+      {
+        "label": "Remember permanently missing remote resources",
+        "url": "https://github.com/efrizalde/koko/pull/676"
+      },
+      {
+        "label": "Receipt model and quota delegation endings exactly once",
+        "url": "https://github.com/efrizalde/koko/pull/677"
+      },
+      {
+        "label": "Page trimmed history fully for thread snapshots",
+        "url": "https://github.com/efrizalde/koko/pull/678"
+      },
+      {
+        "label": "Rank exact filename matches first and match equivalent Unicode spellings",
+        "url": "https://github.com/efrizalde/koko/pull/680"
+      },
+      {
+        "label": "Contain the branch notice tray and wrap long tooltips",
+        "url": "https://github.com/efrizalde/koko/pull/681"
+      },
+      {
+        "label": "Settle a no-reply schedule check quietly",
+        "url": "https://github.com/efrizalde/koko/pull/682"
+      },
+      {
+        "label": "Seed provider status from the last known cache",
+        "url": "https://github.com/efrizalde/koko/pull/683"
+      },
+      {
+        "label": "Shift+Enter adds a newline in the terminal instead of submitting",
+        "url": "https://github.com/efrizalde/koko/pull/684"
+      },
+      {
+        "label": "Keep the reply preview on live thread updates",
+        "url": "https://github.com/efrizalde/koko/pull/685"
+      },
+      {
+        "label": "Rebuild a provider process whose model catalog is broken",
+        "url": "https://github.com/efrizalde/koko/pull/686"
+      },
+      {
+        "label": "A socket delivering frames is alive",
+        "url": "https://github.com/efrizalde/koko/pull/687"
+      },
+      {
+        "label": "Warn under OS memory pressure with the largest agents",
+        "url": "https://github.com/efrizalde/koko/pull/688"
+      },
+      {
+        "label": "Let a live member stand in while the paired computer is away on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/689"
+      },
+      {
+        "label": "Pending next-turn pick survives, shows, and revalidates",
+        "url": "https://github.com/efrizalde/koko/pull/690"
+      },
+      {
+        "label": "Accept away sends only after the durable queue write",
+        "url": "https://github.com/efrizalde/koko/pull/691"
+      },
+      {
+        "label": "List schedules across machines on mobile, with pause, resume and run now",
+        "url": "https://github.com/efrizalde/koko/pull/692"
+      },
+      {
+        "label": "Optionally open a thread at your last message",
+        "url": "https://github.com/efrizalde/koko/pull/693"
+      },
+      {
+        "label": "Bring a remote thread terminal back with its machine",
+        "url": "https://github.com/efrizalde/koko/pull/694"
+      },
+      {
+        "label": "Steer scheduled runs into a running turn when safe",
+        "url": "https://github.com/efrizalde/koko/pull/695"
+      },
+      {
+        "label": "Split environment and worktree rows",
+        "url": "https://github.com/efrizalde/koko/pull/696"
+      },
+      {
+        "label": "Validate image bytes before they reach a model",
+        "url": "https://github.com/efrizalde/koko/pull/697"
+      },
+      {
+        "label": "Rename a pull request title in place",
+        "url": "https://github.com/efrizalde/koko/pull/699"
+      },
+      {
+        "label": "Keep a failed chat prompt, typed text and Retry in place",
+        "url": "https://github.com/efrizalde/koko/pull/700"
+      },
+      {
+        "label": "A rewound reply must never return",
+        "url": "https://github.com/efrizalde/koko/pull/701"
+      },
+      {
+        "label": "Switch between recently used threads with a hold-to-preview shortcut",
+        "url": "https://github.com/efrizalde/koko/pull/702"
+      },
+      {
+        "label": "Search full thread history with results, dates and paging",
+        "url": "https://github.com/efrizalde/koko/pull/703"
+      },
+      {
+        "label": "Keep approval timeout and ended causes distinct from declines",
+        "url": "https://github.com/efrizalde/koko/pull/704"
+      },
+      {
+        "label": "Explorer opens files and the tree follows the checked-out commit",
+        "url": "https://github.com/efrizalde/koko/pull/705"
+      },
+      {
+        "label": "Retry a connection-failed editor save once on reconnect",
+        "url": "https://github.com/efrizalde/koko/pull/706"
+      },
+      {
+        "label": "Skip tunnel fake-IP addresses in pairing invitations",
+        "url": "https://github.com/efrizalde/koko/pull/707"
+      },
+      {
+        "label": "Continue the thread after a request-too-large rejection",
+        "url": "https://github.com/efrizalde/koko/pull/708"
+      },
+      {
+        "label": "Pass updated_at to the mobile archived toast",
+        "url": "https://github.com/efrizalde/koko/pull/727"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.5"
+      }
+    ]
+  },
+  {
     "version": "0.2.4",
     "channel": "Stable",
     "date": "2026-12-15",

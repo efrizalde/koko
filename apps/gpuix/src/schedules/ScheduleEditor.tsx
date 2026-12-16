@@ -44,8 +44,8 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
-import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
+import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
+import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
@@ -124,6 +124,7 @@ function draftOf(schedule: ListedSchedule): ScheduleDraft {
     timing: schedule.timing,
     time_zone: schedule.time_zone,
     thread_policy: schedule.thread_policy,
+    delivery: schedule.delivery ?? 'queue',
     missed: schedule.missed,
     enabled: schedule.enabled,
   }
@@ -183,6 +184,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       timing,
       time_zone: scheduleState().timeZone,
       thread_policy: target ? 'continue' : 'new_each',
+      delivery: 'queue',
       missed: missedDefault(timing.kind),
       enabled: true,
     }
@@ -324,18 +326,26 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     }
   }
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
-  const review = schedule ? repoReview(schedule, `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
+  const reviewAgent = `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`
+  const review = schedule ? (repoReview(schedule, reviewAgent) ?? proposalReview(schedule, reviewAgent)) : null
+  const proposed = !schedule?.repo && !!review
   const [approving, setApproving] = useState(false)
-  // Approves the content this page shows: the hash it was read with. A newer edit to the file is refused by the daemon.
+  // Approves the content this page shows: the hash it was read with. A newer edit (to the file, or the agent's revision) is
+  // refused by the daemon. Unsaved changes here would not be what gets approved, so approving waits until they are saved or undone.
   const approve = async () => {
-    if (!schedule?.repo || approving) return
+    const hash = schedule?.repo?.content_hash ?? schedule?.proposal?.content_hash
+    if (!schedule || !hash || approving || dirty) return
     setApproving(true)
     try {
-      await approveSchedule(schedule, schedule.repo.content_hash)
+      await approveSchedule(schedule, hash)
     } finally {
       setApproving(false)
     }
   }
+  // Opening a schedule clears its count of failed runs nobody has seen (#106).
+  useEffect(() => {
+    if (schedule && !schedule.unavailable && (schedule.unseen_failed_runs ?? 0) > 0) void markScheduleSeen(schedule)
+  }, [schedule?.id, schedule?.unseen_failed_runs])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -356,13 +366,13 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {review && (
         <div style={{ paddingTop: 10 }}>
           <ProblemRow
-            testId="schedule-shared"
+            testId={proposed ? 'schedule-proposed' : 'schedule-shared'}
             tone={review.tone}
-            icon={N.folder}
+            icon={proposed ? N.schedules : N.folder}
             title={review.title}
-            body={review.body}
-            detail={review.detail}
-            primary={review.approve ? { label: 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
+            body={dirty && review.approve ? `${review.body} Save or undo your changes to approve it.` : review.body}
+            detail={'detail' in review ? review.detail : undefined}
+            primary={review.approve && !dirty ? { label: proposed ? 'Approve' : 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
           />
         </div>
       )}
@@ -390,23 +400,35 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       )}
       {schedule?.paused_reason && !schedule.unavailable && (
         <div style={{ paddingTop: 10 }}>
-          <ProblemRow
-            testId="schedule-thread-moved"
-            tone="warning"
-            icon={N.laptop}
-            title={movedTarget ? `Its thread moved to ${movedName}` : 'Its thread moved'}
-            body={schedule.paused_reason}
-            primary={
-              movedTarget
-                ? { label: `Continue on ${movedName}`, busy: repointing, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
-                : { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
-            }
-            secondary={
-              movedTarget
-                ? { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
-                : { label: 'Resume anyway', testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
-            }
-          />
+          {pausedTitle(schedule.paused_reason) === 'Paused · needs permission' ? (
+            <ProblemRow
+              testId="schedule-permission-paused"
+              tone="warning"
+              icon={N.alert}
+              title="Paused · needs permission"
+              body={schedule.paused_reason}
+              primary={{ label: 'Resume', testId: 'schedule-resume-permission', onClick: () => void setScheduleEnabled(schedule, true) }}
+              secondary={{ label: 'Run now', testId: 'schedule-run-now-permission', onClick: () => void runScheduleNow(schedule) }}
+            />
+          ) : (
+            <ProblemRow
+              testId="schedule-thread-moved"
+              tone="warning"
+              icon={N.laptop}
+              title={movedTarget ? `Its thread moved to ${movedName}` : 'Its thread moved'}
+              body={schedule.paused_reason}
+              primary={
+                movedTarget
+                  ? { label: `Continue on ${movedName}`, busy: repointing, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
+                  : { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+              }
+              secondary={
+                movedTarget
+                  ? { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+                  : { label: 'Resume anyway', testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
+              }
+            />
+          )}
         </div>
       )}
       {lastFailed && (
@@ -511,6 +533,18 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               { value: 'new_each', label: 'Starts a new thread', detail: 'Each run is its own thread you can open.' },
               { value: 'continue', label: 'Adds to one thread', detail: 'Every run continues the same conversation.' },
               { value: 'fresh_session', label: 'Adds to one thread, new session', detail: 'Every run starts fresh, without the earlier runs’ context.' },
+            ]}
+          />
+        </FormRow>}
+        {draft.thread_policy === 'continue' && <FormRow label="If busy">
+          <MenuChip
+            testId="schedule-delivery"
+            label="If busy"
+            value={draft.delivery ?? 'queue'}
+            onChange={(value) => patch({ delivery: value as ScheduleDraft['delivery'] })}
+            options={[
+              { value: 'queue', label: 'Queue', detail: 'Wait behind the turn in progress, then run.' },
+              { value: 'steer_or_start', label: 'Steer or start', detail: 'Join the running turn when it is safe; otherwise queue and show Queued until delivered.' },
             ]}
           />
         </FormRow>}
@@ -991,7 +1025,7 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
       .then((next) => { if (live) { setRuns(next); setError('') } })
       .catch((e) => { if (live) setError(problemLine(e, { action: 'load the past runs' })) })
     return () => { live = false }
-  }, [schedule.id, schedule.last_run?.id, schedule.last_run?.outcome])
+  }, [schedule.id, schedule.last_run?.id, schedule.last_run?.outcome, schedule.last_run?.queued])
   return (
     <div testId="schedule-runs" style={{ display: 'flex', flexDirection: 'column', paddingTop: 36 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 8 }}>
@@ -1014,7 +1048,7 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
                 <Label color={t.textSecondary} size={12} lineHeight={16}>{(run.output ?? run.check_output)!.split('\n').slice(0, 3).join('\n')}</Label>
               )}
             </div>
-            {run.thread_id && (run.outcome === 'started' || run.outcome === 'failed') && (
+            {run.thread_id && (run.outcome === 'started' || run.outcome === 'failed' || run.queued) && (
               <Button testId={`schedule-run-open-${run.id}`} variant="ghost" size="sm" onClick={() => openThread(run.thread_id!, run.machine_id || schedule.holder || undefined)}>Open thread</Button>
             )}
           </div>

@@ -70,6 +70,9 @@ expression: schema_for!(Schedule)
     "thread_policy": {
       "$ref": "#/$defs/ScheduleThreadPolicy"
     },
+    "delivery": {
+      "$ref": "#/$defs/ScheduleDelivery"
+    },
     "missed": {
       "$ref": "#/$defs/ScheduleMissed"
     },
@@ -119,7 +122,7 @@ expression: schema_for!(Schedule)
       "type": "string"
     },
     "paused_reason": {
-      "description": "Why the daemon paused this schedule on its own (the kept thread moved to another machine), worded\nfor a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.",
+      "description": "Why the daemon paused this schedule on its own (the kept thread moved to another machine, or two\nscheduled runs in a row needed permission nobody answered, #460), worded for a person. Set only\nwhile `enabled` is false for that reason; resuming or re-pointing clears it.",
       "type": [
         "string",
         "null"
@@ -153,6 +156,23 @@ expression: schema_for!(Schedule)
           "type": "null"
         }
       ]
+    },
+    "proposal": {
+      "description": "Set when an agent proposed this schedule (#106). It runs only while a person approved its current content; an\nagent's revision or an edit of what it runs or when changes that content, so it waits for approval again.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScheduleProposal"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unseen_failed_runs": {
+      "description": "Failed runs since a person last opened this schedule (#106). Opening it (`schedules.mark_seen`) clears the count.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
     }
   },
   "required": [
@@ -425,6 +445,21 @@ expression: schema_for!(Schedule)
         }
       ]
     },
+    "ScheduleDelivery": {
+      "description": "How a run for a kept thread is delivered while a turn is in progress (#531).",
+      "oneOf": [
+        {
+          "description": "Wait in the thread's queue behind the turn in progress.",
+          "type": "string",
+          "const": "queue"
+        },
+        {
+          "description": "Steer into the running turn when it can accept the prompt safely; start a turn when idle,\nand queue instead whenever steering is unsafe or refused.",
+          "type": "string",
+          "const": "steer_or_start"
+        }
+      ]
+    },
     "ScheduleMissed": {
       "description": "What happens to a due time that passed while the daemon was off or asleep.",
       "oneOf": [
@@ -490,6 +525,10 @@ expression: schema_for!(Schedule)
         },
         "outcome": {
           "$ref": "#/$defs/ScheduleRunOutcome"
+        },
+        "queued": {
+          "description": "A steer-or-start run whose prompt is waiting in the kept thread's queue (#531): the outcome\nstays `starting` and this is set until the agent actually receives the prompt, then the run\nbecomes `started`. Omitted when false, so older machines still decode the row.",
+          "type": "boolean"
         },
         "reason": {
           "type": [
@@ -566,7 +605,7 @@ expression: schema_for!(Schedule)
           "const": "starting"
         },
         {
-          "description": "The thread got the prompt (or queued it behind the turn in progress).",
+          "description": "The agent got the prompt. A queue-delivery run also reads this once its prompt is queued\nbehind the turn in progress, as it always has; a steer-or-start run queued instead stays\n`starting` with `queued` set until delivery.",
           "type": "string",
           "const": "started"
         },
@@ -645,6 +684,45 @@ expression: schema_for!(Schedule)
       },
       "required": [
         "key",
+        "content_hash"
+      ]
+    },
+    "ScheduleProposal": {
+      "description": "An agent's proposal behind a schedule (#106), and whether a person approved its current content.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "description": "The thread whose agent proposed it.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "proposed_at": {
+          "description": "When the latest revision was proposed or edited.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "revision": {
+          "description": "1 for the first proposal; each change to what it runs or when adds one. Its runs keep their history across revisions.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "content_hash": {
+          "description": "SHA-256 (hex) of what the schedule runs and when, as it is now.",
+          "type": "string"
+        },
+        "approved_hash": {
+          "description": "The content hash a person approved. The schedule runs only while it equals `content_hash`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "thread_id",
+        "proposed_at",
+        "revision",
         "content_hash"
       ]
     }

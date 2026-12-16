@@ -194,9 +194,16 @@ describe('the Older group and the Archived row', () => {
     expect(pinned[0]).toMatchObject({ hasCoordinator: true })
   })
 
-  test('inactive threads wait in a collapsed Older group below the rest', () => {
+  test('inactive threads wait in a collapsed Settled group below the rest', () => {
     expect(keys(buildRows(input([thread('a'), old('b'), thread('c'), old('d')])))).toEqual(['a', 'c', 'p:older'])
     expect(buildRows(input([old('b')])).find((row) => row.kind === 'older')).toMatchObject({ open: false })
+  })
+
+  test('Projects rows offer Settle, and settled rows offer Reopen', () => {
+    const rows = buildRows(input([thread('a'), thread('run', { status: 'running' }), old('b')], { nav: { ...nav, olderOpen: { p: true } } }))
+    expect(rows.find((row) => row.key === 'a')).toMatchObject({ settle: 'settle' })
+    expect(rows.find((row) => row.key === 'run')).toMatchObject({ settle: undefined })
+    expect(rows.find((row) => row.key === 'b')).toMatchObject({ settle: 'reopen' })
   })
 
   test('opening it lists them, and the project remembers', () => {
@@ -224,6 +231,14 @@ describe('the Older group and the Archived row', () => {
   test('a filter lists every match together', () => {
     const rows = buildRows(input([thread('a', { pinned: true }), old('b', { pinned: false })], { nav: { ...nav, filter: { threads: 'all' as const, agent: 'claude-code' as const, tag: null } } }))
     expect(rows.some((row) => row.kind === 'older')).toBe(false)
+  })
+
+  test('snoozed threads leave the active list for their own group and Activity section', () => {
+    const snoozed = (id: string, extra: Partial<Thread> = {}) => thread(id, { snoozed_until: '2026-10-21T09:00:00Z', ...extra })
+    expect(keys(buildRows(input([thread('a'), snoozed('b'), thread('c')])))).toEqual(['a', 'c', 'p:snoozed'])
+    expect(keys(buildRows(input([thread('a'), snoozed('b')], { nav: { ...nav, snoozedOpen: { p: true } } })))).toEqual(['a', 'p:snoozed', 'b'])
+    const rows = buildRows(input([thread('a'), snoozed('b', { pinned: true }), snoozed('ask', { status: 'awaiting-approval' })], { nav: activity }))
+    expect(keys(rows)).toEqual(['activity:active', 'a', 'ask', 'activity:snoozed', 'b'])
   })
 
   test('a project with archived threads ends with its Archived row', () => {

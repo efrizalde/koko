@@ -1,6 +1,10 @@
 // The Summary heading: repo badge · #n · state pill on one line, the title, then who wants to merge what into where. The project and
 // the branch pair are not repeated (the list header already names the project).
+import { useEffect, useRef, useState } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { Icon } from '../../icons.tsx'
+import { IconButton } from '../../kit/IconButton.tsx'
+import { TextField } from '../../kit/Field.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Avatar } from '../../kit/Avatar.tsx'
 import { SwapOnChange } from '../../motion/kit.tsx'
@@ -13,7 +17,7 @@ import { column, row } from '../../usage/controls.tsx'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { RepoBadge } from '../list/parts.tsx'
 import { isGitLabMergeRequest } from "../../../../../packages/koko-client/src/pullRequests.ts"
-import { wantsToMerge } from './model.ts'
+import { actionFailure, canRenameTitle, checkTitle, titleLimit, wantsToMerge } from './model.ts'
 
 /** The state pill. When the state changes after the pull request opened (a merge), the label swaps and the pill pops (`t-pop`, once). */
 export function StatePill({ pr }: { pr: PrDetailResult['pull_request'] }) {
@@ -32,7 +36,92 @@ function Branch({ name }: { name: string }) {
   return <div style={{ ...row, height: 20, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, t.variant === 'dark' ? 0.06 : 0.05), flexShrink: 1 }}><Label color={t.text} size={12} lineHeight={16} font={FONT_MONO} truncate>{name}</Label></div>
 }
 
-export function Heading({ detail, projectId, repo, repoName, compact }: { detail: PrDetailResult; projectId: string; /** A group member's path. */ repo?: string; repoName: string; compact: boolean }) {
+/**
+ * The title, with a pencil beside it when this account may rename. The field
+ * takes the title's place at the same height, so the diff stat and checks
+ * around it do not move: Enter or blur saves, Escape cancels, an empty or
+ * over-limit title is refused with the field kept open, and focus returns to
+ * the pencil after an Enter save or a cancel (a blur save leaves focus where
+ * the user put it). The parent shows the new title at once and rolls back
+ * with `renameError` if the host refuses.
+ */
+function Title({ detail, compact, onRename, renameError }: { detail: PrDetailResult; compact: boolean; onRename?: (title: string) => Promise<boolean>; renameError?: string | null }) {
+  const t = useTheme()
+  const { renderer } = useGpuix()
+  const p = detail.pull_request
+  const gitlab = isGitLabMergeRequest(p.url)
+  const noun = gitlab ? 'merge request' : 'pull request'
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(p.title)
+  const [fieldError, setFieldError] = useState<string | null>(null)
+  const [dismissedError, setDismissedError] = useState<string | null>(null)
+  const editingRef = useRef(false)
+  const returnFocus = useRef(false)
+  const pencil = useRef<PublicInstance | null>(null)
+  const size = compact ? 20 : 22
+  const lineHeight = compact ? 26 : 28
+  useEffect(() => {
+    if (!editing && returnFocus.current) {
+      returnFocus.current = false
+      if (pencil.current) renderer?.focusElement?.(pencil.current.id)
+    }
+  }, [editing, renderer])
+  const close = (focusPencil: boolean) => {
+    editingRef.current = false
+    returnFocus.current = focusPencil
+    setFieldError(null)
+    setEditing(false)
+  }
+  const begin = () => {
+    setDraft(p.title)
+    setFieldError(null)
+    setDismissedError(renameError ?? null)
+    editingRef.current = true
+    setEditing(true)
+  }
+  const cancel = () => { if (editingRef.current) close(true) }
+  const save = (fromBlur: boolean) => {
+    if (!editingRef.current) return
+    const checked = checkTitle(draft, titleLimit(p.url), noun)
+    if (!checked.ok) { setFieldError(checked.error); return }
+    close(!fromBlur)
+    if (checked.title !== p.title) void onRename?.(checked.title)
+  }
+  const shownError = editing ? fieldError : renameError && renameError !== dismissedError ? actionFailure(renameError) : null
+  return (
+    <div style={{ ...column, gap: 4 }}>
+      <div style={{ ...row, alignItems: 'flex-start', gap: 6, minHeight: lineHeight }}>
+        {editing ? (
+          <TextField
+            autoFocus
+            label={`${gitlab ? 'Merge request' : 'Pull request'} title`}
+            testId="pr-title-input"
+            value={draft}
+            invalid={!!fieldError}
+            onChange={value => { setDraft(value); setFieldError(null) }}
+            onSubmit={() => save(false)}
+            onBlur={() => save(true)}
+            onKeyDown={e => { if (e.key === 'escape') cancel() }}
+            style={{ fontSize: size, fontWeight: 600 }}
+            shell={{ flexGrow: 1, minWidth: 0, height: lineHeight }}
+          />
+        ) : (
+          <>
+            <Label color={t.text} size={size} lineHeight={lineHeight} weight={600} style={{ flexGrow: 1, minWidth: 0 }}>{p.title}</Label>
+            {onRename && canRenameTitle(detail) && (
+              <div style={{ paddingTop: 2 }}>
+                <IconButton ref={pencil} icon={N.pencil} label={`Rename ${noun} title`} testId="pr-title-rename" size="sm" onClick={begin} />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+      {shownError && <div testId="pr-title-error"><Label color={t.red} size={12.5} lineHeight={18}>{shownError}</Label></div>}
+    </div>
+  )
+}
+
+export function Heading({ detail, projectId, repo, repoName, compact, onRename, renameError }: { detail: PrDetailResult; projectId: string; /** A group member's path. */ repo?: string; repoName: string; compact: boolean; onRename?: (title: string) => Promise<boolean>; renameError?: string | null }) {
   const t = useTheme()
   const p = detail.pull_request
   return (
@@ -43,7 +132,7 @@ export function Heading({ detail, projectId, repo, repoName, compact }: { detail
         <Label color={t.textTertiary} size={12.5} lineHeight={18}>·</Label>
         <StatePill pr={p} />
       </div>
-      <Label color={t.text} size={compact ? 20 : 22} lineHeight={compact ? 26 : 28} weight={600}>{p.title}</Label>
+      <Title detail={detail} compact={compact} onRename={onRename} renameError={renameError} />
       <div style={{ ...row, flexWrap: 'wrap', gap: 6, rowGap: 4 }}>
         <Avatar login={p.author} url={p.author_avatar_url} size={compact ? 18 : 20} />
         <Label color={t.text} size={13} lineHeight={20} weight={500}>{p.author}</Label>

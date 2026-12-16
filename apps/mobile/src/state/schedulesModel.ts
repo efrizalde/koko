@@ -1,0 +1,161 @@
+// Schedules on the phone (#200): what one row says. Read-only first: the list across machines, with pause, resume and run
+// now; creating, editing, deleting and approving stay on the computer for now. The words follow the desktop's
+// (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
+// rules are tested alone.
+import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
+import type { MachineId, Schedule, ScheduleTiming } from "../../../../packages/koko-client/src/types";
+
+/** A schedule as the phone lists it: the machine that keeps it, and whether that list is the last known copy. */
+export type ListedSchedule = Schedule & { holder: MachineId; unavailable?: boolean };
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEKDAYS = "1,2,3,4,5";
+
+/** "Monday", "Monday and Friday", "Monday, Wednesday, and Friday". */
+export function joinWords(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const shortDateFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+/** "09:00" → "9:00 AM" (or "09:00" where the phone uses a 24-hour clock). */
+export function clockLabel(time: string): string {
+  const [hour, minute] = time.split(":").map(Number);
+  return timeFormat.format(new Date(2000, 0, 1, hour ?? 0, minute ?? 0));
+}
+
+/** "Weekdays at 9:00 AM", "Every 4 hours", "Once, Thu, Dec 3". The clock time is the schedule's own time zone's. */
+export function timingShort(timing: ScheduleTiming): string {
+  switch (timing.kind) {
+    case "once":
+      return `Once, ${shortDateFormat.format(new Date(timing.at))}`;
+    case "every_hours":
+      return timing.hours === 1 ? "Every hour" : `Every ${timing.hours} hours`;
+    case "after_finish":
+      return timing.minutes === 1 ? "1 min after it finishes" : `${timing.minutes} min after it finishes`;
+    case "daily":
+      return `Every day at ${clockLabel(timing.time)}`;
+    case "weekly":
+      return weeklyShort(timing.days, timing.time);
+    case "cron": {
+      const read = cronDayAndTime(timing.expr);
+      return read ? weeklyShort(read.days, read.time) : "Custom timing";
+    }
+  }
+}
+
+function weeklyShort(daySet: readonly number[], time: string): string {
+  const sorted = [...new Set(daySet)].sort();
+  const at = clockLabel(time);
+  if (sorted.length === 7) return `Every day at ${at}`;
+  if (sorted.join() === WEEKDAYS) return `Weekdays at ${at}`;
+  if (sorted.join() === "0,6") return `Weekends at ${at}`;
+  if (sorted.length === 0) return "On no days yet";
+  if (sorted.length === 1) return `${DAY_NAMES[sorted[0]!]}s at ${at}`;
+  return `${joinWords(sorted.map((d) => DAY_NAMES[d]!.slice(0, 3)))} at ${at}`;
+}
+
+/** A clock time in the timing is read in the schedule's time zone; one that isn't the phone's is named after it. */
+export function timingLine(schedule: Pick<Schedule, "timing" | "time_zone">, phoneZone: string): string {
+  const short = timingShort(schedule.timing);
+  const clocked = schedule.timing.kind === "daily" || schedule.timing.kind === "weekly" || (schedule.timing.kind === "cron" && !!cronDayAndTime(schedule.timing.expr));
+  return clocked && schedule.time_zone && phoneZone && schedule.time_zone !== phoneZone ? `${short} (${schedule.time_zone})` : short;
+}
+
+function sameDay(a: Date, b: Date) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/** In the phone's time zone: "Today 9:00 AM", "Tomorrow 9:00 AM", "Fri 9:00 AM" within a week, else "Dec 4, 9:00 AM". */
+export function whenLabel(iso: string, now = new Date()): string {
+  const at = new Date(iso);
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  if (sameDay(at, now)) return `Today ${timeFormat.format(at)}`;
+  if (sameDay(at, tomorrow)) return `Tomorrow ${timeFormat.format(at)}`;
+  const ahead = (at.getTime() - now.getTime()) / 86_400_000;
+  if (ahead > 0 && ahead < 6) return weekdayFormat.format(at);
+  return dateFormat.format(at);
+}
+
+/** A shared schedule (#300) that waits for its approval on the computer that keeps it. */
+export function needsApproval(schedule: Pick<Schedule, "repo">): boolean {
+  const repo = schedule.repo;
+  return !!repo && !repo.retired_at && !!repo.content_hash && repo.approved_hash !== repo.content_hash;
+}
+
+/**
+ * Which machine has to be awake for a run: the one that keeps the timer, and the one that runs it when that is another.
+ * `holder` is the keeping machine's id and `keeper` its name.
+ */
+export function awakeLine(schedule: Pick<Schedule, "machine">, holder: MachineId, keeper: string): string {
+  const machine = schedule.machine;
+  if (machine.kind === "home" || (machine.kind === "fixed" && machine.machine_id === holder)) return `Needs ${keeper} awake`;
+  if (machine.kind === "fixed") return `Needs ${keeper} and ${machine.name} online`;
+  return `Needs ${keeper} awake · runs on any computer`;
+}
+
+export type RowTone = "normal" | "muted" | "danger";
+
+export interface ScheduleRowModel {
+  /** How often, or what holds it: a pause, a wait, a failed run, an away machine. */
+  line: { text: string; tone: RowTone };
+  /** "Next run Today 9:00 AM · Needs fedora awake". */
+  detail: string;
+  /** Pause, Resume and Run now, or why not. */
+  canPause: boolean;
+  canResume: boolean;
+  canRun: boolean;
+  /** Why the actions can't be taken now, said on the row's menu. */
+  blocked?: string;
+}
+
+/** What one row says and offers. `keeper` is the name of the machine that keeps it. */
+export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone: string, now = new Date()): ScheduleRowModel {
+  const timing = timingLine(schedule, phoneZone);
+  const awake = awakeLine(schedule, schedule.holder, keeper);
+  const approval = needsApproval(schedule);
+  const retired = !!schedule.repo?.retired_at;
+  const blocked = schedule.unavailable
+    ? `${keeper} is offline. This is its last known copy; try again when it’s back.`
+    : approval
+      ? `Review and approve it on ${keeper} first.`
+      : retired
+        ? "It was removed from the repository, so it won’t run again."
+        : undefined;
+  const actionable = !blocked;
+  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, ...(blocked ? { blocked } : {}) };
+  const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
+  const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
+  const line = ((): ScheduleRowModel["line"] => {
+    if (schedule.unavailable) return { text: `${keeper} is offline · last known: ${timing}`, tone: "muted" };
+    if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };
+    if (retired) return { text: "Removed from the repository", tone: "muted" };
+    if (schedule.waiting_reason) return { text: schedule.waiting_reason.startsWith("Waiting for a slot") ? "Waiting for a slot" : `Waiting for ${keeper} to wake`, tone: "muted" };
+    if (schedule.last_run?.outcome === "failed") return { text: schedule.last_run.thread_id ? `Last run failed · ${timing}` : `Last run didn’t start · ${timing}`, tone: "danger" };
+    if (!schedule.enabled) return { text: schedule.paused_reason ? `Paused · its thread moved` : `Paused · ${timing}`, tone: "muted" };
+    if (schedule.timing.kind === "once" && !schedule.next_run_at) return { text: "Done", tone: "muted" };
+    return { text: timing, tone: "normal" };
+  })();
+  return { line, detail, ...base };
+}
+
+/** The machine groups the list shows, each machine's schedules newest first. Machines with none are left out. */
+export function groupByMachine<M extends { machineId: MachineId }>(schedules: readonly ListedSchedule[], machines: readonly M[]): { machine: M; schedules: ListedSchedule[]; offline: boolean }[] {
+  const groups: { machine: M; schedules: ListedSchedule[]; offline: boolean }[] = [];
+  for (const machine of machines) {
+    const mine = schedules.filter((s) => s.holder === machine.machineId).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    if (mine.length) groups.push({ machine, schedules: mine, offline: mine.every((s) => s.unavailable) });
+  }
+  return groups;
+}
+
+/** Each machine's last list, merged: an away machine's rows are its saved copy, marked unavailable. */
+export function mergeLists(lists: Readonly<Record<MachineId, { schedules: readonly Schedule[]; offline: boolean }>>): ListedSchedule[] {
+  return Object.entries(lists).flatMap(([holder, list]) => list.schedules.map((schedule) => ({ ...schedule, holder, ...(list.offline ? { unavailable: true } : {}) })));
+}

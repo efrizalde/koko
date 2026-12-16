@@ -10,8 +10,12 @@ fn layout_update(thread: &Thread, diff_layout: Option<Option<DiffLayout>>) -> me
         effort: None,
         keep_out_of_older: None,
         move_out_of_older: false,
+        settle: false,
         diff_layout,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
+        interaction_mode: None,
     }
 }
 

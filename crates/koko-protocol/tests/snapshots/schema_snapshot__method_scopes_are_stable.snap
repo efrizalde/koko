@@ -180,6 +180,8 @@ expression: scopes
   - "orchestration:operate"
 - - threads.archive
   - "orchestration:operate"
+- - threads.archive_preview
+  - "orchestration:operate"
 - - threads.unarchive
   - "orchestration:operate"
 - - threads.send
@@ -259,6 +261,10 @@ expression: scopes
 - - queue.merge
   - "orchestration:operate"
 - - threads.pins.set
+  - "orchestration:operate"
+- - threads.unread.list
+  - "orchestration:read"
+- - threads.unread.set
   - "orchestration:operate"
 - - threads.release
   - "orchestration:operate"
@@ -640,6 +646,20 @@ expression: scopes
   - "machine:delegate"
 - - peer.thread.send
   - "machine:delegate"
+- - mcp_gateway.get
+  - "orchestration:read"
+- - mcp_gateway.set_enabled
+  - "orchestration:operate"
+- - mcp_gateway.save_server
+  - "orchestration:operate"
+- - mcp_gateway.remove_server
+  - "orchestration:operate"
+- - mcp_gateway.check
+  - "orchestration:operate"
+- - mcp_gateway.operations
+  - "orchestration:read"
+- - mcp_gateway.found
+  - "orchestration:read"
 - - schedules.list
   - "orchestration:read"
 - - schedules.get
@@ -671,6 +691,8 @@ expression: scopes
 - - schedules.approve
   - "orchestration:operate"
 - - schedules.share
+  - "orchestration:operate"
+- - schedules.mark_seen
   - "orchestration:operate"
 - - threads.fork_note
   - "orchestration:read"

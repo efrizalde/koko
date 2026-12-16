@@ -111,7 +111,7 @@ impl Orchestrator {
         let flagged = self.stale_notes_off_thread(params.project_id).await?;
         ensure!(!flagged.is_empty(), "None of this project's notes looks outdated right now.");
         ensure!(matches!(lead.status, ThreadStatus::Idle | ThreadStatus::Failed), "Wait for the Coordinator to finish, then try again.");
-        self.send_with_id(lead.id, Uuid::now_v7(), tidy_message(), false, false).await.map_err(|error| {
+        self.send_with_id(lead.id, Uuid::now_v7(), tidy_message(), false, false, None).await.map_err(|error| {
             if error.downcast_ref::<super::ThreadBusy>().is_some() {
                 anyhow!("Wait for the Coordinator to finish, then try again.")
             } else {

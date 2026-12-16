@@ -348,7 +348,7 @@ impl Orchestrator {
             // thread's queue until a person sends again, so a failed recipient (for
             // example a delegated child that failed) is started directly.
             if recipient.status == ThreadStatus::Failed {
-                match self.send_with_id(recipient.id, record.id, queued.message.clone(), false, false).await {
+                match self.send_with_id(recipient.id, record.id, queued.message.clone(), false, false, None).await {
                     // A Coordinator refreshing its context queued it for its fresh session.
                     Ok((_, _, super::Admission::Queued)) => return Ok(ThreadMessageState::Queued),
                     Ok(_) => return Ok(ThreadMessageState::Delivered),

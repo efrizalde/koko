@@ -200,6 +200,24 @@ jobs:
         # process never exits into a named failure within a minute instead of a stuck job.
         run: node --experimental-strip-types --test --test-timeout=60000 packages/koko-client/tests/*.test.mjs
 
+  gpuix-windows:
+    # The Windows clipboard is read and written in process through user32 (apps/gpuix/src/platform/winClipboard.ts).
+    # Its round trip through the real system clipboard runs here; the file needs no packages, only Bun.
+    name: gpuix (windows clipboard)
+    needs: changes
+    if: needs.changes.outputs.gpuix == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+          no-cache: true
+      - name: clipboard round trip
+        working-directory: apps/gpuix
+        run: bun test src/platform/winClipboard.test.ts
+
   security:
     name: security
     needs: changes
@@ -216,7 +234,7 @@ jobs:
     # rule needs only this name.
     name: CI
     if: always()
-    needs: [changes, fmt, clippy, test, release, gpuix, security]
+    needs: [changes, fmt, clippy, test, release, gpuix, gpuix-windows, security]
     runs-on: ubuntu-24.04
     steps:
       - env:

@@ -153,6 +153,7 @@ impl Orchestrator {
                 timing: draft.timing,
                 time_zone: draft.time_zone,
                 thread_policy: draft.thread_policy,
+                delivery: draft.delivery,
                 missed: draft.missed,
                 enabled: false,
                 next_run_at: None,
@@ -164,6 +165,8 @@ impl Orchestrator {
                 home_machine_id: String::new(),
                 paused_reason: None,
                 waiting_reason: None,
+                proposal: None,
+                unseen_failed_runs: 0,
                 moved_thread: None,
                 repo: Some(ScheduleRepoSource {
                     key: key.into(),
@@ -203,6 +206,7 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled,
             next_run_at,
@@ -246,6 +250,9 @@ impl Orchestrator {
     pub fn schedule_approve(&self, params: SchedulesApproveParams) -> Result<Schedule> {
         let _sync = self.inner.schedules.repo_sync.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        if schedule.repo.is_none() && schedule.proposal.is_some() {
+            return self.approve_proposal(schedule, &params.content_hash);
+        }
         if schedule.repo.is_none() {
             return Err(ScheduleError::Invalid("This schedule isn’t from the repository, so it needs no approval.".into()).into());
         }
@@ -287,6 +294,8 @@ impl Orchestrator {
         if !self.inner.store.schedule_save(&approved)? {
             return Err(ScheduleError::NotFound.into());
         }
+        // Approving is a person resuming it: the permission-block count starts over (#460).
+        self.clear_permission_blocks(approved.id);
         self.publish_schedule(approved.id);
         Ok(self.stamp(self.inner.store.schedule_get(approved.id)?.ok_or(ScheduleError::NotFound)?))
     }
@@ -373,6 +382,10 @@ impl Orchestrator {
         let saved = Schedule { enabled, next_run_at, paused_reason: None, moved_thread: None, updated_at: now, ..schedule };
         if !self.inner.store.schedule_save(&saved)? {
             return Err(ScheduleError::NotFound.into());
+        }
+        if enabled {
+            // A manual resume starts the permission-block count over (#460).
+            self.clear_permission_blocks(saved.id);
         }
         self.publish_schedule(saved.id);
         self.inner.store.schedule_get(saved.id)?.ok_or_else(|| ScheduleError::NotFound.into())

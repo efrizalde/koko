@@ -17,7 +17,7 @@ fn idle_fixture(mode: IdleCompaction) -> (Fixture, Arc<std::sync::Mutex<Vec<Scri
 fn finished_turn(fixture: &Fixture, thread: &Thread, text: &str, used: u64, expires: Option<chrono::DateTime<chrono::Utc>>) -> TurnId {
     let turn_id = Uuid::now_v7();
     let emit = |payload| fixture.orchestrator.emit(thread.id, Some(turn_id), payload).unwrap();
-    emit(EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text) });
+    emit(EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text), interaction_mode: Default::default() });
     emit(EventPayload::ProviderUsageUpdated {
         usage: ProviderUsage {
             context: Some(ContextUsage { used_tokens: used, window_tokens: 1_000_000 }),
@@ -31,6 +31,7 @@ fn finished_turn(fixture: &Fixture, thread: &Thread, text: &str, used: u64, expi
         cost_usd: None,
         duration_ms: 1,
         terminal_message_id: None,
+        quiet: false,
     });
     turn_id
 }

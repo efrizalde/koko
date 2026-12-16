@@ -13,7 +13,8 @@ import { Files } from "../src/features/Files";
 import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
-import { showArchivedToast } from "../src/features/threadActions";
+import { showArchivedToast, snoozeThread, togglePinThread, wakeThread } from "../src/features/threadActions";
+import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
 import {
   errorText,
@@ -150,13 +151,25 @@ export default function Workspace() {
                 <ListRow
                   title={thread.pinned ? "Unpin thread" : "Pin thread"}
                   leading="pin"
-                  onPress={() =>
-                    void run(
-                      () => rpc("threads.update", { thread_id: thread.id, pinned: !thread.pinned }),
-                      thread.pinned ? "Thread unpinned" : "Thread pinned",
-                    )
-                  }
+                  onPress={() => void run(() => togglePinThread(thread))}
                 />
+                {thread.status !== "archived" && isSnoozed(thread) ? (
+                  <ListRow
+                    title={`Wake thread (snoozed ${wakeLabel(thread)})`}
+                    leading="bell"
+                    onPress={() => void run(() => wakeThread(thread))}
+                  />
+                ) : null}
+                {thread.status !== "archived"
+                  ? SNOOZE_PRESETS.map((preset) => (
+                      <ListRow
+                        key={preset.id}
+                        title={`Snooze ${preset.label.toLowerCase()}`}
+                        leading="moon"
+                        onPress={() => void run(() => snoozeThread(thread, preset.choice(new Date())))}
+                      />
+                    ))
+                  : null}
                 <ListRow
                   title="Agent, model and permissions"
                   leading="slider.horizontal.3"
@@ -201,18 +214,25 @@ export default function Workspace() {
                     title="Archive thread"
                     leading="archivebox"
                     onPress={() =>
-                      confirm({
-                        title: "Archive this thread?",
-                        message: "You can find it in the Archived filter in Threads.",
-                        confirm: "Archive",
-                        destructive: false,
-                        onConfirm: () =>
-                          void run(async () => {
-                            await rpc("threads.archive", { thread_id: thread.id });
-                            showArchivedToast(thread.id);
-                            router.dismissTo("/library");
-                          }),
-                      })
+                      void (async () => {
+                        // Finished children archive with it (#457): name how many.
+                        const preview = await rpc("threads.archive_preview", { thread_id: thread.id }).catch(() => null);
+                        const children = preview?.archived_child_thread_ids?.length ?? 0;
+                        confirm({
+                          title: "Archive this thread?",
+                          message: children
+                            ? `${children} finished child thread${children === 1 ? "" : "s"} will archive with it. You can find them in the Archived filter in Threads.`
+                            : "You can find it in the Archived filter in Threads.",
+                          confirm: "Archive",
+                          destructive: false,
+                          onConfirm: () =>
+                            void run(async () => {
+                              const result = await rpc("threads.archive", { thread_id: thread.id });
+                              showArchivedToast(thread.id, thread.updated_at, result?.archived_child_thread_ids?.length ?? 0);
+                              router.dismissTo("/library");
+                            }),
+                        });
+                      })()
                     }
                   />
                 )}

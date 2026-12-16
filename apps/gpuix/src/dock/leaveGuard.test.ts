@@ -26,6 +26,15 @@ describe('leave decision', () => {
     expect(leaveDecision(buffer({ conflict: { content: 'theirs', version: 'v2' }, error: new Error('disk full') }), true)).toBe('block-conflict')
   })
 
+  test('a file the checkout deleted blocks leaving like a conflict, never flushed (#591)', () => {
+    const gone = buffer({ gone: true })
+    expect(leaveDecision(gone, true)).toBe('block-conflict')
+    expect(leaveDecision(gone, false)).toBe('block-conflict')
+    const notice = leaveNotice(gone, 'app.ts')
+    expect(notice.title).toBe('app.ts was deleted on disk')
+    expect(notice.discard).toBe('Reload')
+  })
+
   test('pending edits flush first only while autosave is on; manual drafts stay with their dot', () => {
     expect(leaveDecision(buffer(), true)).toBe('flush')
     expect(leaveDecision(buffer(), false)).toBe('allow')

@@ -59,6 +59,9 @@ pub struct CreateArgs {
     /// Continue one thread, each run in a new agent session (implies --keep-thread).
     #[arg(long)]
     fresh_session: bool,
+    /// With --keep-thread, steer into the thread's running turn when safe instead of queueing behind it.
+    #[arg(long)]
+    steer: bool,
     /// Skip runs missed while the daemon was off, instead of running once when it's back.
     #[arg(long)]
     skip_missed: bool,
@@ -133,7 +136,8 @@ fn timing_label(timing: &ScheduleTiming) -> String {
 fn render(schedule: &Schedule) {
     let next = match (&schedule.waiting_reason, schedule.enabled, schedule.next_run_at) {
         (Some(reason), _, _) => reason.clone(),
-        (_, false, _) => "paused".to_string(),
+        // Paused by the daemon itself: say why, with the way out (#460).
+        (_, false, _) => schedule.paused_reason.clone().unwrap_or_else(|| "paused".to_string()),
         (_, true, Some(next)) => format!("next {}", next.with_timezone(&Local).format("%a %Y-%m-%d %H:%M")),
         (_, true, None) => "waiting for the current run to finish".to_string(),
     };
@@ -222,6 +226,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 time_zone,
                 keep_thread,
                 fresh_session,
+                steer,
                 skip_missed,
                 paused,
                 check,
@@ -256,6 +261,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 } else {
                     ScheduleThreadPolicy::NewEach
                 },
+                delivery: if steer { ScheduleDelivery::SteerOrStart } else { ScheduleDelivery::Queue },
                 missed: if skip_missed { ScheduleMissed::Skip } else { ScheduleMissed::RunOnce },
                 enabled: !paused,
             };
@@ -268,6 +274,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&run)?);
             } else {
                 match (run.outcome, run.thread_id) {
+                    _ if run.queued => println!("queued behind the turn in progress"),
                     (ScheduleRunOutcome::Started, Some(thread)) => println!("started thread {thread}"),
                     (ScheduleRunOutcome::Succeeded, _) => {
                         println!("script finished");

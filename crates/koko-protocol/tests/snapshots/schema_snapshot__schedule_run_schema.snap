@@ -55,6 +55,10 @@ expression: schema_for!(ScheduleRun)
     "outcome": {
       "$ref": "#/$defs/ScheduleRunOutcome"
     },
+    "queued": {
+      "description": "A steer-or-start run whose prompt is waiting in the kept thread's queue (#531): the outcome\nstays `starting` and this is set until the agent actually receives the prompt, then the run\nbecomes `started`. Omitted when false, so older machines still decode the row.",
+      "type": "boolean"
+    },
     "reason": {
       "type": [
         "string",
@@ -130,7 +134,7 @@ expression: schema_for!(ScheduleRun)
           "const": "starting"
         },
         {
-          "description": "The thread got the prompt (or queued it behind the turn in progress).",
+          "description": "The agent got the prompt. A queue-delivery run also reads this once its prompt is queued\nbehind the turn in progress, as it always has; a steer-or-start run queued instead stays\n`starting` with `queued` set until delivery.",
           "type": "string",
           "const": "started"
         },

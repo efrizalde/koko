@@ -139,7 +139,7 @@ impl ProcessTree {
     }
 
     /// Kill the group now, for a process that ignored `terminate`.
-    pub(crate) fn kill_now(mut self) {
+    pub fn kill_now(mut self) {
         self.take_reaper().force_kill();
         std::mem::forget(self);
     }

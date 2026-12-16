@@ -1,7 +1,7 @@
 // Archive search filters compose into one daemon call; hits say why they matched.
 import { expect, test } from 'bun:test'
 import type { ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
-import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, matchReason, updatedAfterFor } from './archiveSearch.ts'
+import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, updatedAfterFor } from './archiveSearch.ts'
 
 const now = new Date('2026-12-08T12:00:00Z')
 
@@ -39,4 +39,16 @@ test('the empty state knows whether filters narrowed anything', () => {
   expect(filtersActive(EMPTY_ARCHIVE_FILTERS)).toBe(false)
   expect(filtersActive({ ...EMPTY_ARCHIVE_FILTERS, hasChanges: true })).toBe(true)
   expect(filtersActive({ ...EMPTY_ARCHIVE_FILTERS, query: '  ' })).toBe(false)
+})
+
+test('children archived with a parent fold into its row; a child-title match keeps its row', () => {
+  const hit = (id: string, title: string, archived_with?: string) =>
+    ({ thread: { id, title, ...(archived_with ? { archived_with } : {}) } }) as unknown as ThreadSearchHit
+  const folded = foldArchivedHits([hit('p', 'Parent'), hit('c1', 'Child one', 'p'), hit('c2', 'Child two', 'p'), hit('q', 'Other')])
+  expect(folded.map((row) => [row.hit.thread.id, row.childTitles])).toEqual([
+    ['p', ['Child one', 'Child two']],
+    ['q', []],
+  ])
+  const orphan = foldArchivedHits([hit('c1', 'Child one', 'p')])
+  expect(orphan.map((row) => row.hit.thread.id)).toEqual(['c1'])
 })

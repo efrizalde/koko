@@ -91,6 +91,24 @@ impl ScheduleThreadPolicy {
     }
 }
 
+/// How a run for a kept thread is delivered while a turn is in progress (#531).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleDelivery {
+    /// Wait in the thread's queue behind the turn in progress.
+    #[default]
+    Queue,
+    /// Steer into the running turn when it can accept the prompt safely; start a turn when idle,
+    /// and queue instead whenever steering is unsafe or refused.
+    SteerOrStart,
+}
+
+impl ScheduleDelivery {
+    pub fn is_queue(&self) -> bool {
+        matches!(self, Self::Queue)
+    }
+}
+
 /// What happens to a due time that passed while the daemon was off or asleep.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +153,10 @@ pub struct ScheduleDraft {
     pub time_zone: String,
     #[serde(default)]
     pub thread_policy: ScheduleThreadPolicy,
+    /// Absent in rows and drafts from before #531, and omitted for the default, so an older paired
+    /// machine still decodes every schedule row (it queues, as it always did).
+    #[serde(default, skip_serializing_if = "ScheduleDelivery::is_queue")]
+    pub delivery: ScheduleDelivery,
     #[serde(default)]
     pub missed: ScheduleMissed,
     #[serde(default = "enabled_default")]
@@ -166,6 +188,8 @@ pub struct Schedule {
     pub timing: ScheduleTiming,
     pub time_zone: String,
     pub thread_policy: ScheduleThreadPolicy,
+    #[serde(default, skip_serializing_if = "ScheduleDelivery::is_queue")]
+    pub delivery: ScheduleDelivery,
     pub missed: ScheduleMissed,
     pub enabled: bool,
     /// The next due time; `None` when paused or when a one-time schedule has run.
@@ -185,8 +209,9 @@ pub struct Schedule {
     /// Empty from a daemon outside a network or from before `schedules.home.v1`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub home_machine_id: String,
-    /// Why the daemon paused this schedule on its own (the kept thread moved to another machine), worded
-    /// for a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.
+    /// Why the daemon paused this schedule on its own (the kept thread moved to another machine, or two
+    /// scheduled runs in a row needed permission nobody answered, #460), worded for a person. Set only
+    /// while `enabled` is false for that reason; resuming or re-pointing clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
     /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419, or a free run slot,
@@ -201,6 +226,40 @@ pub struct Schedule {
     /// file, and it runs only while approved on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<ScheduleRepoSource>,
+    /// Set when an agent proposed this schedule (#106). It runs only while a person approved its current content; an
+    /// agent's revision or an edit of what it runs or when changes that content, so it waits for approval again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ScheduleProposal>,
+    /// Failed runs since a person last opened this schedule (#106). Opening it (`schedules.mark_seen`) clears the count.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unseen_failed_runs: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// An agent's proposal behind a schedule (#106), and whether a person approved its current content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleProposal {
+    /// The thread whose agent proposed it.
+    pub thread_id: ThreadId,
+    /// When the latest revision was proposed or edited.
+    pub proposed_at: DateTime<Utc>,
+    /// 1 for the first proposal; each change to what it runs or when adds one. Its runs keep their history across revisions.
+    pub revision: u32,
+    /// SHA-256 (hex) of what the schedule runs and when, as it is now.
+    pub content_hash: String,
+    /// The content hash a person approved. The schedule runs only while it equals `content_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_hash: Option<String>,
+}
+
+impl ScheduleProposal {
+    /// Approved for exactly what it runs now: the only state that runs.
+    pub fn approved(&self) -> bool {
+        !self.content_hash.is_empty() && self.approved_hash.as_deref() == Some(self.content_hash.as_str())
+    }
 }
 
 /// A shared schedule's entry in [`REPO_SCHEDULES_FILE`], and whether this machine approved it (#300).
@@ -287,6 +346,7 @@ impl Schedule {
             timing: self.timing.clone(),
             time_zone: self.time_zone.clone(),
             thread_policy: self.thread_policy,
+            delivery: self.delivery,
             missed: self.missed,
             enabled: self.enabled,
         }
@@ -309,7 +369,9 @@ pub enum ScheduleRunTrigger {
 pub enum ScheduleRunOutcome {
     /// Claimed and being started. A daemon that stops here marks it failed when it is back (T3 Code's rule).
     Starting,
-    /// The thread got the prompt (or queued it behind the turn in progress).
+    /// The agent got the prompt. A queue-delivery run also reads this once its prompt is queued
+    /// behind the turn in progress, as it always has; a steer-or-start run queued instead stays
+    /// `starting` with `queued` set until delivery.
     Started,
     /// Nothing ran; `reason` says why.
     Skipped,
@@ -339,6 +401,11 @@ pub struct ScheduleRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     pub outcome: ScheduleRunOutcome,
+    /// A steer-or-start run whose prompt is waiting in the kept thread's queue (#531): the outcome
+    /// stays `starting` and this is set until the agent actually receives the prompt, then the run
+    /// becomes `started`. Omitted when false, so older machines still decode the row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// How late this run was, worded for a person with its due time and delay, when it started
@@ -394,8 +461,9 @@ pub struct RepoScheduleProblem {
     pub message: String,
 }
 
-/// `schedules.approve`: let a shared schedule (#300) run on this machine. `content_hash` is the hash of the content the
-/// person reviewed; the approval fails when the file changed since, so what runs is exactly what they saw.
+/// `schedules.approve`: let a shared schedule (#300) or an agent's proposed schedule (#106) run on this machine.
+/// `content_hash` is the hash of the content the person reviewed; the approval fails when it changed since, so what runs
+/// is exactly what they saw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SchedulesApproveParams {
     pub id: ScheduleId,
@@ -563,6 +631,10 @@ pub struct SchedulesChangedNotification {
     /// Set instead of `schedule` when one was deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_id: Option<ScheduleId>,
+    /// A block or pause a person must see even when the schedule is otherwise quiet (#460): clients
+    /// surface it at once (a toast), not only on the schedule's page. Absent for ordinary changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
 }
 
 /// `peer.schedules.start`: the home machine asks another member to start one run. The target finds its
@@ -618,10 +690,19 @@ pub struct ScheduleLaunch {
     /// machine that lists `schedules.fresh_session.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_session: bool,
+    /// Steer into the kept thread's running turn when safe (#531). Sent only to a machine that
+    /// lists `schedules.steer.v1`; an older machine queues, as it always did.
+    #[serde(default, skip_serializing_if = "ScheduleDelivery::is_queue")]
+    pub delivery: ScheduleDelivery,
     /// The home machine's run: when its turn ends, the target reports how with `peer.schedules.report`. Sent only
     /// to a machine that lists `schedules.report.v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<ScheduleRunId>,
+    /// This run fired on its timer, not by Run now (#460): a permission request nobody answers fails it
+    /// fast instead of waiting. Sent only to a machine that lists `schedules.permission_block.v1`; an
+    /// older machine never sees it and keeps waiting as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// `peer.schedules.report`: the machine that ran a run tells its home machine how the run's turn ended. Queued in
@@ -635,6 +716,15 @@ pub struct PeerSchedulesReportParams {
     /// Why the turn failed or was stopped; `None` when it completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// The prompt reached the agent after waiting in the queue (#531): the run leaves its queued
+    /// state but its turn has not ended. Sent only to a home machine listing `schedules.steer.v1`,
+    /// since an older home would read any report as the turn ending.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivered: bool,
+    /// A steer the agent did not take went back to the thread's queue (#531): the run is queued
+    /// again until delivery. Sent only to a home machine listing `schedules.steer.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
 }
 
 /// `peer.schedules.adopt`: another machine hands this one a schedule to keep and fire (`schedules.home.v1`), new
@@ -665,6 +755,10 @@ pub enum ScheduleLaunchResult {
         /// The pre-run check's bounded output, when one ran and passed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_output: Option<String>,
+        /// A steer-or-start prompt queued instead of steering (#531): the agent has not received
+        /// it yet, so the run stays queued until delivery.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        queued: bool,
     },
     /// The pre-run check exited non-zero: nothing ran, and this is its bounded output.
     CheckSkipped {

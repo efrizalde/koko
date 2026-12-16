@@ -134,6 +134,7 @@ pub fn should_omit_tool_output(output: &Value) -> bool {
 #[derive(Default, Clone)]
 struct TranscriptLookup {
     omit_tool_outputs: bool,
+    rewind: RewindState,
     users: std::collections::HashSet<MessageId>,
     assistants: std::collections::HashMap<MessageId, Vec<usize>>,
     turns: std::collections::HashMap<TurnId, Vec<usize>>,
@@ -175,6 +176,40 @@ pub struct TranscriptFold {
     streams: ToolStreams,
 }
 
+/// Turns a rewind removed, as the fold has seen them so far. Assistant text
+/// and completions recorded after the rewind for one of these turns are
+/// obsolete output that was still in flight when the rewind committed: the
+/// fold skips them, so a rolled-back reply cannot reappear on replay and a
+/// late completion cannot empty a replacement that reused its message id.
+/// Output recorded before the rewind stays: it is the rewound history.
+#[derive(Default, Clone)]
+struct RewindState {
+    /// Turn ids in first-start order, for deriving the removed set of a
+    /// rewind recorded before removed ids were kept on the event.
+    order: Vec<TurnId>,
+    removed: std::collections::HashSet<TurnId>,
+}
+impl RewindState {
+    /// Record a rewind and return the turns it removed: the recorded ids
+    /// when present, otherwise every turn that had started at or after the
+    /// target when the rewind was recorded.
+    fn record(&mut self, to_turn_id: TurnId, recorded: &[TurnId]) -> Vec<TurnId> {
+        let removed: Vec<TurnId> = if recorded.is_empty() {
+            match self.order.iter().position(|turn| *turn == to_turn_id) {
+                Some(position) => self.order[position..].to_vec(),
+                None => vec![to_turn_id],
+            }
+        } else {
+            recorded.to_vec()
+        };
+        self.removed.extend(removed.iter().copied());
+        removed
+    }
+    fn is_removed(&self, turn_id: Option<TurnId>, last_turn_id: Option<TurnId>) -> bool {
+        turn_id.or(last_turn_id).is_some_and(|turn| self.removed.contains(&turn))
+    }
+}
+
 /// Which tool invocations have a persisted output stream, kept by the fold so a
 /// page needs no query to ask. A delta or completion belongs to the newest
 /// start of its call ID, so a reused ID never lends its stream to an earlier
@@ -214,7 +249,7 @@ impl TranscriptFold {
             &mut self.unscoped_assistant_message,
             &mut self.roots,
             ev,
-            &self.lookup,
+            &mut self.lookup,
         );
         // Recovery can replace rows without changing length; resume/binding
         // only remove rows. Repeated root bindings need no full reindex.
@@ -501,12 +536,33 @@ fn apply_transcript_event(
     unscoped_assistant_message: &mut Option<(TurnId, MessageId)>,
     roots: &mut std::collections::HashSet<(ThreadId, String)>,
     ev: &ThreadEvent,
-    lookup: &TranscriptLookup,
+    lookup: &mut TranscriptLookup,
 ) {
     let mut last_turn_id_value = *last_turn_id;
     let mut unscoped_assistant_message_value = *unscoped_assistant_message;
     for ev in std::iter::once(ev) {
         let turn_id = ev.turn_id;
+        if matches!(ev.payload, EventPayload::TurnStarted { .. })
+            && let Some(turn_id) = turn_id
+            && !lookup.rewind.order.contains(&turn_id)
+        {
+            lookup.rewind.order.push(turn_id);
+        }
+        // Obsolete assistant output for a rewound turn, recorded after the
+        // rewind: skip only the text and completions. Everything else (the
+        // rewind row, notices, task settlement) still folds, and a fresh
+        // reply on a new turn is untouched even if it reuses a message id.
+        if matches!(
+            ev.payload,
+            EventPayload::AssistantTextDelta { .. }
+                | EventPayload::AssistantThinkingDelta { .. }
+                | EventPayload::AssistantThinkingCompleted { .. }
+                | EventPayload::AssistantMessageCompleted { .. }
+                | EventPayload::AssistantMessageBlocksRecovered { .. }
+        ) && lookup.rewind.is_removed(turn_id, last_turn_id_value)
+        {
+            continue;
+        }
         if turn_id.is_none()
             && matches!(&ev.payload,
             EventPayload::AssistantTextDelta { origin, .. }
@@ -523,7 +579,7 @@ fn apply_transcript_event(
             }
         }
         match &ev.payload {
-            EventPayload::TurnStarted { message_id, message }
+            EventPayload::TurnStarted { message_id, message, .. }
             | EventPayload::MessageSteered { message_id, message }
             | EventPayload::AsyncQuestionsAnswered { message_id, message, .. } => {
                 if lookup.users.contains(message_id) { continue; }
@@ -573,7 +629,7 @@ fn apply_transcript_event(
                 // presentation, open a new stable segment whenever a row-making
                 // event landed since the previous delta so tools and narration
                 // keep exact event order without fragmenting the live DOM node.
-                match tail_open_assistant(out, message_id, origin) {
+                match tail_open_assistant(out, turn_id, message_id, origin) {
                     Some(TranscriptEntry::Assistant { text, .. }) => text.push_str(delta),
                     _ => {
                         let segment = next_segment(out, message_id, origin, lookup);
@@ -601,7 +657,7 @@ fn apply_transcript_event(
                 else {
                     continue;
                 };
-                match tail_open_assistant(out, message_id, origin) {
+                match tail_open_assistant(out, turn_id, message_id, origin) {
                     Some(TranscriptEntry::Assistant { thinking, thinking_complete, .. }) => {
                         thinking.get_or_insert_with(String::new).push_str(delta);
                         *thinking_complete = false;
@@ -630,7 +686,7 @@ fn apply_transcript_event(
                 }
                 // Reasoning streams into the open tail segment. Anything later
                 // already opened a new segment, which ends the earlier one.
-                if let Some(TranscriptEntry::Assistant { thinking: Some(_), thinking_complete, .. }) = tail_open_assistant(out, *message_id, origin) {
+                if let Some(TranscriptEntry::Assistant { thinking: Some(_), thinking_complete, .. }) = tail_open_assistant(out, turn_id.unwrap_or_default(), *message_id, origin) {
                     *thinking_complete = true;
                 }
             }
@@ -643,7 +699,7 @@ fn apply_transcript_event(
                 else {
                     continue;
                 };
-                let mut segments = assistant_segment_indices(out, message_id, origin, lookup);
+                let mut segments = assistant_segment_indices(out, turn_id, message_id, origin, lookup);
                 if segments.is_empty() {
                     out.push(TranscriptEntry::Assistant {
                         id: message_id,
@@ -786,7 +842,7 @@ fn apply_transcript_event(
                     *complete = true;
                 }
             }
-            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id } => {
+            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id, quiet: _ } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
@@ -987,14 +1043,16 @@ fn apply_transcript_event(
                     problem: None,
                 });
             }
-            EventPayload::WorkspaceReverted { commit, files_restored, conversation, .. } => {
+            EventPayload::WorkspaceReverted { to_turn_id, commit, files_restored, conversation, removed_turn_ids } => {
                 let Some(turn_id) = turn_id else { continue };
+                let removed_turn_ids = lookup.rewind.record(*to_turn_id, removed_turn_ids);
                 out.push(TranscriptEntry::Reverted {
                     turn_id,
                     seq: ev.seq,
                     commit: commit.clone(),
                     files_restored: *files_restored,
                     conversation: *conversation,
+                    removed_turn_ids,
                     at: ev.at,
                 });
             }
@@ -1187,16 +1245,25 @@ fn only_hidden_after(out: &[TranscriptEntry], index: usize) -> bool {
 /// is drawn, ignoring rows that are hidden between text. A tool, notice,
 /// approval or other assistant message drawn after it closes it without
 /// changing its key.
-fn tail_open_assistant<'a>(out: &'a mut [TranscriptEntry], id: MessageId, origin: &EventOrigin) -> Option<&'a mut TranscriptEntry> {
+/// The open tail segment of one message in one turn. A message id reused
+/// by a later turn (a replacement reply after a rewind) is a different
+/// message: it never continues or reconciles the earlier turn's segments.
+fn tail_open_assistant<'a>(
+    out: &'a mut [TranscriptEntry],
+    turn_id: TurnId,
+    id: MessageId,
+    origin: &EventOrigin,
+) -> Option<&'a mut TranscriptEntry> {
     let index = (0..out.len()).rev().find(|&index| !hidden_between_text(out, index))?;
     let is_match = matches!(
         &out[index],
         TranscriptEntry::Assistant {
             id: candidate,
+            turn_id: candidate_turn,
             origin: candidate_origin,
             complete: false,
             ..
-        } if *candidate == id && candidate_origin == origin
+        } if *candidate == id && *candidate_turn == turn_id && candidate_origin == origin
     );
     if is_match { Some(&mut out[index]) } else { None }
 }
@@ -1220,14 +1287,23 @@ fn next_segment(out: &[TranscriptEntry], id: MessageId, origin: &EventOrigin, lo
         .map_or(0, |segment| segment + 1)
 }
 
-fn assistant_segment_indices(out: &[TranscriptEntry], id: MessageId, origin: &EventOrigin, lookup: &TranscriptLookup) -> Vec<usize> {
+fn assistant_segment_indices(
+    out: &[TranscriptEntry],
+    turn_id: TurnId,
+    id: MessageId,
+    origin: &EventOrigin,
+    lookup: &TranscriptLookup,
+) -> Vec<usize> {
     lookup
         .assistants
         .get(&id)
         .into_iter()
         .flatten()
         .copied()
-        .filter(|&index| matches!(&out[index], TranscriptEntry::Assistant { origin: candidate, .. } if candidate == origin))
+        .filter(|&index| {
+            matches!(&out[index], TranscriptEntry::Assistant { turn_id: candidate_turn, origin: candidate, .. }
+                if *candidate_turn == turn_id && candidate == origin)
+        })
         .collect()
 }
 
@@ -1569,7 +1645,7 @@ mod tests {
         };
         let message = UserMessage::text("Add SSO");
         let events = [
-            (Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::new_v4(), message }),
+            (Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::new_v4(), message, interaction_mode: Default::default() }),
             (None, EventPayload::OutsideRepoChanged { repos: vec![change.clone()] }),
         ];
         let events: Vec<_> = events
@@ -1594,7 +1670,11 @@ mod tests {
             url: format!("https://github.com/acme/app/pull/{number}"),
             reason: PullRequestLinkReason::Created,
         };
-        let started = |text: &str| EventPayload::TurnStarted { message_id: Uuid::new_v4(), message: UserMessage::text(text) };
+        let started = |text: &str| EventPayload::TurnStarted {
+            message_id: Uuid::new_v4(),
+            message: UserMessage::text(text),
+            interaction_mode: Default::default(),
+        };
         // The first turn's detection finished after the next turn began; a link without a turn joins the latest.
         let events = [
             (Some(first), started("Open a PR")),
@@ -1999,7 +2079,14 @@ mod tests {
         let small = serde_json::json!("ok");
         let large = serde_json::json!("x".repeat(super::LARGE_TOOL_OUTPUT_BYTES + 1));
         let events = [
-            ev(1, EventPayload::TurnStarted { message_id: Uuid::from_u128(3), message: UserMessage::text("hi") }),
+            ev(
+                1,
+                EventPayload::TurnStarted {
+                    message_id: Uuid::from_u128(3),
+                    message: UserMessage::text("hi"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             ev(
                 2,
                 EventPayload::ToolCallStarted {
@@ -2267,7 +2354,15 @@ mod rotation_tests {
             )
         };
         let mut events = vec![
-            event(1, Some(turn), EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("hi") }),
+            event(
+                1,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(1),
+                    message: UserMessage::text("hi"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(
                 2,
                 Some(turn),
@@ -2277,6 +2372,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             started(3, "r1"),
@@ -2348,7 +2444,11 @@ mod rotation_tests {
             event(
                 2,
                 Some(turn),
-                EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("Pick it up") },
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(1),
+                    message: UserMessage::text("Pick it up"),
+                    interaction_mode: Default::default(),
+                },
             ),
             event(
                 3,
@@ -2359,6 +2459,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             event(
@@ -2405,7 +2506,15 @@ mod rotation_tests {
             let turn = TurnId::from_u128(9);
             let problem = Problem::new(kind, format!("{kind:?} detail")).with_subject("claude");
             let events = vec![
-                event(1, Some(turn), EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("hi") }),
+                event(
+                    1,
+                    Some(turn),
+                    EventPayload::TurnStarted {
+                        message_id: MessageId::from_u128(1),
+                        message: UserMessage::text("hi"),
+                        interaction_mode: Default::default(),
+                    },
+                ),
                 event(
                     2,
                     Some(turn),
@@ -2458,6 +2567,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )
         };
@@ -2466,7 +2576,15 @@ mod rotation_tests {
         };
         let data = serde_json::json!({ "kind": "fork", "machine_id": "m-2", "machine_name": "satyamas", "thread_id": "t-9" });
         let events = vec![
-            event(1, Some(turn), EventPayload::TurnStarted { message_id: MessageId::from_u128(1), message: UserMessage::text("hi") }),
+            event(
+                1,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(1),
+                    message: UserMessage::text("hi"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             completed(2),
             notice(3, "Forked to satyamas · open", Some(data.clone())),
             // Other notices written between turns stay out of the transcript, as before.
@@ -2592,7 +2710,15 @@ mod account_switch_tests {
         let work = ProviderInstance { kind: ProviderKind::Codex, instance: "work".into() };
         let until = chrono::Utc::now() + chrono::Duration::hours(2);
         let events = vec![
-            event(1, Some(turn), EventPayload::TurnStarted { message_id: uuid::Uuid::nil(), message: UserMessage::text("task") }),
+            event(
+                1,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: uuid::Uuid::nil(),
+                    message: UserMessage::text("task"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(2, Some(turn), EventPayload::TurnFailed { error: "You've hit your usage limit".into(), problem: None }),
             event(
                 3,
@@ -2648,6 +2774,7 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 1,
             terminal_message_id: None,
+            quiet: false,
         }
     }
 
@@ -2656,7 +2783,15 @@ mod session_marker_tests {
         let (t1, t2) = (TurnId::from_u128(1), TurnId::from_u128(2));
         let provider = ProviderInstance::default_for(ProviderKind::ClaudeCode);
         let events = vec![
-            event(1, Some(t1), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),
+            event(
+                1,
+                Some(t1),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(11),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(2, Some(t1), done()),
             event(3, None, EventPayload::SessionCleared { previous_session_id: Some("a".into()), provider: provider.clone() }),
             event(
@@ -2670,7 +2805,15 @@ mod session_marker_tests {
                     previous_effort: None,
                 },
             ),
-            event(5, Some(t2), EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") }),
+            event(
+                5,
+                Some(t2),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(12),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
+            ),
         ];
         let rows = project_transcript(&events);
         let shape: Vec<_> = rows
@@ -2706,15 +2849,40 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 10,
             terminal_message_id: None,
+            quiet: false,
         };
         let events = vec![
-            ev(1, turn(2), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),
+            ev(
+                1,
+                turn(2),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(11),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             ev(2, turn(2), done(51, "first answer")),
             ev(3, turn(2), summary()),
-            ev(4, turn(3), EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") }),
+            ev(
+                4,
+                turn(3),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(12),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             ev(5, turn(3), done(52, "second answer")),
             ev(6, turn(3), summary()),
-            ev(7, turn(4), EventPayload::TurnStarted { message_id: MessageId::from_u128(13), message: UserMessage::text("three") }),
+            ev(
+                7,
+                turn(4),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(13),
+                    message: UserMessage::text("three"),
+                    interaction_mode: Default::default(),
+                },
+            ),
         ];
         let mut fold = super::TranscriptFold::default();
         for event in &events {
@@ -2740,14 +2908,22 @@ mod session_marker_tests {
             ev(
                 1,
                 TurnId::from_u128(2),
-                EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") },
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(11),
+                    message: UserMessage::text("one"),
+                    interaction_mode: Default::default(),
+                },
             ),
             // A tool call that never completed blocks the prefix behind it.
             ev(2, TurnId::from_u128(2), EventPayload::ToolCallStarted { call: tool, origin: EventOrigin::Root }),
             ev(
                 3,
                 TurnId::from_u128(3),
-                EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") },
+                EventPayload::TurnStarted {
+                    message_id: MessageId::from_u128(12),
+                    message: UserMessage::text("two"),
+                    interaction_mode: Default::default(),
+                },
             ),
         ];
         let mut fold = super::TranscriptFold::default();

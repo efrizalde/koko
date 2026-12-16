@@ -144,6 +144,7 @@ fn sharing_writes_an_entry_that_reads_back_with_the_same_hash() {
         timing: ScheduleTiming::Weekly { days: vec![1], time: "07:30".into() },
         time_zone: "Asia/Jakarta".into(),
         thread_policy: ScheduleThreadPolicy::Continue,
+        delivery: ScheduleDelivery::Queue,
         missed: ScheduleMissed::Skip,
         enabled: true,
         next_run_at: None,
@@ -155,6 +156,8 @@ fn sharing_writes_an_entry_that_reads_back_with_the_same_hash() {
         home_machine_id: String::new(),
         paused_reason: None,
         waiting_reason: None,
+        proposal: None,
+        unseen_failed_runs: 0,
         moved_thread: None,
         repo: None::<ScheduleRepoSource>,
     };

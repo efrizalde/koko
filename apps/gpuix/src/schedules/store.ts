@@ -248,6 +248,11 @@ export function useSchedulesFeed(focused?: Holder) {
           publish({ openId: state.openId === gone ? null : state.openId })
         }
         if (event.schedule) putIn(holder, event.schedule)
+        // A permission block or auto-pause surfaces at once, even when the schedule is otherwise quiet.
+        // Its own page already shows the card, so there the toast would only duplicate it.
+        if (event.attention && !(event.schedule && state.openId === listKey(holder, event.schedule.id))) {
+          toast.warning(event.schedule ? `${event.schedule.name} needs attention` : 'A schedule needs attention', { description: event.attention, duration: 10_000 })
+        }
         if (holder) saveCache()
         publish()
       }))
@@ -377,7 +382,11 @@ export async function setScheduleEnabled(schedule: ListedSchedule, enabled: bool
 export async function runScheduleNow(schedule: ListedSchedule): Promise<ScheduleRun | null> {
   try {
     const run = await holderClient(schedule.holder).call('schedules.run', { id: schedule.id })
-    if (run.outcome === 'started' && run.thread_id) {
+    if (run.queued && run.thread_id) {
+      const threadId = run.thread_id
+      const machine = run.machine_id || schedule.holder || undefined
+      toast(`${schedule.name} queued behind the running turn`, { action: { label: 'Open', onClick: () => openThread(threadId, machine) } })
+    } else if (run.outcome === 'started' && run.thread_id) {
       const threadId = run.thread_id
       // A run's machine is named from the keeping machine's side: empty is that machine.
       const machine = run.machine_id || schedule.holder || undefined
@@ -417,6 +426,18 @@ export async function approveSchedule(schedule: ListedSchedule, contentHash: str
     toastProblem(error, { action: 'approve the schedule' })
     void refreshSchedules()
     return false
+  }
+}
+
+/**
+ * A person opened the schedule (#106): its failed runs are no longer news. Best effort; an older daemon has no such call.
+ */
+export async function markScheduleSeen(schedule: ListedSchedule) {
+  try {
+    putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.mark_seen', { id: schedule.id }))
+    publish()
+  } catch {
+    // The count stays until the next time it is opened.
   }
 }
 

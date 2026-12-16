@@ -4,27 +4,31 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import type { ReactNode } from 'react'
 
-const { Menu, MenuItem, MenuSub } = await import('./overlay.tsx')
+const { Menu, MenuItem, MenuSub, Tip, tipLayout, TIP_MAX_WIDTH, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
 const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/event-registry.js')).href)
 
-/** Records the element tree and test ids, and delivers events to one element. */
-function harness() {
-  const bounds: Record<string, {x: number; y: number; width: number; height: number}> = {
+type Box = { x: number; y: number; width: number; height: number }
+
+/** Records the element tree, styles, and test ids, and delivers events to one element. */
+function harness(opts?: { windowSize?: { width: number; height: number }; getBounds?: (id: number, custom: Record<string, any> | undefined, children: number[]) => Box | null }) {
+  const bounds: Record<string, Box> = {
     "root-menu": { x: 100, y: 50, width: 220, height: 300 },
     "remote-menu": { x: 320, y: 75, width: 216, height: 80 },
   }
-  const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>()
+  const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), styles = new Map<number, Record<string, any>>(), types = new Map<number, string>(), words = new Map<number, string>()
   let rootId = 0
   const detach = (id: number) => { for (const list of children.values()) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
   const renderer = {
     applyBatch(json: string) {
       const gone: number[] = []
       for (const [op, id, a, b] of JSON.parse(json) as [string, number, any, any][]) {
-        if (op === 'createElement') { children.set(id, []); custom.set(id, {}) }
+        if (op === 'createElement') { children.set(id, []); custom.set(id, {}); styles.set(id, {}); types.set(id, a) }
+        else if (op === 'setStyle') styles.set(id, a ?? {})
         else if (op === 'setCustomProp') custom.get(id)![a] = b
+        else if (op === 'setText') words.set(id, String(a ?? ''))
         else if (op === 'appendChild') { detach(a); children.get(id)!.push(a) }
         else if (op === 'insertBefore') { detach(a); const list = children.get(id)!; const at = list.indexOf(b); list.splice(at < 0 ? list.length : at, 0, a) }
         else if (op === 'removeChild') detach(a)
@@ -33,17 +37,27 @@ function harness() {
       }
       return gone
     },
-    getElementBounds: (id: number) => bounds[custom.get(id)?.testId] ?? null,
+    getWindowSize: () => opts?.windowSize ?? { width: 1200, height: 800 },
+    getElementBounds: (id: number) => opts?.getBounds?.(id, custom.get(id), children.get(id) ?? []) ?? bounds[custom.get(id)?.testId] ?? null,
     focusElement() {},
     setWindowKeyEvents() {}, setWindowSelectionChange() {},
     addLayoutObserver: () => 1, removeLayoutObserver() {}, isLayoutObserverActive: () => true,
   }
   const root = createRoot(renderer)
   const walk = (id: number, out: number[] = []) => { out.push(id); for (const child of children.get(id) ?? []) walk(child, out); return out }
+  const parent = (id: number) => [...children.entries()].find(([, list]) => list.includes(id))?.[0]
   return {
     close: () => { flushSync(() => root.render(null)) },
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find: (testId: string) => walk(rootId).find(id => custom.get(id)?.testId === testId)!,
+    walk: () => walk(rootId),
+    parent,
+    children,
+    custom,
+    styles,
+    types,
+    words,
+    props: (testId: string) => custom.get(walk(rootId).find(id => custom.get(id)?.testId === testId)!),
     fire: (id: number, payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent({ elementId: id, ...payload }, renderer)),
   }
 }
@@ -55,11 +69,11 @@ function menuHarness() {
   const h = harness()
   const picked: string[] = []
   h.render(<ThemeProvider><Menu testId="root" open trigger={() => <div />}>
-    <MenuItem id="terminal" label="New terminal" onSelect={() => {}} />
+    <MenuItem id="terminal" testId="terminal" label="New terminal" description={'Opens a shell here. '.repeat(12)} onSelect={() => {}} />
     <MenuSub id="remote" testId="remote" label="New terminal on…">
       <MenuItem id="satya" testId="satya" label="SatyaMas" onSelect={() => picked.push('SatyaMas')} />
     </MenuSub>
-    <MenuItem id="preview" label="Browser" onSelect={() => {}} />
+    <MenuItem id="preview" testId="preview" label="Browser" description="  " onSelect={() => {}} />
   </Menu></ThemeProvider>)
   return { ...h, picked }
 }
@@ -89,6 +103,124 @@ test('entering the submenu keeps it open; leaving the whole tree closes it', asy
     expect(h.find('remote-menu')).toBeDefined()
     h.fire(h.find('remote-menu'), { eventType: 'mouseLeave', x: 600, y: 400 })
     await pause()
+    expect(h.find('remote-menu')).toBeUndefined()
+  } finally { h.close() }
+})
+
+const LONG_BRANCH_NOTICE =
+  'This thread last ran on toco-credit/TOCOLARK-XXX/toco-credit-refund-disbursement-ui-v2 → now on toco-credit/TOCOLARK-2241/tarik-dana-mandiri. Sending resumes it on toco-credit/TOCOLARK-2241/tarik-dana-mandiri.'
+
+test('tipLayout caps wide tooltips, wraps lines, and preserves compact single-line labels', () => {
+  const short = tipLayout('Copy table')
+  expect(short.wraps).toBe(false)
+  expect(short.width).toBeLessThan(160)
+  expect(short.height).toBe(27)
+
+  const long = tipLayout(LONG_BRANCH_NOTICE)
+  expect(long.wraps).toBe(true)
+  expect(long.width).toBeLessThanOrEqual(TIP_MAX_WIDTH)
+  expect(long.height).toBeGreaterThan(27)
+
+  const multiline = tipLayout('First line\nSecond longer line')
+  expect(multiline.wraps).toBe(true)
+  expect(multiline.width).toBe(tipLayout('Second longer line').width)
+  expect(multiline.height).toBeGreaterThan(27)
+})
+
+test('Tip forwards rootStyle, wraps long tooltips inside the window, and keeps short labels nowrap', () => {
+  const h = harness({ windowSize: { width: 320, height: 600 } })
+  try {
+    h.render(
+      <ThemeProvider>
+        <Tip label={LONG_BRANCH_NOTICE} open rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+          <div testId="tip-trigger" />
+        </Tip>
+      </ThemeProvider>,
+    )
+    const wrapper = h.parent(h.find('tip-trigger'))!
+    expect(h.styles.get(wrapper)).toMatchObject({ flexGrow: 1, flexShrink: 1, minWidth: 0 })
+
+    const tooltip = h.find('tooltip')
+    expect(tooltip).toBeDefined()
+    expect(h.styles.get(tooltip)).toMatchObject({ maxWidth: 304 })
+
+    const labelNode = (h.children.get(tooltip) ?? []).find(id => h.types.get(id) === 'text')!
+    expect(h.styles.get(labelNode)).toMatchObject({ whiteSpace: 'normal', flexShrink: 1, minWidth: 0, maxWidth: 286 })
+
+    h.render(
+      <ThemeProvider>
+        <Tip label="Copy table" open>
+          <div testId="tip-trigger" />
+        </Tip>
+      </ThemeProvider>,
+    )
+    const compactTooltip = h.find('tooltip')
+    expect(h.styles.get(compactTooltip)?.maxWidth).toBeUndefined()
+    const compactLabel = (h.children.get(compactTooltip) ?? []).find(id => h.types.get(id) === 'text')!
+    expect(h.styles.get(compactLabel)).toMatchObject({ whiteSpace: 'nowrap' })
+  } finally { h.close() }
+})
+
+test('Tip centers on measured wrapper bounds when size is omitted', () => {
+  const h = harness({
+    windowSize: { width: 1200, height: 800 },
+    getBounds: (_id, _custom, ch) =>
+      ch.some(c => h.custom.get(c)?.testId === 'wide-trigger') ? { x: 100, y: 500, width: 680, height: 32 } : null,
+  })
+  try {
+    h.render(
+      <ThemeProvider>
+        <Tip label={LONG_BRANCH_NOTICE} side="top">
+          <div testId="wide-trigger" tabIndex={0} />
+        </Tip>
+      </ThemeProvider>,
+    )
+    h.fire(h.find('wide-trigger'), { eventType: 'focus' })
+    const tooltip = h.find('tooltip')
+    expect(tooltip).toBeDefined()
+    const anchored = h.parent(h.parent(tooltip)!)!
+    expect(h.types.get(anchored)).toBe('anchored')
+    expect(h.custom.get(anchored)?.offset).toEqual({ x: Math.round((680 - tipLayout(LONG_BRANCH_NOTICE).width) / 2), y: 0 })
+  } finally { h.close() }
+})
+
+test('a described row exposes its capped description as its accessible description; a blank one renders undescribed', () => {
+  const h = menuHarness()
+  try {
+    const described = h.props('terminal')!
+    expect(described.role).toBe('menuitem')
+    expect(described['aria-label']).toBe('New terminal')
+    expect(described['aria-description'].length).toBe(MENU_DESCRIPTION_LIMIT)
+    expect(described['aria-description'].endsWith('…')).toBe(true)
+    const plain = h.props('preview')!
+    expect(plain.role).toBeUndefined()
+    expect(plain['aria-label']).toBeUndefined()
+    expect(plain['aria-description']).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('menuDescription keeps a short line, collapses whitespace, and drops a blank one', () => {
+  expect(menuDescription('Copy full path')).toBe('Copy full path')
+  expect(menuDescription('  Opens\n  a shell  ')).toBe('Opens a shell')
+  expect(menuDescription('   ')).toBeUndefined()
+  expect(menuDescription(undefined)).toBeUndefined()
+  expect(menuDescription('x'.repeat(MENU_DESCRIPTION_LIMIT))).toHaveLength(MENU_DESCRIPTION_LIMIT)
+  expect(menuDescription('x'.repeat(MENU_DESCRIPTION_LIMIT + 1))).toBe(`${'x'.repeat(MENU_DESCRIPTION_LIMIT - 1)}…`)
+})
+
+test('only the bare Right arrow opens a submenu and only the bare Left arrow leaves it', () => {
+  const h = menuHarness()
+  try {
+    const root = h.find('root-menu')
+    h.fire(root, { eventType: 'keyDown', key: 'down' })
+    h.fire(root, { eventType: 'keyDown', key: 'down' })
+    h.fire(root, { eventType: 'keyDown', key: 'right', modifiers: { alt: true } })
+    expect(h.find('remote-menu')).toBeUndefined()
+    h.fire(root, { eventType: 'keyDown', key: 'right' })
+    expect(h.find('remote-menu')).toBeDefined()
+    h.fire(root, { eventType: 'keyDown', key: 'left', modifiers: { alt: true } })
+    expect(h.find('remote-menu')).toBeDefined()
+    h.fire(root, { eventType: 'keyDown', key: 'left' })
     expect(h.find('remote-menu')).toBeUndefined()
   } finally { h.close() }
 })

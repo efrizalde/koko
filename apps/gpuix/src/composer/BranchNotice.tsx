@@ -7,7 +7,7 @@
 // switching branches in a terminal) and on a slow tick while settled, never
 // on a keystroke and never during a running turn.
 import { useEffect, useState } from 'react'
-import { branchMismatch, branchNoticeEligible, branchNoticeText } from '../../../../packages/koko-client/src/branchNotice.ts'
+import { branchMismatch, branchNoticeEligible, branchNoticeText, type BranchMismatch } from '../../../../packages/koko-client/src/branchNotice.ts'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
@@ -44,7 +44,6 @@ function readCurrentBranch(thread: StateThread, force: boolean): Promise<string 
 }
 
 export function BranchNotice({ thread, active }: { thread: StateThread; active: boolean }) {
-  const t = useTheme()
   const remote = !!thread.machineId
   const eligible = !active && !isFreeChatProject(thread.project_id) && branchNoticeEligible(thread, remote)
   const [current, setCurrent] = useState<string | null>(null)
@@ -77,20 +76,25 @@ export function BranchNotice({ thread, active }: { thread: StateThread; active: 
 
   const mismatch = eligible ? branchMismatch(thread, current, remote) : null
   if (!mismatch) return null
+  return <BranchNoticeView mismatch={mismatch} />
+}
+
+export function BranchNoticeView({ mismatch }: { mismatch: BranchMismatch }) {
+  const t = useTheme()
   const text = branchNoticeText(mismatch)
   return (
     <TrayFrame testId="branch-notice">
-      <Tip label={text} side="top">
+      <Tip label={text} side="top" rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0, alignItems: 'center' }}>
         <div
           testId="branch-notice-text"
           role="status"
           aria-live="polite"
           aria-label={text}
           tabIndex={0}
-          style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, minHeight: 32, paddingLeft: 4, paddingRight: 4, borderRadius: 6 }}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, flexShrink: 1, minWidth: 0, minHeight: 32, paddingLeft: 4, paddingRight: 4, borderRadius: 6 }}
         >
           <Icon source={G.branch} size={14} color={t.textSecondary} />
-          <Label color={t.textSecondary} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>
+          <Label color={t.textSecondary} size={12} lineHeight={16} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
             {`Last ran on ${mismatch.threadBranch} → now on ${mismatch.currentBranch}. Sending resumes it on ${mismatch.currentBranch}.`}
           </Label>
         </div>

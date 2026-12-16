@@ -31,6 +31,17 @@
 //! progress, and starts when it ends. One run of a schedule waits there at most: while it does, later runs are
 //! skipped instead of piling up prompts. A run that starts a new thread always starts.
 //!
+//! **Delivery** (#531). A schedule chooses `queue` (the default, and what rows from before the choice
+//! read as) or `steer_or_start`. Steer-or-start steers into the kept thread's running turn only when
+//! that is safe: the turn is simply running, no request is pending, no context refresh or fresh
+//! session is in the way, no prompt is already queued ahead of it, and the schedule's agent, model
+//! and effort match the turn. Any refusal queues instead, and that run stays `starting` with
+//! `queued` set, showing Queued, until the agent receives the prompt; late delivery and a steer
+//! that reverts to the queue move the run between queued and started, and removing the queued
+//! prompt fails it. One queued copy per schedule at most: a later run is skipped rather than
+//! stacking a duplicate. Steering is asked only of machines listing `schedules.steer.v1`; an older
+//! machine queues, and every new field is omitted at its default so older machines decode the rows.
+//!
 //! **Thread modes.** `new_each` starts a thread per run. `continue` and `fresh_session` keep the thread the first
 //! run made; `fresh_session` clears the agent session before each later run (`threads.session.clear`, which
 //! leaves a "New session" divider), so every run starts without the earlier runs' context. A kept thread that
@@ -51,6 +62,16 @@
 //! no second report, and one for a deleted schedule is dropped. A machine without `schedules.report.v1` reports
 //! nothing: its runs stay `started`, with a reason saying so.
 //!
+//! **Quiet checks.** A run whose turn succeeds with no reply settles its thread quietly: it
+//! moves to Settled/Older at once (`older.rs`), the completion carries `quiet` so clients leave
+//! no done marker and send no completion notification, and the thread keeps its pre-turn place
+//! in the list. A reply is assistant text, a shown report or image, a user-facing request, or a
+//! successful `koko_preview_open`/`koko_html_publish` call; other tool calls are not replies,
+//! and tool names inside file contents or results never count. A pinned, opted-out or waiting
+//! thread (unanswered request, queued or held message, active work) stays put, and lifting that
+//! later does not settle it for that check. History stays readable; a later real reply or any
+//! new turn un-settles normally.
+//!
 //! **Home.** The machine that keeps a schedule (stores it, fires its timer, records its runs) is its home. A schedule
 //! whose Runs on is a fixed member listing `schedules.home.v1` lives on that member: `schedules.create` here hands
 //! it over with `peer.schedules.adopt`, a `schedules.update` that changes Runs on to such a member moves it, and
@@ -70,6 +91,17 @@
 //! output): exit zero is a `succeeded` run with the output as its result and no thread; non-zero, a hang or
 //! a spawn failure is a `failed` run with the output kept.
 //!
+//! **Unattended permission blocks** (#460). A run that fired on its timer (not Run now) is unattended: a
+//! permission request in its turn, or in a thread it delegated to, waits at most
+//! [`PERMISSION_WAIT`] for an answer, and not at all when no client is connected to answer it. The first
+//! unanswered request is refused with guidance to stop retrying, later requests in the same run are
+//! refused at once, and the run is stopped and recorded failed with the block as its reason, surfaced to
+//! clients as an attention notification even when the schedule is otherwise quiet. Two blocked runs in a
+//! row pause the schedule with the reason on it (`paused_reason`); a successful run or a manual resume
+//! clears the count. Pausing never deletes the schedule or its history. Run now is attended and waits as
+//! an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
+//! `schedules.permission_block.v1`, and its block comes home in the reported failure.
+//!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
 //! member's own checkout of the repository; for a group project, its copy of the group (`group`: the group sync
 //! lineage, else the same repositories; `schedules.group.v1`), where the run starts as a local group chat does.
@@ -77,7 +109,7 @@
 //! machine when it has the project, then the online members in name order, the first that has a checkout. A
 //! kept thread lives on the machine of the run that made it, so later runs go there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -97,7 +129,10 @@ use super::remote_delegation::CallFailure;
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
+mod proposal;
 mod shared;
+
+pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 
 /// A run later than this after its due time counts as missed.
 pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
@@ -119,6 +154,14 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(600);
 const OUTPUT_MAX_BYTES: usize = 16 * 1024;
 /// The most repositories a group in `peer.schedules.start` names (as a group transfer).
 const MAX_GROUP_REPOS: usize = 64;
+/// How long a timer-fired run's permission request waits for an answer before the run is failed (#460).
+/// No wait at all when no client is connected to answer it.
+const PERMISSION_WAIT: Duration = Duration::from_secs(300);
+/// After refusing the first unanswered request, how long the agent gets to wrap up (and to have any
+/// further request refused at once) before the run is stopped (#460).
+const PERMISSION_STOP_GRACE: Duration = Duration::from_secs(2);
+/// Blocked runs in a row that pause the schedule (#460).
+const PERMISSION_BLOCK_PAUSE_AFTER: u32 = 2;
 
 #[derive(Default)]
 pub(super) struct ScheduleState {
@@ -142,6 +185,13 @@ pub(super) struct ScheduleState {
     slot_reserved: Mutex<usize>,
     /// The shared-schedule files the last read could not use.
     repo_problems: Mutex<Vec<RepoScheduleProblem>>,
+    /// Timer-fired runs in progress (#460): the run's thread to its turn, so a permission request in
+    /// that turn (or in a thread it delegated to) is known to be unattended.
+    unattended_threads: Mutex<HashMap<ThreadId, TurnId>>,
+    /// Unattended turns already refused for an unanswered permission request (#460), with the run's
+    /// failure reason: later requests in the turn are refused at once, and the run records this reason
+    /// however its turn ends.
+    permission_blocked_turns: Mutex<HashMap<TurnId, String>>,
 }
 
 impl ScheduleState {
@@ -273,15 +323,45 @@ impl Orchestrator {
     }
 
     fn publish_schedule(&self, id: ScheduleId) {
+        self.publish_schedule_attention(id, None);
+    }
+
+    /// Publish a schedule change, with `attention` when a person must see it at once (#460).
+    fn publish_schedule_attention(&self, id: ScheduleId, attention: Option<String>) {
         let schedule = self.inner.store.schedule_get(id).ok().flatten().map(|schedule| self.stamp(schedule));
         let notification = match schedule {
-            Some(schedule) => SchedulesChangedNotification { schedule: Some(schedule), deleted_id: None },
-            None => SchedulesChangedNotification { schedule: None, deleted_id: Some(id) },
+            Some(schedule) => SchedulesChangedNotification { schedule: Some(schedule), deleted_id: None, attention },
+            None => SchedulesChangedNotification { schedule: None, deleted_id: Some(id), attention },
         };
         if let Some(sender) = &self.inner.schedules.changed {
             let _ = sender.send(notification);
         }
         self.inner.schedules.kick.notify_one();
+    }
+
+    /// Blocked runs in a row for this schedule (#460), kept across restarts in `meta`.
+    fn permission_blocks(&self, id: ScheduleId) -> u32 {
+        self.inner
+            .store
+            .meta_get(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"))
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One more blocked run in a row (#460); returns the new count.
+    fn record_permission_block(&self, id: ScheduleId) -> u32 {
+        let count = self.permission_blocks(id).saturating_add(1);
+        if let Err(error) = self.inner.store.meta_set(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"), &count.to_string()) {
+            tracing::warn!(schedule = %id, %error, "could not record a schedule's permission block");
+        }
+        count
+    }
+
+    /// A successful run or a manual resume clears the blocked-run count (#460).
+    pub(super) fn clear_permission_blocks(&self, id: ScheduleId) {
+        let _ = self.inner.store.meta_delete_prefix(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"));
     }
 
     fn validate_draft(&self, draft: &mut ScheduleDraft) -> Result<jiff::tz::TimeZone> {
@@ -409,7 +489,7 @@ impl Orchestrator {
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
     pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
-        match self.adopting_member(&draft.machine, &draft.timing) {
+        match self.adopting_member(&draft.machine, &draft.timing, draft.delivery) {
             Some(target) => {
                 let schedule = self.new_schedule(draft)?;
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
@@ -423,7 +503,7 @@ impl Orchestrator {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         Self::refuse_shared_edit(&schedule)?;
         if schedule.machine != params.draft.machine
-            && let Some(target) = self.adopting_member(&params.draft.machine, &params.draft.timing)
+            && let Some(target) = self.adopting_member(&params.draft.machine, &params.draft.timing, params.draft.delivery)
         {
             return self.schedule_move(SchedulesMoveParams { id: params.id, machine_id: target.id, draft: Some(params.draft) }).await;
         }
@@ -432,7 +512,12 @@ impl Orchestrator {
 
     /// The member a schedule with this Runs on is kept by, when that isn't this machine: a fixed member that lists
     /// `schedules.home.v1`. One that doesn't (or hasn't said yet) leaves the schedule here.
-    fn adopting_member(&self, machine: &ScheduleMachine, timing: &ScheduleTiming) -> Option<super::remote_delegation::RemoteTarget> {
+    fn adopting_member(
+        &self,
+        machine: &ScheduleMachine,
+        timing: &ScheduleTiming,
+        delivery: ScheduleDelivery,
+    ) -> Option<super::remote_delegation::RemoteTarget> {
         let ScheduleMachine::Fixed { machine_id, .. } = machine else { return None };
         let hub = self.remote_hub()?;
         if hub.self_id() == *machine_id {
@@ -441,6 +526,7 @@ impl Orchestrator {
         hub.target(machine_id).filter(|target| {
             has_feature(target, features::SCHEDULES_HOME_V1)
                 && (timing.after_finish_minutes().is_none() || has_feature(target, features::SCHEDULES_AFTER_FINISH_V1))
+                && (delivery.is_queue() || has_feature(target, features::SCHEDULES_STEER_V1))
         })
     }
 
@@ -472,6 +558,16 @@ impl Orchestrator {
         {
             return Err(ScheduleError::Invalid(format!(
                 "Update Koko on {} to keep a schedule that counts from when its runs finish.",
+                target.name
+            ))
+            .into());
+        }
+        if params.draft.as_ref().map_or(schedule.delivery, |draft| draft.delivery) == ScheduleDelivery::SteerOrStart
+            && target.features.is_some()
+            && !has_feature(&target, features::SCHEDULES_STEER_V1)
+        {
+            return Err(ScheduleError::Invalid(format!(
+                "Update Koko on {} to keep a schedule that steers into a running turn.",
                 target.name
             ))
             .into());
@@ -509,6 +605,7 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled: draft.enabled,
             updated_at: now,
@@ -653,6 +750,7 @@ impl Orchestrator {
                 run.machine_id = here(&run.machine_id);
                 if run.outcome == ScheduleRunOutcome::Starting {
                     run.outcome = ScheduleRunOutcome::Failed;
+                    run.queued = false;
                     run.reason = Some("The schedule moved before this run started.".into());
                 }
                 run
@@ -703,6 +801,7 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled: draft.enabled,
             thread_id: None,
@@ -713,6 +812,8 @@ impl Orchestrator {
             home_machine_id: String::new(),
             paused_reason: None,
             waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
             moved_thread: None,
             repo: None,
         };
@@ -732,6 +833,7 @@ impl Orchestrator {
         let mut schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         Self::refuse_shared_edit(&schedule)?;
         let now = Utc::now();
+        let proposal = Self::proposal_after_edit(&schedule, &draft)?;
         // Only a change to when it runs (or resuming) moves the next due time; a new prompt keeps it.
         let timing_changed = schedule.timing != draft.timing || schedule.time_zone != draft.time_zone || schedule.enabled != draft.enabled;
         // Switching between the two one-thread modes keeps the thread (T3 Code's rule).
@@ -739,6 +841,7 @@ impl Orchestrator {
             || schedule.project_id != draft.project_id
             || schedule.machine != draft.machine;
         let next = if timing_changed { Self::first_due(&draft, &zone, now)? } else { schedule.next_run_at };
+        let resumed = draft.enabled && !schedule.enabled;
         schedule = Schedule {
             name: draft.name,
             prompt: draft.prompt,
@@ -753,10 +856,12 @@ impl Orchestrator {
             timing: draft.timing,
             time_zone: draft.time_zone,
             thread_policy: draft.thread_policy,
+            delivery: draft.delivery,
             missed: draft.missed,
             enabled: draft.enabled,
             next_run_at: next,
             updated_at: now,
+            proposal,
             ..schedule
         };
         if policy_changed {
@@ -772,6 +877,10 @@ impl Orchestrator {
         }
         if !self.inner.store.schedule_save(&schedule)? {
             return Err(ScheduleError::NotFound.into());
+        }
+        if resumed {
+            // A manual resume starts the permission-block count over (#460).
+            self.clear_permission_blocks(schedule.id);
         }
         self.publish_schedule(schedule.id);
         self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
@@ -956,7 +1065,7 @@ impl Orchestrator {
                 if self.inner.store.thread_get(thread_id)?.is_none() {
                     return Ok(true);
                 }
-                self.archive_thread(thread_id).await?;
+                self.archive_thread_for_cleanup(thread_id).await?;
                 Ok(true)
             }
             ScheduleSessionAction::Delete => {
@@ -1072,6 +1181,10 @@ impl Orchestrator {
             )
             .into());
         }
+        // Deleting an agent's proposal before approving it declines it: that thread proposes no more (#106).
+        if let Some(proposal) = schedule.proposal.as_ref().filter(|proposal| proposal.approved_hash.is_none()) {
+            self.inner.store.schedule_proposal_declined(proposal.thread_id, Utc::now())?;
+        }
         if schedule.enabled {
             let mut paused = schedule.clone();
             paused.enabled = false;
@@ -1175,6 +1288,16 @@ impl Orchestrator {
             Err(error) => return tracing::warn!(%error, "could not read the schedule runs a restart cut off"),
         };
         for (mut run, message_id) in starting {
+            // A steer-or-start run waiting in a thread's queue (#531) is not cut off by a restart:
+            // the queued prompt survives here or on the machine that holds the thread, and delivery
+            // (or the turn's end) settles the run then. Keep following its message.
+            if run.queued && (!run.machine_id.is_empty() || self.inner.store.queue_is_pending(message_id).unwrap_or(false)) {
+                if run.machine_id.is_empty() {
+                    self.track_schedule_message(message_id, run.id, run.trigger != ScheduleRunTrigger::Manual);
+                }
+                self.publish_schedule(run.schedule_id);
+                continue;
+            }
             let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
             // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
             // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
@@ -1182,6 +1305,7 @@ impl Orchestrator {
             // A run with a check or script may already have done work when the host stopped, so it
             // is never rerun; only a prompt-only launch that reached nothing is restored.
             if delivered.is_none()
+                && !run.queued
                 && run.trigger != ScheduleRunTrigger::Manual
                 && let Some(due) = run.due_at
                 && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
@@ -1196,11 +1320,17 @@ impl Orchestrator {
                 continue;
             }
             match delivered {
-                Some(thread_id) => {
+                Some(thread_id)
+                    if !(run.queued
+                        && self.inner.store.queue_receipt(message_id).ok().flatten().is_some()
+                        && self.inner.store.turn_started_receipt_any(message_id).ok().flatten().is_none()
+                        && self.inner.store.steering_receipt(message_id).ok().flatten().is_none()) =>
+                {
                     run.outcome = ScheduleRunOutcome::Started;
+                    run.queued = false;
                     run.thread_id = Some(thread_id);
                     run.reason = None;
-                    self.track_schedule_message(message_id, run.id);
+                    self.track_schedule_message(message_id, run.id, run.trigger != ScheduleRunTrigger::Manual);
                     if let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
                         && schedule.thread_policy.keeps_thread()
                         && schedule.thread_id != Some(thread_id)
@@ -1208,8 +1338,9 @@ impl Orchestrator {
                         let _ = self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), "", schedule.updated_at);
                     }
                 }
-                None => {
+                _ => {
                     run.outcome = ScheduleRunOutcome::Failed;
+                    run.queued = false;
                     run.reason = Some(RESTART_REASON.into());
                     run.ended_at = Some(Utc::now());
                     // It never reached a thread, so it has none to open.
@@ -1231,6 +1362,9 @@ impl Orchestrator {
     /// The thread on this machine that got `message_id`, sent or waiting in its queue.
     fn delivered_thread(&self, message_id: Uuid) -> Option<ThreadId> {
         if let Ok(Some((thread_id, _, _))) = self.inner.store.turn_started_receipt_any(message_id) {
+            return Some(thread_id);
+        }
+        if let Ok(Some((thread_id, _, _))) = self.inner.store.steering_receipt(message_id) {
             return Some(thread_id);
         }
         self.inner.store.queue_receipt(message_id).ok().flatten().map(|queued| queued.thread_id)
@@ -1319,6 +1453,7 @@ impl Orchestrator {
                 machine_name: String::new(),
                 thread_id: None,
                 outcome: if skip { ScheduleRunOutcome::Skipped } else { ScheduleRunOutcome::Starting },
+                queued: false,
                 reason: match (skip, held.contains(&schedule.id).then_some(release).flatten()) {
                     (true, Some(release)) => Some(format!("{} {}", missed_reason(occurrences), release.waited_reason(held_sleep))),
                     (true, None) => Some(missed_reason(occurrences)),
@@ -1385,6 +1520,9 @@ impl Orchestrator {
             };
             return Err(ScheduleError::Invalid(reason.into()).into());
         }
+        if schedule.proposal.as_ref().is_some_and(|proposal| !proposal.approved()) {
+            return Err(ScheduleError::Invalid(proposal::NEEDS_APPROVAL.into()).into());
+        }
         // Bounded parallel runs (#299): Run now waits for a free slot too, visibly. Pausing (when it was
         // on) or deleting the schedule stops the wait; a run of an already-paused schedule still goes.
         let was_enabled = schedule.enabled;
@@ -1443,6 +1581,7 @@ impl Orchestrator {
             machine_name: String::new(),
             thread_id: (schedule.thread_policy == ScheduleThreadPolicy::NewEach).then(Uuid::now_v7),
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             late_note: None,
             after_sleep: false,
@@ -1457,7 +1596,8 @@ impl Orchestrator {
         if !claimed? {
             return Err(ScheduleError::NotFound.into());
         }
-        Ok(self.schedule_launch(&schedule, run, message_id).await)
+        // Boxed: the launch future is large enough to overflow a test thread's stack when inlined into callers.
+        Ok(Box::pin(self.schedule_launch(&schedule, run, message_id)).await)
     }
 
     /// A scheduled finish-relative run ended at `ended`: its next due time is the interval after that
@@ -1480,9 +1620,12 @@ impl Orchestrator {
         }
         // A run that waited for a confirmed wake (#419) keeps that note whatever its outcome.
         let waited = run.reason.clone().filter(|reason| reason.starts_with("Waited for a confirmed wake"));
-        let (outcome, reason) = match self.schedule_launch_inner(schedule, &mut run, message_id).await {
+        let (outcome, reason) = match Box::pin(self.schedule_launch_inner(schedule, &mut run, message_id)).await {
             // A started run may carry a note (a machine that won't report how it ends).
             Ok(LaunchOutcome::Started) => (ScheduleRunOutcome::Started, run.reason.take()),
+            // Queued behind the turn in progress (#531): not started, not ended, and not a success
+            // until the agent receives the prompt; delivery flips it to `started`.
+            Ok(LaunchOutcome::Queued) => (ScheduleRunOutcome::Starting, Some("Queued behind the turn in progress.".into())),
             Ok(LaunchOutcome::Skipped(skipped)) => (ScheduleRunOutcome::Skipped, Some(skipped)),
             Ok(LaunchOutcome::Succeeded) => (ScheduleRunOutcome::Succeeded, None),
             Ok(LaunchOutcome::Failed(reason)) => (ScheduleRunOutcome::Failed, Some(reason)),
@@ -1502,7 +1645,8 @@ impl Orchestrator {
             (Some(reason), Some(waited)) if reason != waited => Some(format!("{reason} {waited}")),
             (reason, waited) => reason.or(waited),
         };
-        if outcome != ScheduleRunOutcome::Started {
+        run.queued = outcome == ScheduleRunOutcome::Starting;
+        if outcome != ScheduleRunOutcome::Started && !run.queued {
             // Skipped or failed at launch: the run ended here, so a finish-relative interval counts
             // from now (#299).
             run.ended_at = Some(Utc::now());
@@ -1526,6 +1670,8 @@ impl Orchestrator {
         self.publish_schedule(schedule.id);
         // A completed script run spends a one-time schedule, as a completed turn does.
         if outcome == ScheduleRunOutcome::Succeeded {
+            // A successful run clears the permission-block count (#460).
+            self.clear_permission_blocks(schedule.id);
             self.schedule_spend_once(&run);
         }
         run
@@ -1566,7 +1712,11 @@ impl Orchestrator {
             message_id,
             continue_thread: kept,
             fresh_session: schedule.thread_policy == ScheduleThreadPolicy::FreshSession,
+            delivery: schedule.delivery,
             run_id: None,
+            // Timer-fired runs are unattended (#460); Run now is attended. A peer only hears it when it
+            // lists the feature (set per placement below).
+            unattended: run.trigger != ScheduleRunTrigger::Manual,
         };
         let candidates = if !run.machine_id.is_empty() {
             // A run a restart cut off goes back where it was sent, where its ids dedupe.
@@ -1588,8 +1738,18 @@ impl Orchestrator {
             // Saved before the start, so a restart sends a cut-off run to the same machine.
             self.inner.store.schedule_run_update(run)?;
             // Followed from before the send: the turn starts inside it.
+            // An older machine never sees the flag and keeps waiting as before (#460); a later
+            // candidate that does list it, or this machine, still gets it.
+            launch.unattended = run.trigger != ScheduleRunTrigger::Manual
+                && match &placement {
+                    Placement::Here => true,
+                    Placement::Peer { id, .. } => self
+                        .remote_hub()
+                        .and_then(|hub| hub.target(id))
+                        .is_some_and(|target| has_feature(&target, features::SCHEDULES_PERMISSION_BLOCK_V1)),
+                };
             if placement == Placement::Here {
-                self.track_schedule_message(message_id, run.id);
+                self.track_schedule_message(message_id, run.id, launch.unattended);
             }
             let result = match &placement {
                 Placement::Here => self.schedule_launch_here(&project, &launch, true).await.map_err(LaunchFailure::Error),
@@ -1602,11 +1762,20 @@ impl Orchestrator {
                     if !reports {
                         run.reason = Some(format!("Result not reported by {name} (update Koko there)"));
                     }
+                    // Steering is asked only of a machine that lists it (and reports delivery):
+                    // an older machine queues the prompt, as it always did (#531).
+                    let steers = self
+                        .remote_hub()
+                        .and_then(|hub| hub.target(id))
+                        .is_some_and(|target| has_feature(&target, features::SCHEDULES_STEER_V1));
+                    if !steers || !reports {
+                        launch.delivery = ScheduleDelivery::Queue;
+                    }
                     self.schedule_launch_peer(id, name, &project, &launch).await
                 }
             };
             match result {
-                Ok(ScheduleLaunchResult::Started { thread_id, check_output }) => {
+                Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued }) => {
                     run.check_output = check_output;
                     run.thread_id = Some(thread_id);
                     if keep && schedule.thread_id != Some(thread_id) {
@@ -1617,7 +1786,7 @@ impl Orchestrator {
                         // An edit during the run (another project, machine or mode) wins over this binding.
                         self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), &machine, schedule.updated_at)?;
                     }
-                    return Ok(LaunchOutcome::Started);
+                    return Ok(if queued { LaunchOutcome::Queued } else { LaunchOutcome::Started });
                 }
                 Ok(ScheduleLaunchResult::CheckSkipped { reason, check_output }) => {
                     run.check_output = check_output;
@@ -1640,7 +1809,9 @@ impl Orchestrator {
                 }
                 Ok(ScheduleLaunchResult::Busy) => {
                     run.thread_id = kept;
-                    return Ok(LaunchOutcome::Skipped("The previous run hadn't started yet, so this one was skipped.".into()));
+                    return Ok(LaunchOutcome::Skipped(
+                        "The previous run hadn't started yet and is still queued, so this one was skipped instead of stacking another copy.".into(),
+                    ));
                 }
                 Ok(ScheduleLaunchResult::Moved { thread_id, machine_id, machine_name }) => {
                     run.thread_id = kept;
@@ -1660,6 +1831,7 @@ impl Orchestrator {
                 Err(LaunchFailure::Error(error)) => return Err(error),
             }
             launch.continue_thread = kept;
+            launch.delivery = schedule.delivery;
             run.reason = None;
         }
         run.machine_id.clear();
@@ -1822,7 +1994,7 @@ impl Orchestrator {
                 Ok(result)
             };
             if let Some(check) = &launch.pre_run_check {
-                match self.schedule_command(launch, check, project, CHECK_TIMEOUT).await {
+                match Box::pin(self.schedule_command(launch, check, project, CHECK_TIMEOUT)).await {
                     CommandRun::Exited { code: Some(0), output } => check_output = output,
                     CommandRun::Exited { code, output } => {
                         let reason = match code {
@@ -1847,7 +2019,7 @@ impl Orchestrator {
                 }
             }
             if let Some(script) = &launch.script {
-                let result = match self.schedule_command(launch, script, project, SCRIPT_TIMEOUT).await {
+                let result = match Box::pin(self.schedule_command(launch, script, project, SCRIPT_TIMEOUT)).await {
                     CommandRun::Exited { code: Some(0), output } => ScheduleLaunchResult::ScriptSucceeded { check_output, output },
                     CommandRun::Exited { code, output } => ScheduleLaunchResult::ScriptFailed {
                         reason: match code {
@@ -1893,35 +2065,37 @@ impl Orchestrator {
                 }
                 Some(MoveState::Departed | MoveState::Departing) => {}
                 _ => {
-                    return self.schedule_continue_here(thread_id, &thread, launch, message, check_output).await;
+                    return Box::pin(self.schedule_continue_here(thread_id, &thread, launch, message, check_output)).await;
                 }
             }
         }
         let provider = self.schedule_provider_here(&launch.provider);
-        let thread = self
-            .create_thread(methods::ThreadsCreateParams {
-                pin_account: provider.instance != "default",
-                project_id: Some(project_id),
-                provider,
-                model: launch.model.clone(),
-                effort: launch.effort.clone(),
-                permission_mode: launch.permission_mode,
-                use_worktree: None,
-                base_branch: None,
-                title: Some(launch.schedule_name.clone()),
-                message: Some(message),
-                thread_id: Some(launch.thread_id),
-                message_id: Some(launch.message_id),
-                members: None,
-                base_branches: None,
-                quoted_from: None,
-            })
-            .await?;
-        Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output })
+        // Boxed, as the calls above: inline, these futures made this one big enough to overflow a 2 MB stack.
+        let thread = Box::pin(self.create_thread(methods::ThreadsCreateParams {
+            pin_account: provider.instance != "default",
+            project_id: Some(project_id),
+            provider,
+            model: launch.model.clone(),
+            effort: launch.effort.clone(),
+            permission_mode: launch.permission_mode,
+            use_worktree: None,
+            base_branch: None,
+            title: Some(launch.schedule_name.clone()),
+            message: Some(message),
+            thread_id: Some(launch.thread_id),
+            message_id: Some(launch.message_id),
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+        }))
+        .await?;
+        Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output, queued: false })
     }
 
-    /// Continue a kept thread that is here and usable: send the run's message, or queue it behind the turn
-    /// in progress (one of a schedule's runs at most).
+    /// Continue a kept thread that is here and usable: steer into its running turn when the schedule
+    /// chose steer-or-start and that is safe, send when idle, or queue behind the turn in progress
+    /// (one of a schedule's runs at most). Any doubt queues (#531).
     async fn schedule_continue_here(
         &self,
         thread_id: ThreadId,
@@ -1930,27 +2104,73 @@ impl Orchestrator {
         message: UserMessage,
         check_output: Option<String>,
     ) -> Result<ScheduleLaunchResult> {
-        // Sent or queued already: a repeated request after a lost answer.
+        let steer = launch.delivery == ScheduleDelivery::SteerOrStart;
+        // Delivered or queued already: a repeated request after a lost answer.
         if self.inner.store.turn_started_receipt(thread_id, launch.message_id)?.is_some()
-            || self.inner.store.queue_receipt(launch.message_id)?.is_some()
+            || self.inner.store.steering_receipt(launch.message_id)?.is_some()
         {
-            return Ok(ScheduleLaunchResult::Started { thread_id, check_output });
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
+        }
+        if self.inner.store.queue_receipt(launch.message_id)?.is_some() {
+            let queued = steer && self.inner.store.queue_is_pending(launch.message_id)?;
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued });
         }
         if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || self.is_rotating(thread_id) {
-            // T3 Code queues a run behind the turn in progress, one of a schedule's runs at most.
             if self.schedule_waiting_in_queue(thread_id, launch.schedule_id)? {
                 return Ok(ScheduleLaunchResult::Busy);
+            }
+            // Steering is safe only into a turn that is simply running: never one waiting on the
+            // person (a pending request), never during a context refresh or a fresh-session run,
+            // never ahead of prompts already queued (a held or paused queue keeps its order), and
+            // never when the schedule names a different agent, model or effort than the turn is
+            // running. The steer itself also refuses a pending model/account switch, an internal
+            // turn, and a harness that cannot take it (compaction included); every refusal queues.
+            let safe = steer
+                && !launch.fresh_session
+                && thread.status == ThreadStatus::Running
+                && !self.is_rotating(thread_id)
+                && super::delegation::harness_supports_steer(thread.provider.kind)
+                && self.schedule_provider_here(&launch.provider) == thread.provider
+                && launch.model.as_ref().is_none_or(|model| thread.model.as_ref() == Some(model))
+                && launch.effort.as_ref().is_none_or(|effort| thread.effort.as_ref() == Some(effort))
+                && self.inner.store.approvals_pending(Some(thread_id))?.is_empty()
+                && self.inner.store.queue_list(Some(thread_id))?.is_empty();
+            if safe {
+                let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone() };
+                match self.steer_from(queued_message, super::SteerSource::Koko).await {
+                    Ok(sent) if !sent.queued => {
+                        return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
+                    }
+                    Ok(_) => {
+                        // The harness took it as a follow-up instead: it waits in the queue, marked
+                        // as this schedule's one waiting run, and the run stays queued.
+                        let marker = format!("{}", launch.schedule_id);
+                        self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
+                        return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: true });
+                    }
+                    Err(error) => {
+                        tracing::debug!(%thread_id, %error, "steering a schedule run was refused; queueing it instead");
+                    }
+                }
             }
             let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
             self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
             self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
-            return Ok(ScheduleLaunchResult::Started { thread_id, check_output });
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: steer });
         }
         if launch.fresh_session {
             self.schedule_fresh_session(thread_id).await?;
         }
-        self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
-        Ok(ScheduleLaunchResult::Started { thread_id, check_output })
+        let sent = self
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id,
+                message,
+                message_id: Some(launch.message_id),
+                interaction_mode: None,
+            })
+            .await?;
+        // A turn began between the check and the send and the prompt queued behind it.
+        Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: steer && sent.queued })
     }
 
     /// The schedule's account when this machine has it, else the harness's default account here.
@@ -1986,7 +2206,9 @@ impl Orchestrator {
         let follow = launch.run_id.filter(|_| self.inner.store.turn_started_receipt_any(launch.message_id).ok().flatten().is_none());
         if let Some(run_id) = follow {
             let home = RemoteRun { run_id, schedule_id: launch.schedule_id, home: from.to_string() };
-            self.follow_run_message(launch.message_id, &home.encode());
+            self.follow_run_message(launch.message_id, &home.encode(), launch.unattended);
+        } else if launch.unattended {
+            self.mark_unattended_message(launch.message_id);
         }
         // A moved or moving kept thread is reported only to a home machine that pauses for it; an older
         // home would fail to read the answer, so it keeps the replacement behavior it knows.
@@ -1997,6 +2219,7 @@ impl Orchestrator {
         let result = self.schedule_launch_here(&project, launch, report_moved).await;
         if follow.is_some() && !matches!(result, Ok(ScheduleLaunchResult::Started { .. })) {
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{}", launch.message_id));
+            let _ = self.inner.store.meta_delete_prefix(&format!("{UNATTENDED_MESSAGE_PREFIX}{}", launch.message_id));
         }
         result.map_err(super::remote_delegation::thread_error)
     }
@@ -2010,7 +2233,31 @@ impl Orchestrator {
         if run.schedule_id != params.schedule_id || run.machine_id != from {
             return Ok(Empty {});
         }
-        if run.outcome == ScheduleRunOutcome::Starting {
+        if params.delivered || params.queued {
+            // The prompt reached the agent, or went back to the queue (#531): the run changes state
+            // but has not ended. A report that beat the launch answer retries in a moment.
+            if run.ended_at.is_some() {
+                return Ok(Empty {});
+            }
+            if run.outcome == ScheduleRunOutcome::Starting && !run.queued {
+                return Err(RpcError::new(codes::NOT_AVAILABLE, "This run is still being recorded. Try again in a moment."));
+            }
+            let mut run = run;
+            if params.delivered {
+                run.outcome = ScheduleRunOutcome::Started;
+                run.queued = false;
+                run.reason = None;
+            } else {
+                run.outcome = ScheduleRunOutcome::Starting;
+                run.queued = true;
+                run.reason = Some("Queued behind the turn in progress.".into());
+            }
+            run.thread_id = Some(params.thread_id);
+            store.schedule_run_update(&run).map_err(internal)?;
+            self.publish_schedule(run.schedule_id);
+            return Ok(Empty {});
+        }
+        if run.outcome == ScheduleRunOutcome::Starting && !run.queued {
             // The report beat the answer to `peer.schedules.start`: the outbox tries again in a moment.
             return Err(RpcError::new(codes::NOT_AVAILABLE, "This run is still being recorded. Try again in a moment."));
         }
@@ -2061,15 +2308,216 @@ impl Orchestrator {
         }
     }
 
+    /// A turn is starting (`send`): remember where its thread sat in the list, so a quiet
+    /// scheduled check can leave it there instead of bumping it to the top.
+    pub(super) fn schedule_turn_starting(&self, thread: &Thread, turn_id: TurnId, message_id: MessageId) -> Result<()> {
+        let store = &self.inner.store;
+        if store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}"))?.is_some_and(|value| !value.is_empty()) {
+            store.meta_set(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"), &thread.updated_at.to_rfc3339())?;
+        }
+        Ok(())
+    }
+
+    /// From `emit`, before a `TurnCompleted` is stored or broadcast: a scheduled check that
+    /// succeeded with no reply settles its thread quietly and marks the completion `quiet`, so
+    /// no client shows a done marker or sends a completion notification for it. Anything that
+    /// cannot be proven quiet stays a normal completion.
+    pub(super) fn schedule_quiet_settle(&self, thread_id: ThreadId, turn_id: Option<TurnId>, payload: &mut EventPayload) {
+        let EventPayload::TurnCompleted { stop_reason: StopReason::Completed, terminal_message_id, quiet, .. } = payload else { return };
+        if terminal_message_id.is_some() {
+            return;
+        }
+        match self.schedule_quiet_settle_inner(thread_id, turn_id) {
+            Ok(settled) => *quiet = settled,
+            Err(error) => tracing::warn!(%thread_id, error = format!("{error:#}"), "could not settle a quiet scheduled check"),
+        }
+    }
+
+    fn schedule_quiet_settle_inner(&self, thread_id: ThreadId, turn_id: Option<TurnId>) -> Result<bool> {
+        let store = &self.inner.store;
+        let Some(turn_id) = turn_id else { return Ok(false) };
+        // Only a turn a schedule started: its run is followed under this key until it ends.
+        if store.meta_get(&format!("{RUN_TURN_PREFIX}{turn_id}"))?.is_none_or(|value| value.is_empty()) {
+            return Ok(false);
+        }
+        let Some(thread) = store.thread_get(thread_id)? else { return Ok(false) };
+        // Safeguards: a pinned or opted-out thread stays put, as does one that is not a plain
+        // top-level thread or is already archived or failed.
+        if thread.pinned
+            || thread.keep_out_of_older
+            || thread.parent_thread_id.is_some()
+            || thread.subagent.is_some()
+            || thread.delegation.is_some()
+            || thread.coordinator_project_id.is_some()
+            || !matches!(thread.status, ThreadStatus::Running | ThreadStatus::Idle)
+        {
+            return Ok(false);
+        }
+        // Waiting on the user or on work stays put, and lifting it later settles nothing:
+        // no marker is left behind for that check.
+        let waiting = !store.approvals_pending(Some(thread_id))?.is_empty()
+            || !store.queue_list(Some(thread_id))?.is_empty()
+            || store.delegation_active_count(thread_id)? > 0
+            || store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.status.is_active())
+            || store
+                .thread_message_list_for_thread(
+                    thread_id,
+                    Some(&[ThreadMessageState::Held, ThreadMessageState::Queued, ThreadMessageState::Steered]),
+                    200,
+                )?
+                .iter()
+                .any(|message| message.to_thread_id == thread_id);
+        if waiting {
+            return Ok(false);
+        }
+        if turn_has_reply(&store.turn_reply_events(thread_id, turn_id)?) {
+            return Ok(false);
+        }
+        let now = Utc::now();
+        store.meta_set(&format!("quiet_settled:{thread_id}"), &now.to_rfc3339())?;
+        store.thread_set_older(thread_id, Some(now))?;
+        // Keep its pre-turn place in the list: the thread update that follows this completion
+        // restores `updated_at` instead of bumping it (`write_thread_update`).
+        if let Some(before) = store.meta_get(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"))?.filter(|value| !value.is_empty()) {
+            store.meta_set(&format!("quiet_restore:{thread_id}"), &format!("{before}|{}", now.timestamp_millis()))?;
+        }
+        Ok(true)
+    }
+
     /// Follow the turn `message_id` starts, so the run records how it ended.
-    fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId) {
-        self.follow_run_message(message_id, &run_id.to_string());
+    fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId, unattended: bool) {
+        self.follow_run_message(message_id, &run_id.to_string(), unattended);
     }
 
     /// `run` is a run id here, or an encoded [`RemoteRun`] for another machine's run.
-    fn follow_run_message(&self, message_id: Uuid, run: &str) {
+    fn follow_run_message(&self, message_id: Uuid, run: &str, unattended: bool) {
         if let Err(error) = self.inner.store.meta_set(&format!("{RUN_MESSAGE_PREFIX}{message_id}"), run) {
             tracing::warn!(%error, "could not follow a schedule run's turn");
+        }
+        if unattended {
+            self.mark_unattended_message(message_id);
+        }
+    }
+
+    /// This message's turn is a timer-fired run (#460): its permission requests do not wait forever.
+    fn mark_unattended_message(&self, message_id: Uuid) {
+        if let Err(error) = self.inner.store.meta_set(&format!("{UNATTENDED_MESSAGE_PREFIX}{message_id}"), "1") {
+            tracing::warn!(%error, "could not mark a schedule run unattended");
+        }
+    }
+
+    /// From `emit`: a permission request was raised. In a timer-fired run's turn (or a thread it
+    /// delegated to) it waits only [`PERMISSION_WAIT`] for an answer, and not at all with no client
+    /// connected; then it is refused and the run is stopped (#460). Attended runs wait as usual.
+    pub(super) fn schedule_permission_requested(&self, event: &ThreadEvent) {
+        let EventPayload::ApprovalRequested { approval } = &event.payload else { return };
+        let Some((root_thread, root_turn)) = self.unattended_root(approval) else { return };
+        let already_blocked =
+            self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&root_turn);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(thread_id = %root_thread, "no runtime to fail an unattended permission request fast");
+            return;
+        };
+        let this = self.clone();
+        let approval = approval.clone();
+        handle.spawn(async move {
+            this.refuse_unattended_permission(approval, root_thread, root_turn, already_blocked).await;
+        });
+    }
+
+    /// The timer-fired run this approval belongs to: its own turn, or the run whose thread delegated
+    /// (directly or through helpers) to the approval's thread. `None` for an attended turn.
+    fn unattended_root(&self, approval: &ApprovalRequest) -> Option<(ThreadId, TurnId)> {
+        {
+            let threads = self.inner.schedules.unattended_threads.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(turn) = threads.get(&approval.thread_id) {
+                return Some((approval.thread_id, *turn));
+            }
+            let mut current = approval.thread_id;
+            let mut seen = HashSet::new();
+            while seen.insert(current) && seen.len() <= 16 {
+                let Some(parent) = self.inner.store.thread_get(current).ok().flatten().and_then(|thread| thread.parent_thread_id) else {
+                    break;
+                };
+                if let Some(turn) = threads.get(&parent) {
+                    return Some((parent, *turn));
+                }
+                current = parent;
+            }
+        }
+        // The marker was missed (a run a restart recovered): the run row itself says how it fired.
+        let value = self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{}", approval.turn_id)).ok().flatten()?;
+        let run_id: ScheduleRunId = value.parse().ok()?;
+        let run = self.inner.store.schedule_run_get(run_id).ok().flatten()?;
+        if run.trigger == ScheduleRunTrigger::Manual {
+            return None;
+        }
+        self.inner
+            .schedules
+            .unattended_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(approval.thread_id, approval.turn_id);
+        Some((approval.thread_id, approval.turn_id))
+    }
+
+    /// Wait for an answer, then refuse this request and stop the run (#460). A request raised after the
+    /// run was already refused is refused at once, with the same guidance.
+    async fn refuse_unattended_permission(
+        &self,
+        approval: ApprovalRequest,
+        root_thread: ThreadId,
+        root_turn: TurnId,
+        already_blocked: bool,
+    ) {
+        if !already_blocked {
+            let deadline = tokio::time::Instant::now() + PERMISSION_WAIT;
+            loop {
+                match self.inner.store.approval_get(approval.id) {
+                    Ok(Some((_, true))) | Ok(None) => return, // Answered, or gone: the run goes on.
+                    Ok(Some((_, false))) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read a pending permission request");
+                        return;
+                    }
+                }
+                // No client connected can answer it; a connected one gets the full wait.
+                if self.inner.preview_requests.receiver_count() == 0 || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(5).min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
+            }
+        }
+        let reason = {
+            let mut blocked = self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            blocked.entry(root_turn).or_insert_with(|| permission_block_reason(&approval.tool_name)).clone()
+        };
+        let decision = ApprovalDecision::Deny { reason: Some(PERMISSION_DENIED_GUIDANCE.into()) };
+        if let Err(error) = self.respond_approval(approval.id, decision).await {
+            // A person answered in the same moment: their answer stands and the run is not blocked.
+            if matches!(self.inner.store.approval_get(approval.id), Ok(Some((_, true)))) && !already_blocked {
+                self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&root_turn);
+                return;
+            }
+            tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+        }
+        if already_blocked {
+            return; // The first refusal stops the run; this one only had to not wait.
+        }
+        tracing::info!(thread_id = %root_thread, %reason, "an unattended schedule run needed permission nobody answered");
+        tokio::time::sleep(PERMISSION_STOP_GRACE).await;
+        // Stop only that turn: if it wrapped up on its own, or a person has since started another turn
+        // in the thread, nothing here is ours to stop. The run still records the block as its failure.
+        if !self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&root_turn) {
+            return;
+        }
+        let live = self.inner.sessions.lock().await.get(&root_thread).cloned();
+        let still_that_turn = match &live {
+            Some(live) => live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == root_turn),
+            None => false,
+        };
+        if still_that_turn && let Err(error) = self.stop_thread(root_thread, "the scheduled run needed permission nobody answered").await {
+            tracing::warn!(thread_id = %root_thread, %error, "could not stop a permission-blocked schedule run");
         }
     }
 
@@ -2084,11 +2532,48 @@ impl Orchestrator {
     fn schedule_track_turn_inner(&self, event: &ThreadEvent) -> Result<()> {
         let store = &self.inner.store;
         let Some(turn_id) = event.turn_id else { return Ok(()) };
-        if let EventPayload::TurnStarted { message_id, .. } = &event.payload {
+        // The prompt reached the agent: a queued run starts now, and the turn's end settles it.
+        // A steered prompt joins the running turn, whose end settles its run the same way; several
+        // runs can follow one turn, so the turn key holds one value per line.
+        let delivered_message = match &event.payload {
+            EventPayload::TurnStarted { message_id, .. } | EventPayload::MessageSteered { message_id, .. } => Some(*message_id),
+            _ => None,
+        };
+        if let Some(message_id) = delivered_message {
             let key = format!("{RUN_MESSAGE_PREFIX}{message_id}");
-            if let Some(run_id) = store.meta_get(&key)?.filter(|value| !value.is_empty()) {
-                store.meta_set(&format!("{RUN_TURN_PREFIX}{turn_id}"), &run_id)?;
+            let run_value = store.meta_get(&key)?.filter(|value| !value.is_empty());
+            if let Some(value) = &run_value {
+                let turn_key = format!("{RUN_TURN_PREFIX}{turn_id}");
+                let mut values: Vec<String> =
+                    store.meta_get(&turn_key)?.map(|saved| saved.lines().map(str::to_string).collect()).unwrap_or_default();
+                if !values.contains(value) {
+                    values.push(value.clone());
+                    store.meta_set(&turn_key, &values.join("\n"))?;
+                }
                 store.meta_delete_prefix(&key)?;
+                self.schedule_run_delivered(value, event.thread_id)?;
+            }
+            // A timer-fired run is unattended (#460), by its marker or by the run row itself. Only
+            // when it started this turn: a steered prompt joins a turn someone else is attending,
+            // and that turn must not be stopped for the schedule's permission block.
+            let own_turn = matches!(event.payload, EventPayload::TurnStarted { .. });
+            let unattended_key = format!("{UNATTENDED_MESSAGE_PREFIX}{message_id}");
+            let marked = store.meta_get(&unattended_key)?.is_some_and(|value| !value.is_empty());
+            if marked {
+                store.meta_delete_prefix(&unattended_key)?;
+            }
+            let by_trigger = run_value
+                .as_deref()
+                .and_then(|value| value.parse::<ScheduleRunId>().ok())
+                .and_then(|run_id| store.schedule_run_get(run_id).ok().flatten())
+                .is_some_and(|run| run.trigger != ScheduleRunTrigger::Manual);
+            if own_turn && (marked || by_trigger) {
+                self.inner
+                    .schedules
+                    .unattended_threads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(event.thread_id, turn_id);
             }
             return Ok(());
         }
@@ -2105,24 +2590,161 @@ impl Orchestrator {
             EventPayload::TurnFailed { problem, .. } => Some(turn_failure(problem.as_ref())),
             _ => return Ok(()),
         };
-        let key = format!("{RUN_TURN_PREFIX}{turn_id}");
-        let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
-        store.meta_delete_prefix(&key)?;
-        store.meta_delete_prefix(&format!("{HOST_STOPPED_PREFIX}{turn_id}"))?;
-        if let Some(remote) = RemoteRun::decode(&value) {
-            // The schedule moved here since the run started: it is a run of this machine's own now.
-            if let Some(run) = store.schedule_run_get(remote.run_id)? {
-                return self.schedule_run_ended(run, Some(event.thread_id), failure);
+        // A permission-blocked run records the block however its turn ended (#460), even if the agent
+        // wrapped up cleanly after the refusal.
+        let blocked =
+            self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&turn_id);
+        {
+            let mut threads = self.inner.schedules.unattended_threads.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if threads.get(&event.thread_id) == Some(&turn_id) {
+                threads.remove(&event.thread_id);
             }
-            return self.schedule_report_home(remote, event.thread_id, failure);
         }
-        let Some(run) = store.schedule_run_get(value.parse()?)? else { return Ok(()) };
-        self.schedule_run_ended(run, None, failure)
+        let failure = blocked.map(Some).unwrap_or(failure);
+        let key = format!("{RUN_TURN_PREFIX}{turn_id}");
+        let Some(saved) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
+        store.meta_delete_prefix(&key)?;
+        store.meta_delete_prefix(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"))?;
+        store.meta_delete_prefix(&format!("{HOST_STOPPED_PREFIX}{turn_id}"))?;
+        for value in saved.lines() {
+            if let Some(remote) = RemoteRun::decode(value) {
+                // The schedule moved here since the run started: it is a run of this machine's own now.
+                if let Some(run) = store.schedule_run_get(remote.run_id)? {
+                    self.schedule_run_ended(run, Some(event.thread_id), failure.clone())?;
+                } else {
+                    self.schedule_report_home(remote, event.thread_id, failure.clone())?;
+                }
+            } else if let Some(run) = store.schedule_run_get(value.parse()?)? {
+                self.schedule_run_ended(run, None, failure.clone())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A run's prompt reached the agent (#531): a queued run becomes `started` here, or its home
+    /// machine is told. `value` is a run id here, or an encoded [`RemoteRun`].
+    fn schedule_run_delivered(&self, value: &str, thread_id: ThreadId) -> Result<()> {
+        if let Some(remote) = RemoteRun::decode(value) {
+            if let Some(run) = self.inner.store.schedule_run_get(remote.run_id)? {
+                return self.schedule_run_mark_delivered(run, thread_id);
+            }
+            return self.schedule_report_home_delivered(remote, thread_id);
+        }
+        if let Some(run) = self.inner.store.schedule_run_get(value.parse()?)? {
+            return self.schedule_run_mark_delivered(run, thread_id);
+        }
+        Ok(())
+    }
+
+    fn schedule_run_mark_delivered(&self, mut run: ScheduleRun, thread_id: ThreadId) -> Result<()> {
+        if !run.queued || run.ended_at.is_some() {
+            return Ok(());
+        }
+        run.outcome = ScheduleRunOutcome::Started;
+        run.queued = false;
+        run.reason = None;
+        run.thread_id = Some(thread_id);
+        self.inner.store.schedule_run_update(&run)?;
+        self.publish_schedule(run.schedule_id);
+        Ok(())
+    }
+
+    /// A steer the agent did not take went back to the thread's queue (#531): a local run is queued
+    /// again until delivery. A run another machine keeps keeps its started state there until the
+    /// delivery or end report; only local runs flip back.
+    pub(super) fn schedule_steer_reverted(&self, message_id: Uuid) {
+        let Ok(Some(value)) = self.inner.store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}")) else { return };
+        if RemoteRun::decode(&value).is_some() {
+            return;
+        }
+        let Ok(run_id) = value.parse::<ScheduleRunId>() else { return };
+        let Ok(Some(mut run)) = self.inner.store.schedule_run_get(run_id) else { return };
+        if run.ended_at.is_some() || run.outcome == ScheduleRunOutcome::Failed {
+            return;
+        }
+        run.outcome = ScheduleRunOutcome::Starting;
+        run.queued = true;
+        run.reason = Some("Queued behind the turn in progress.".into());
+        if self.inner.store.schedule_run_update(&run).is_ok() {
+            self.publish_schedule(run.schedule_id);
+        }
+    }
+
+    /// A queued schedule prompt was removed before delivery (#531): its run fails instead of
+    /// waiting forever, here or by report to its home machine.
+    pub(super) fn schedule_queued_removed(&self, thread_id: ThreadId, message_id: Uuid) {
+        let Ok(Some(value)) = self.inner.store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}")) else { return };
+        let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
+        let _ = self.inner.store.meta_delete_prefix(&queued_key(message_id));
+        let reason = "The queued run was removed before it was delivered.".to_string();
+        if let Some(remote) = RemoteRun::decode(&value) {
+            if let Ok(Some(run)) = self.inner.store.schedule_run_get(remote.run_id) {
+                let _ = self.schedule_run_ended(run, Some(thread_id), Some(reason));
+            } else {
+                let _ = self.schedule_report_home(remote, thread_id, Some(reason));
+            }
+            return;
+        }
+        let Ok(run_id) = value.parse::<ScheduleRunId>() else { return };
+        let Ok(Some(run)) = self.inner.store.schedule_run_get(run_id) else { return };
+        if run.queued {
+            let _ = self.schedule_run_ended(run, Some(thread_id), Some(reason));
+        }
+    }
+
+    /// Tell a run's home machine its prompt was delivered after queueing (#531), through the outbox.
+    /// Only a home listing `schedules.steer.v1` is told: an older home would read any report as the
+    /// turn ending, and its run settles at the turn's end as before.
+    fn schedule_report_home_delivered(&self, remote: RemoteRun, thread_id: ThreadId) -> Result<()> {
+        let steers = self
+            .remote_hub()
+            .and_then(|hub| hub.target(&remote.home))
+            .is_some_and(|target| has_feature(&target, features::SCHEDULES_STEER_V1));
+        if !steers {
+            return Ok(());
+        }
+        let params = PeerSchedulesReportParams {
+            schedule_id: remote.schedule_id,
+            run_id: remote.run_id,
+            thread_id,
+            failure: None,
+            delivered: true,
+            queued: false,
+        };
+        let now = Utc::now();
+        let item = OutboxItem {
+            id: Uuid::now_v7(),
+            operation_id: Uuid::now_v7(),
+            target: remote.home,
+            kind: OutboxKind::ScheduleReport,
+            payload: serde_json::to_value(&params)?,
+            origin: None,
+            state: OutboxState::Queued,
+            attempts: 0,
+            next_attempt_at: None,
+            last_error: None,
+            result: None,
+            created_at: now,
+            expires_at: now + chrono::Duration::days(self.outbox_expiry_days()),
+            updated_at: now,
+        };
+        self.inner.store.outbox_insert(&item)?;
+        if let Some(hub) = self.remote_hub() {
+            hub.kick();
+        }
+        Ok(())
     }
 
     /// Queue the report of another machine's run for it: the outbox delivers it when that machine is online.
     fn schedule_report_home(&self, remote: RemoteRun, thread_id: ThreadId, failure: Option<String>) -> Result<()> {
-        let params = PeerSchedulesReportParams { schedule_id: remote.schedule_id, run_id: remote.run_id, thread_id, failure };
+        let params = PeerSchedulesReportParams {
+            schedule_id: remote.schedule_id,
+            run_id: remote.run_id,
+            thread_id,
+            failure,
+            delivered: false,
+            queued: false,
+        };
         let now = Utc::now();
         let item = OutboxItem {
             id: Uuid::now_v7(),
@@ -2152,8 +2774,15 @@ impl Orchestrator {
     /// changes, so a repeated or late report changes nothing.
     fn schedule_run_ended(&self, mut run: ScheduleRun, thread_id: Option<ThreadId>, failure: Option<String>) -> Result<()> {
         let store = &self.inner.store;
-        if run.outcome != ScheduleRunOutcome::Started || run.ended_at.is_some() {
+        if !(run.outcome == ScheduleRunOutcome::Started || (run.outcome == ScheduleRunOutcome::Starting && run.queued))
+            || run.ended_at.is_some()
+        {
             return Ok(());
+        }
+        run.queued = false;
+        if run.outcome == ScheduleRunOutcome::Starting {
+            run.outcome = ScheduleRunOutcome::Started;
+            run.reason = None;
         }
         // A report for a deleted schedule is dropped.
         if store.schedule_get(run.schedule_id)?.is_none() {
@@ -2170,9 +2799,27 @@ impl Orchestrator {
         }
         let ended = run.ended_at.expect("set above");
         store.schedule_run_update(&run)?;
-        // Completed, failed or stopped: a finish-relative interval counts from this end (#299).
+        // Permission blocks (#460): a success clears the count; a block counts toward pausing the
+        // schedule and is surfaced at once, even when the schedule is otherwise quiet. A manual run is
+        // attended, so it never counts as a block (its failure cannot carry the block reason).
+        let mut attention = None;
+        if !failed {
+            self.clear_permission_blocks(run.schedule_id);
+        } else if run.trigger != ScheduleRunTrigger::Manual
+            && let Some(reason) = &run.reason
+            && is_permission_block_reason(reason)
+        {
+            let blocks = self.record_permission_block(run.schedule_id);
+            attention = Some(reason.clone());
+            if blocks >= PERMISSION_BLOCK_PAUSE_AFTER && store.schedule_pause(run.schedule_id, PERMISSION_PAUSED_REASON, Utc::now())? {
+                tracing::info!(schedule = %run.schedule_id, "paused after repeated unattended permission blocks");
+                attention = Some(PERMISSION_PAUSED_REASON.to_string());
+            }
+        }
+        // Completed, failed or stopped: a finish-relative interval counts from this end (#299). A
+        // schedule just paused above stays paused: the store guard requires it enabled.
         self.schedule_after_finish_next(run.schedule_id, &run, ended);
-        self.publish_schedule(run.schedule_id);
+        self.publish_schedule_attention(run.schedule_id, attention);
         if !failed {
             self.schedule_spend_once(&run);
         }
@@ -2208,6 +2855,62 @@ const RESTART_REASON: &str = "Koko stopped before this run started. It was not r
 const HOST_STOPPED_REASON: &str =
     "Koko stopped while this run was going, so it was cut off. It was not rerun, and the next run is on schedule.";
 const HOST_STOPPED_PREFIX: &str = "schedule_run_host_stopped:";
+/// `meta` key of a schedule turn's thread `updated_at` before the turn started.
+const RUN_PRE_TURN_PREFIX: &str = "schedule_run_pre_turn:";
+
+/// Whether a turn replied to the reader: assistant text, a shown report or image, a request
+/// that faced the user, or a successful user-facing send/show tool call. Other tool calls do
+/// not count, and only a call's own recorded name is read, never tool names mentioned inside
+/// file contents, inputs or results.
+fn turn_has_reply(events: &[ThreadEvent]) -> bool {
+    let mut shown: HashSet<&str> = HashSet::new();
+    for event in events {
+        match &event.payload {
+            EventPayload::AssistantMessageCompleted { origin, text, .. } if origin.is_root() && !text.trim().is_empty() => return true,
+            EventPayload::HtmlPublished { .. } => return true,
+            EventPayload::ImageReceived { origin, .. } if origin.is_root() => return true,
+            EventPayload::ApprovalRequested { .. }
+            | EventPayload::UserInputRequested { .. }
+            | EventPayload::AsyncQuestionsRequested { .. }
+            | EventPayload::BrowserOpenRequested { .. } => return true,
+            EventPayload::ToolCallStarted { call, origin } if origin.is_root() => {
+                // Harnesses namespace app tools (`mcp__koko__koko_preview_open`); the recorded
+                // name's last segment is the tool itself.
+                let name = call.name.rsplit("__").next().unwrap_or(&call.name);
+                if matches!(name, "koko_preview_open" | "koko_html_publish") {
+                    shown.insert(call.id.as_str());
+                }
+            }
+            EventPayload::ToolCallCompleted { tool_call_id, is_error, .. } if !is_error && shown.contains(tool_call_id.as_str()) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+/// `meta` key of a timer-fired run's message (#460), until its turn starts.
+const UNATTENDED_MESSAGE_PREFIX: &str = "schedule_unattended_message:";
+/// `meta` key of a schedule's blocked runs in a row (#460).
+const PERMISSION_BLOCKS_PREFIX: &str = "schedule_permission_blocks:";
+/// Every blocked run's reason starts this way (#460), so the home machine recognizes a block reported
+/// from the machine that ran it.
+const PERMISSION_BLOCK_PREFIX: &str = "This scheduled run needed permission";
+/// Why the schedule paused itself after repeated blocks (#460), worded for a person with the way out.
+const PERMISSION_PAUSED_REASON: &str = "Paused after two scheduled runs in a row needed permission nobody answered. Change its permission mode, or run it manually when you can answer, then resume it.";
+/// What the agent is told when its request is refused (#460): stop, do not retry.
+const PERMISSION_DENIED_GUIDANCE: &str = "Nobody is available to grant permission in this unattended scheduled run. Do not retry this, ask again, or work around it; stop and report that permission is needed.";
+
+/// A blocked run's failure reason (#460), with the way out.
+fn permission_block_reason(tool_name: &str) -> String {
+    format!(
+        "{PERMISSION_BLOCK_PREFIX} for {tool_name} and nobody answered, so it was stopped. Change the schedule's permission mode, or run it manually when you can answer, then resume it."
+    )
+}
+
+fn is_permission_block_reason(reason: &str) -> bool {
+    reason.starts_with(PERMISSION_BLOCK_PREFIX)
+}
 
 /// The failure's headline when Koko could word it; the thread shows the rest.
 fn turn_failure(problem: Option<&koko_protocol::rpc::Problem>) -> String {
@@ -2271,6 +2974,8 @@ impl HandOver {
 /// How one claimed run ended, as `schedule_launch_inner` reports it.
 enum LaunchOutcome {
     Started,
+    /// The prompt waits in the kept thread's queue (#531).
+    Queued,
     Skipped(String),
     Succeeded,
     Failed(String),
@@ -2384,4 +3089,59 @@ fn run_failure(error: &anyhow::Error) -> String {
     let text = format!("{error}");
     let line = text.lines().next().unwrap_or("The run didn't start.").trim();
     if line.is_empty() { "The run didn't start.".into() } else { line.chars().take(400).collect() }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    fn event(payload: EventPayload) -> ThreadEvent {
+        ThreadEvent { seq: 1, thread_id: Uuid::now_v7(), turn_id: Some(Uuid::now_v7()), at: Utc::now(), payload }
+    }
+
+    fn call(id: &str, name: &str, input: serde_json::Value) -> ThreadEvent {
+        event(EventPayload::ToolCallStarted {
+            call: ToolCall { id: id.into(), name: name.into(), input, parent_id: None },
+            origin: EventOrigin::Root,
+        })
+    }
+
+    fn done(id: &str, is_error: bool) -> ThreadEvent {
+        event(EventPayload::ToolCallCompleted {
+            tool_call_id: id.into(),
+            output: serde_json::json!("koko_html_publish"),
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+        })
+    }
+
+    #[test]
+    fn only_a_real_reply_counts() {
+        assert!(!turn_has_reply(&[]));
+        assert!(!turn_has_reply(&[event(EventPayload::AssistantMessageCompleted {
+            message_id: Uuid::now_v7(),
+            origin: EventOrigin::Root,
+            text: "  \n".into(),
+            thinking: None,
+        })]));
+        assert!(turn_has_reply(&[event(EventPayload::AssistantMessageCompleted {
+            message_id: Uuid::now_v7(),
+            origin: EventOrigin::Root,
+            text: "Build is red".into(),
+            thinking: None,
+        })]));
+        // Other tool calls are not replies, even when their input or result mentions a
+        // user-facing tool name (a file the check read, say).
+        assert!(!turn_has_reply(&[
+            call("1", "bash", serde_json::json!({"command": "grep koko_html_publish notes.md"})),
+            done("1", false),
+            call("2", "koko_thread_send", serde_json::json!({"body": "hi"})),
+            done("2", false),
+        ]));
+        // Showing a report counts, by its event or by the successful call that showed it.
+        assert!(turn_has_reply(&[call("1", "mcp__koko__koko_preview_open", serde_json::json!({})), done("1", false)]));
+        assert!(!turn_has_reply(&[call("1", "koko_preview_open", serde_json::json!({})), done("1", true)]), "a failed show showed nothing");
+        assert!(!turn_has_reply(&[call("1", "koko_html_publish", serde_json::json!({}))]), "started is not shown");
+    }
 }

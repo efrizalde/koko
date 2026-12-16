@@ -2,6 +2,24 @@
 // home machine, and a schedule for a fixed machine lives on that machine. Two real daemon states on the in-process
 // multi-daemon harness, as in `remote_delegation_tests.rs` (whose checkout helpers and scripted driver this uses).
 
+/// Run a two-daemon test on the stack the daemon's own runtime gives its threads: the
+/// unoptimized dispatch frames under a remote schedule run do not fit a test thread's
+/// 2 MiB, and a test must not depend on how close to the edge the dispatch happens to be.
+fn on_daemon_stack<F, Fut>(make: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(crate::RUNTIME_THREAD_STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 mod schedule_remote_tests {
     use super::*;
     use crate::network::harness::{Cluster, Node, NodeSpec, WAIT, eventually as wait_until};
@@ -96,6 +114,7 @@ mod schedule_remote_tests {
                     timing: ScheduleTiming::EveryHours { hours: 1, from: chrono::Utc::now() },
                     time_zone: "UTC".into(),
                     thread_policy: ScheduleThreadPolicy::NewEach,
+                    delivery: ScheduleDelivery::Queue,
                     missed: ScheduleMissed::RunOnce,
                     enabled: true,
                 })
@@ -117,9 +136,11 @@ mod schedule_remote_tests {
 
         /// Run now on b, and the agent b started for it.
         async fn run(&self) -> (ScheduleRun, ScheduleChild) {
+            // The agent b starts for this run, not one an earlier run left in the list.
+            let before = self.spawned.lock().unwrap().len();
             let run = self.a.state.orchestrator.schedule_run_now(self.schedule.id).await.unwrap();
             assert_eq!((run.outcome, run.machine_id.clone()), (ScheduleRunOutcome::Started, self.b.id()), "{:?}", run.reason);
-            let agent = eventually(|| async { self.spawned.lock().unwrap().last().cloned() }).await;
+            let agent = eventually(|| async { self.spawned.lock().unwrap().get(before).cloned() }).await;
             eventually(|| async { agent.transcript().await.contains("Check the nightly build").then_some(()) }).await;
             (run, ScheduleChild(agent))
         }
@@ -145,8 +166,12 @@ mod schedule_remote_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
+    #[test]
+    fn a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
+        on_daemon_stack(run_a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done);
+    }
+
+    async fn run_a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
         let Some(home) = Home::new(false).await else { return };
         let (run, agent) = home.run().await;
         assert_eq!(run.reason, None, "b reports, so there is nothing to say yet");
@@ -162,8 +187,12 @@ mod schedule_remote_tests {
         assert_eq!((done.outcome, done.reason.clone()), (ScheduleRunOutcome::Started, None));
     }
 
-    #[tokio::test]
-    async fn a_report_made_while_home_is_offline_arrives_later_and_a_duplicate_changes_nothing() {
+    #[test]
+    fn a_report_made_while_home_is_offline_arrives_later_and_a_duplicate_changes_nothing() {
+        on_daemon_stack(run_a_report_made_while_home_is_offline_arrives_later_and_a_duplicate_changes_nothing);
+    }
+
+    async fn run_a_report_made_while_home_is_offline_arrives_later_and_a_duplicate_changes_nothing() {
         let Some(home) = Home::new(false).await else { return };
         let (run, agent) = home.run().await;
         home.a.set_network_enabled(false);
@@ -184,8 +213,12 @@ mod schedule_remote_tests {
         assert_eq!(home.run_on_a(run.id), stopped);
     }
 
-    #[tokio::test]
-    async fn a_run_on_an_older_machine_stays_started_and_says_why() {
+    #[test]
+    fn a_run_on_an_older_machine_stays_started_and_says_why() {
+        on_daemon_stack(run_a_run_on_an_older_machine_stays_started_and_says_why);
+    }
+
+    async fn run_a_run_on_an_older_machine_stays_started_and_says_why() {
         let Some(home) = Home::new(true).await else { return };
         let (run, agent) = home.run().await;
         let name = home.b_name();
@@ -216,15 +249,23 @@ mod schedule_remote_tests {
 
     // The bug on 0.28.1: a group project's schedule set to run on another machine that has the group failed with
     // "b has no checkout of this repository", because b only looked at single-repository projects.
-    #[tokio::test]
-    async fn a_group_schedule_runs_in_the_other_machines_copy_of_the_group() {
+    #[test]
+    fn a_group_schedule_runs_in_the_other_machines_copy_of_the_group() {
+        on_daemon_stack(run_a_group_schedule_runs_in_the_other_machines_copy_of_the_group);
+    }
+
+    async fn run_a_group_schedule_runs_in_the_other_machines_copy_of_the_group() {
         let Some(home) = Home::with(Setup { group_on_b: Some(&["api", "web"]), ..Default::default() }).await else { return };
         let (run, _agent) = home.run().await;
         assert_in_group(&home, &run);
     }
 
-    #[tokio::test]
-    async fn a_group_schedule_goes_to_the_synced_group_while_its_repositories_differ() {
+    #[test]
+    fn a_group_schedule_goes_to_the_synced_group_while_its_repositories_differ() {
+        on_daemon_stack(run_a_group_schedule_goes_to_the_synced_group_while_its_repositories_differ);
+    }
+
+    async fn run_a_group_schedule_goes_to_the_synced_group_while_its_repositories_differ() {
         // b's group lost `web` for now, but group sync tied it to a's group: the run still goes there.
         let setup = Setup { group_on_b: Some(&["api", "web"]), missing_on_b: Some("web"), ..Default::default() };
         let Some(home) = Home::with(setup).await else { return };
@@ -232,8 +273,12 @@ mod schedule_remote_tests {
         assert_in_group(&home, &run);
     }
 
-    #[tokio::test]
-    async fn a_machine_without_the_group_says_so_and_offers_to_add_it() {
+    #[test]
+    fn a_machine_without_the_group_says_so_and_offers_to_add_it() {
+        on_daemon_stack(run_a_machine_without_the_group_says_so_and_offers_to_add_it);
+    }
+
+    async fn run_a_machine_without_the_group_says_so_and_offers_to_add_it() {
         let Some(home) = Home::with(Setup { group_on_b: Some(&[]), ..Default::default() }).await else { return };
         let run = home.refused().await;
         let b = home.b_name();
@@ -264,7 +309,9 @@ mod schedule_remote_tests {
                 message_id: Uuid::now_v7(),
                 continue_thread: None,
                 fresh_session: false,
+                delivery: ScheduleDelivery::Queue,
                 run_id: None,
+                unattended: false,
             },
             group: Some(home.a.state.orchestrator.group_match(&project).await),
         };
@@ -293,6 +340,7 @@ mod schedule_remote_tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap()
@@ -313,8 +361,12 @@ mod schedule_remote_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+    #[test]
+    fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+        on_daemon_stack(run_a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home);
+    }
+
+    async fn run_a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
         let Some(home) = Home::new(false).await else { return };
         let mut draft = home.schedule.draft();
         draft.thread_policy = ScheduleThreadPolicy::Continue;
@@ -355,8 +407,12 @@ mod schedule_remote_tests {
         assert_eq!((run.outcome, run.thread_id, run.machine_id.as_str()), (ScheduleRunOutcome::Started, Some(arrived), ""));
     }
 
-    #[tokio::test]
-    async fn a_group_schedule_on_a_machine_from_before_group_schedules_asks_to_update_it() {
+    #[test]
+    fn a_group_schedule_on_a_machine_from_before_group_schedules_asks_to_update_it() {
+        on_daemon_stack(run_a_group_schedule_on_a_machine_from_before_group_schedules_asks_to_update_it);
+    }
+
+    async fn run_a_group_schedule_on_a_machine_from_before_group_schedules_asks_to_update_it() {
         let setup = Setup { group_on_b: Some(&["api", "web"]), no_group_flag: true, ..Default::default() };
         let Some(home) = Home::with(setup).await else { return };
         let run = home.refused().await;
@@ -418,6 +474,7 @@ mod schedule_home_tests {
                 timing: ScheduleTiming::EveryHours { hours: 1, from: chrono::Utc::now() },
                 time_zone: "UTC".into(),
                 thread_policy: ScheduleThreadPolicy::NewEach,
+                delivery: ScheduleDelivery::Queue,
                 missed: ScheduleMissed::RunOnce,
                 enabled: true,
             }
@@ -432,8 +489,12 @@ mod schedule_home_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_schedule_made_on_a_for_b_is_kept_by_b_and_fires_there_while_a_is_away() {
+    #[test]
+    fn a_schedule_made_on_a_for_b_is_kept_by_b_and_fires_there_while_a_is_away() {
+        on_daemon_stack(run_a_schedule_made_on_a_for_b_is_kept_by_b_and_fires_there_while_a_is_away);
+    }
+
+    async fn run_a_schedule_made_on_a_for_b_is_kept_by_b_and_fires_there_while_a_is_away() {
         let Some(pair) = Pair::new(false).await else { return };
         let made = pair.a.state.orchestrator.schedule_create_routed(pair.draft(pair.on_b())).await.unwrap();
         assert_eq!(made.home_machine_id, pair.b.id());
@@ -463,8 +524,12 @@ mod schedule_home_tests {
         assert_eq!((run.outcome, run.machine_id.as_str()), (ScheduleRunOutcome::Started, ""), "{:?}", run.reason);
     }
 
-    #[tokio::test]
-    async fn changing_runs_on_to_b_moves_the_schedule_and_its_history_and_leaves_one_copy() {
+    #[test]
+    fn changing_runs_on_to_b_moves_the_schedule_and_its_history_and_leaves_one_copy() {
+        on_daemon_stack(run_changing_runs_on_to_b_moves_the_schedule_and_its_history_and_leaves_one_copy);
+    }
+
+    async fn run_changing_runs_on_to_b_moves_the_schedule_and_its_history_and_leaves_one_copy() {
         let Some(pair) = Pair::new(false).await else { return };
         let here = pair.a.state.orchestrator.schedule_create_routed(pair.draft(ScheduleMachine::Home)).await.unwrap();
         // A run that was skipped on a, so the history has something to carry.
@@ -479,6 +544,7 @@ mod schedule_home_tests {
             machine_name: "a".into(),
             thread_id: None,
             outcome: ScheduleRunOutcome::Skipped,
+            queued: false,
             reason: Some("skipped".into()),
             late_note: None,
             after_sleep: false,
@@ -515,8 +581,12 @@ mod schedule_home_tests {
         assert_eq!(Pair::list(&pair.b).len(), 2);
     }
 
-    #[tokio::test]
-    async fn a_schedule_kept_by_b_pauses_when_its_thread_moves_and_the_pause_survives_a_move_home() {
+    #[test]
+    fn a_schedule_kept_by_b_pauses_when_its_thread_moves_and_the_pause_survives_a_move_home() {
+        on_daemon_stack(run_a_schedule_kept_by_b_pauses_when_its_thread_moves_and_the_pause_survives_a_move_home);
+    }
+
+    async fn run_a_schedule_kept_by_b_pauses_when_its_thread_moves_and_the_pause_survives_a_move_home() {
         let Some(pair) = Pair::new(false).await else { return };
         let mut draft = pair.draft(pair.on_b());
         draft.thread_policy = ScheduleThreadPolicy::Continue;
@@ -556,6 +626,7 @@ mod schedule_home_tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap()
@@ -620,8 +691,12 @@ mod schedule_home_tests {
         assert_eq!((run.outcome, run.thread_id, run.machine_id.as_str()), (ScheduleRunOutcome::Started, Some(arrived), ""));
     }
 
-    #[tokio::test]
-    async fn any_machine_stays_where_it_was_made_and_an_older_b_falls_back() {
+    #[test]
+    fn any_machine_stays_where_it_was_made_and_an_older_b_falls_back() {
+        on_daemon_stack(run_any_machine_stays_where_it_was_made_and_an_older_b_falls_back);
+    }
+
+    async fn run_any_machine_stays_where_it_was_made_and_an_older_b_falls_back() {
         let Some(pair) = Pair::new(true).await else { return };
         let any = pair.a.state.orchestrator.schedule_create_routed(pair.draft(ScheduleMachine::Any)).await.unwrap();
         assert_eq!(any.home_machine_id, pair.a.id());

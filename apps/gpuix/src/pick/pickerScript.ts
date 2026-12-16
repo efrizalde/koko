@@ -7,7 +7,9 @@
 //  - `⌥-click` on an element posts an `anchor` message (the composer adds a chip), always on, picking or not;
 //  - `__kokoPicker.start()` draws the picking overlay (spec `cards/spec.md` §3): the page dims, the hovered element gets a ring and
 //    a label, a floating bar says what to do. A click posts `picked`, Esc or "Stop" posts `cancelled`; ⌘-click or ↑ selects the
-//    parent, ↓ goes back down, ↵ picks the hovered element.
+//    parent, ↓ goes back down, Tab / ⇧Tab steps through the page's visible elements, ↵ picks the hovered element
+//    (⇧↵ and IME composition never pick). Each payload carries the viewport size and a bounded style readout
+//    (colour, background, font, padding, margin, radius) beside the selector, text and box.
 //
 // Messages are `{ kind: 'pick', event, payload? }` through `webkit.messageHandlers.kokoFrame`; each payload is bounded (< 4 KB).
 // Only trusted input counts (`event.isTrusted`): the page shares the DOM and can dispatch synthetic ⌥-clicks, clicks and keys at
@@ -46,6 +48,21 @@ export const PICKER_SOURCE = String.raw`(function () {
     return (parts.join(' > ') || el.localName).slice(0, MAX_SELECTOR);
   }
 
+  function styleReadout(el) {
+    try {
+      var cs = window.getComputedStyle(el);
+      if (!cs) return null;
+      var pick = function (value) { var text = String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120); return text || null; };
+      var font = pick((cs.fontWeight || '') + ' ' + (cs.fontSize || '') + ' ' + (cs.fontFamily || ''));
+      var styles = {
+        color: pick(cs.color), background: pick(cs.backgroundColor), font: font,
+        padding: pick(cs.padding), margin: pick(cs.margin), radius: pick(cs.borderRadius)
+      };
+      for (var key in styles) if (!styles[key]) delete styles[key];
+      return Object.keys(styles).length ? styles : null;
+    } catch (error) { return null; }
+  }
+
   function describe(el) {
     var rect = el.getBoundingClientRect();
     var text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
@@ -54,8 +71,11 @@ export const PICKER_SOURCE = String.raw`(function () {
       selector: selectorFor(el), tag: el.localName, text: text,
       html: String(el.outerHTML || '').slice(0, MAX_HTML),
       page_url: String(location.href).split('#')[0].slice(0, 500),
-      box: { x: Math.round(rect.x * 10) / 10, y: Math.round(rect.y * 10) / 10, width: Math.round(rect.width * 10) / 10, height: Math.round(rect.height * 10) / 10 }
+      box: { x: Math.round(rect.x * 10) / 10, y: Math.round(rect.y * 10) / 10, width: Math.round(rect.width * 10) / 10, height: Math.round(rect.height * 10) / 10 },
+      viewport: { width: Math.round(window.innerWidth || 0), height: Math.round(window.innerHeight || 0) }
     };
+    var styles = styleReadout(el);
+    if (styles) out.styles = styles;
     if (owner) out.id = String(owner.getAttribute('data-koko-id')).slice(0, 200);
     return out;
   }
@@ -145,12 +165,30 @@ export const PICKER_SOURCE = String.raw`(function () {
     var el = current() || event.target;
     if (el && el.nodeType === 1) finish('picked', describe(el));
   }
+  // Keyboard-only picking: Tab steps through visible elements in document order (⇧Tab back), wrapping at both ends.
+  function stepElement(direction) {
+    var nodes = [];
+    try { nodes = Array.prototype.slice.call(document.querySelectorAll('body *'), 0, 5000); } catch (error) { return; }
+    var visible = nodes.filter(function (el) {
+      if (!el || el.nodeType !== 1 || (overlay && el === overlay.host)) return false;
+      var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      return !!rect && rect.width > 0 && rect.height > 0;
+    });
+    if (!visible.length) return;
+    var at = visible.indexOf(lastTarget);
+    var next = at === -1 ? (direction > 0 ? visible[0] : visible[visible.length - 1])
+      : visible[(at + direction + visible.length) % visible.length];
+    lastTarget = next; depth = 0;
+    try { if (next.scrollIntoView) next.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (error) {}
+    paint();
+  }
   function onKey(event) {
     if (!event.isTrusted) { event.stopImmediatePropagation(); return; }
     if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); finish('cancelled'); return; }
+    if (event.key === 'Tab') { event.preventDefault(); event.stopImmediatePropagation(); stepElement(event.shiftKey ? -1 : 1); return; }
     if (event.key === 'ArrowUp') { event.preventDefault(); event.stopImmediatePropagation(); depth += 1; paint(); return; }
     if (event.key === 'ArrowDown') { event.preventDefault(); event.stopImmediatePropagation(); depth = Math.max(0, depth - 1); paint(); return; }
-    if (event.key === 'Enter' && current()) { event.preventDefault(); event.stopImmediatePropagation(); finish('picked', describe(current())); return; }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && current()) { event.preventDefault(); event.stopImmediatePropagation(); finish('picked', describe(current())); return; }
     event.stopImmediatePropagation();
   }
   var EVENTS = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'contextmenu', 'auxclick', 'touchstart', 'touchend'];

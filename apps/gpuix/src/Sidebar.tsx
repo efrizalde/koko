@@ -16,7 +16,8 @@ import { buildRows, type Row } from './sidebar/model.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
-import { attentionItems, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { attentionItems, belowFoldAttention, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { dismissAllAttention } from './nav/manualUnread.ts'
 import { orderedMentionReminders } from '../../../packages/koko-client/src/mentionReminders.ts'
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
@@ -38,6 +39,7 @@ import {
   NoThreadsRow,
   GoneCopyRow,
   OlderRow,
+  SnoozedRow,
   ArchivedRow,
   ProjectHeader,
   RecentsHeader,
@@ -99,7 +101,7 @@ export function Sidebar() {
   const sidebarView = useNav(s => s.sidebarView)
   const activityCollapsed = useNav(s => s.activityCollapsed)
   const settled = useNav(s => s.settled)
-  const pending = useNav(s => s.sidebarView === 'activity' || s.attentionFilter ? s.pending : undefined)
+  const pending = useNav((s) => s.pending)
   const activity = useNav(s => s.sidebarView === 'activity' || s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
   const unread = useNav((s) => s.unread)
   const dismissed = useNav((s) => s.dismissed)
@@ -110,6 +112,7 @@ export function Sidebar() {
   const projectOrder = useNav((s) => s.projectOrder)
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
+  const snoozedOpen = useNav((s) => s.snoozedOpen)
   // Advances at each failed-attention expiry so rows rebuild and markers clear live.
   const attentionNow = useNav((s) => s.attentionNow)
   const archivedCounts = useApp((s) => s.archivedCounts)
@@ -131,13 +134,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, sidebarView, activityCollapsed, settled, pending },
+        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -149,6 +152,13 @@ export function Sidebar() {
     if (open[id]) delete open[id]
     else open[id] = true
     setNav({ olderOpen: open })
+  }, [])
+  const toggleSnoozed = useCallback((id: string) => {
+    markDisclosure()
+    const open = { ...getNav().snoozedOpen }
+    if (open[id]) delete open[id]
+    else open[id] = true
+    setNav({ snoozedOpen: open })
   }, [])
   const loadOlder = useCallback((id: string) => {
     void loadMoreThreads(id).catch((e) => console.error('[sidebar] Unable to load more threads:', e))
@@ -172,7 +182,9 @@ export function Sidebar() {
   }, [rows])
   const threadRows = useRef(threadMap)
   threadRows.current = threadMap
+  const [visibleKeys, setVisibleKeys] = useState<readonly string[]>([])
   const onVisibleRows = useCallback((keys: readonly string[]) => {
+    setVisibleKeys((current) => (current.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys))
     prefetchVisible(keys.flatMap((key) => { const thread = threadRows.current.get(key); return thread ? [thread] : [] }))
   }, [])
 
@@ -238,6 +250,7 @@ export function Sidebar() {
         else if (row.kind === 'section') toggleActivitySection(row)
         else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
         else if (row.kind === 'older') toggleOlder(row.projectId)
+        else if (row.kind === 'snoozed') toggleSnoozed(row.projectId)
         else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
         return
       case 'right':
@@ -245,15 +258,17 @@ export function Sidebar() {
         else if (row.kind === 'section' && !row.open) toggleActivitySection(row)
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
         else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
+        else if (row.kind === 'snoozed' && !row.open) toggleSnoozed(row.projectId)
         return
       case 'left':
         if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
         else if (row.kind === 'section' && row.open) toggleActivitySection(row)
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
         else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
+        else if (row.kind === 'snoozed' && row.open) toggleSnoozed(row.projectId)
         return
     }
-  }, [moveCursor, toggleChildren, toggleMore, toggleOlder, loadOlder])
+  }, [moveCursor, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
   const kb = useMemo<RowKeyboard>(() => ({
     onFocus: (key) => { setCursorKey(key); noteRegionFocus('sidebar') },
     onKey: onCursorKey,
@@ -269,7 +284,7 @@ export function Sidebar() {
     },
     visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
   }), [focusRow])
-  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb }
+  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
   const entryCache = useRef(new Map<string, CachedRowEntry>())
   const entries = useMemo<SidebarWindowEntry[]>(() => {
     const items = withGroups(rows, groups)
@@ -320,7 +335,7 @@ export function Sidebar() {
         cached.kb === kb &&
         cached.toggleChildren === toggleChildren &&
         cached.toggleMore === toggleMore &&
-        cached.toggleOlder === toggleOlder &&
+        cached.toggleOlder === toggleOlder && cached.toggleSnoozed === toggleSnoozed &&
         cached.loadOlder === loadOlder &&
         sameSidebarRow(cached.row, row)
       ) {
@@ -334,6 +349,7 @@ export function Sidebar() {
         toggleChildren,
         toggleMore,
         toggleOlder,
+        toggleSnoozed,
         loadOlder,
         kb,
       }
@@ -359,6 +375,7 @@ export function Sidebar() {
         toggleChildren,
         toggleMore,
         toggleOlder,
+        toggleSnoozed,
         loadOlder,
         entry,
       })
@@ -367,7 +384,7 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, loadOlder, finish])
+  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, finish])
   const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
@@ -378,6 +395,20 @@ export function Sidebar() {
   const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
   const [enter] = useState(surfaceEnters)
+  // The below-the-fold pill (#50): waiting threads below the viewport take
+  // precedence over unread ones; it tracks rows entering and leaving both
+  // sets live and disappears when none remain below.
+  const belowFold = useMemo(() => {
+    const visible = new Set(visibleKeys)
+    const rowByKey = new Map(rows.map((row) => [row.key, row]))
+    return belowFoldAttention(
+      entries.map((entry) => {
+        const row = rowByKey.get(entry.key)
+        return { thread: row?.kind === 'thread' ? row.thread : null, visible: visible.has(entry.key) }
+      }),
+      { unread, attentionDismissals, pending, now: attentionNow },
+    )
+  }, [entries, rows, visibleKeys, unread, attentionDismissals, pending, attentionNow])
 
   return (
     <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
@@ -409,10 +440,35 @@ export function Sidebar() {
         <PrimaryAction icon={N.clock} label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
-      <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+      <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
         <SidebarMachines.Provider value={machineNames}>
           <SidebarWindow key={sidebarView} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onSticky={setStickyKey} entries={entries} />
         </SidebarMachines.Provider>
+        {belowFold && (
+          <div
+            testId="sidebar-below-fold-pill"
+            role="button"
+            tabIndex={0}
+            aria-label={belowFold.kind === 'waiting'
+              ? `${belowFold.count} waiting for you below, first ${belowFold.title || 'Untitled'}. Scroll to it`
+              : `${belowFold.count} unread below, first ${belowFold.title || 'Untitled'}. Scroll to it`}
+            onClick={() => focusRow(belowFold.threadId)}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') focusRow(belowFold.threadId) }}
+            style={{
+              position: 'absolute', bottom: 10, alignSelf: 'center', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 248,
+              height: 26, paddingLeft: 10, paddingRight: 10, borderRadius: 999, cursor: 'pointer',
+              backgroundColor: t.surface, borderWidth: 1, borderColor: t.border,
+              boxShadow: [{ offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.18)' }],
+            }}
+          >
+            <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: KIND_DOT[belowFold.kind === 'waiting' ? 'blocked' : 'done'](t) }} />
+            <Label color={t.text} size={12} weight={500} truncate>
+              {belowFold.kind === 'waiting'
+                ? `${belowFold.count} waiting below · ${belowFold.title || 'Untitled'}`
+                : `${belowFold.count} unread below · ${belowFold.title || 'Untitled'}`}
+            </Label>
+          </div>
+        )}
       </div>
       </Rise>
       <MachinesFooter />
@@ -439,6 +495,7 @@ type RowContext = {
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
   toggleOlder: (id: string) => void
+  toggleSnoozed: (id: string) => void
   loadOlder: (id: string) => void
   kb?: RowKeyboard
 }
@@ -456,6 +513,7 @@ type CachedRowEntry = {
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
   toggleOlder: (id: string) => void
+  toggleSnoozed: (id: string) => void
   loadOlder: (id: string) => void
   entry: SidebarWindowEntry
 }
@@ -499,6 +557,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
       return a.projectId === o.projectId && a.projectName === o.projectName && a.count === o.count && a.showAll === o.showAll && a.older === o.older
     }
     case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
+    case 'snoozed': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
     case 'archived': return a.projectId === (b as typeof a).projectId
     case 'no-threads': return true
     case 'empty-space': return a.onlySpace === (b as typeof a).onlySpace
@@ -578,6 +637,8 @@ function renderRow(row: Row, ctx: RowContext) {
       return <MoreRow key={row.key} projectId={row.projectId} projectName={row.projectName} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
       return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
+    case 'snoozed':
+      return <SnoozedRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleSnoozed} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':
       return <ArchivedRow key={row.key} projectId={row.projectId} kb={ctx.kb} cursorFocused={focused} />
     case 'no-threads':
@@ -615,11 +676,7 @@ function NotificationBell() {
   const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending, now: attentionNow }), [threads, unread, attentionDismissals, pending, attentionNow])
   const top = items[0]?.kind
   const toggle = () => setNav({ attentionFilter: !getNav().attentionFilter })
-  const dismissAll = () => {
-    const dismissals = { ...getNav().attentionDismissals }
-    for (const item of items) dismissals[item.thread.id] = item.thread.last_seq
-    setNav({ unread: {}, attentionDismissals: dismissals })
-  }
+  const dismissAll = () => dismissAllAttention(items)
   return (
     <div
       style={{ display: 'flex' }}

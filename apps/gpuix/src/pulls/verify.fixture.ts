@@ -264,7 +264,7 @@ function prCardTranscript(now: string) {
 function prCardDetail(base: PrDetailResult, number: number): PrDetailResult | null {
   const pr = base.pull_request
   const checks = (failed: number, total: number) => Array.from({ length: total }, (_, i) => ({ name: `Check ${i + 1}`, status: 'COMPLETED', conclusion: i < failed ? 'FAILURE' : 'SUCCESS', url: '' }))
-  const viewer: PrDetailResult['viewer'] = { can_merge: true, can_merge_as_admin: false, can_update_branch: true, can_enable_auto_merge: true, can_disable_auto_merge: false, can_mark_ready: true, merge_methods: ['squash', 'merge', 'rebase'] }
+  const viewer: PrDetailResult['viewer'] = { can_merge: true, can_merge_as_admin: false, can_update_branch: true, can_enable_auto_merge: true, can_disable_auto_merge: false, can_mark_ready: true, can_rename: true, merge_methods: ['squash', 'merge', 'rebase'] }
   switch (number) {
     case 108: return { ...base, checks: checks(0, 6), viewer, merge_state_status: 'CLEAN', pull_request: { ...pr, number, title: 'Preserve reading position while streaming', review_decision: 'APPROVED', merge_state_status: 'CLEAN', checks_summary: { total: 6, passed: 6, failed: 0, pending: 0, skipped: 0 } } }
     case 109: return { ...base, checks: checks(0, 6), viewer, merge_state_status: 'UNKNOWN', merged_at: pr.updated_at, merged_by: 'teammate', pull_request: { ...pr, number, title: 'Address review on the reading-position fix', head: 'fix/reading-review', additions: 18, deletions: 6, state: 'MERGED', review_decision: 'APPROVED', checks_summary: { total: 6, passed: 6, failed: 0, pending: 0, skipped: 0 } } }

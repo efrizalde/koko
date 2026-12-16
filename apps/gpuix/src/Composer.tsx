@@ -43,6 +43,7 @@ import {
   isFreeChatProject,
   type AccountSummary,
   type ContentPart,
+  type InteractionMode,
   type MachineId,
   type PermissionMode,
   type ProjectId,
@@ -83,7 +84,6 @@ import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './req
 import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
-  draftHasContent,
   draftReferences,
   idleRecall,
   partsToDraft,
@@ -127,20 +127,23 @@ import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
 import { findSecret, insertedRange, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
-import { threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
-import { prependThreadHistory, seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
+import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
+import { seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
 import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
 import { PasteNotice } from './composer/PasteNotice.tsx'
 import { BranchNotice } from './composer/BranchNotice.tsx'
+import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
+import { normalizeCompare, resolveCompareRun, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
+import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
@@ -161,6 +164,7 @@ import type { PaintTransformProps } from '@gpuix/native/host'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
+import { undoToast } from './nav/undo.ts'
 import {
   launchNewChat,
   ensureLoaded,
@@ -170,6 +174,7 @@ import {
   onComposerEditFromHere,
   type EditFromHereDraft,
   onComposerRestore,
+  onComposerDraftTake,
   onComposerRestoreAnswers,
   onComposerInsertChip,
   onComposerInsertQuote,
@@ -191,8 +196,9 @@ import {
   sendToThread,
   setQueuedEditing,
   steerQueued,
-  updateQueued,
+  setThreadInteractionMode,
   setThreadMode,
+  updateQueued,
   setThreadModel,
   uploadPath,
   uploadBytes,
@@ -205,7 +211,7 @@ import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
 import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
-import { armedHarnessSwitch } from '../../../packages/koko-client/src/harnessSwitch.ts'
+import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch.ts'
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
@@ -270,9 +276,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const targetChanged = !!target && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
   const mode = targetChanged ? target?.pending_permission_mode ?? thread.permission_mode : thread.permission_mode
   const coordinator = !!thread.coordinator_project_id
-  // Picking another harness arms the switch for the next send (#218); the row
-  // above the composer names it, and Cancel picks the current harness back.
-  const armed = armedHarnessSwitch(thread, target?.target)
+  // Picking another model, account or harness arms it for the next send
+  // (#496, #218); the row above the composer names current and next, and
+  // Cancel picks what the thread runs back.
+  const armed = pendingNextTurn(thread, target)
   const handoffSelected =
     !!target && (targetChanged || (target.target.model ?? null) !== (thread.model ?? null) || (target.target.effort ?? null) !== (thread.effort ?? null))
   const chooseTarget = async (next: ProviderInstance, model?: string, effort?: string, inherit = !target?.account_override) => {
@@ -335,6 +342,8 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       canSteer={handoffSelected || canSteer(thread.provider)}
       mode={mode}
       onModeChange={(m) => void setThreadMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the permission mode', retry: () => void setThreadMode(threadId, m, thread.machineId).catch(() => {}) }))}
+      interactionMode={thread.interaction_mode ?? 'default'}
+      onInteractionModeChange={(m) => void setThreadInteractionMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the interaction mode', retry: () => void setThreadInteractionMode(threadId, m, thread.machineId).catch(() => {}) }))}
       provider={provider}
       providers={composerProviders}
       accounts={accounts}
@@ -355,7 +364,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /></>}
+      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
@@ -434,6 +443,19 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   useLayoutEffect(() => {
     if (!pane.frozen && chosenMachine) return registerDraftSessionScope(pane.id, projectId, chosenMachine)
   }, [pane.frozen, pane.id, projectId, chosenMachine])
+  // Model comparison (#42): git projects only, never a task run or the Coordinator. The routes live
+  // on the draft, so moving it to another machine's project keeps the set.
+  const compareEnabled = !!projectId && !coordinator && !extras.task && !!(project?.is_git || (project && isGroupProject(project)))
+  const compareSelections = useMemo(() => normalizeCompare(draft.compare), [draft.compare])
+  const currentRoute: CompareSelection = {
+    provider: provider ?? { kind: 'claude-code', instance: 'default' },
+    ...(accounts.find((a) => provider && a.provider.kind === provider.kind && a.provider.instance === provider.instance)?.key
+      ? { accountKey: accounts.find((a) => provider && a.provider.kind === provider.kind && a.provider.instance === provider.instance)!.key! }
+      : {}),
+    pinAccount,
+    model: choice?.model,
+    effort: choice?.effort,
+  }
 
   return (
     <ComposerView
@@ -479,9 +501,14 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       agentsOn={machine.remote ? machine.chosen?.name : undefined}
       remoteMachineName={machine.remote ? machine.chosen?.name ?? 'another machine' : undefined}
       listsOn={listsOn}
-      sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId)}
-      sendDisabledReason={groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
+      sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId) || (compareSelections.length > 1 && !compareEnabled)}
+      sendDisabledReason={compareSelections.length > 1 && !compareEnabled ? 'Comparing models needs a git project. Clear the comparison in the model picker or pick a git project.' : groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
       advanceHint={coordinator || extras.task ? undefined : `Start in background ${advanceChordLabel()}`}
+      compare={compareEnabled || compareSelections.length > 1 ? {
+        selected: compareSelections,
+        onToggle: (clicked) => patchDraft({ compare: toggleCompare(compareSelections, currentRoute, clicked) }, pane.id),
+        onClear: () => patchDraft({ compare: null }, pane.id),
+      } : undefined}
       onAdvance={() => backgroundNote.current}
       onSend={async (message, _delivery, snapshot, advance) => {
         backgroundNote.current = undefined
@@ -530,6 +557,24 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             extras.onLaunch?.(id, snapshot)
             await refreshLists()
             if (live()) void selectPaneThread(pane.id, id)
+            return
+          }
+          if (target && target.state !== 'online') {
+            // An away machine's chat is saved in this machine's outbox before the draft page is
+            // left: a failed local write throws here, so the draft and its attachments stay put
+            // with the error and no waiting chat is shown. A context switch during the write
+            // publishes nothing into the new context; the stored item restores on return.
+            const messageId = crypto.randomUUID()
+            const result = await create(sent, messageId)
+            if (!live()) return
+            clearQuotedFrom()
+            drafts.drop(draftKey)
+            extras.onLaunch?.(threadId, snapshot)
+            let first = true
+            launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, messageId, machine: { id: target.machineId, name: target.name }, create: async (firstMessage, firstId) => {
+              if (first) { first = false; return result }
+              return create(firstMessage, firstId)
+            } })
             return
           }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
@@ -600,6 +645,64 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             if (task && live()) extras.onTaskSent?.()
             if (live() && getPane(pane.id)?.selectedId === threadId) void selectPaneThread(pane.id, result.thread.id)
           }, sent)
+          return
+        }
+        // Model comparison (#42): one prompt, one thread and worktree per selected route, linked by a
+        // shared group id. Each run launches on its own, so a failure lands on that run's thread as its
+        // "Not sent" bubble and never cancels the others. Git projects only (the picker only offers it
+        // there); a draft that moved to a non-git or free chat keeps its routes but cannot fan out.
+        if (compareSelections.length > 1) {
+          if (!compareEnabled || !projectId) throw new Error('Comparing models needs a git project, so each run gets its own worktree. Clear the comparison or pick a git project.')
+          const unavailable = unavailableCompareKind(compareSelections, providers)
+          if (unavailable) throw new Error(`${PROVIDER_LABEL[unavailable]} is not available ${target ? `on ${target.name}` : 'here'}, so its comparison run cannot start. Clear it or pick another model.`)
+          const groupId = uuidv7()
+          const runs = compareSelections.map((selection) => resolveCompareRun(selection, accounts))
+          patchDraft({ compare: null, ...(draft.quotedFrom ? { quotedFrom: null } : {}) }, pane.id)
+          drafts.drop(`${pane.id}:project:${projectId}`)
+          runs.forEach((run, index) => {
+            const runThreadId = uuidv7()
+            const runStatus = providers.find((item) => item.kind === run.provider.kind)
+            const runMode: PermissionMode = onlyFullAccess(runStatus ?? run.provider.kind)
+              ? 'full-access'
+              : runStatus && !runStatus.supported_permission_modes.includes(mode)
+                ? runStatus.supported_permission_modes[0] ?? mode
+                : mode
+            const optimistic = optimisticThread({
+              id: runThreadId, provider: run.provider, model: run.model, effort: run.effort,
+              permissionMode: runMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
+              comparisonGroupId: groupId,
+            })
+            const thread: StateThread = target
+              ? { ...optimistic, machineId: target.machineId, ...(target.projectId ? { ownProjectId: target.projectId } : {}), ...(target.state === 'online' ? {} : { offline: true }) }
+              : optimistic
+            const params = {
+              provider: run.provider,
+              pin_account: run.pinAccount,
+              permission_mode: runMode,
+              model: run.model,
+              effort: run.effort,
+              use_worktree: true,
+              ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+              ...(project && isGroupProject(project)
+                ? groupCreateParams(project, target
+                    ? mappedGroupChoice(draft.group, projectId, draft.groupPaths?.[groupPathsKey(machine.key, projectId, target.machineId)])
+                    : choiceFor(draft.group, project.id), true)
+                : {}),
+              ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
+              comparison_group_id: groupId,
+              message,
+            }
+            if (index === 0 && !background) extras.onLaunch?.(runThreadId, snapshot)
+            launchNewChat({
+              paneId: pane.id, threadId: runThreadId, thread, message, worktree: true,
+              select: index === 0 && !background,
+              ...(target ? { machine: { id: target.machineId, name: target.name } } : {}),
+              create: (_first, messageId) => target
+                ? createOnMachine(target, { ...(target.projectId ? { project_id: target.projectId } : {}), ...params, message: _first, thread_id: runThreadId, message_id: messageId })
+                : client.call('threads.create', { project_id: projectId, ...params, message: _first, thread_id: runThreadId, message_id: messageId }),
+            })
+          })
+          if (background) backgroundNote.current = `${runs.length} comparison runs started in the background, each in its own worktree`
           return
         }
         const freeChat = !projectId
@@ -719,6 +822,9 @@ export interface ComposerViewProps {
   lockMode?: boolean
   mode: PermissionMode
   onModeChange: (mode: PermissionMode) => void
+  /** Interaction mode (#111) for an existing thread; absent hides the chip (a new chat picks it after creation). */
+  interactionMode?: InteractionMode
+  onInteractionModeChange?: (mode: InteractionMode) => void
   provider: ProviderInstance | null
   providers: ProviderStatus[]
   accounts: import('../../../packages/koko-client/src/types.ts').AccountSummary[]
@@ -762,6 +868,12 @@ export interface ComposerViewProps {
   /** The machine this chat runs on when it is not this computer, by name. A folder dropped here cannot be a path
    *  reference then (`composer/folderDrop.ts`); unset means this computer, where it can. */
   remoteMachineName?: string
+  /** Model comparison (#42): shift-click routes in the new-thread picker; the footer shows the run count. */
+  compare?: {
+    selected: readonly CompareSelection[]
+    onToggle: (selection: CompareSelection) => void
+    onClear: () => void
+  }
 }
 
 /** Where the prompt was when Send was pressed (window coordinates; `ComposerViewProps.launch`). */
@@ -843,7 +955,7 @@ export function ComposerView(input: ComposerViewProps) {
     void props.loadPickerRefusals(props.provider).then(setModeRefusals)
   }, [props.loadPickerRefusals, props.provider])
   const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
-  const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[] }>(idleRecall)
+  const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[]; savedAttachments?: Attachment[] }>(idleRecall)
   const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
@@ -1066,8 +1178,14 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }
 
-  /** Loads a prompt into the composer, replacing what is there: text, chips, attachments (verified), inline images. */
-  const loadPromptDraft = (draft: PromptDraft, restored: Attachment[]) => {
+  /**
+   * Loads a prompt into the composer, replacing what is there: text, chips,
+   * attachments, inline images. `verify` is the subset whose uploads are
+   * checked for expiry; attachments that were already in the draft (kept
+   * through a recall browse, or restored exactly at its end) are not
+   * re-verified or relabeled.
+   */
+  const loadPromptDraft = (draft: PromptDraft, restored: Attachment[], verify: Attachment[] = restored) => {
     setText(draft.text)
     textNow.current = draft.text
     setAttachments(restored)
@@ -1075,7 +1193,7 @@ export function ComposerView(input: ComposerViewProps) {
     completion.restore(draftReferences(draft.references))
     focusEditor()
     if (draft.images.length) void uploadImageSeeds(draft.images)
-    if (restored.length) void verifyAttachments(restored)
+    if (verify.length) void verifyAttachments(verify)
   }
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
@@ -1122,22 +1240,46 @@ export function ComposerView(input: ComposerViewProps) {
     setFeedback('Stashed prompt restored')
   }
 
-  /** ↑/↓ recall: shows the history entry, or the draft browsing started from. */
+  /**
+   * ↑/↓ recall: shows the history entry, or the draft browsing started from.
+   * Browsing can start with attachments and no text: those attachments stay
+   * attached beside the recalled prompt (relabeled only where a label would
+   * collide with the recalled prompt's own) instead of being stripped, and
+   * walking past the newest entry restores the starting draft exactly, text
+   * and attachments together. ↑ on the oldest entry is consumed without
+   * moving the caret.
+   */
   const recallStep = (direction: 'up' | 'down'): boolean => {
     const threadId = props.currentThreadId
     if (!threadId || props.readOnly || secretCatchRef.current || editingQueuedRef.current) return false
     // Freeze the history for one walk. Streaming blocks and pending sends can change between arrow presses.
     let history = recall.history
+    const starting = !history
     if (!history) {
-      if (direction === 'down' || text.trim() || attachments.length) return false
+      if (direction === 'down' || text.trim()) return false
       const { open } = pane.get()
       const pending = pendingFor(threadId).filter((p) => p.state !== 'failed').map((p) => ({ id: p.id, parts: p.message.parts }))
       history = recallHistory(open.thread?.id === threadId ? open.blocks : [], pending)
     }
+    const savedAttachments = starting ? attachments : recall.savedAttachments ?? []
     const step = direction === 'up' ? recallUp(recall, history, recall.saved ?? currentPrompt()) : recallDown(recall, history)
     if (step.kind === 'none') return false
-    setRecall(step.kind === 'show' ? { ...step.state, history } : step.state)
-    loadPromptDraft(step.draft, seedAttachments(step.draft.attachments))
+    if (step.kind === 'stay') return true
+    if (step.kind === 'restore') {
+      setRecall(step.state)
+      loadPromptDraft(step.draft, savedAttachments, [])
+      return true
+    }
+    setRecall({ ...step.state, history, savedAttachments })
+    const recalled = seedAttachments(step.draft.attachments)
+    const taken = new Set(recalled.map((a) => a.label))
+    const kept = savedAttachments.map((a) => {
+      if (!taken.has(a.label)) { taken.add(a.label); return a }
+      const label = nextAttachmentLabel(a.media_type, taken)
+      taken.add(label)
+      return { ...a, label }
+    })
+    loadPromptDraft(step.draft, [...recalled, ...kept], recalled)
     return true
   }
 
@@ -1427,6 +1569,19 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }
 
+  // Hand the unsent draft over when this chat is retried under another thread id (`composer/store.ts`):
+  // what was typed while the failure showed moves to the retried chat's composer, and this one clears.
+  useEffect(() => onComposerDraftTake(props.draftKey, () => {
+    const draft = { text: textNow.current, attachments: attachmentsNow.current, references: completion.snapshot(), quotes: quotesNow.current }
+    if (!draft.text.trim() && !draft.attachments.length && !draft.quotes.length) return null
+    setText('')
+    textNow.current = ''
+    setAttachments([])
+    setQuotes([])
+    drafts.drop(props.draftKey)
+    return draft
+  }), [props.draftKey])
+
   useEffect(() => onComposerRestore(props.draftKey, (draft) => {
     // A label the draft's own attachments took meanwhile is renumbered, in the restored text too.
     const taken = attachmentsNow.current.map((a) => a.label), renamed = new Map<string, string>()
@@ -1578,26 +1733,42 @@ export function ComposerView(input: ComposerViewProps) {
   /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
   const attachThreadSnapshot = async (thread: StateThread) => {
     const machineName = machineNameOf(thread.machineId)
-    let blocks = await cachedThreadBlocks(thread.id, thread.machineId).catch(() => null)
-    if (!blocks?.length) {
+    const cached = await cachedThreadBlocks(thread.id, thread.machineId).catch(() => null)
+    let markdown: string | null = null
+    let failure: string | null = null
+    if (cached?.complete && cached.blocks.length) {
+      markdown = threadSnapshotMarkdown(thread, cached.blocks, machineName ?? null)
+    } else {
+      // Page the whole history back by cursor, keeping only each page's
+      // Markdown segment: a trimmed first page, or a kept copy of only the
+      // newest page, must not become a snapshot with no beginning. A broken
+      // cursor attaches nothing and says so.
       try {
         const client = requireThreadClient(thread.id, thread.machineId)
-        let state = seedFromGet(await client.call('threads.get', { thread_id: thread.id, transcript_limit: 500, include_tool_output: false }))
-        for (let page = 0; page < 10 && state.nextBeforeSeq != null; page++) {
-          const earlier = await client.call('threads.get', { thread_id: thread.id, transcript_limit: 500, include_tool_output: false, before_seq: state.nextBeforeSeq })
-          state = prependThreadHistory(state, earlier, [])
-        }
-        blocks = state.blocks
-      } catch {
-        blocks = null
+        markdown = await collectThreadSnapshotMarkdown(thread, machineName ?? null, async (beforeSeq) => {
+          const page = await client.call('threads.get', {
+            thread_id: thread.id,
+            transcript_limit: SNAPSHOT_PAGE_ROWS,
+            include_tool_output: false,
+            ...(beforeSeq !== null ? { before_seq: beforeSeq, transcript_only: true } : {}),
+          })
+          return { blocks: seedFromGet(page).blocks, nextBeforeSeq: page.next_before_seq, rowCount: page.transcript.length }
+        })
+        if (!markdown) failure = `“${thread.title || 'Untitled thread'}” has no messages to snapshot yet.`
+      } catch (e) {
+        failure = e instanceof SnapshotHistoryError
+          ? e.userText
+          : cached?.blocks.length
+            ? `“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and only a partial copy of it is kept here, so a snapshot would miss its beginning.`
+            : `“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and no copy of it is kept here.`
       }
     }
-    if (!blocks?.length) {
-      setError(`“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and no copy of it is kept here.`)
+    if (!markdown) {
+      setError(failure)
       focusEditor()
       return
     }
-    const bytes = new TextEncoder().encode(threadSnapshotMarkdown(thread, blocks, machineName ?? null))
+    const bytes = new TextEncoder().encode(markdown)
     const hash = contentHash(bytes)
     const name = threadSnapshotName(thread, attachmentsNow.current.map((a) => a.name))
     if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); focusEditor(); return }
@@ -1751,6 +1922,7 @@ export function ComposerView(input: ComposerViewProps) {
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
+    changeInteractionMode: (m) => props.onInteractionModeChange?.(m),
     refreshModeRefusals: () => refreshModeRefusals(),
     loadPickerRefusals: props.loadPickerRefusals,
     registerModelPicker,
@@ -1835,7 +2007,7 @@ export function ComposerView(input: ComposerViewProps) {
                       </Label>
                     </div>
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
-                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => stashes.remove(entry.id)} />
+                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
                 ))}
               </div>
@@ -2045,6 +2217,7 @@ export function ComposerView(input: ComposerViewProps) {
           machines={machines}
           lockMode={props.lockMode}
           mode={mode}
+          interactionMode={props.interactionMode}
           provider={provider}
           providers={providers}
           status={status}
@@ -2080,6 +2253,7 @@ export function ComposerView(input: ComposerViewProps) {
           canSend={canSend}
           disabledReason={disabledReason}
           advanceHint={props.advanceHint}
+          compare={props.compare}
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
@@ -2099,6 +2273,7 @@ interface ComposerFooterActions {
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
   pasteClipboard: (source: ReturnType<typeof clipboardSources>[number]) => void
   changeMode: (mode: PermissionMode) => void
+  changeInteractionMode: (mode: InteractionMode) => void
   refreshModeRefusals: () => void
   loadPickerRefusals?: (provider: ProviderInstance) => Promise<import('../../../packages/koko-client/src/types.ts').PickerRefusals>
   registerModelPicker: (open: () => void) => (() => void) | undefined
@@ -2122,6 +2297,7 @@ const ComposerFooter = memo(function ComposerFooter({
   machines,
   lockMode,
   mode,
+  interactionMode,
   provider,
   providers,
   status,
@@ -2157,6 +2333,7 @@ const ComposerFooter = memo(function ComposerFooter({
   canSend,
   disabledReason,
   advanceHint,
+  compare,
   modeRefusals,
   actionsRef,
 }: {
@@ -2167,6 +2344,7 @@ const ComposerFooter = memo(function ComposerFooter({
   machines: ReturnType<typeof useMachines>
   lockMode?: boolean
   mode: PermissionMode
+  interactionMode?: InteractionMode
   provider: ProviderInstance | null
   providers: ProviderStatus[]
   status: ProviderStatus | undefined
@@ -2202,6 +2380,7 @@ const ComposerFooter = memo(function ComposerFooter({
   canSend: boolean
   disabledReason: string | null
   advanceHint?: string
+  compare?: ComposerViewProps['compare']
   modeRefusals: import('../../../packages/koko-client/src/types.ts').PickerRefusals
   actionsRef: { current: ComposerFooterActions }
 }) {
@@ -2256,6 +2435,9 @@ const ComposerFooter = memo(function ComposerFooter({
           {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
         </div>
         <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
+        {interactionMode !== undefined && (
+          <InteractionPicker locked={lockMode} mode={interactionMode} onChange={(m) => actionsRef.current.changeInteractionMode(m)} />
+        )}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
         {machinePicker}
@@ -2286,6 +2468,7 @@ const ComposerFooter = memo(function ComposerFooter({
             onProviderChange={(next, choice) => actionsRef.current.providerChange(next, choice)}
             onBrowseCatalog={hasBrowseCatalog ? (next, force) => actionsRef.current.browseCatalog!(next, force) : undefined}
             onReload={() => actionsRef.current.reload()}
+            compare={compare}
             lead={accountLead(provider.kind, triggerAccount)}
             label={() => (
               <ModelTriggerLabel
@@ -2309,6 +2492,13 @@ const ComposerFooter = memo(function ComposerFooter({
             onModeChange={(m) => actionsRef.current.changeDelivery(m)}
             onSubmit={(steer) => actionsRef.current.submit(steer ? 'steer' : 'queue')}
           />
+        )}
+        {compare && compare.selected.length > 1 && (
+          <Tip label={`${compare.selected.length} runs will start, each in its own worktree`}>
+            <div testId="composer-compare-count" style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 7, paddingRight: 7, borderRadius: 11, backgroundColor: t.buttonSecondary, flexShrink: 0 }}>
+              <Label color={t.text} size={12} weight={500}>{`×${compare.selected.length}`}</Label>
+            </div>
+          </Tip>
         )}
         <SendButton running={running && !starting} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
       </div>

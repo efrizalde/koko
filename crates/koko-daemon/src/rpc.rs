@@ -763,16 +763,22 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsArchive::NAME => {
             let p: ThreadsArchiveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            state.orchestrator.archive_thread(p.thread_id).await.map_err(bad)?;
+            let archived_child_thread_ids = state.orchestrator.archive_thread(p.thread_id).await.map_err(bad)?;
             // Clean up after it now rather than at the next maintenance pass.
             let state = state.clone();
             tokio::spawn(async move { crate::settle::sweep(&state).await });
-            ok(Empty {})
+            ok(ThreadsArchiveResult { archived_child_thread_ids })
+        }
+        ThreadsArchivePreview::NAME => {
+            let p: ThreadsArchivePreviewParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let archived_child_thread_ids = state.orchestrator.archive_preview(p.thread_id).map_err(bad)?;
+            ok(ThreadsArchiveResult { archived_child_thread_ids })
         }
         ThreadsUnarchive::NAME => {
             let p: ThreadsUnarchiveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.unarchive_thread(p.thread_id).map_err(bad)?)
+            ok(state.orchestrator.unarchive_thread_restoring(p.thread_id, p.restore_updated_at).map_err(bad)?)
         }
         ThreadsSend::NAME => {
             let p: ThreadsSendParams = parse(params)?;
@@ -1161,6 +1167,13 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             ok(state.orchestrator.schedule_approve(p).map_err(schedule_err)?)
         }
+        SchedulesMarkSeen::NAME => {
+            let p: ScheduleRef = parse(params)?;
+            if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
+                require_project(&ctx.principal, schedule.project_id)?;
+            }
+            ok(state.orchestrator.schedule_mark_seen(p).map_err(schedule_err)?)
+        }
         SchedulesShare::NAME => {
             let p: SchedulesShareParams = parse(params)?;
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
@@ -1231,6 +1244,31 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             let pins = state.orchestrator.set_message_pin(p.thread_id, p.message_id, p.pinned).map_err(bad)?;
             ok(pins)
+        }
+        ThreadsUnreadList::NAME => {
+            let marks = state.manual_unread.list().map_err(internal)?;
+            // A client restricted to some projects only sees those threads' marks.
+            let marks = if ctx.principal.allowed_projects.is_some() {
+                marks
+                    .into_iter()
+                    .filter(|mark| {
+                        state
+                            .store
+                            .thread_get(mark.thread_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|thread| ctx.principal.allows_project(thread.project_id))
+                    })
+                    .collect()
+            } else {
+                marks
+            };
+            ok(marks)
+        }
+        ThreadsUnreadSet::NAME => {
+            let p: ThreadsUnreadSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.manual_unread.set(&p).map_err(bad)?)
         }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
@@ -1419,7 +1457,11 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     keep_out_of_older: None,
                     diff_layout: None,
                     tags: None,
+                    snoozed_until: None,
+                    snooze_indefinitely: None,
                     move_out_of_older: false,
+                    settle: false,
+                    interaction_mode: None,
                 })
                 .map_err(bad)?;
             ok(thread)
@@ -2723,8 +2765,18 @@ async fn dispatch_part_16(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         MachinesInfo::NAME => ok(crate::network::machine_info::info(state).await),
         MachinesLoad::NAME => {
             let p: MachinesLoadParams = parse(params)?;
-            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(tokio::task::spawn_blocking(move || crate::machine_load::sample(&thread.cwd)).await.map_err(internal)?)
+            // A thread names the workspace volume and proves project access. The
+            // machine-wide reading (the low-memory warning) names neither, so it
+            // is only for an unrestricted caller; a restricted one still gets the
+            // breakdown through a thread it may read, with other projects unnamed.
+            let cwd = match p.thread_id {
+                Some(thread_id) => Some(require_thread_project(state, &ctx.principal, thread_id)?.cwd),
+                None if ctx.principal.allowed_projects.is_none() && ctx.principal.allowed_machines.is_none() => None,
+                None => return Err(RpcError::forbidden("machine access restricted")),
+            };
+            let mut load = tokio::task::spawn_blocking(move || crate::machine_load::sample(cwd.as_deref())).await.map_err(internal)?;
+            load.memory = Some(crate::memory_pressure::report(state, &ctx.principal, load.memory_total_bytes, p.memory_detail).await);
+            ok(load)
         }
         // Daemon-to-daemon methods are answered on a session (`network::peers::dispatch`), never here.
         PeerOpsSync::NAME
@@ -3189,7 +3241,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     state.store.fill_reply_previews(std::slice::from_mut(&mut thread)).map_err(internal)?;
     let id = p.thread_id;
     let projection = state.thread_projections.transcript(state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let (mut transcript, next_before_seq) = match p.page_budget {
+    let (transcript, next_before_seq) = match p.page_budget {
         Some(budget) => koko_store::transcript_page_budget_ref(
             projection.transcript.rows(),
             TranscriptPageBudget {
@@ -3206,6 +3258,13 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             p.whole_turns.unwrap_or(false),
         ),
     };
+    // An opening page holding only the tail of one long turn also carries its
+    // starting message and the gap between (#532); older pages never do.
+    let (mut transcript, opening_gap) = if p.before_seq.is_none() {
+        koko_store::with_opening_prompt(projection.transcript.rows(), transcript, next_before_seq)
+    } else {
+        (transcript, None)
+    };
     if p.defer_tool_stream.unwrap_or(false) {
         projection.transcript.mark_tool_streams_omitted(&mut transcript);
     }
@@ -3221,6 +3280,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             thread,
             transcript,
             next_before_seq,
+            opening_gap,
             pending_approvals: Vec::new(),
             runtime_tasks: Vec::new(),
             provider_usage: Default::default(),
@@ -3237,6 +3297,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         thread,
         transcript,
         next_before_seq,
+        opening_gap,
         pending_approvals,
         runtime_tasks: side.runtime_tasks.clone(),
         provider_usage: side.provider_usage.clone(),
@@ -3251,25 +3312,40 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
 pub(crate) async fn thread_find(state: &AppState, p: ThreadsFindParams) -> Result<ThreadsFindResult, RpcError> {
     if p.query.chars().count() > koko_store::FIND_MAX_QUERY_CHARS
         || p.limit.is_some_and(|limit| !(1..=koko_store::FIND_MAX_LIMIT as u32).contains(&limit))
+        || matches!((p.from_at, p.to_at), (Some(from), Some(to)) if from >= to)
     {
-        return Err(RpcError::invalid_params("use a query of at most 1000 characters and a limit of 1..1000"));
+        return Err(RpcError::invalid_params(
+            "use a query of at most 1000 characters, a limit of 1..1000, and a date range that starts before it ends",
+        ));
     }
-    let Some(query) = koko_store::FindQuery::new(&p.query, p.case_sensitive.unwrap_or(false)) else {
-        return Err(RpcError::invalid_params("use a query of one line with at least one character"));
+    // An empty query is a date-only search; with no range either there is nothing to search for.
+    let query = if p.query.is_empty() {
+        if p.from_at.is_none() && p.to_at.is_none() {
+            return Err(RpcError::invalid_params("use a query of one line with at least one character, or a date range"));
+        }
+        None
+    } else {
+        Some(
+            koko_store::FindQuery::new(&p.query, p.case_sensitive.unwrap_or(false))
+                .ok_or_else(|| RpcError::invalid_params("use a query of one line with at least one character, or a date range"))?,
+        )
     };
     let thread = state.store.thread_get(p.thread_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("thread"))?;
     let through_seq = thread.last_seq.max(state.store.thread_head_seq(thread.id).map_err(internal)?);
     let projection = state.thread_projections.transcript(state.store.clone(), thread.id, through_seq).await.map_err(internal)?;
     let store = state.store.clone();
     let limit = p.limit.map_or(koko_store::FIND_DEFAULT_LIMIT, |limit| limit as usize);
+    let offset = p.offset.unwrap_or(0) as usize;
+    let (from_at, to_at) = (p.from_at, p.to_at);
     let started = std::time::Instant::now();
-    let found =
-        tokio::task::spawn_blocking(move || store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, &query, limit))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-    tracing::debug!(thread = %p.thread_id, hits = found.hits.len(), truncated = found.truncated, elapsed_ms = started.elapsed().as_millis() as u64, "threads.find");
-    Ok(ThreadsFindResult { hits: found.hits, truncated: found.truncated, through_seq })
+    let found = tokio::task::spawn_blocking(move || {
+        store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, query.as_ref(), from_at, to_at, offset, limit)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    tracing::debug!(thread = %p.thread_id, hits = found.hits.len(), total = found.total, truncated = found.truncated, elapsed_ms = started.elapsed().as_millis() as u64, "threads.find");
+    Ok(ThreadsFindResult { hits: found.hits, truncated: found.truncated, total: Some(found.total), through_seq })
 }
 
 fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKinds, PendingKinds)> {

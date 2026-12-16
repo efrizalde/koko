@@ -59,6 +59,7 @@ mod schedule_tests {
                 timing,
                 time_zone: "UTC".into(),
                 thread_policy: policy,
+                delivery: ScheduleDelivery::Queue,
                 missed,
                 enabled: true,
             }
@@ -107,11 +108,91 @@ mod schedule_tests {
             agent.tx.send(DriverEvent::SessionBound { session_id: session.into(), model: None }).await.unwrap();
         }
 
+        /// The `index`th agent, once it has the schedule's prompt.
+        async fn agent(&self, index: usize) -> ScriptedChild {
+            let agent = eventually(|| async { self.drivers.lock().unwrap().get(index).cloned() }).await;
+            eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+            agent
+        }
+
+        async fn ask_permission(&self, agent: &ScriptedChild, request_id: &str) {
+            agent
+                .tx
+                .send(DriverEvent::PermissionRequest {
+                    request_id: request_id.into(),
+                    tool_call_id: None,
+                    tool_name: "Bash".into(),
+                    input: json!({ "command": "make release" }),
+                    summary: "Run the release".into(),
+                    suggestions: vec![],
+                })
+                .await
+                .unwrap();
+        }
+
+        /// Fire the schedule at `due` as its timer would.
+        async fn fire_at(&self, id: ScheduleId, due: DateTime<Utc>) {
+            let mut schedule = self.fixture.store.schedule_get(id).unwrap().unwrap();
+            schedule.next_run_at = Some(due);
+            self.fixture.store.schedule_save(&schedule).unwrap();
+            self.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        }
+
+        /// One timer-fired run that needs permission with nobody connected to answer (#460): refused,
+        /// stopped, and recorded failed with the block as its reason. With `again`, a second request in
+        /// the same run is refused at once with the same guidance instead of waiting.
+        async fn blocked_run(&self, id: ScheduleId, due: DateTime<Utc>, index: usize, again: bool) -> ScheduleRun {
+            self.fire_at(id, due).await;
+            let agent = self.agent(index).await;
+            self.ask_permission(&agent, &format!("p{index}")).await;
+            if again {
+                let thread_id = eventually(|| async { self.runs(id).first().and_then(|run| run.thread_id) }).await;
+                let guidance = |t: &Scheduled| {
+                    t.fixture
+                        .store
+                        .events_for_thread(thread_id)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|event| {
+                            matches!(&event.payload, EventPayload::ApprovalResolved { decision: ApprovalDecision::Deny { reason: Some(reason) }, .. } if reason.contains("Do not retry"))
+                        })
+                        .count()
+                };
+                eventually(|| async { (guidance(self) == 1).then_some(()) }).await;
+                self.ask_permission(&agent, &format!("p{index}-again")).await;
+                eventually(|| async { (guidance(self) == 2).then_some(()) }).await;
+            }
+            eventually(|| async {
+                self.runs(id)
+                    .into_iter()
+                    .next()
+                    .filter(|run| run.outcome == ScheduleRunOutcome::Failed && run.ended_at.is_some())
+            })
+            .await
+        }
+
         /// End the running turn, once its agent has the prompt.
         async fn finish_turn(&self) {
-            let agent = eventually(|| async { self.drivers.lock().unwrap().last().cloned() }).await;
+            self.finish_turn_with("Done").await;
+        }
+
+        async fn finish_turn_with(&self, text: &str) {
+            self.finish_agent(None, text).await;
+        }
+
+        /// End the turn of the `index`th agent process (the latest when `None`): a new thread
+        /// per run spawns a new process, and the previous one would swallow the finish.
+        async fn finish_agent(&self, index: Option<usize>, text: &str) {
+            let agent = eventually(|| async {
+                let drivers = self.drivers.lock().unwrap();
+                match index {
+                    Some(index) => drivers.get(index).cloned(),
+                    None => drivers.last().cloned(),
+                }
+            })
+            .await;
             eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
-            agent.finish("Done").await;
+            agent.finish(text).await;
             eventually(|| async { self.threads().iter().all(|thread| thread.status == ThreadStatus::Idle).then_some(()) }).await;
         }
     }
@@ -169,6 +250,7 @@ mod schedule_tests {
             machine_name: String::new(),
             thread_id: Some(Uuid::now_v7()),
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             late_note: None,
             after_sleep: false,
@@ -210,7 +292,9 @@ mod schedule_tests {
             message_id,
             continue_thread: None,
             fresh_session: false,
+            delivery: ScheduleDelivery::Queue,
             run_id: None,
+            unattended: false,
         };
         t.fixture.orchestrator.schedule_launch_here(&t.fixture.project, &launch, true).await.unwrap();
         t.restarted().schedules_recover().await;
@@ -264,6 +348,69 @@ mod schedule_tests {
             })
             .collect();
         assert_eq!(kinds, ["turn", "new session after session-1", "turn", "new session after session-2", "turn"]);
+    }
+
+    #[tokio::test]
+    async fn a_check_with_no_reply_settles_quietly_and_a_reply_or_a_pin_stays_put() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let quiet_of = |thread: ThreadId| {
+            t.fixture.store.events_for_thread(thread).unwrap().into_iter().find_map(|event| match event.payload {
+                EventPayload::TurnCompleted { quiet, .. } => Some(quiet),
+                _ => None,
+            })
+        };
+
+        // No reply: Settled at once, completion marked quiet, no list bump.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = run.thread_id.unwrap();
+        let before = t.fixture.store.thread_get(thread_id).unwrap().unwrap().updated_at;
+        t.finish_agent(Some(0), "").await;
+        let settled = t.fixture.store.thread_get(thread_id).unwrap().unwrap();
+        assert!(settled.older_at.is_some(), "a no-reply check settles");
+        assert!(settled.updated_at < before, "and keeps its pre-turn place in the list, not the turn-start bump");
+        assert_eq!(quiet_of(thread_id), Some(true));
+        assert_eq!(t.fixture.orchestrator.apply_older(Some(chrono::Duration::days(7)), Utc::now()).unwrap(), 0, "the sweep leaves it settled");
+        assert!(t.fixture.store.thread_get(thread_id).unwrap().unwrap().older_at.is_some());
+        assert_eq!(t.turns_started(thread_id), 1, "history stays readable");
+
+        // A real reply behaves as today.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let replied = run.thread_id.unwrap();
+        t.finish_agent(Some(1), "Build is red").await;
+        assert!(t.fixture.store.thread_get(replied).unwrap().unwrap().older_at.is_none());
+        assert_eq!(quiet_of(replied), Some(false));
+
+        // A pinned thread stays put, and unpinning later does not settle it for that check.
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let pinned = run.thread_id.unwrap();
+        let agent = eventually(|| async { t.drivers.lock().unwrap().get(2).cloned() }).await;
+        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+        let pin = |pinned_flag: bool| methods::ThreadsUpdateParams {
+            thread_id: pinned,
+            title: None,
+            pinned: Some(pinned_flag),
+            permission_mode: None,
+            model: None,
+            effort: None,
+            keep_out_of_older: None,
+            move_out_of_older: false,
+            diff_layout: None,
+            tags: None,
+            settle: false,
+            interaction_mode: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
+        };
+        t.fixture.orchestrator.update_thread_fields(pin(true)).unwrap();
+        agent.finish("").await;
+        eventually(|| async { t.threads().iter().all(|thread| thread.status == ThreadStatus::Idle).then_some(()) }).await;
+        assert!(t.fixture.store.thread_get(pinned).unwrap().unwrap().older_at.is_none(), "pinned stays put");
+        assert_eq!(quiet_of(pinned), Some(false));
+        t.fixture.orchestrator.update_thread_fields(pin(false)).unwrap();
+        t.fixture.orchestrator.apply_older(Some(chrono::Duration::days(7)), Utc::now()).unwrap();
+        assert!(t.fixture.store.thread_get(pinned).unwrap().unwrap().older_at.is_none(), "lifting the pin settles nothing");
     }
 
     #[tokio::test]
@@ -361,6 +508,99 @@ mod schedule_tests {
         t.fixture.store.schedule_save(&schedule).unwrap();
         t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
         t.settled(id).await.into_iter().find(|run| run.due_at == Some(due)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn steer_or_start_joins_the_running_turn_and_queues_when_unsafe() {
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let t = Scheduled::new();
+        let mut draft = t.draft(timing(), ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce);
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        assert_eq!(schedule.delivery, ScheduleDelivery::SteerOrStart);
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        // Wait until the live session exists, so steering is not refused while the agent starts.
+        for _ in 0..200 {
+            if t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let driver_count = t.drivers.lock().unwrap().len();
+        let session_keys: Vec<_> = t.fixture.orchestrator.inner.sessions.lock().await.keys().copied().collect();
+        assert!(
+            session_keys.contains(&thread_id),
+            "no live session: first {first:?}, threads {:?}, drivers {driver_count}, sessions {session_keys:?}, events {:?}",
+            t.threads(),
+            t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
+        );
+        // The turn is still running: the next run steers into it instead of waiting behind it.
+        let steered = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(
+            (steered.outcome, steered.queued, steered.thread_id),
+            (ScheduleRunOutcome::Started, false, Some(thread_id)),
+            "reason {:?}, thread {:?}",
+            steered.reason,
+            t.threads().into_iter().find(|thread| thread.id == thread_id)
+        );
+        assert_eq!(t.turns_started(thread_id), 1, "no second turn was started");
+        assert!(t.fixture.store.queue_list(Some(thread_id)).unwrap().is_empty(), "nothing queued");
+        let events = t.fixture.store.events_for_thread(thread_id).unwrap();
+        assert_eq!(
+            events.iter().filter(|event| matches!(event.payload, EventPayload::MessageSteered { .. })).count(),
+            1,
+            "the prompt joined the running turn"
+        );
+        t.finish_turn().await;
+        let mut ended = None;
+        for _ in 0..200 {
+            ended = t.runs(schedule.id).into_iter().find(|run| run.id == steered.id && run.ended_at.is_some());
+            if ended.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let ended = ended.unwrap_or_else(|| {
+            panic!(
+                "steered run never ended: runs {:?}, threads {:?}, events {:?}",
+                t.runs(schedule.id),
+                t.threads(),
+                t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
+            )
+        });
+        assert_eq!(ended.outcome, ScheduleRunOutcome::Started);
+
+        // Unsafe to steer (the schedule now names another model): the run queues, shows queued,
+        // and a further run is skipped instead of stacking a duplicate.
+        let t = Scheduled::new();
+        let mut draft = t.draft(timing(), ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce);
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        let mut edit = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().draft();
+        edit.model = Some("another-model".into());
+        t.fixture.orchestrator.schedule_update(SchedulesUpdateParams { id: schedule.id, draft: edit }).unwrap();
+        let queued = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!((queued.outcome, queued.queued), (ScheduleRunOutcome::Starting, true), "queued, not started or succeeded");
+        assert_eq!(t.fixture.store.queue_list(Some(thread_id)).unwrap().len(), 1);
+        let duplicate = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(duplicate.outcome, ScheduleRunOutcome::Skipped);
+        assert_eq!(t.fixture.store.queue_list(Some(thread_id)).unwrap().len(), 1, "the queued copy is the only one");
+        // A restart keeps the queued run queued instead of failing it.
+        t.restarted().schedules_recover().await;
+        let kept = t.runs(schedule.id).into_iter().find(|run| run.id == queued.id).unwrap();
+        assert_eq!((kept.outcome, kept.queued), (ScheduleRunOutcome::Starting, true));
+        // Late delivery flips it to started, once.
+        t.finish_turn().await;
+        t.fixture.orchestrator.drain_queues().await.unwrap();
+        eventually(|| async { (t.turns_started(thread_id) == 2).then_some(()) }).await;
+        let delivered = eventually(|| async {
+            t.runs(schedule.id).into_iter().find(|run| run.id == queued.id && run.outcome == ScheduleRunOutcome::Started && !run.queued)
+        })
+        .await;
+        assert_eq!(delivered.thread_id, Some(thread_id));
     }
 
     #[tokio::test]
@@ -512,7 +752,7 @@ mod schedule_tests {
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!(run.outcome, ScheduleRunOutcome::Started);
         let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
-        agent.tx.send(DriverEvent::TurnFailed { error: "socket closed".into(), problem: None }).await.unwrap();
+        agent.tx.send(DriverEvent::TurnFailed { error: "socket closed".into(), problem: None, accounting: None }).await.unwrap();
         let failed = eventually(|| async { t.runs(schedule.id).into_iter().find(|run| run.outcome == ScheduleRunOutcome::Failed) }).await;
         assert_eq!((failed.id, failed.thread_id), (run.id, run.thread_id), "the run keeps its thread to open");
         assert_eq!(failed.reason.as_deref(), Some("The run failed. Open its thread to see why."));
@@ -565,7 +805,7 @@ mod schedule_tests {
             if !self.online.lock().unwrap().contains(&target) {
                 return Err(CallFailure::Offline("gone".into()));
             }
-            Ok(serde_json::to_value(ScheduleLaunchResult::Started { thread_id: Uuid::now_v7(), check_output: None }).unwrap())
+            Ok(serde_json::to_value(ScheduleLaunchResult::Started { thread_id: Uuid::now_v7(), check_output: None, queued: false }).unwrap())
         }
         fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
             tokio::sync::broadcast::channel(1).1
@@ -1017,6 +1257,7 @@ mod schedule_tests {
             machine_name: String::new(),
             thread_id: Some(Uuid::now_v7()),
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             late_note: None,
             after_sleep: false,
@@ -1061,6 +1302,7 @@ mod schedule_tests {
                 machine_name: String::new(),
                 thread_id: None,
                 outcome: ScheduleRunOutcome::Started,
+                queued: false,
                 reason: None,
                 late_note: None,
                 after_sleep: false,
@@ -1158,6 +1400,88 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn unattended_permission_blocks_fail_fast_and_pause_after_two_in_a_row() {
+        let t = Scheduled::new();
+        let mut changes = t.fixture.orchestrator.subscribe_schedules();
+        let schedule = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            utc("2026-11-29T09:00:00Z"),
+        );
+        let attentions = |changes: &mut tokio::sync::broadcast::Receiver<SchedulesChangedNotification>| {
+            let mut out = Vec::new();
+            while let Ok(change) = changes.try_recv() {
+                if let Some(attention) = change.attention {
+                    out.push(attention);
+                }
+            }
+            out
+        };
+        let stored = |t: &Scheduled| t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+
+        // No client is connected, so the first request is refused at once; a second in the same run is
+        // refused at once too, and the run fails with the block surfaced as attention.
+        let run = t.blocked_run(schedule.id, utc("2026-11-29T09:00:00Z"), 0, true).await;
+        assert!(run.reason.as_deref().unwrap().contains("needed permission for Bash"), "{run:?}");
+        assert!(stored(&t).enabled, "one block does not pause it");
+        assert!(attentions(&mut changes).iter().any(|attention| attention.contains("needed permission")), "the block is surfaced");
+
+        // A successful run clears the count.
+        t.fire_at(schedule.id, utc("2026-11-30T09:00:00Z")).await;
+        t.agent(1).await;
+        t.finish_turn().await;
+        eventually(|| async { t.runs(schedule.id).first().filter(|run| run.ended_at.is_some()).cloned() }).await;
+
+        // The next block is the first in a row again; the one after pauses the schedule, keeping it and
+        // its history, with the reason and the way out on it.
+        t.blocked_run(schedule.id, utc("2026-12-01T09:00:00Z"), 2, false).await;
+        assert!(stored(&t).enabled, "the success reset the count");
+        t.blocked_run(schedule.id, utc("2026-12-02T09:00:00Z"), 3, false).await;
+        let paused = stored(&t);
+        assert!(!paused.enabled && paused.next_run_at.is_none(), "{paused:?}");
+        assert!(paused.paused_reason.as_deref().unwrap().contains("Paused after two"), "{paused:?}");
+        assert_eq!(t.runs(schedule.id).len(), 4, "pausing keeps the run history");
+        assert!(attentions(&mut changes).iter().any(|attention| attention.contains("Paused after two")), "the pause is surfaced");
+
+        // A manual resume clears the count too: one more block does not pause it again.
+        t.fixture
+            .orchestrator
+            .schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true })
+            .await
+            .unwrap();
+        assert!(stored(&t).enabled && stored(&t).paused_reason.is_none());
+        t.blocked_run(schedule.id, utc("2026-12-03T09:00:00Z"), 4, false).await;
+        assert!(stored(&t).enabled, "the resume reset the count");
+    }
+
+    #[tokio::test]
+    async fn a_manual_run_waits_for_permission_as_an_ordinary_chat_does() {
+        let t = Scheduled::new();
+        let schedule = t
+            .fixture
+            .orchestrator
+            .schedule_create(t.draft(
+                ScheduleTiming::Daily { time: "09:00".into() },
+                ScheduleThreadPolicy::NewEach,
+                ScheduleMissed::RunOnce,
+            ))
+            .unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let agent = t.agent(0).await;
+        t.ask_permission(&agent, "manual").await;
+        let card = eventually(|| async {
+            t.fixture.store.approvals_pending(run.thread_id).unwrap().into_iter().next()
+        })
+        .await;
+        // Attended: nobody connected still does not refuse it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(t.fixture.store.approvals_pending(run.thread_id).unwrap().len(), 1, "the request still waits");
+        t.fixture.orchestrator.respond_approval(card.id, ApprovalDecision::AllowOnce).await.unwrap();
+        t.finish_turn().await;
+        let ended = eventually(|| async { t.runs(schedule.id).first().filter(|run| run.ended_at.is_some()).cloned() }).await;
+        assert_eq!(ended.outcome, ScheduleRunOutcome::Started, "{ended:?}");
+    }
+
+    #[tokio::test]
     async fn a_schedule_needs_a_prompt_or_a_script() {
         let t = Scheduled::new();
         let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
@@ -1237,6 +1561,7 @@ mod schedule_tests {
             machine_name: String::new(),
             thread_id: None,
             outcome: ScheduleRunOutcome::Starting,
+            queued: false,
             reason: None,
             late_note: None,
             after_sleep: false,
@@ -1254,5 +1579,94 @@ mod schedule_tests {
         // The finish-relative cadence counts from this end, so the schedule does not stall.
         let next = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at.unwrap();
         assert_eq!(next.timestamp_millis(), (runs[0].ended_at.unwrap() + chrono::Duration::minutes(30)).timestamp_millis());
+    }
+
+    /// `koko_schedule_propose` (#106) by the agent of `thread`.
+    fn propose(t: &Scheduled, thread: &Thread, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        t.fixture.orchestrator.execute_schedule_propose(thread, args)
+    }
+
+    #[tokio::test]
+    async fn an_agent_only_proposes_and_nothing_runs_it_until_a_person_approves() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let daily = json!({"kind": "daily", "time": "09:00"});
+        let proposed = propose(&t, &thread, json!({"prompt": "Triage new issues", "timing": daily, "time_zone": "UTC"})).unwrap();
+        assert_eq!(proposed["status"], "waiting_for_approval");
+        let id: ScheduleId = serde_json::from_value(proposed["schedule_id"].clone()).unwrap();
+        let schedule = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        let proposal = schedule.proposal.clone().unwrap();
+        assert_eq!((proposal.thread_id, proposal.revision, proposal.approved()), (thread.id, 1, false));
+        assert_eq!((schedule.enabled, schedule.project_id, schedule.permission_mode), (false, thread.project_id, Some(PermissionMode::Supervised)));
+
+        // Nothing makes it run: not a row that says it is due, not Run now, not resuming it, not an edit that turns it on.
+        let due = utc("2026-12-01T09:00:00Z");
+        let mut forced = schedule.clone();
+        forced.enabled = true;
+        forced.next_run_at = Some(due);
+        t.fixture.store.schedule_save(&forced).unwrap();
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        assert!(t.runs(id).is_empty());
+        t.fixture.store.schedule_save(&schedule).unwrap();
+        assert!(refusal(t.fixture.orchestrator.schedule_run_now(id).await.unwrap_err()).contains("approve"));
+        let resume = SchedulesSetEnabledParams { id, enabled: true };
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).await.unwrap_err()).contains("approve"));
+
+        // One proposal waits per thread; the agent revises it by id, and the same schedule gets a new revision.
+        let again = propose(&t, &thread, json!({"prompt": "Something else", "timing": daily})).unwrap_err().to_string();
+        assert!(again.contains("schedule_id"), "{again}");
+        let revised = propose(&t, &thread, json!({"prompt": "Triage and label new issues", "timing": daily, "time_zone": "UTC", "schedule_id": id})).unwrap();
+        assert_eq!((revised["schedule_id"].clone(), revised["revision"].clone()), (json!(id), json!(2)));
+        let other = t.fixture.thread(ThreadStatus::Idle);
+        let foreign = propose(&t, &other, json!({"prompt": "x", "timing": daily, "schedule_id": id})).unwrap_err().to_string();
+        assert!(foreign.contains("wasn't proposed in this thread"), "{foreign}");
+
+        // An approval names the content the person reviewed: the first revision is no longer it.
+        let stale = SchedulesApproveParams { id, content_hash: proposal.content_hash.clone() };
+        assert!(refusal(t.fixture.orchestrator.schedule_approve(stale).unwrap_err()).contains("Review it again"));
+        let current = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        let hash = current.proposal.as_ref().unwrap().content_hash.clone();
+        let approved = t.fixture.orchestrator.schedule_approve(SchedulesApproveParams { id, content_hash: hash }).unwrap();
+        assert!(approved.enabled && approved.next_run_at.is_some() && approved.proposal.as_ref().unwrap().approved());
+        assert!(propose(&t, &thread, json!({"prompt": "y", "timing": daily, "schedule_id": id})).unwrap_err().to_string().contains("already approved"));
+
+        // A person's own edit of an approved schedule stays approved; the run goes.
+        let edit = SchedulesUpdateParams { id, draft: ScheduleDraft { prompt: "Triage, label and assign".into(), ..approved.draft() } };
+        let edited = t.fixture.orchestrator.schedule_update(edit).unwrap();
+        let after = edited.proposal.unwrap();
+        assert!(after.approved() && after.revision == 3, "{after:?}");
+        let run = t.fixture.orchestrator.schedule_run_now(id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Started, "{run:?}");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_proposal_declines_it_and_the_thread_proposes_no_more_unless_asked() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let weekly = json!({"kind": "weekly", "days": [1], "time": "08:00"});
+        let proposed = propose(&t, &thread, json!({"prompt": "Weekly summary", "timing": weekly})).unwrap();
+        let id: ScheduleId = serde_json::from_value(proposed["schedule_id"].clone()).unwrap();
+        t.fixture.orchestrator.schedule_delete(SchedulesDeleteParams { id, sessions: ScheduleSessionsOnDelete::Keep }).await.unwrap();
+        let refused = propose(&t, &thread, json!({"prompt": "Weekly summary", "timing": weekly})).unwrap_err().to_string();
+        assert!(refused.contains("declined"), "{refused}");
+        // Another thread may still offer one, and this one may when the user asks.
+        propose(&t, &t.fixture.thread(ThreadStatus::Idle), json!({"prompt": "Weekly summary", "timing": weekly})).unwrap();
+        propose(&t, &thread, json!({"prompt": "Weekly summary", "timing": weekly, "user_requested": true})).unwrap();
+        // The tool takes no script or project of its own.
+        let script = propose(&t, &thread, json!({"prompt": "x", "timing": weekly, "script": "rm -rf ~"})).unwrap_err().to_string();
+        assert!(script.contains("unknown field"), "{script}");
+    }
+
+    #[tokio::test]
+    async fn opening_a_schedule_clears_its_unseen_failures() {
+        let t = Scheduled::new();
+        let draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        let schedule = t.fixture.orchestrator.schedule_create(ScheduleDraft { prompt: String::new(), script: Some("exit 3".into()), ..draft }).unwrap();
+        t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().unseen_failed_runs, 2);
+        let seen = t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: schedule.id }).unwrap();
+        assert_eq!(seen.unseen_failed_runs, 0);
+        assert!(t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: Uuid::now_v7() }).is_err());
     }
 }

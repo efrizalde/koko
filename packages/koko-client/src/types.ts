@@ -188,6 +188,14 @@ export interface ProviderInstance {
 export type PermissionMode =
   "supervised" | "accept-edits" | "auto" | "full-access";
 
+/**
+ * How a turn itself should work, orthogonal to `PermissionMode` (#111):
+ * `plan` inspects and proposes without mutating (approval-gated mutations are
+ * refused), `debug` follows an evidence-first loop, `default` is today's
+ * behavior. Persisted per thread; a send may override it for one turn.
+ */
+export type InteractionMode = "default" | "plan" | "debug";
+
 /** One effort an agent definitively refused. An absent `effort` means the
  * model takes no effort at all; an absent `model` means every model. */
 export interface RefusedEffort {
@@ -227,6 +235,8 @@ export interface AcpAgent {
 export interface SessionTarget { provider: ProviderInstance; model?: string | null; effort?: string | null }
 export interface ThreadTargetState {
   target: SessionTarget;
+  /** A manually chosen next-turn target is stored and differs from what the thread runs now. Absent on older daemons. */
+  pending_next_turn?: boolean;
   native_session_id?: string | null;
   account_override: boolean;
   effective_permission_mode: PermissionMode;
@@ -458,10 +468,16 @@ export interface Thread {
   inbound?: InboundInfo | null;
   /** Set while "Continue on…" moves this thread (`departing`: it takes no messages) and after it moved (`departed`: read-only, with a link). */
   moved?: MoveInfo | null;
-  /** Set while the thread sits in its project's Older group (no turn for the `older_after` setting's time). Only the daemon sets it; group with `splitOlder`. */
+  /** Set while the thread is settled, by hand or after the `older_after` auto-settle time. Only the daemon sets it; group with `splitOlder`. */
   older_at?: string | null;
-  /** The person chose "Never move to Older" for this thread. */
+  /** The person chose "Never auto-settle" for this thread. */
   keep_out_of_older?: boolean;
+  /** Set while snoozed until a deadline (#47): out of the active and needs-attention lists until it wakes. */
+  snoozed_until?: string | null;
+  /** Snoozed with no deadline; only Wake or an early-wake event brings it back. Never with `snoozed_until`. */
+  snoozed_indefinitely?: boolean;
+  /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
+  snooze_woke_at?: string | null;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -479,6 +495,8 @@ export interface Thread {
    * follows the client's default layout.
    */
   diff_layout?: DiffLayout | null;
+  /** The interaction mode chosen for this thread (#111). Absent means `default`. */
+  interaction_mode?: InteractionMode;
   /**
    * The branch the checkout was on when this thread last ran, for a local
    * (non-worktree, single-repository) thread. Clients compare it with the
@@ -487,6 +505,12 @@ export interface Thread {
    * non-git checkout, and threads that have not run since this was recorded.
    */
   branch?: string | null;
+  /**
+   * Set while this thread is archived because the thread named here was
+   * archived and this finished child went with it (#457). Restoring that
+   * thread brings back exactly the children carrying its id.
+   */
+  archived_with?: ThreadId | null;
   /**
    * The person's own labels for organizing the sidebar (#307). Absent when
    * untagged; only `threads.update` writes them and they never reach the
@@ -499,6 +523,12 @@ export interface Thread {
    * over. Only the daemon sets it; the source thread is never changed.
    */
   forked_from?: ForkLineage | null;
+  /**
+   * Set when this thread is one run of a model comparison (#42): siblings
+   * started from the same prompt share the id, for cross-linking. Written
+   * once at creation; archiving one sibling never affects the others.
+   */
+  comparison_group_id?: string | null;
 }
 
 /** Where a thread started from a quoted selection came from (#290). */
@@ -530,6 +560,9 @@ export type DiffLayout = "unified" | "split";
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
 export type DelegationStatus = "running" | "completed" | "failed" | "cancelled" | "interrupted";
+
+/** Why a delegated child ended, when Koko can name it. Present while a quota wait holds its receipt too. */
+export type DelegationTerminalReason = "model_unavailable" | "quota_exhausted";
 /** A delegated child's own worktree: `kept` stays on disk because it was dirty or unmerged. */
 export type WorktreeState = "active" | "kept" | "removed";
 
@@ -576,6 +609,8 @@ export interface DelegationInfo {
   /** The child's final assistant text of the completing turn (at most 16 KiB). */
   result?: string | null;
   error?: string | null;
+  /** The named reason the child ended (or is held by a quota recovery wait). */
+  terminal_reason?: DelegationTerminalReason | null;
   /** Repo-relative paths the child edited, at most 200. */
   files_touched?: string[];
   conflicts?: DelegationConflict[];
@@ -626,6 +661,8 @@ export interface AgentResultItem {
   status: DelegationStatus;
   result?: string | null;
   error?: string | null;
+  /** The named reason the child ended, when Koko can name it. */
+  terminal_reason?: DelegationTerminalReason | null;
   workspace: DelegationWorkspace;
   branch?: string | null;
   /** Worktree only: the commit the child started from; apply `base_commit..head_commit` when the parent checkout is dirty. */
@@ -1417,6 +1454,8 @@ export type TranscriptEntry =
       /** False for a conversation-only rewind (files kept). Absent on entries from before the choice existed. */
       files_restored?: boolean;
       conversation?: RewindConversation;
+      /** Turns this rewind removed. Absent on entries from older rewinds. */
+      removed_turn_ids?: TurnId[];
       at: DateTime;
     }
   | {
@@ -1665,7 +1704,7 @@ export type EventPayload =
   /** A thread message changed state after it was created. Sent on the sender's thread and the recipient's. */
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
   | { kind: "thread_message_resolved"; message_id: MessageId; resolution: HeldResolution }
-  | { kind: "turn_started"; message_id: MessageId; message: UserMessage }
+  | { kind: "turn_started"; message_id: MessageId; message: UserMessage; interaction_mode?: InteractionMode }
   | { kind: "turn_resumed" }
   | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string; handoff_summary?: string | null; handoff_source?: HandoffSource | null; carried_facts?: string | null }
   /** `/clear` (`threads.session.clear`): the next turn starts a fresh provider session. Daemons with `session.clear.v1`. */
@@ -1740,6 +1779,8 @@ export type EventPayload =
       cost_usd: number | null;
       duration_ms: number;
       terminal_message_id?: MessageId | null;
+      /** A scheduled check that succeeded with no reply and settled quietly: no done marker, no completion notification. */
+      quiet?: boolean;
     }
   | { kind: "session_imported"; provider: ProviderKind; session_id: string }
   | { kind: "provider_commands_updated"; commands: ProviderCommand[] }
@@ -1769,7 +1810,15 @@ export type EventPayload =
       problem?: Problem | null;
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
-  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
+  | {
+      kind: "workspace_reverted";
+      to_turn_id: TurnId;
+      commit: string;
+      files_restored?: boolean;
+      conversation?: RewindConversation;
+      /** Every turn the rewind removed, recorded with the rewind itself. Absent on older rewinds. */
+      removed_turn_ids?: TurnId[];
+    }
   /** This thread was forked from another thread after `source_turn_id`; earlier history is copied, later turns are the fork's own. */
   | {
       kind: "thread_forked";
@@ -2522,6 +2571,8 @@ export interface ThreadsCreateParams {
   base_branches?: Record<string, string>;
   /** The selection this chat was started from (#290); the quoted text travels in `message`. */
   quoted_from?: QuotedFrom;
+  /** The model-comparison group this run belongs to (#42); recorded on the thread. */
+  comparison_group_id?: string;
 }
 
 export interface ThreadsGetParams {
@@ -2574,14 +2625,21 @@ export interface ThreadsToolOutputResult {
 /** Find in thread (⌘F): every match in the thread's whole persisted history, tool results included. */
 export interface ThreadsFindParams {
   thread_id: ThreadId;
-  /** A plain substring of one line, up to 1,000 characters. */
+  /** A plain substring of one line, up to 1,000 characters. Empty only with a date range (date-only results). */
   query: string;
   /** Case-insensitive unless true. */
   case_sensitive?: boolean;
   /** 1..1000, default 500. */
   limit?: number;
+  /** Skip this many matches; the whole history is still searched and counted. */
+  offset?: number;
+  /** Only rows at or after this instant (ISO 8601). */
+  from_at?: string;
+  /** Only rows before this instant (exclusive). */
+  to_at?: string;
 }
 export type ThreadFindPart = "message" | "reasoning" | "tool_input" | "tool_output";
+export type ThreadFindRole = "user" | "assistant" | "tool";
 export interface ThreadFindHit {
   /** The transcript row's `seq`. */
   seq: EventSeq;
@@ -2594,12 +2652,18 @@ export interface ThreadFindHit {
   length: number;
   /** The match with some text around it, on one line. */
   snippet: string;
+  /** Who wrote the row; older daemons leave it out. */
+  role?: ThreadFindRole;
+  /** When the row was written; older daemons leave it out. */
+  at?: string;
 }
 export interface ThreadsFindResult {
   /** In transcript order. */
   hits: ThreadFindHit[];
-  /** More matches exist than `limit`. */
+  /** More matches exist beyond this page. */
   truncated?: boolean;
+  /** Every match in the searched history; older daemons leave it out. */
+  total?: number;
   through_seq: EventSeq;
 }
 
@@ -2622,6 +2686,12 @@ export interface ThreadsExportResult {
 
 export interface AsyncQuestionRequest { id: string; questions: { title: string; options: string[] }[] }
 export interface ThreadsAnswerParams { thread_id: ThreadId; request_id: string; answers: string[] }
+export interface TranscriptOpeningGap {
+  turn_id: TurnId;
+  after_seq: EventSeq;
+  before_seq: EventSeq;
+  skipped_rows: number;
+}
 export interface ThreadsGetResult {
   notes?: ThreadNotes;
   /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
@@ -2632,6 +2702,8 @@ export interface ThreadsGetResult {
   thread: Thread;
   transcript: TranscriptEntry[];
   next_before_seq?: EventSeq | null;
+  /** Opening page of one turn too long for the page: its prompt, then this gap, then the tail (#532). */
+  opening_gap?: TranscriptOpeningGap | null;
   pending_approvals: ApprovalRequest[];
   runtime_tasks?: RuntimeTask[];
   /**
@@ -2656,6 +2728,22 @@ export interface MessagePin {
   preview: string;
   pinned_at: string;
   reverted?: boolean;
+}
+
+/** One device's manual "mark unread" on a thread (#50). The daemon keeps
+ * the marks, so every client of the thread's machine reflects them and they
+ * survive restarts. A mark is scoped to the device that made it; `token`
+ * names this instance, and a read receipt must carry it to clear the mark. */
+export interface ManualUnreadMark {
+  thread_id: ThreadId;
+  device_id: string;
+  token: string;
+  marked_at: string;
+}
+
+export const THREADS_UNREAD_CHANGED_NOTIFICATION = "threads.unread.changed";
+export interface ThreadsUnreadChangedNotification {
+  marks: ManualUnreadMark[];
 }
 
 /** A generated summary of a thread's settled history, cached with the thread. A reading aid only. */
@@ -3002,6 +3090,87 @@ export interface TaskItemsFollowupParams {
   message?: UserMessage;
 }
 
+// ---- MCP gateway ("mcp_gateway.*", #201) ----
+
+/** MCP servers configured once on this machine and offered to its threads' agents through Koko's own
+ * `koko` server, as `<server>__<tool>`. Off by default. Secret values live in the daemon's secret
+ * store: views carry `secret: true` and no value, and a save with an empty secret keeps the stored one. */
+export const MCP_GATEWAY_MAX_SERVERS = 30;
+
+export interface McpGatewayValue {
+  value?: string | null;
+  secret?: boolean;
+}
+
+export type McpGatewayTransport =
+  | { kind: "stdio"; command: string; args?: string[]; cwd?: string | null; env?: Record<string, McpGatewayValue> }
+  | { kind: "http"; url: string; headers?: Record<string, McpGatewayValue> };
+
+/** Each list narrows the threads that see the server; a missing list does not narrow. */
+export interface McpGatewayScope {
+  projects?: ProjectId[] | null;
+  threads?: ThreadId[] | null;
+  harnesses?: ProviderKind[] | null;
+}
+
+export interface McpGatewayServer {
+  /** Lowercase letter first, then lowercase letters, digits, `-` or `_`; not starting with "koko". */
+  name: string;
+  enabled?: boolean;
+  transport: McpGatewayTransport;
+  scope?: McpGatewayScope;
+}
+
+export type McpGatewayServerState = "connected" | "needs_sign_in" | "failed" | "not_running" | "off" | "unknown";
+
+export interface McpGatewayServerStatus {
+  state: McpGatewayServerState;
+  problem?: string | null;
+  tools?: string[];
+  omitted_tools?: string[];
+  missing_secrets?: string[];
+  checked_at?: string | null;
+}
+
+export interface McpGatewayServerView {
+  server: McpGatewayServer;
+  status: McpGatewayServerStatus;
+}
+
+export interface McpGatewayView {
+  enabled: boolean;
+  servers: McpGatewayServerView[];
+  max_servers: number;
+}
+
+export type McpGatewayOperationState = "running" | "completed" | "failed" | "interrupted";
+
+/** One tool call, journaled before it is sent. An interrupted call was never sent again. */
+export interface McpGatewayOperation {
+  id: string;
+  server: string;
+  tool: string;
+  thread_id: ThreadId;
+  state: McpGatewayOperationState;
+  started_at: string;
+  finished_at?: string | null;
+  problem?: string | null;
+}
+
+/** Adding a server found in an agent's own settings copies its secret values inside the daemon. */
+export interface McpGatewayFoundRef {
+  harness: ProviderKind;
+  name: string;
+}
+
+/** A server an agent's own settings name. Literal header and environment values come back as secrets with no value. */
+export interface McpGatewayFoundServer {
+  harness: ProviderKind;
+  name: string;
+  server: McpGatewayServer;
+  added?: boolean;
+}
+
 // ---- schedules ("schedules.*", #297) ----
 
 export const SCHEDULES_CHANGED_NOTIFICATION = "schedules.changed";
@@ -3037,6 +3206,8 @@ export interface SchedulesDeleteResult {
   unreachable?: string[];
 }
 export type ScheduleMissed = "run_once" | "skip";
+/** How a run for a kept thread is delivered while a turn is in progress (#531). Absent means `"queue"`. */
+export type ScheduleDelivery = "queue" | "steer_or_start";
 
 export interface ScheduleDraft {
   /** Empty: the prompt's first line. */
@@ -3057,6 +3228,8 @@ export interface ScheduleDraft {
   /** IANA name; empty for the home machine's zone. */
   time_zone: string;
   thread_policy: ScheduleThreadPolicy;
+  /** Absent from older daemons and for the default: queue behind the running turn. */
+  delivery?: ScheduleDelivery;
   missed: ScheduleMissed;
   enabled: boolean;
 }
@@ -3078,6 +3251,8 @@ export interface ScheduleRun {
   machine_name: string;
   thread_id?: ThreadId | null;
   outcome: ScheduleRunOutcome;
+  /** A steer-or-start prompt waiting in the thread's queue: outcome stays `"starting"` until delivery. */
+  queued?: boolean;
   reason?: string | null;
   /** Due time and delay, worded for a person, when the run was meaningfully late. */
   late_note?: string | null;
@@ -3112,7 +3287,7 @@ export interface Schedule extends ScheduleDraft {
   updated_at: string;
   /** The machine that keeps it (stores it and fires its timer). Empty outside a network and from older daemons. */
   home_machine_id?: string;
-  /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
+  /** Why the daemon paused it on its own (the kept thread moved, or repeated permission blocks), worded for a person. */
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
@@ -3121,6 +3296,30 @@ export interface Schedule extends ScheduleDraft {
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
    * only while approved on this machine. */
   repo?: ScheduleRepoSource | null;
+  /** Set when an agent proposed it (#106). It runs only while a person approved its current content; an agent's
+   * revision or an edit of what it runs or when changes that content, so it waits for approval again. */
+  proposal?: ScheduleProposal | null;
+  /** Failed runs since a person last opened it (#106); `schedules.mark_seen` clears the count. Absent: none. */
+  unseen_failed_runs?: number;
+}
+
+/** An agent's proposal behind a schedule (#106), and whether a person approved its current content. */
+export interface ScheduleProposal {
+  /** The thread whose agent proposed it. */
+  thread_id: ThreadId;
+  /** When the latest revision was proposed. */
+  proposed_at: string;
+  /** 1 for the first proposal; each change to what it runs or when adds one. */
+  revision: number;
+  /** SHA-256 (hex) of what it runs and when, as it is now. Pass it to `schedules.approve`. */
+  content_hash: string;
+  /** The content hash a person approved. It runs only while this equals `content_hash`. */
+  approved_hash?: string | null;
+}
+
+/** Approved for exactly what it runs now (#106). */
+export function proposalApproved(proposal: ScheduleProposal): boolean {
+  return proposal.content_hash !== "" && proposal.approved_hash === proposal.content_hash;
 }
 
 /** Where a repository keeps its shared schedules, relative to the project folder (#300). */
@@ -3160,6 +3359,8 @@ export interface RepoScheduleProblem {
 export interface SchedulesChangedNotification {
   schedule?: Schedule | null;
   deleted_id?: ScheduleId | null;
+  /** A block or pause to surface at once, even when the schedule is otherwise quiet. */
+  attention?: string | null;
 }
 
 export interface SchedulesPreviewResult {
@@ -3187,32 +3388,53 @@ export interface ThreadsUpdateParams {
   permission_mode?: PermissionMode;
   model?: string;
   effort?: string;
-  /** "Never move to Older" (`true`) or its reversal. Setting it takes the thread out of Older. */
+  /** "Never auto-settle" (`true`) or its reversal. Setting it reopens a settled thread. */
   keep_out_of_older?: boolean;
-  /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
+  /** Settle the thread now, whatever the auto-settle setting says; clears any exemption. */
+  settle?: boolean;
+  /** Reopen a settled thread: back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
   /**
    * The thread's own diff layout. Absent leaves it as it is; null resets the
    * thread to the client's default; a value remembers it for this thread only.
    */
   diff_layout?: DiffLayout | null;
+  /** Snooze until this instant; absent leaves the snooze, null wakes the thread. */
+  snoozed_until?: string | null;
+  /** Snooze with no deadline (`true`) or clear an indefinite snooze (`false`). */
+  snooze_indefinitely?: boolean;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
+  /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
+  interaction_mode?: InteractionMode;
 }
 
 export interface ThreadsArchiveParams {
   thread_id: ThreadId;
 }
 
-/** Bring an archived thread back as idle; its worktree returns with the next message. Children stay archived. */
+/** The finished child threads archived in the same batch (#457), for naming the count. */
+export interface ThreadsArchiveResult {
+  archived_child_thread_ids?: ThreadId[];
+}
+
+export interface ThreadsArchivePreviewParams {
+  thread_id: ThreadId;
+}
+
+/** Bring an archived thread back as idle; its worktree returns with the next message. Children archived with it return too; separately archived children stay. */
 export interface ThreadsUnarchiveParams {
   thread_id: ThreadId;
+  /** Archive Undo: restore this pre-archive `updated_at` so the thread keeps its exact place. */
+  restore_updated_at?: string;
 }
 
 export interface ThreadsSendParams {
   thread_id: ThreadId;
   message: UserMessage;
   message_id?: MessageId | null;
+  /** Interaction mode for this turn only (#111); absent uses the thread's mode. */
+  interaction_mode?: InteractionMode;
 }
 
 export interface ThreadsSendResult {
@@ -3320,6 +3542,8 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
+  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
 }
@@ -3705,8 +3929,11 @@ export interface Settings {
   network?: NetworkSettings;
   /** When long threads are compacted. Absent from a daemon older than 0.24 (When you return, harness thresholds). */
   compaction?: CompactionSettings;
-  /** "Move inactive threads to Older". Absent from a daemon older than 0.25 (no Older group). */
+  /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
+  /** How long an ACP agent may go without turn progress before its turn fails as stopped
+   * responding. Absent: each agent's own default bound. Applies to new turns only. */
+  acp_idle_limit?: AcpIdleLimit;
   /** What happens when a thread settles, by project id. Absent: everything off. */
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
   /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
@@ -3743,12 +3970,26 @@ export interface ModelMapping {
 }
 
 export interface UsageSettings {
+  untracked_providers?: ProviderKind[];
   model_prices?: ModelPrice[];
   model_mappings?: ModelMapping[];
 }
 
-/** How long a top-level thread goes without a turn before it moves to its project's Older group. */
-export type OlderAfter = "never" | "three_days" | "seven_days" | "thirty_days";
+/** How long a top-level thread goes without a turn before it auto-settles. */
+export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
+
+/** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
+ * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
+export type AcpIdleLimit =
+  | "provider_default"
+  | "five_minutes"
+  | "ten_minutes"
+  | "fifteen_minutes"
+  | "twenty_minutes"
+  | "thirty_minutes"
+  | "sixty_minutes"
+  | "two_hours"
+  | "off";
 
 /** Limits for `koko_agent_delegate`, read each time an agent delegates. */
 export interface OrchestrationSettings {
@@ -4073,6 +4314,7 @@ export interface UsageSummaryResult {
 }
 
 export interface UsageLimitsParams {
+  untracked_providers?: ProviderKind[];
   /** Answer from the daemon's cache now; stale providers re-read in the background and arrive as `usage.limits.changed`. */
   cached?: boolean;
   /** Re-read every provider now, even if fresh. */
@@ -4424,6 +4666,8 @@ export interface AccountSummary {
   key?: string | null;
   /** The agent's own login in the shell (instance `default`). Absent on older daemons. */
   terminal?: boolean;
+  /** When this status was last checked; a seeded last-known status keeps its original time. */
+  checked_at?: string;
 }
 export type AccountLoginMode = "browser" | "paste" | "device_code" | "terminal";
 export type AccountLoginPhase = "starting" | "waiting" | "verifying" | "signed_in" | "failed" | "canceled";
@@ -4848,6 +5092,8 @@ export interface PrViewer {
   can_disable_auto_merge: boolean
   /** May take a draft out of draft. */
   can_mark_ready: boolean
+  /** May rename the title. Absent from older daemons: show no rename pencil. */
+  can_rename?: boolean
   /** Allowed merge methods in the order squash, merge, rebase. */
   merge_methods: MergeMethod[]
   /** The signed-in account's login, when the host said. */
@@ -4933,13 +5179,16 @@ export type PrActionKind =
   | "enqueue"
   | "dequeue"
   | "update_branch"
-  | "mark_ready";
+  | "mark_ready"
+  | "rename";
 export interface PrInlineComment { path: string; line: number; side: string; body: string }
 export interface PrActionParams { project_id: ProjectId; number: number; action: PrActionKind; body?: string; inline_comments?: PrInlineComment[]; head_sha?: string; thread_id?: ThreadId; for_repair?: boolean; repo?: string
   /** `merge` and `enable_auto_merge`: squash (default) | merge | rebase. */
   merge_method?: MergeMethod
   /** `merge`: bypass branch protection ("Merge anyway"); GitHub refuses unless the account may. */
   admin?: boolean
+  /** `rename`: the new title. */
+  title?: string
 }
 
 // GitHub Actions (ADE-97): workflow runs, jobs and steps, bounded job logs, reruns, cancel and dispatch.
@@ -5751,6 +6000,32 @@ export interface DoctorReport {
   generated_at: DateTime;
 }
 
+/** The operating system's memory-pressure level, where it reports one (macOS). */
+export type MemoryPressure = "normal" | "warning" | "critical" | "unknown";
+
+/** One agent's estimated share of the combined footprint; a shared server is grouped by provider. */
+export interface MemoryContributor {
+  thread_id?: ThreadId | null;
+  title?: string | null;
+  provider?: ProviderKind | null;
+  shared?: boolean;
+  bytes: number;
+  processes: number;
+}
+
+/** What Koko itself is using, estimated per process and counted once each. */
+export interface MachineMemory {
+  pressure: MemoryPressure;
+  warning: boolean;
+  threshold_bytes: number;
+  total_bytes?: number | null;
+  desktop_bytes?: number | null;
+  daemon_bytes?: number | null;
+  agents_bytes?: number | null;
+  terminals_bytes?: number | null;
+  contributors?: MemoryContributor[];
+}
+
 export interface MachineLoad {
   cpu_percent: number | null;
   cpu_count: number;
@@ -5758,6 +6033,7 @@ export interface MachineLoad {
   memory_available_bytes: number;
   disk_total_bytes: number | null;
   disk_free_bytes: number | null;
+  memory?: MachineMemory | null;
 }
 
 /** Per-machine data for the Machines page. Each machine serves it about itself. */
@@ -6511,6 +6787,19 @@ export interface Methods {
   "notes.tidy_offer": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_snooze": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_start": [{ project_id: ProjectId }, { thread_id: ThreadId; notes: number }];
+  "mcp_gateway.get": [Empty, McpGatewayView];
+  "mcp_gateway.set_enabled": [{ enabled: boolean }, McpGatewayView];
+  "mcp_gateway.save_server": [
+    { server: McpGatewayServer; previous_name?: string | null; found?: McpGatewayFoundRef | null },
+    McpGatewayView,
+  ];
+  "mcp_gateway.remove_server": [{ name: string }, McpGatewayView];
+  "mcp_gateway.check": [{ name: string }, McpGatewayServerView];
+  "mcp_gateway.operations": [
+    { server?: string | null; thread_id?: ThreadId | null; limit?: number | null },
+    { operations: McpGatewayOperation[] },
+  ];
+  "mcp_gateway.found": [Empty, { servers: McpGatewayFoundServer[] }];
   "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
   "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
   "schedules.create": [ScheduleDraft, Schedule];
@@ -6526,6 +6815,7 @@ export interface Methods {
   "schedules.approve": [{ id: ScheduleId; content_hash: string }, Schedule];
   /** Write a schedule made on this machine into its project's `.koko/schedules.json`; it stays approved here. */
   "schedules.share": [{ id: ScheduleId; key?: string }, Schedule];
+  "schedules.mark_seen": [{ id: ScheduleId }, Schedule];
   "schedules.preview": [{ timing: ScheduleTiming; time_zone?: string; count?: number | null }, SchedulesPreviewResult];
   "tasks.items.list": [TaskItemsListParams, { tasks: TaskItem[]; federation?: Federation | null }];
   "tasks.items.get": [{ id?: TaskItemId | null; key?: string | null }, { task?: TaskItem | null }];
@@ -6555,6 +6845,15 @@ export interface Methods {
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
     MessagePin[],
+  ];
+  /** Every device's manual unread marks on this machine. */
+  "threads.unread.list": [Empty, ManualUnreadMark[]];
+  /** Mark or clear this device's manual unread mark; clearing needs the
+   * mark's token, a tokenless or stale receipt changes nothing. Returns
+   * the whole list. */
+  "threads.unread.set": [
+    { thread_id: ThreadId; device_id: string; unread: boolean; token?: string },
+    ManualUnreadMark[],
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
@@ -6693,7 +6992,8 @@ export interface Methods {
   "threads.find": [ThreadsFindParams, ThreadsFindResult];
   "threads.export": [ThreadsExportParams, ThreadsExportResult];
   "threads.update": [ThreadsUpdateParams, Thread];
-  "threads.archive": [ThreadsArchiveParams, Empty];
+  "threads.archive": [ThreadsArchiveParams, ThreadsArchiveResult];
+  "threads.archive_preview": [ThreadsArchivePreviewParams, ThreadsArchiveResult];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
   "threads.send": [ThreadsSendParams, ThreadsSendResult];
   "threads.release": [ThreadsInterruptParams, Empty];
@@ -6815,7 +7115,7 @@ export interface Methods {
   "network.update_all": [Empty, NetworkUpdateAllResult];
   "network.doctor": [{ machine_id?: MachineId | null }, DoctorReport];
   "machines.info": [Empty, MachineInfo];
-  "machines.load": [{ thread_id: ThreadId }, MachineLoad];
+  "machines.load": [{ thread_id?: ThreadId; memory_detail?: boolean }, MachineLoad];
   "network.follow_updates.set": [{ enabled: boolean }, NetworkStatus];
   "network.keep_reachable.set": [{ enabled: boolean }, NetworkStatus];
   "network.relay_page.open": [NetworkRelayPageOpenParams, NetworkRelayPageOpenResult];

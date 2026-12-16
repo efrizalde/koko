@@ -532,6 +532,14 @@ expression: schema_for!(TranscriptEntry)
           "$ref": "#/$defs/RewindConversation",
           "default": "forked"
         },
+        "removed_turn_ids": {
+          "description": "Turns this rewind removed; see the rewind event. Absent on\nentries projected from rewinds recorded before the ids were kept.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
         "at": {
           "type": "string",
           "format": "date-time"
@@ -1686,6 +1694,17 @@ expression: schema_for!(TranscriptEntry)
             "null"
           ]
         },
+        "terminal_reason": {
+          "description": "The named reason the child ended, when Koko can name it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DelegationTerminalReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "workspace": {
           "$ref": "#/$defs/DelegationWorkspace",
           "default": "shared"
@@ -1783,6 +1802,21 @@ expression: schema_for!(TranscriptEntry)
           "description": "Cut off by a daemon restart.",
           "type": "string",
           "const": "interrupted"
+        }
+      ]
+    },
+    "DelegationTerminalReason": {
+      "description": "Why a delegated child ended, when Koko can name it. Kept on the delegation\nwhile a quota recovery wait holds its receipt, so the classification\nsurvives the wait, a restart, and the trip back from another machine\ninstead of collapsing into a generic failure.",
+      "oneOf": [
+        {
+          "description": "The child's model could not be used (unknown, unsupported, or no access).",
+          "type": "string",
+          "const": "model_unavailable"
+        },
+        {
+          "description": "The child's account ran out of quota or hit its usage limit.",
+          "type": "string",
+          "const": "quota_exhausted"
         }
       ]
     },

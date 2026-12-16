@@ -363,6 +363,68 @@ impl PermissionMode {
         [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::FullAccess];
 }
 
+/// How a turn itself should work, orthogonal to [`PermissionMode`] (#111):
+/// `default` is today's behavior, `plan` inspects and proposes without
+/// mutating, and `debug` follows an evidence-first loop. The mode never
+/// grants permission; it only steers the turn and, for `plan`, refuses
+/// approval-gated mutations. Persisted per thread, overridable per turn, and
+/// recorded on `turn_started` so transcripts explain themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    #[default]
+    Default,
+    Plan,
+    Debug,
+}
+
+impl InteractionMode {
+    pub const ALL: [InteractionMode; 3] = [InteractionMode::Default, InteractionMode::Plan, InteractionMode::Debug];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InteractionMode::Default => "default",
+            InteractionMode::Plan => "plan",
+            InteractionMode::Debug => "debug",
+        }
+    }
+
+    /// A stored value this build does not know reads as `default`, never an error.
+    pub fn from_stored(value: Option<&str>) -> Self {
+        match value {
+            Some("plan") => InteractionMode::Plan,
+            Some("debug") => InteractionMode::Debug,
+            _ => InteractionMode::Default,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == InteractionMode::Default
+    }
+
+    /// Whether this mode may mutate files or run mutating commands. Only
+    /// `plan` forbids it; `debug` fixes like a default turn, just
+    /// evidence-first, and neither mode grants extra permission.
+    pub fn allows_mutation(self) -> bool {
+        self != InteractionMode::Plan
+    }
+
+    /// Koko's own steering text for the mode, prepended to the provider's
+    /// copy of the message (never the transcript's). `None` for `default`:
+    /// today's behavior carries no extra instruction.
+    pub fn instruction(self) -> Option<&'static str> {
+        match self {
+            InteractionMode::Default => None,
+            InteractionMode::Plan => Some(
+                "[Koko interaction mode: plan] This turn is for planning only. Inspect the relevant code and state,                  and ask questions when something is genuinely ambiguous, but do not edit, create, or delete files,                  and do not run commands that change files, git state, installed packages, or external systems.                  Read-only inspection is welcome. Approval-gated mutations are refused automatically in this mode,                  so do not attempt them. End the turn with a concrete proposed plan: the goal, the steps in order,                  the files or areas each step touches, how each step is verified, and the risks or open questions.                  Do not start implementing the plan in this turn.",
+            ),
+            InteractionMode::Debug => Some(
+                "[Koko interaction mode: debug] Debug evidence-first. First inspect the current state and reproduce                  the problem, or state plainly why it cannot be reproduced here. Form testable hypotheses and check                  them against evidence before changing anything. Fix the smallest root cause the evidence supports,                  then verify against the original symptom, not only against a new test. End with what you inspected,                  the evidence you found, what you changed (if anything), how the original symptom was verified, and                  any remaining uncertainty. If you are blocked, report the evidence so far and the exact next step                  instead of guessing. This mode grants no extra permission.",
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub id: ProjectId,
@@ -709,14 +771,30 @@ pub struct Thread {
     /// a native fork falls back to reconstruction at the first send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<ForkLineage>,
-    /// Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.
-    /// Only the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, "Move out of
-    /// Older" and unarchiving take it out. Older threads are listed like any other; clients group them.
+    /// Set while the thread is settled: the person settled it, or no turn ran for the `older_after`
+    /// auto-settle setting's time. A new turn, reopening and unarchiving take it out; pinned, busy, waiting,
+    /// child and opted-out threads never auto-settle. Settled threads are listed like any other; clients group them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_at: Option<DateTime<Utc>>,
-    /// The person chose "Never move to Older" for this thread.
+    /// The person chose "Never auto-settle" for this thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_out_of_older: bool,
+    /// Set while the thread is snoozed until a deadline: it leaves the active and
+    /// needs-attention lists and wakes at this time, or earlier on an approval, a
+    /// question, a failure or a new message. Snooze is metadata on the thread,
+    /// written only by `threads.update` and the wake paths; a thread upsert never
+    /// touches it, so a stale copy cannot unsnooze it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<DateTime<Utc>>,
+    /// Snoozed with no deadline: only a manual Wake (or an early-wake event) brings
+    /// it back. Never set together with `snoozed_until`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snoozed_indefinitely: bool,
+    /// When the last timed snooze reached its deadline and woke the thread. Clients
+    /// compare it with what they have seen to restore unread and post at most one
+    /// reminder per snooze; a new snooze clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_woke_at: Option<DateTime<Utc>>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread
@@ -733,6 +811,12 @@ pub struct Thread {
     /// a thread upsert never touches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_layout: Option<DiffLayout>,
+    /// The interaction mode chosen for this thread (#111): `plan` or `debug`
+    /// steer every turn until changed; absent on the wire means `default`.
+    /// Only `threads.update` writes it; a thread upsert never touches it, and
+    /// a single turn may override it through `threads.send`.
+    #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+    pub interaction_mode: InteractionMode,
     /// The branch the checkout was on when this thread last ran, for a local
     /// (non-worktree, single-repository) thread: clients compare it with the
     /// checkout's current branch and warn before a send resumes the thread
@@ -742,11 +826,24 @@ pub struct Thread {
     /// never clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Set while this thread is archived because the thread named here was
+    /// archived and this finished child went with it (#457). Restoring that
+    /// thread brings back exactly the children carrying its id; archiving or
+    /// restoring this thread on its own clears it. Only the archive cascade
+    /// writes it; a thread upsert never touches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_with: Option<ThreadId>,
     /// The person's own labels for organizing the sidebar (urgent, waiting,
     /// experiment). Only `threads.update` writes them; they never reach the
     /// agent. Bounded by [`normalize_thread_tags`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Set when this thread is one run of a model comparison (#42): every
+    /// sibling started from the same prompt carries the same group id, so
+    /// clients can cross-link them. Written once at creation; settling or
+    /// archiving one sibling never touches the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_group_id: Option<String>,
 }
 
 /// The most tags one thread carries: enough to organize, few enough that a
@@ -865,6 +962,42 @@ impl std::fmt::Display for DelegationStatus {
     }
 }
 
+/// Why a delegated child ended, when Koko can name it. Kept on the delegation
+/// while a quota recovery wait holds its receipt, so the classification
+/// survives the wait, a restart, and the trip back from another machine
+/// instead of collapsing into a generic failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationTerminalReason {
+    /// The child's model could not be used (unknown, unsupported, or no access).
+    ModelUnavailable,
+    /// The child's account ran out of quota or hit its usage limit.
+    QuotaExhausted,
+}
+
+impl DelegationTerminalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DelegationTerminalReason::ModelUnavailable => "model_unavailable",
+            DelegationTerminalReason::QuotaExhausted => "quota_exhausted",
+        }
+    }
+
+    /// The words a receipt shows for this reason.
+    pub fn label(self) -> &'static str {
+        match self {
+            DelegationTerminalReason::ModelUnavailable => "model unavailable",
+            DelegationTerminalReason::QuotaExhausted => "quota exhausted",
+        }
+    }
+}
+
+impl std::fmt::Display for DelegationTerminalReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// State of a delegated child's own worktree (`DelegationWorkspace::Worktree`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -936,6 +1069,10 @@ pub struct DelegationInfo {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended (or, while `status` is still running,
+    /// the reason its receipt is held by a quota recovery wait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     /// Repo-relative paths the child edited, deduplicated, at most 200.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files_touched: Vec<String>,
@@ -1105,6 +1242,9 @@ pub struct AgentResultItem {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended, when Koko can name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     #[serde(default)]
     pub workspace: DelegationWorkspace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1562,6 +1702,9 @@ fn agent_results_text_with(items: &[AgentResultItem], cap: Option<usize>) -> Str
         }
         for conflict in &item.conflicts {
             out.push_str(&format!("\n  conflict: edited {} owned by thread {}", conflict.path, conflict.owner_thread_id));
+        }
+        if let Some(reason) = item.terminal_reason {
+            out.push_str(&format!("\n  Terminal reason: {} ({})", reason.label(), reason.as_str()));
         }
         if item.status != DelegationStatus::Completed
             && let Some(error) = &item.error
@@ -3198,6 +3341,10 @@ pub enum TranscriptEntry {
         files_restored: bool,
         #[serde(default)]
         conversation: RewindConversation,
+        /// Turns this rewind removed; see the rewind event. Absent on
+        /// entries projected from rewinds recorded before the ids were kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_turn_ids: Vec<TurnId>,
         at: DateTime<Utc>,
     },
     /// This thread forked from another thread after `source_turn_id`: the
@@ -3406,8 +3553,12 @@ pub struct Settings {
     pub network: NetworkSettings,
     /// When long threads are compacted.
     pub compaction: CompactionSettings,
-    /// How long a thread goes without a turn before it moves to its project's Older group.
+    /// How long a thread goes without a turn before it auto-settles.
     pub older_after: OlderAfter,
+    /// How long an ACP agent may go without turn progress before Koko fails the turn as
+    /// stopped responding. Applies to turns started after the change.
+    #[serde(default)]
+    pub acp_idle_limit: AcpIdleLimit,
     /// Accounts across machines: the same on every machine of the network, kept in step by the
     /// daemons themselves (`peer.accounts.sync`). Each daemon maps a key to its own login by email.
     #[serde(default, skip_serializing_if = "AccountsShared::is_empty")]
@@ -3462,6 +3613,9 @@ pub enum WritingStyle {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<ProviderKind>,
     /// Custom prices by model id, USD per million tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_prices: Vec<ModelPrice>,
@@ -3473,7 +3627,7 @@ pub struct UsageSettings {
 
 impl UsageSettings {
     pub fn is_empty(&self) -> bool {
-        self.model_prices.is_empty() && self.model_mappings.is_empty()
+        self.untracked_providers.is_empty() && self.model_prices.is_empty() && self.model_mappings.is_empty()
     }
 
     /// The model whose totals `model` counts toward, following mappings
@@ -3652,12 +3806,15 @@ pub struct OfferDismissal {
     pub fingerprint: String,
 }
 
-/// "Move inactive threads to Older": how long a top-level thread goes without a turn before the daemon moves it to
-/// its project's Older group. Moving never archives a thread or touches its worktree.
+/// Auto-settle: how long a top-level thread goes without a turn before the daemon settles it.
+/// Settling never archives a thread or touches its worktree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OlderAfter {
     Never,
+    ThirtyMinutes,
+    TwoHours,
+    OneDay,
     ThreeDays,
     #[default]
     SevenDays,
@@ -3669,10 +3826,53 @@ impl OlderAfter {
     pub fn duration(self) -> Option<chrono::Duration> {
         match self {
             Self::Never => None,
+            Self::ThirtyMinutes => Some(chrono::Duration::minutes(30)),
+            Self::TwoHours => Some(chrono::Duration::hours(2)),
+            Self::OneDay => Some(chrono::Duration::days(1)),
             Self::ThreeDays => Some(chrono::Duration::days(3)),
             Self::SevenDays => Some(chrono::Duration::days(7)),
             Self::ThirtyDays => Some(chrono::Duration::days(30)),
         }
+    }
+}
+
+/// The idle-progress watchdog for ACP turns: an agent that stays alive but makes no turn
+/// progress (content, tool calls, plan updates) for this long has its turn failed as
+/// stopped responding, instead of showing "Working" forever. Waiting on the user or on a
+/// running tool, and host sleep, never count. `ProviderDefault` keeps each ACP flavor's
+/// own generous bound; a fixed choice replaces it for every flavor; `Off` removes the
+/// backstop, so a wedged agent can hold its turn (and the messages queued behind it)
+/// until the user interrupts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpIdleLimit {
+    #[default]
+    ProviderDefault,
+    FiveMinutes,
+    TenMinutes,
+    FifteenMinutes,
+    TwentyMinutes,
+    ThirtyMinutes,
+    SixtyMinutes,
+    TwoHours,
+    Off,
+}
+
+impl AcpIdleLimit {
+    /// The bound for one ACP flavor: its own default, the fixed choice, or no watchdog.
+    pub fn resolve(self, provider_default: Option<std::time::Duration>) -> Option<std::time::Duration> {
+        let minutes = match self {
+            Self::ProviderDefault => return provider_default,
+            Self::Off => return None,
+            Self::FiveMinutes => 5,
+            Self::TenMinutes => 10,
+            Self::FifteenMinutes => 15,
+            Self::TwentyMinutes => 20,
+            Self::ThirtyMinutes => 30,
+            Self::SixtyMinutes => 60,
+            Self::TwoHours => 120,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
     }
 }
 
@@ -4181,6 +4381,7 @@ impl Default for Settings {
             network: NetworkSettings::default(),
             compaction: CompactionSettings::default(),
             older_after: OlderAfter::default(),
+            acp_idle_limit: AcpIdleLimit::default(),
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),
             usage: UsageSettings::default(),
@@ -4866,6 +5067,7 @@ mod orchestration_tests {
             status: DelegationStatus::Completed,
             result: Some("Done. Tests pass.".into()),
             error: None,
+            terminal_reason: None,
             workspace,
             branch: Some("koko/abc".into()),
             head_commit: Some("1234567".into()),
@@ -4903,6 +5105,28 @@ mod orchestration_tests {
         assert!(text.contains(&format!("conflict: edited src/x.rs owned by thread {}", id(5))));
         assert!(text.contains("Error: boom"));
         assert!(text.ends_with("Integrate these results. For another round, delegate again with a full brief."));
+    }
+
+    #[test]
+    fn a_named_terminal_reason_rides_the_receipt_text() {
+        let mut quota = item(DelegationWorkspace::Shared);
+        quota.status = DelegationStatus::Failed;
+        quota.result = None;
+        quota.error = Some("You've hit your usage limit.".into());
+        quota.terminal_reason = Some(DelegationTerminalReason::QuotaExhausted);
+        let mut model = item(DelegationWorkspace::Shared);
+        model.status = DelegationStatus::Cancelled;
+        model.result = None;
+        model.error = Some("stopped while waiting".into());
+        model.terminal_reason = Some(DelegationTerminalReason::ModelUnavailable);
+        let text = agent_results_text(&[quota, model]);
+        assert!(text.contains("Terminal reason: quota exhausted (quota_exhausted)"), "{text}");
+        assert!(text.contains("Terminal reason: model unavailable (model_unavailable)"), "{text}");
+        // Old payloads without the field still parse, and absence stays off the wire.
+        let wire = serde_json::to_value(item(DelegationWorkspace::Shared)).unwrap();
+        assert!(wire.get("terminal_reason").is_none());
+        let restored: AgentResultItem = serde_json::from_value(wire).unwrap();
+        assert_eq!(restored.terminal_reason, None);
     }
 
     #[test]
@@ -5394,6 +5618,40 @@ mod compaction_settings_tests {
             background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
             "Background compaction not used: the conversation was rewound"
         );
+    }
+
+    #[test]
+    fn the_acp_idle_limit_resolves_per_flavor() {
+        use std::time::Duration;
+        let flavor = Some(Duration::from_secs(15 * 60));
+        assert_eq!(AcpIdleLimit::ProviderDefault.resolve(flavor), flavor, "the flavor keeps its own bound");
+        assert_eq!(AcpIdleLimit::ProviderDefault.resolve(None), None, "a flavor with no bound stays unbounded");
+        assert_eq!(AcpIdleLimit::FiveMinutes.resolve(flavor), Some(Duration::from_secs(5 * 60)));
+        assert_eq!(AcpIdleLimit::TwoHours.resolve(None), Some(Duration::from_secs(120 * 60)), "a fixed choice bounds every flavor");
+        assert_eq!(AcpIdleLimit::Off.resolve(flavor), None, "off removes the watchdog");
+        assert_eq!(serde_json::to_value(AcpIdleLimit::ProviderDefault).unwrap(), serde_json::json!("provider_default"));
+        assert_eq!(serde_json::to_value(AcpIdleLimit::Off).unwrap(), serde_json::json!("off"));
+        // A settings document from before the setting reads as the provider default.
+        let settings: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(settings.acp_idle_limit, AcpIdleLimit::ProviderDefault);
+    }
+
+    #[test]
+    fn interaction_modes_steer_without_granting_permission() {
+        assert_eq!(InteractionMode::default(), InteractionMode::Default);
+        assert!(InteractionMode::Default.instruction().is_none(), "default is today's behavior, unsteered");
+        assert!(InteractionMode::Default.allows_mutation() && InteractionMode::Debug.allows_mutation());
+        assert!(!InteractionMode::Plan.allows_mutation(), "only Plan forbids mutation");
+        let plan = InteractionMode::Plan.instruction().unwrap();
+        assert!(plan.contains("planning only") && plan.contains("proposed plan"));
+        let debug = InteractionMode::Debug.instruction().unwrap();
+        assert!(debug.contains("reproduce") && debug.contains("original symptom") && debug.contains("no extra permission"));
+        for mode in InteractionMode::ALL {
+            assert_eq!(InteractionMode::from_stored(Some(mode.as_str())), mode);
+            assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(mode.as_str()));
+        }
+        assert_eq!(InteractionMode::from_stored(None), InteractionMode::Default);
+        assert_eq!(InteractionMode::from_stored(Some("from-a-newer-koko")), InteractionMode::Default, "unknown reads as default");
     }
 
     #[test]

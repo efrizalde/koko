@@ -87,3 +87,22 @@ describe('closed sessions', () => {
     expect(sessionsToDrop(viewed.slice(0, LINGERING_MAX), viewed, running)).toEqual([])
   })
 })
+
+describe('the startup thread index', () => {
+  test('only a cold start registers one; settling and clearing release its waiters', async () => {
+    const { clearStartupIndex, registerStartupIndex, settleStartupIndex, startupIndexFor } = await import('./warm.ts')
+    const cold = fakeClient().client, warm = fakeClient().client
+    expect(registerStartupIndex(warm, false)).toBeUndefined()
+    expect(startupIndexFor(warm)).toBeUndefined()
+    const index = registerStartupIndex(cold, true)!
+    expect(startupIndexFor(cold)).toBe(index)
+    expect(registerStartupIndex(cold, true)).toBe(index)
+    settleStartupIndex(cold, { capable: true, threads: [] })
+    await expect(index).resolves.toEqual({ capable: true, threads: [] })
+    clearStartupIndex(cold)
+    expect(startupIndexFor(cold)).toBeUndefined()
+    const failed = registerStartupIndex(cold, true)!
+    clearStartupIndex(cold)
+    await expect(failed).resolves.toBeNull()
+  })
+})

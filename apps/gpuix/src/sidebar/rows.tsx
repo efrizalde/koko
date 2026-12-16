@@ -1,6 +1,7 @@
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
@@ -39,7 +40,9 @@ import { SUBAGENT_SIDEBAR_HOLD_MS, subagentThreadPhase, type SubagentPhase } fro
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread, type ThreadActivityState } from '../../../../packages/koko-client/src/types.ts'
 import { AttentionDot, Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, updateThread } from '../nav/actions.ts'
+import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, togglePin, updateThread, wakeThread } from '../nav/actions.ts'
+import { isSnoozed, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
+import { SnoozeMenuItems } from './snoozeMenu.tsx'
 import { relativeTime } from '@/lib/format'
 import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
@@ -639,7 +642,7 @@ export const ProjectHeader = memo(function ProjectHeader({
 const nameOf = (id: string) => getState().projects.find((p) => p.id === id)?.name ?? id
 
 type SectionRow = Extract<Row, { kind: 'section' }>
-const sectionNames = { pinned: 'Pinned', active: 'Active', working: 'Working', settled: 'Settled' }
+const sectionNames = { pinned: 'Pinned', active: 'Active', working: 'Working', snoozed: 'Snoozed', settled: 'Settled' }
 
 export function toggleActivitySection({ section, open }: SectionRow) {
   markDisclosure()
@@ -883,6 +886,11 @@ export const ThreadRow = memo(function ThreadRow({
             )}
             {hasDraft && !renaming && !tagging && <DraftMarker />}
             {!renaming && !tagging && <TagChips thread={thread} />}
+            {!renaming && !tagging && isSnoozed(thread) && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
+                {`Snoozed ${wakeLabel(thread)}`}
+              </Label>
+            )}
             {/* The title keeps its room: with the pin and archive buttons showing, the badge is what gets cut (ellipsis). */}
             {badge && (
               <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 8, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
@@ -941,9 +949,12 @@ export const ThreadRow = memo(function ThreadRow({
                 label={thread.pinned ? 'Unpin' : 'Pin'}
 
                 testId={`pin-${thread.id}`}
-                onClick={() => void updateThread(thread.id, { pinned: !thread.pinned }).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
+                onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
-              {settleAction ? (
+              {isSnoozed(thread) ? (
+                <SidebarIconButton icon={N.bell} size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
+                  onClick={() => void wakeThread(thread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: thread.project_id }))} />
+              ) : settleAction ? (
                 <SidebarIconButton icon={settleAction.icon} size="sm" glyph={15} label={settleAction.label} tooltip={settleAction.label} testId={`${settle}-${thread.id}`} onClick={settleAction.run} />
               ) : !activityView && (
                 <SidebarIconButton icon={N.archive} size="sm" glyph={15} label="Archive" tooltip="Archive" testId={`archive-${thread.id}`}
@@ -992,6 +1003,7 @@ function ThreadRowContextMenu({
   onRename: () => void
   onTags: () => void
 }) {
+  const pending = useNav((s) => s.pending)
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
       <MenuItem id="rename" icon={N.pencil} label="Rename thread" onSelect={onRename} />
@@ -1001,21 +1013,21 @@ function ThreadRowContextMenu({
         id="pin"
         icon={thread.pinned ? N.pinFilled : N.pin}
         label={thread.pinned ? 'Unpin' : 'Pin'}
-        onSelect={() => void updateThread(thread.id, { pinned: !thread.pinned })}
+        onSelect={() => void togglePin(thread)}
       />
-      <MenuItem
-        id="mark-unread"
-        testId="thread-menu-mark-unread"
-        icon={N.bell}
-        label="Mark unread"
-        disabled={unread}
-        onSelect={() => markThreadUnread(thread.id)}
-      />
-      {thread.older_at && !thread.pinned && (
-        <MenuItem id="move-out-of-older" testId="thread-menu-move-out-of-older" icon={N.arrowUp} label="Move out of Older" onSelect={() => void updateThread(thread.id, { move_out_of_older: true }).catch((e) => toastProblem(e, { action: 'move the thread out of Older', projectId: thread.project_id }))} />
+      <SnoozeMenuItems thread={thread} />
+      {canMarkUnread(thread, { pending }) && (
+        <MenuItem
+          id="mark-unread"
+          testId="thread-menu-mark-unread"
+          icon={N.bell}
+          label="Mark unread"
+          disabled={unread}
+          onSelect={() => markThreadUnread(thread.id)}
+        />
       )}
       {!thread.coordinator_project_id && (
-        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never move to Older" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
+        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
       <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={N.copy} label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
       <MenuItem id="export" testId="thread-menu-export" icon={N.download} label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />
@@ -1253,7 +1265,7 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
   )
 })
 
-/** The Older group's disclosure: the project's inactive threads, collapsed until opened (remembered per project). */
+/** The Settled group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)
@@ -1270,7 +1282,31 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, 
           <Chevron open={open} size={12} color={muted(t, 0.65)} />
         </div>
         <Label color={muted(t, 0.58)} truncate>
-          Older
+          Settled
+        </Label>
+      </div>
+    </div>
+  )
+})
+
+/** A project's Snoozed group disclosure (#47), like Older but for snoozed threads. */
+export const SnoozedRow = memo(function SnoozedRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
+  const t = useTheme()
+  const rowFocus = useRowFocus(kb, `${projectId}:snoozed`, {}, cursorFocused)
+  return (
+    <div style={{ paddingTop: 2, ...INSET }}>
+      <div
+        testId={`snoozed-group-${projectId}`}
+        ref={(el) => kb?.registerRef(`${projectId}:snoozed`, el)}
+        {...rowFocus.props}
+        onClick={() => onToggle(projectId)}
+        style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 28, paddingLeft: rowIndent(0), paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
+      >
+        <div style={markSlot}>
+          <Chevron open={open} size={12} color={muted(t, 0.65)} />
+        </div>
+        <Label color={muted(t, 0.58)} truncate>
+          Snoozed
         </Label>
       </div>
     </div>

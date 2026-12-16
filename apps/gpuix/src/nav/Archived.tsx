@@ -19,7 +19,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { requireProjectClient, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { unarchiveThread } from './actions.ts'
-import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, matchReason, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
+import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
 import { openThread } from './history.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
@@ -60,7 +60,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
         .call('threads.search', archiveSearchParams(filters, projectId, new Date()))
         .then((result) => {
           if (!live) return
-          const hits = result.threads.filter((hit) => hit.thread.status === 'archived' && !isChildThread(hit.thread) && !isInboundThread(hit.thread))
+          const hits = result.threads.filter((hit) => hit.thread.status === 'archived' && (!isChildThread(hit.thread) || !!hit.thread.archived_with) && !isInboundThread(hit.thread))
           setLoad({ state: 'ready', hits, nextCursor: result.next_cursor ?? null, searching: false })
           setHighlight(0)
         })
@@ -71,7 +71,8 @@ function ArchivedList({ projectId }: { projectId: string }) {
   }, [projectId, filtersKey, attempt])
 
   const hits = load.state === 'ready' ? load.hits : []
-  const threads = hits.map((hit) => hit.thread)
+  const rows = foldArchivedHits(hits)
+  const threads = rows.map((row) => row.hit.thread)
   const active = Math.min(highlight, Math.max(0, threads.length - 1))
   const open = (thread: Thread | undefined) => {
     if (!thread) return
@@ -86,7 +87,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
     client
       .call('threads.search', archiveSearchParams(filters, projectId, new Date(), load.nextCursor))
       .then((result) => {
-        const more = result.threads.filter((hit) => hit.thread.status === 'archived' && !isChildThread(hit.thread) && !isInboundThread(hit.thread))
+        const more = result.threads.filter((hit) => hit.thread.status === 'archived' && (!isChildThread(hit.thread) || !!hit.thread.archived_with) && !isInboundThread(hit.thread))
         setLoad((current) => current.state === 'ready' ? { state: 'ready', hits: [...current.hits, ...more], nextCursor: result.next_cursor ?? null, searching: false } : current)
       })
       .catch((error: unknown) => setLoad({ state: 'failed', error }))
@@ -147,7 +148,8 @@ function ArchivedList({ projectId }: { projectId: string }) {
         }}
         style={{ display: 'flex', flexDirection: 'column', maxHeight: 420, overflowY: 'scroll', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 12 }}
       >
-        {hits.map((hit, at) => {
+        {rows.map((row, at) => {
+          const hit = row.hit
           const thread = hit.thread
           const reason = matchReason(hit, filters.query)
           return (
@@ -180,6 +182,11 @@ function ArchivedList({ projectId }: { projectId: string }) {
                   )}
                   {reason === 'title' && (
                     <Label color={muted(t, 0.79)} size={12}>Title match</Label>
+                  )}
+                  {row.childTitles.length > 0 && (
+                    <Label color={muted(t, 0.79)} size={12} truncate>
+                      {`with ${row.childTitles.length} child thread${row.childTitles.length === 1 ? '' : 's'}: ${row.childTitles.join(', ')}`}
+                    </Label>
                   )}
                 </div>
                 {filters.allProjects && (

@@ -1015,6 +1015,82 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // The interaction mode chosen for one thread (#111): 'plan' or 'debug';
+    // NULL is the default behavior. Only `threads.update` writes it; a thread
+    // upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN interaction_mode TEXT;
+    COMMIT;
+    ",
+    // The MCP gateway's tool calls (#201): one row per call, written before the call is sent and
+    // finished after it, so a restart can tell which calls it interrupted. No arguments or results.
+    "
+    BEGIN;
+    CREATE TABLE mcp_gateway_operations (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        server TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        state TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        problem TEXT,
+        UNIQUE(session_id, call_id)
+    );
+    CREATE INDEX mcp_gateway_operations_started ON mcp_gateway_operations(started_at);
+    COMMIT;
+    ",
+    // Snooze (#47): a deadline or an indefinite flag on the thread itself, plus when
+    // the last timed snooze woke it. Only `threads.update` and the wake paths write
+    // them; a thread upsert never touches them.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN snoozed_until TEXT;
+    ALTER TABLE threads ADD COLUMN snoozed_indefinitely INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
+    COMMIT;
+    ",
+    // The model-comparison group a thread belongs to (#42): siblings started
+    // from one prompt on several models share the id. NULL for ordinary threads.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN comparison_group_id TEXT;
+    COMMIT;
+    ",
+    // Manual settling (#1): 1 while `older_at` was set by the person settling
+    // the thread, so the auto-settle sweep keeps it settled whatever the
+    // inactivity setting says. A new turn, reopening, unarchiving and the
+    // "Never auto-settle" exemption clear it with `older_at`.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN settled_manually INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
+    // Agent-proposed schedules (#106): `proposal` is the `ScheduleProposal` as JSON; such a schedule's `runnable` is 0
+    // until a person approves its current content. `seen_at` is when a person last opened the schedule, so failed runs
+    // after it count as unseen. A thread whose proposal a person discarded is remembered, so its agent asks no more.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN proposal TEXT;
+    ALTER TABLE schedules ADD COLUMN seen_at TEXT;
+    CREATE TABLE schedule_proposal_declines (
+        thread_id TEXT PRIMARY KEY,
+        declined_at TEXT NOT NULL
+    );
+    COMMIT;
+    ",
+    // The thread a finished child was archived with (#457): set only by the
+    // archive cascade, cleared by restoring or archiving the child on its
+    // own, so restoring a parent returns exactly the set that went with it.
+    // A thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN archived_with TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
