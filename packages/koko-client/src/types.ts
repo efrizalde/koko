@@ -3652,6 +3652,13 @@ export interface TerminalsSubscribeParams {
   replay?: boolean;
 }
 
+/** `terminals.activity.set` (#655): whether this connection wants `terminal.activity` reports. Daemons with `terminals.activity.v1`. */
+export interface TerminalsActivitySetParams {
+  enabled: boolean;
+}
+
+export const TERMINALS_ACTIVITY_FEATURE = "terminals.activity.v1";
+
 export interface TerminalOutputNotification {
   terminal_id: TerminalId;
   data: string;
@@ -7052,6 +7059,7 @@ export interface Methods {
   "terminals.close": [TerminalsCloseParams, Empty];
   "terminals.subscribe": [TerminalsSubscribeParams, Empty];
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
+  "terminals.activity.set": [TerminalsActivitySetParams, Empty];
   "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
   "terminals.history.clear": [Empty, TerminalsHistoryClearResult];
   "approvals.respond": [ApprovalsRespondParams, Empty];

@@ -260,7 +260,13 @@ fn requires_step_up(state: &AppState, principal: &Principal, method: &str, scope
         return true;
     }
     if scope == Scope::TerminalOperate {
-        return !matches!(method, methods::TerminalsList::NAME | methods::TerminalsSubscribe::NAME | methods::TerminalsUnsubscribe::NAME);
+        return !matches!(
+            method,
+            methods::TerminalsList::NAME
+                | methods::TerminalsSubscribe::NAME
+                | methods::TerminalsUnsubscribe::NAME
+                | methods::TerminalsActivitySet::NAME
+        );
     }
     matches!(scope, Scope::NetworkAdmin | Scope::AccountsWrite | Scope::AccessWrite)
 }

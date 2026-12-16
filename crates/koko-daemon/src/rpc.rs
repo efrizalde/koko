@@ -92,6 +92,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
+                    features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features
                 },
             };
@@ -1575,6 +1576,14 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         TerminalsUnsubscribe::NAME => {
             let p: TerminalsCloseParams = parse(params)?;
             ctx.unsubscribe_terminal(p.terminal_id).await;
+            ok(Empty {})
+        }
+        TerminalsActivitySet::NAME => {
+            // Per connection (#655): Light background sync stops this socket's
+            // terminal reports until the computer is shown. No terminal is
+            // touched; output subscriptions are separate and stay as they are.
+            let p: TerminalsActivitySetParams = parse(params)?;
+            ctx.set_terminal_activity(p.enabled);
             ok(Empty {})
         }
         TerminalsHistoryList::NAME => {
