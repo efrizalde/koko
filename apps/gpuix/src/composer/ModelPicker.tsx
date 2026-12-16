@@ -863,7 +863,9 @@ function ModelPickerPanel({
               setQuery(value)
               cursor.move(null)
             }}
-            onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift)}
+            // Escape closes the picker only: marked prevented so the composer's
+            // Escape-to-stop (#735) does not take the same press.
+            onKeyDown={(e) => { if (e.key === 'escape') e.preventDefault(); onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift) }}
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
             onSubmit={() => onKeyDown('enter', false)}
           />
@@ -1685,6 +1687,7 @@ export function EffortSlider({
         }}
         onKeyDown={(e) => {
           if (e.key === 'escape') {
+            e.preventDefault()
             onEscape()
             return
           }
