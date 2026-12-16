@@ -93,11 +93,11 @@ test("#200: an away machine's schedules are its last known copy and explain inst
   assert.match(away.blocked, /fedora is offline/);
 });
 
-test("#200: a shared schedule waiting for approval says so and leaves approval to the computer", () => {
+test("a shared schedule waiting for approval says so and cannot run until approved", () => {
   const row = scheduleRow(schedule({ enabled: false, repo: { key: "triage", content_hash: "b", approved_hash: "a" } }), "fedora", "Asia/Jakarta");
   assert.equal(row.line.text, "Needs approval on fedora");
   assert.deepEqual([row.canResume, row.canRun], [false, false]);
-  assert.match(row.blocked, /approve it on fedora/);
+  assert.match(row.blocked, /approve it first/);
 });
 
 test("#200: the list groups by keeping machine; a group of only last-known rows is offline", () => {
@@ -120,4 +120,95 @@ test("#200: the Schedules screen is registered and reachable", () => {
   assert.match(layout, /name="schedules"/);
   assert.match(library, /router\.push\("\/schedules"\)/);
   assert.match(sidebar, /router\.navigate\("\/schedules"\)/);
+});
+
+const editor = await import("../src/state/scheduleEditorModel.ts");
+
+test("#732: timing choices carry the time of day and the interval over", () => {
+  const weekly = { kind: "weekly", days: [1, 3], time: "08:30" };
+  assert.deepEqual(editor.timingForChoice("cron", weekly), { kind: "cron", expr: "30 8 * * 1-5" });
+  assert.deepEqual(editor.timingForChoice("days", weekly), weekly);
+  const once = editor.timingForChoice("once", weekly, new Date("2026-12-16T12:00:00"));
+  assert.equal(editor.onceParts(once.at).time, "08:30");
+  assert.deepEqual(editor.timingForChoice("after_finish", { kind: "every_hours", hours: 2, from: "x" }), { kind: "after_finish", minutes: 120 });
+  assert.equal(editor.timingForChoice("hours", { kind: "after_finish", minutes: 90 }).hours, 2);
+  assert.equal(editor.choiceOf({ kind: "daily", time: "09:00" }), "days");
+  assert.equal(editor.missedDefault("days"), "skip");
+  assert.equal(editor.missedDefault("after_finish"), "run_once");
+});
+
+test("#732: day chips keep at least one day, and every day is daily", () => {
+  const one = { kind: "weekly", days: [2], time: "09:00" };
+  assert.deepEqual(editor.toggleDay(one, 2), one, "the last day cannot be dropped");
+  assert.deepEqual(editor.toggleDay(one, 4), { kind: "weekly", days: [2, 4], time: "09:00" });
+  const six = { kind: "weekly", days: [0, 1, 2, 3, 4, 5], time: "09:00" };
+  assert.deepEqual(editor.toggleDay(six, 6), { kind: "daily", time: "09:00" });
+  assert.deepEqual(editor.toggleDay({ kind: "daily", time: "09:00" }, 0), { kind: "weekly", days: [1, 2, 3, 4, 5, 6], time: "09:00" });
+});
+
+test("#732: a past once time stays visible and is named, never rolled forward", () => {
+  const past = editor.onceFromParts("2020-01-02", "09:00");
+  assert.equal(editor.onceParts(past).date, "2020-01-02");
+  assert.equal(editor.onceFromParts("2026-02-31", "09:00"), null);
+  const draft = { ...editor.newDraft({ projectId: "p1", provider: { kind: "claude-code", instance: "default" }, machine: { kind: "any" }, timeZone: "Asia/Jakarta" }), prompt: "Go", timing: { kind: "once", at: past } };
+  assert.match(editor.validateDraft(draft, new Date("2026-12-16T00:00:00Z")), /has passed/);
+  assert.equal(editor.previewState({ times: [] }, draft.timing, new Date("2026-12-16T00:00:00Z")).kind, "past");
+  assert.equal(editor.previewState({ times: [], error: "Bad cron" }, { kind: "cron", expr: "x" }).message, "Bad cron");
+  assert.deepEqual(editor.previewState({ times: ["2026-12-17T02:00:00Z"] }, { kind: "daily", time: "09:00" }).times, ["2026-12-17T02:00:00Z"]);
+});
+
+test("#732: dirty tracking and outside changes only follow an untouched form", () => {
+  const base = editor.draftOfSchedule(schedule(), "fedora");
+  assert.equal(base.machine.machine_id, "m-fedora", "home is named as its keeper");
+  assert.equal(editor.isDirty(base, { ...base }), false);
+  const edited = { ...base, prompt: "Changed here" };
+  assert.equal(editor.isDirty(edited, base), true);
+  const external = { ...base, enabled: false };
+  const untouched = editor.followExternal(base, base, external);
+  assert.deepEqual([untouched.followed, untouched.draft.enabled], [true, false]);
+  const dirtyForm = editor.followExternal(edited, base, external);
+  assert.deepEqual([dirtyForm.followed, dirtyForm.draft.prompt], [false, "Changed here"]);
+});
+
+test("#732: validation, approval hash, past runs and the always-on move offer", () => {
+  const draft = editor.newDraft({ projectId: "", provider: { kind: "claude-code", instance: "default" }, machine: { kind: "any" }, timeZone: "Not/AZone" });
+  assert.match(editor.validateDraft(draft), /Write what/);
+  assert.match(editor.validateDraft({ ...draft, prompt: "Go" }), /Choose a project/);
+  assert.match(editor.validateDraft({ ...draft, prompt: "Go", project_id: "p1" }), /not a time zone/);
+  assert.equal(editor.approvalHash(schedule({ repo: { key: "k", content_hash: "b", approved_hash: "a" } })), "b");
+  assert.equal(editor.approvalHash(schedule({ proposal: { thread_id: "t", proposed_at: "x", revision: 1, content_hash: "c", approved_hash: null } })), "c");
+  assert.equal(editor.approvalHash(schedule()), null);
+  assert.equal(editor.runOutcomeLabel({ outcome: "failed", thread_id: null }), "Didn’t start");
+  assert.equal(editor.runOutcomeLabel({ outcome: "succeeded", thread_id: "t1" }), "Ran");
+  const candidates = [
+    { machineId: "m-fedora", name: "fedora", offline: false, keeps: true, staysOn: false },
+    { machineId: "m-mac", name: "mac", offline: false, keeps: true, staysOn: true },
+  ];
+  assert.equal(editor.moveOfferTarget("m-fedora", false, candidates).machineId, "m-mac");
+  assert.equal(editor.moveOfferTarget("m-fedora", true, candidates), null, "no offer when the keeper stays on");
+  assert.equal(editor.moveOfferTarget("m-fedora", false, [{ ...candidates[1], offline: true }]), null);
+});
+
+test("#732: changing computer keeps the project copy, and zones keep current and phone first", () => {
+  const projects = [{ key: "k", name: "koko", instances: [{ machineId: "m-fedora", projectId: "p1" }, { machineId: "m-mac", projectId: "p9" }] }];
+  assert.equal(editor.projectCopyOn(projects, "p1", "m-mac"), "p9");
+  assert.equal(editor.projectCopyOn(projects, "p1", "m-other"), null);
+  assert.deepEqual(editor.zoneChoices("Europe/Berlin", "Asia/Jakarta").slice(0, 2), ["Europe/Berlin", "Asia/Jakarta"]);
+});
+
+test("#732: the editor is registered, reachable, and saves only from a dirty bottom bar", () => {
+  const layout = readFileSync(new URL("../app/_layout.tsx", import.meta.url), "utf8");
+  const list = readFileSync(new URL("../app/schedules.tsx", import.meta.url), "utf8");
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  const state = readFileSync(new URL("../src/state/schedules.ts", import.meta.url), "utf8");
+  assert.match(layout, /name="schedule-edit"/);
+  assert.match(list, /pathname: "\/schedule-edit"/);
+  assert.match(list, /New schedule/);
+  assert.match(screen, /disabled=\{!dirty \|\| readOnly \|\| saving\}/);
+  assert.match(screen, /usePreventRemove\(dirty/);
+  assert.match(screen, /This schedule was deleted/);
+  assert.match(screen, /Threads its runs started stay/);
+  assert.match(screen, /draft\.timing\.kind === "cron" \? 350 : 0/, "cron preview debounces");
+  for (const method of ["schedules.create", "schedules.update", "schedules.delete", "schedules.move", "schedules.approve", "schedules.preview", "schedules.get"])
+    assert.match(state, new RegExp(method.replace(".", "\\.")), method);
 });

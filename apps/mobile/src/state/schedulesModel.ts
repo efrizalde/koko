@@ -1,5 +1,5 @@
-// Schedules on the phone (#200): what one row says. Read-only first: the list across machines, with pause, resume and run
-// now; creating, editing, deleting and approving stay on the computer for now. The words follow the desktop's
+// Schedules on the phone: what one row says. The list across machines, with pause, resume and run now on the row and
+// creating, editing, deleting and approving in the editor (`app/schedule-edit.tsx`). The words follow the desktop's
 // (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
 // rules are tested alone.
 import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
@@ -111,6 +111,8 @@ export interface ScheduleRowModel {
   canPause: boolean;
   canResume: boolean;
   canRun: boolean;
+  /** The editor opens (read-only there when the keeper is away or the repository keeps it). */
+  canEdit: boolean;
   /** Why the actions can't be taken now, said on the row's menu. */
   blocked?: string;
 }
@@ -124,12 +126,12 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
   const blocked = schedule.unavailable
     ? `${keeper} is offline. This is its last known copy; try again when it’s back.`
     : approval
-      ? `Review and approve it on ${keeper} first.`
+      ? "Review and approve it first."
       : retired
         ? "It was removed from the repository, so it won’t run again."
         : undefined;
   const actionable = !blocked;
-  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, ...(blocked ? { blocked } : {}) };
+  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, ...(blocked ? { blocked } : {}) };
   const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
   const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
