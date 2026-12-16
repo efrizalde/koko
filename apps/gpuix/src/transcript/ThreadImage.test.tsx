@@ -1,7 +1,14 @@
 import { afterAll, expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
+
+// Fetched images are stored in this file's own folder, never the user's image cache or another test file's.
+const configBefore = process.env.KOKO_CLIENT_CONFIG_DIR
+const configDir = mkdtempSync(path.join(tmpdir(), 'koko-thread-image-'))
+process.env.KOKO_CLIENT_CONFIG_DIR = configDir
 
 // Review 2026-10-21: a missing image made three requests (the load, its one automatic retry, then one more).
 let requests = 0
@@ -19,7 +26,12 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
   requests++
   return new Response('missing', { status: 404 })
 } })
-afterAll(() => server.stop(true))
+afterAll(() => {
+  server.stop(true)
+  if (configBefore === undefined) delete process.env.KOKO_CLIENT_CONFIG_DIR
+  else process.env.KOKO_CLIENT_CONFIG_DIR = configBefore
+  rmSync(configDir, { recursive: true, force: true })
+})
 const real = await import('../state.ts')
 const { KokoClient } = await import('../../../../packages/koko-client/src/client.ts')
 const fake = new KokoClient({ url: `ws://127.0.0.1:${server.port}/ws`, token: 'test' })

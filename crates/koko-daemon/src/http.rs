@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_METHODS).unwrap(), "GET, POST, OPTIONS");
         assert_eq!(
             response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
-            "authorization, content-type, x-koko-filename, x-koko-upload-id"
+            "authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"
         );
     }
 }
