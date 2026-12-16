@@ -7203,6 +7203,11 @@ impl Orchestrator {
         )
         .await;
         let exit_error = exit.exit_error;
+        // Whether the daemon closed this session on purpose, captured before
+        // the cleanup below marks every retiring session released: only a
+        // session already released here was closed deliberately, the rest
+        // exited on their own.
+        let released_before_exit = live.is_released();
         self.inner.retained_sessions.lock().await.retain(|_, (_, current)| !Arc::ptr_eq(current, &live));
         // An idle session retired for an update must not remove its replacement.
         let cleanup_barrier = {
@@ -7237,7 +7242,7 @@ impl Orchestrator {
             // subagents and tool calls end failed, with the exit wording. A
             // session the daemon closed on purpose (archive, idle release)
             // ends them interrupted instead: nobody crashed.
-            let (status, detail, tool_wording) = if live.is_released() {
+            let (status, detail, tool_wording) = if released_before_exit {
                 (
                     RuntimeTaskStatus::Interrupted,
                     "The agent session ended before this work finished.",
