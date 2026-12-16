@@ -129,3 +129,22 @@ fn starting_with_the_display_asleep_closes_the_gate_until_it_stays_awake() {
     let awake = WakeSample { display_asleep: Some(false), ..at(1_095, 95) };
     assert_eq!(gate.observe(awake), Some(WakeEvent::Confirmed(WakeRelease::StableAwake)));
 }
+
+#[test]
+fn sleep_is_named_only_with_sleep_evidence() {
+    // A clock jump with no session signals: held, then confirmed, but no sleep evidence.
+    let mut gate = WakeGate::new();
+    gate.observe(at(1_000, 0));
+    assert_eq!(gate.observe(at(4_600, 30)), Some(WakeEvent::Pending));
+    assert_eq!(run(&mut gate, 4_605, 35, 125, |s| s), Some(WakeEvent::Confirmed(WakeRelease::StableAwake)));
+    assert!(!gate.last_sleep_evidence(), "a clock gap alone never claims sleep");
+    assert!(!WakeRelease::StableAwake.waited_reason(false).contains("after sleep"));
+
+    // Locked while the wake was unconfirmed is evidence, and the note may name sleep.
+    let mut gate = WakeGate::new();
+    gate.observe(locked(at(1_000, 0), false));
+    assert_eq!(gate.observe(locked(at(4_600, 30), true)), Some(WakeEvent::Pending));
+    assert_eq!(gate.observe(locked(at(4_605, 35), false)), Some(WakeEvent::Confirmed(WakeRelease::Unlock)));
+    assert!(gate.last_sleep_evidence());
+    assert!(WakeRelease::Unlock.waited_reason(true).contains("after sleep"));
+}

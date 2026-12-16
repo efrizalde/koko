@@ -33,6 +33,10 @@ pub struct Inner {
     pub native_tools: crate::native_tools_mcp::NativeToolsGateway,
     pub terminals: TerminalManager,
     pub file_indexes: crate::files::FileIndexCache,
+    /// Briefly cached directory listings for `files.list`, re-checked on delivery.
+    pub dir_listings: crate::files::DirListingCache,
+    /// One live mention search per composer panel; a new query cancels the last.
+    pub panel_searches: crate::files::PanelSearches,
     /// Files outside a workspace the desktop user opened once.
     pub file_once: crate::files_outside::OnceFiles,
     pub settings: SettingsStore,
@@ -231,6 +235,8 @@ impl AppState {
                 native_tools,
                 terminals,
                 file_indexes: crate::files::FileIndexCache::default(),
+                dir_listings: crate::files::DirListingCache::default(),
+                panel_searches: crate::files::PanelSearches::default(),
                 file_once: Default::default(),
                 settings,
                 provider_catalogs,

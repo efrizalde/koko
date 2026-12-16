@@ -92,6 +92,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
+                    features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features
                 },
             };
@@ -808,10 +809,10 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.send_subagent_message_to_parent(p).await.map_err(bad)?)
         }
         ThreadsSteer::NAME => {
-            let p: QueuedMessage = parse(params)?;
+            let p: ThreadsSteerParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
-            ok(state.orchestrator.steer(p).await.map_err(bad)?)
+            ok(state.orchestrator.steer_named(p).await.map_err(bad)?)
         }
         ThreadNotesGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
@@ -1577,6 +1578,14 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             ctx.unsubscribe_terminal(p.terminal_id).await;
             ok(Empty {})
         }
+        TerminalsActivitySet::NAME => {
+            // Per connection (#655): Light background sync stops this socket's
+            // terminal reports until the computer is shown. No terminal is
+            // touched; output subscriptions are separate and stay as they are.
+            let p: TerminalsActivitySetParams = parse(params)?;
+            ctx.set_terminal_activity(p.enabled);
+            ok(Empty {})
+        }
         TerminalsHistoryList::NAME => {
             let p: TerminalsHistoryListParams = parse_or_default(params)?;
             let project_id = match (p.project_id, p.thread_id) {
@@ -1877,16 +1886,27 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         FilesSearch::NAME => {
             let p: FilesSearchParams = parse(params)?;
             let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
-            let files = state.file_indexes.list(&root).await.map_err(internal)?;
-            let total = files.len() as u32;
-            let folders = crate::files::rank_folders(&files, &p.query, p.limit as usize);
-            let files = crate::files::rank(&files, &p.query, p.limit as usize);
+            // A panel's new query cancels its previous in-flight search; the
+            // superseded search answers empty and its client has moved on.
+            let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
+            let search = panel.map(|panel| state.panel_searches.begin(ctx.id, panel));
+            let work = async { crate::files::search(&state.file_indexes, &root, &p.query, p.limit as usize).await.map_err(internal) };
+            let (files, folders, total) = match &search {
+                Some(search) => {
+                    tokio::select! {
+                        biased;
+                        _ = search.token().cancelled() => (Vec::new(), Vec::new(), 0),
+                        result = work => result?,
+                    }
+                }
+                None => work.await?,
+            };
             ok(FilesSearchResult { files, folders, total })
         }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;
             let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
-            let entries = crate::files::list_dir(&root, &p.path).await.map_err(bad)?;
+            let entries = state.dir_listings.list(&root, &p.path).await.map_err(bad)?;
             ok(FilesListResult { entries })
         }
         FilesRead::NAME => {

@@ -211,6 +211,7 @@ mod schedule_tests {
         let runs = t.settled(schedule.id).await;
         assert_eq!(runs.len(), 1);
         assert_eq!((runs[0].outcome, runs[0].trigger, runs[0].due_at), (ScheduleRunOutcome::Started, ScheduleRunTrigger::Scheduled, Some(due)));
+        assert_eq!((runs[0].late_note.as_deref(), runs[0].after_sleep), (None, false), "an on-time run carries no note");
         assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(utc("2026-11-30T09:00:00Z")));
 
         // A restart reads the same rows and starts nothing new.
@@ -226,7 +227,7 @@ mod schedule_tests {
             EventPayload::TurnStarted { message, .. } => Some(message),
             _ => None,
         });
-        assert_eq!(message.unwrap().parts[0], ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: "From schedule Check the nightly build".into(), schedule_id: Some(schedule.id) });
+        assert_eq!(message.unwrap().parts[0], ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: "From schedule Check the nightly build".into(), schedule_id: Some(schedule.id), context: None });
         let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
         let sent = eventually(|| async { Some(agent.transcript().await).filter(|sent| sent.contains("nightly build")) }).await;
         assert!(!sent.contains("From schedule"), "{sent}");
@@ -251,6 +252,8 @@ mod schedule_tests {
             outcome: ScheduleRunOutcome::Starting,
             queued: false,
             reason: None,
+            late_note: None,
+            after_sleep: false,
             ended_at: None,
             check_output: None,
             output: None,
@@ -277,6 +280,8 @@ mod schedule_tests {
             schedule_id: schedule.id,
             schedule_name: schedule.name.clone(),
             prompt: schedule.prompt.clone(),
+            late_context: None,
+            late_label: None,
             pre_run_check: None,
             script: None,
             provider: schedule.provider.clone(),
@@ -296,6 +301,80 @@ mod schedule_tests {
         let latest = t.runs(schedule.id).into_iter().next().unwrap();
         assert_eq!((latest.id, latest.outcome, latest.thread_id), (run.id, ScheduleRunOutcome::Started, run.thread_id));
         assert_eq!(t.threads().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_turn_finishes_before_launch_is_recorded_still_completes() {
+        // A fast reply (for example after a failover inside the launch) can end
+        // the turn while the run row still says `starting`: the launch has not
+        // recorded `started` yet. That completion is matched by run and turn
+        // identity, so it must settle the run instead of being dropped and
+        // leaving the history showing it running forever.
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let schedule =
+            t.due_at(t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), due);
+        let thread = t.fixture.thread(ThreadStatus::Running);
+        let message_id = Uuid::now_v7();
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            ended_at: None,
+            check_output: None,
+            output: None,
+            late_note: None,
+            after_sleep: false,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(utc("2026-11-30T09:00:00Z")), message_id };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        // Followed from before the send, as the launch does.
+        t.fixture.store.meta_set(&format!("schedule_run_message:{message_id}"), &run.id.to_string()).unwrap();
+        let turn = Uuid::now_v7();
+        let emit = |payload: EventPayload| t.fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();
+        emit(EventPayload::TurnStarted {
+            message_id,
+            message: UserMessage::text("Check the nightly build"),
+            interaction_mode: Default::default(),
+        });
+        assert!(t.runs(schedule.id).into_iter().next().unwrap().ended_at.is_none(), "a turn that has not ended still shows running");
+        let reply_id = Uuid::now_v7();
+        emit(EventPayload::AssistantMessageCompleted {
+            message_id: reply_id,
+            origin: EventOrigin::Root,
+            text: "All green.".into(),
+            thinking: None,
+        });
+        let completed = || EventPayload::TurnCompleted {
+            stop_reason: StopReason::Completed,
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 1,
+            terminal_message_id: Some(reply_id),
+            quiet: false,
+        };
+        emit(completed());
+        let ended = t.runs(schedule.id).into_iter().next().unwrap();
+        assert_eq!((ended.outcome, ended.thread_id), (ScheduleRunOutcome::Started, Some(thread.id)));
+        assert!(ended.ended_at.is_some(), "the fast completion settled the run: {ended:?}");
+        // A genuine duplicate completion for the same turn records nothing twice.
+        emit(completed());
+        let again = t.runs(schedule.id).into_iter().next().unwrap();
+        assert_eq!(again.ended_at, ended.ended_at, "one completion, recorded once");
+        // Launch bookkeeping landing after the completion must not resurrect the run.
+        let recorded = t.fixture.orchestrator.schedule_launch(&schedule, run.clone(), Uuid::now_v7()).await;
+        assert_eq!(recorded.ended_at, ended.ended_at, "the stored end wins over the stale launch copy");
+        assert_eq!(t.runs(schedule.id).into_iter().next().unwrap().ended_at, ended.ended_at);
+        assert_eq!(t.threads().len(), 1, "the ended run is not started again");
     }
 
     #[tokio::test]
@@ -1088,6 +1167,18 @@ mod schedule_tests {
         assert_eq!(runs[0].outcome, ScheduleRunOutcome::Started);
         assert_eq!(runs[0].trigger, ScheduleRunTrigger::CatchUp);
         assert!(runs[0].reason.as_deref().is_some_and(|reason| reason.contains("confirmed wake") && reason.contains("unlocked")), "{:?}", runs[0].reason);
+        assert!(runs[0].after_sleep, "locked through the wake is sleep evidence");
+        let note = runs[0].late_note.as_deref().unwrap();
+        assert!(note.contains("Ran after sleep: due 2026-11-29 09:00 UTC") && note.contains("2 hours"), "{note}");
+        // The model gets the same fact as context; the stored prompt stays as written.
+        let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
+        let sent = eventually(|| async { Some(agent.transcript().await).filter(|sent| sent.contains("nightly build")) }).await;
+        assert!(sent.contains("Timing note") && sent.contains("due at 2026-11-29 09:00 UTC") && sent.contains("after this computer slept"), "{sent}");
+        let message = t.fixture.store.events_for_thread(runs[0].thread_id.unwrap()).unwrap().into_iter().find_map(|event| match event.payload {
+            EventPayload::TurnStarted { message, .. } => Some(message),
+            _ => None,
+        }).unwrap();
+        assert_eq!(message.parts[1], ContentPart::Text { text: "Check the nightly build\nand report".into() }, "the stored prompt is the original text");
         let detail = orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
         assert_eq!(detail.schedule.waiting_reason, None, "the wait is over");
     }
@@ -1242,6 +1333,8 @@ mod schedule_tests {
             outcome: ScheduleRunOutcome::Starting,
             queued: false,
             reason: None,
+            late_note: None,
+            after_sleep: false,
             ended_at: None,
             check_output: None,
             output: None,
@@ -1285,6 +1378,8 @@ mod schedule_tests {
                 outcome: ScheduleRunOutcome::Started,
                 queued: false,
                 reason: None,
+                late_note: None,
+                after_sleep: false,
                 ended_at: None,
                 check_output: None,
                 output: None,
@@ -1468,6 +1563,96 @@ mod schedule_tests {
         draft.pre_run_check = Some("exit 0".into());
         let error = t.fixture.orchestrator.schedule_create(draft).unwrap_err();
         assert!(format!("{error}").contains("or a script"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_late_run_without_sleep_evidence_is_plainly_late_and_a_failed_check_keeps_both_notes() {
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        // No wake was held (the daemon was off, or the delay had another cause): plain lateness.
+        let schedule = t.due_at(t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), due);
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::hours(3)).await.unwrap();
+        let runs = t.settled(schedule.id).await;
+        assert_eq!(runs.len(), 1);
+        assert!(!runs[0].after_sleep);
+        let note = runs[0].late_note.as_deref().unwrap();
+        assert!(note.starts_with("Ran late: due 2026-11-29 09:00 UTC") && note.contains("3 hours late"), "{note}");
+        let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
+        let sent = eventually(|| async { Some(agent.transcript().await).filter(|sent| sent.contains("nightly build")) }).await;
+        assert!(sent.contains("Timing note") && !sent.contains("slept"), "{sent}");
+
+        // A late run whose pre-run check fails keeps the failure and the lateness note.
+        let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.pre_run_check = Some("echo not yet && exit 3".into());
+        let checked = t.due_at(draft, due);
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::hours(3)).await.unwrap();
+        let runs = t.settled(checked.id).await;
+        assert_eq!(runs[0].outcome, ScheduleRunOutcome::Skipped);
+        assert!(runs[0].reason.as_deref().unwrap().contains("code 3"), "{:?}", runs[0].reason);
+        assert!(runs[0].late_note.as_deref().unwrap().contains("3 hours late"), "{:?}", runs[0].late_note);
+    }
+
+    #[tokio::test]
+    async fn a_host_stopped_run_reads_differently_from_a_persons_cancel() {
+        let t = Scheduled::new();
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let cancelled = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        t.fixture.orchestrator.schedule_run_now(cancelled.id).await.unwrap();
+        let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
+        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+        agent.tx.send(completed_response(StopReason::Interrupted)).await.unwrap();
+        let run = eventually(|| async { t.runs(cancelled.id).into_iter().next().filter(|run| run.ended_at.is_some()) }).await;
+        assert_eq!(run.reason.as_deref(), Some("The run was stopped."));
+
+        let cut_off = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        t.fixture.orchestrator.schedule_run_now(cut_off.id).await.unwrap();
+        let agent = eventually(|| async { t.drivers.lock().unwrap().get(1).cloned() }).await;
+        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+        t.fixture.orchestrator.begin_shutdown();
+        agent.tx.send(completed_response(StopReason::Interrupted)).await.unwrap();
+        let run = eventually(|| async { t.runs(cut_off.id).into_iter().next().filter(|run| run.ended_at.is_some()) }).await;
+        assert_eq!(run.outcome, ScheduleRunOutcome::Failed);
+        assert!(run.reason.as_deref().unwrap().contains("Koko stopped while this run was going"), "{:?}", run.reason);
+        assert!(run.reason.as_deref().unwrap().contains("not rerun"), "{:?}", run.reason);
+    }
+
+    #[tokio::test]
+    async fn a_claimed_script_run_cut_off_by_a_restart_is_never_rerun() {
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let mut draft = t.draft(ScheduleTiming::AfterFinish { minutes: 30 }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.prompt = String::new();
+        draft.script = Some("echo side effect".into());
+        let schedule = t.due_at(draft, due);
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: None, message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        t.restarted().schedules_recover().await;
+        let runs = t.runs(schedule.id);
+        assert_eq!(runs.len(), 1, "the cut-off step is not restored for a rerun");
+        assert_eq!(runs[0].outcome, ScheduleRunOutcome::Failed);
+        assert!(runs[0].reason.as_deref().unwrap().contains("not rerun"), "{:?}", runs[0].reason);
+        // The finish-relative cadence counts from this end, so the schedule does not stall.
+        let next = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at.unwrap();
+        assert_eq!(next.timestamp_millis(), (runs[0].ended_at.unwrap() + chrono::Duration::minutes(30)).timestamp_millis());
     }
 
     /// `koko_schedule_propose` (#106) by the agent of `thread`.

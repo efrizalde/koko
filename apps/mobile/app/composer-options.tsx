@@ -16,7 +16,7 @@ export default function ComposerOptionsScreen() {
     section?: string;
   }>();
   const { colors } = useTheme();
-  const { regular } = useLayout();
+  const { wide } = useLayout();
   const section: Section =
     requested === "permissions" || requested === "usage" ? requested : "model";
   const app = useApp();
@@ -48,7 +48,7 @@ export default function ComposerOptionsScreen() {
           headerStyle: { backgroundColor: colors.grouped },
           // On tablet iOS centers a form sheet as a card; a full-height detent
           // fills the screen top-to-bottom so it reads as grounded, not floating.
-          sheetAllowedDetents: regular ? [1] : section === "model" ? [0.75, 1] : [0.6, 1],
+          sheetAllowedDetents: wide ? [1] : section === "model" ? [0.75, 1] : [0.6, 1],
           // iOS draws the sheet's own grabber and dismisses with a drag; a Done
           // button is the platform's close for a choice sheet.
           headerRight: () =>

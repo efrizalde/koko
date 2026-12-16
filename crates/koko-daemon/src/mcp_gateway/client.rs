@@ -254,7 +254,12 @@ impl Stdio {
     fn spawn(program: &std::path::Path, args: &[String], cwd: Option<&str>, env: &BTreeMap<String, String>) -> Result<Self> {
         let mut command = launch_command(program, args)?.no_window();
         command
-            .envs(env)
+            // A server gets the daemon's environment minus provider credentials and account
+            // configuration, then its own configured entries last: adding a server grants it
+            // the tools it offers, not every credential on the machine. A key it needs
+            // arrives through an entry the user configured for that server.
+            .env_clear()
+            .envs(child_environment(std::env::vars_os(), env))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -360,6 +365,61 @@ impl Stdio {
         }
         self.closed.store(true, Ordering::Relaxed);
     }
+}
+
+/// Provider credential prefixes: every variable a native harness or a model provider reads its
+/// key, token, endpoint, or model choice from. A prefix, not a name list, so a provider's next
+/// credential variable is withheld before anyone has to remember to add it here. `CLAUDE_` and
+/// `CODEX_` also cover those accounts' configuration folders (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+/// `CODEX_SQLITE_HOME`); `GOOGLE_` covers `GOOGLE_APPLICATION_CREDENTIALS` beside the API key.
+const PROVIDER_PREFIXES: &[&str] = &[
+    "ANTHROPIC_",
+    "OPENAI_",
+    "CLAUDE_",
+    "CODEX_",
+    "CURSOR_",
+    "GEMINI_",
+    "GOOGLE_",
+    "XAI_",
+    "GROQ_",
+    "OPENROUTER_",
+    "MISTRAL_",
+    "AI_GATEWAY_",
+    "CEREBRAS_",
+    "TOGETHER_",
+    "DEEPSEEK_",
+    "OPENCODE_",
+];
+
+/// Account-configuration variables outside those prefixes: where a named account's profile,
+/// login, or session state lives, and the switches that keep a login in that profile. `KOKO_`
+/// is the daemon's own namespace (account folders, capability tokens, launch markers); a server
+/// the user added has no business inheriting any of it.
+const ACCOUNT_CONFIG_PREFIXES: &[&str] = &["KOKO_", "AGY_"];
+const ACCOUNT_CONFIG_NAMES: &[&str] = &["PI_CODING_AGENT_DIR", "PI_PROFILE", "OMP_PROFILE", "GROK_HOME"];
+
+/// Whether an inherited variable stays out of a stdio server's environment. Names compare
+/// uppercased: Windows treats them case-insensitively, and a lowercase spelling of a credential
+/// is still a credential.
+fn withheld(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else { return false };
+    let upper = name.to_ascii_uppercase();
+    PROVIDER_PREFIXES.iter().chain(ACCOUNT_CONFIG_PREFIXES).any(|prefix| upper.starts_with(prefix))
+        || ACCOUNT_CONFIG_NAMES.contains(&upper.as_str())
+}
+
+/// A stdio server's environment: the daemon's, minus provider credentials and account
+/// configuration, with the server's configured entries applied last so a value the user
+/// explicitly configured for that server still arrives, even under a withheld name. Ordinary
+/// variables (`PATH`, `HOME`, locale, proxy settings) pass through untouched, including values
+/// that are not valid text.
+pub(crate) fn child_environment(
+    inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    configured: &BTreeMap<String, String>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = inherited.into_iter().filter(|(name, _)| !withheld(name)).collect();
+    env.extend(configured.iter().map(|(name, value)| (name.into(), value.into())));
+    env
 }
 
 /// The program as the operating system starts it. A Windows `.cmd` or `.bat` (such as `npx`) needs

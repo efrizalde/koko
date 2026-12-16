@@ -13,7 +13,7 @@ import { attentionSignals, dismissAttention, markRead, markUnread, useListState 
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
-import { errorText, isThreadCached, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs } from "../state/runtime";
+import { errorText, isThreadCached, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs, warmPressedThread } from "../state/runtime";
 import { rowPreview } from "../state/rowPreview";
 import { markThreadTap } from "../state/devTiming";
 import type { StatusPhase } from "../state/status";
@@ -95,6 +95,7 @@ function CompactThreadRow({
   label,
   menu,
   onPress,
+  onPressIn,
 }: {
   title: string;
   titleRanges?: readonly { start: number; end: number }[];
@@ -111,6 +112,7 @@ function CompactThreadRow({
   label: string;
   menu: readonly MenuItem[];
   onPress: () => void;
+  onPressIn?: () => void;
 }) {
   const { colors } = useTheme();
   const fill = selected ? colors.raised : "transparent";
@@ -120,6 +122,7 @@ function CompactThreadRow({
       selected={selected}
       feedback="highlight"
       onPress={onPress}
+      onPressIn={onPressIn}
       onLongPress={onLongPress}
       style={{ paddingStart: 12, paddingEnd: 10, paddingVertical: 8, minHeight: 0, borderRadius: 11, gap: 3, backgroundColor: fill, ...(dimmed ? { opacity: 0.55 } : null) }}
     >
@@ -414,6 +417,7 @@ function ThreadListRowView({
           label={label}
           menu={menu}
           onPress={() => open(thread, ctx.variant)}
+          onPressIn={() => warmPressedThread(thread.id)}
         />
         {childCount > 0 ? (
           <CompactDisclosure title={count(childCount, "helper")} open={childrenOpen} onToggle={() => ctx.onToggleChildren(thread.id, !childrenOpen)} />
@@ -437,6 +441,7 @@ function ThreadListRowView({
         selected={ctx.activeId === thread.id}
         label={label}
         onPress={() => open(thread, ctx.variant)}
+        onPressIn={() => warmPressedThread(thread.id)}
         menu={menu.length ? menu : undefined}
         menuTitle={untitled(thread)}
         swipe={swipe}

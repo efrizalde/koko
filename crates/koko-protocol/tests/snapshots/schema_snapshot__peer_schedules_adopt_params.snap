@@ -602,6 +602,17 @@ expression: schema_for!(PeerSchedulesAdoptParams)
             "null"
           ]
         },
+        "late_note": {
+          "description": "How late this run was, worded for a person with its due time and delay, when it started\nmeaningfully after its due time. Kept apart from `reason` so a failure keeps both. Sleep is\nnamed only with sleep evidence; otherwise this is plain lateness.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "after_sleep": {
+          "description": "The lateness followed sleep, on the home machine's sleep evidence (never a clock gap alone).",
+          "type": "boolean"
+        },
         "ended_at": {
           "description": "When its turn ended (completed, failed or stopped), here or as the machine that ran it reported. A run\nthat ended takes no further report.",
           "type": [

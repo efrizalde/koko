@@ -1,6 +1,8 @@
 // The hold-to-preview list for the recent-thread switcher (#553,
 // `threadSwitcher.ts`): centred over the workspace on the popover surface,
-// most-recent first, the highlighted row in the sidebar's active accent.
+// most-recent first, the highlighted row ringed in the focus colour over
+// the sidebar's active accent (kit/highlightRing.ts), so it cannot be
+// mistaken for the current thread's background.
 // Each row carries the thread's live status word (the sidebar's wording),
 // its project and its machine. It takes no focus: the hold modifier is the
 // keyboard's, and releasing it commits. The pointer can still highlight a
@@ -12,6 +14,7 @@ import { popoverStyle } from '../composer/Menu.tsx'
 import { useMachines } from '../machines/index.ts'
 import { ownProjectId, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { rowHighlightStyle } from '../kit/highlightRing.ts'
 import { recentThreadStatus } from './recentThreads.ts'
 import { useNav } from './store.ts'
 import { commitSwitcherAt, highlightSwitcher, resolveRecentThread, useSwitcherSession } from './threadSwitcher.ts'
@@ -66,7 +69,7 @@ export function ThreadSwitcher() {
               style={{
                 display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 10,
                 paddingTop: 7, paddingBottom: 7, borderRadius: 10, cursor: 'pointer',
-                backgroundColor: active ? t.v('--sidebar-accent-active') : undefined,
+                ...rowHighlightStyle(t, { highlighted: active, current: index === 0 && session.hasCurrent }),
               }}
             >
               <ProviderMark kind={thread.provider.kind} size={14} />

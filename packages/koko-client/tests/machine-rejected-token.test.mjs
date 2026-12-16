@@ -89,6 +89,13 @@ test("a relay route sends the relay header, and a refusal naming the relay is no
   );
 });
 
+test("a 403 refusal is not a revoked credential", async () => {
+  await withFetch(
+    () => new Response("origin cannot connect", { status: 403 }),
+    async () => assert.equal(await probeAuth("https://100.64.0.2:4173", "tok", undefined, false), "unknown"),
+  );
+});
+
 test("the machine set mints a new token after the real client reports a refused upgrade", async () => {
   const clock = manualClock();
   const world = fakeWorld(clock);

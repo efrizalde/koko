@@ -70,6 +70,10 @@ export interface NavState {
   /** The last deadline wake each thread reminded about (`snooze_woke_at`), so a reminder fires at most once per snooze. */
   snoozeWokeSeen: Record<string, string>
   sidebarView: 'projects' | 'activity'
+  /** Hide projects with no visible threads from the Projects view (#744). View-only:
+   *  the project, its name and icon, its place in the order, and the new-thread
+   *  picker are untouched, and a new or restored thread brings it back. Default off. */
+  hideEmptyProjects: boolean
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>
   /** Projects whose thread list the reader expanded past the bounded rows ("Show more"). Shared so the visible
@@ -140,6 +144,7 @@ const initialNav: NavState = {
   snoozedOpen: {},
   snoozeWokeSeen: {},
   sidebarView: 'projects',
+  hideEmptyProjects: false,
   activityCollapsed: {},
   settled: {},
   sidebarShowAll: {},

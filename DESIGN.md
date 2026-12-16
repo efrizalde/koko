@@ -405,9 +405,14 @@ is 900×600 at 100% zoom.
 Mobile spacing is a 4pt grid (`2/4/8/12/16/24/32/48`): items within a
 group sit 8 apart, groups sit 32 apart (at least twice the inner gap).
 The readable column caps at 760pt; gutters are 16pt on phones, 24pt on
-wide layouts. At 700pt width and above the app becomes a split shell
-(sidebar 248–440, conversation minimum 480, optional inspector 380–560);
-below that it is a single-column stack. Transcript rhythm: 32 above a
+wide layouts. The split shell starts where a 224pt list plus a 360pt
+conversation genuinely fit on the safe-area width (584pt, with at least
+400pt of safe height and no hinge or separator dividing the window), so
+foldable and split-screen windows get both panes with the list narrowed to
+fit and the resize handle hidden while it has no adjustment range. At 700pt
+safe width and above the wider tier adds the optional inspector (380–560,
+conversation minimum 480 beside it); below the split fit it is a
+single-column stack. Transcript rhythm: 32 above a
 turn, 12 within it, 4 for tool rows.
 
 Both platforms share the spacing scale values; desktop writes spacing as
@@ -834,11 +839,18 @@ The mobile app is Expo / React Native with expo-router. Platform-native
 controls win where they are better; themed equivalents keep identical
 anatomy where stock controls would break the language.
 
-- **Navigation.** One stack, no tab bar. Large titles on library-style
-  screens; detail screens push; forms and pickers present as sheets
-  (native form sheets with grabber on iOS, custom sheets with the same
-  anatomy on Android). At 700pt and above, a split shell adds a
-  persistent sidebar and an optional inspector column.
+- **Navigation.** One stack. On the phone, the top-level section screens
+  carry a bottom bar: Home and Threads fixed, the reader's first enabled
+  sections beside them, and the rest in a More menu with Settings.
+  Settings › Bottom bar reorders and hides the customizable sections;
+  the choice is kept on the phone, sections added later append at the
+  end, and hiding every section still leaves Home, Threads and More.
+  Large titles on library-style screens; detail screens push; forms and
+  pickers present as sheets (native form sheets with grabber on iOS,
+  custom sheets with the same anatomy on Android). Where a 224pt list and
+  a 360pt conversation fit the safe area, a split shell adds a persistent
+  sidebar instead of the bar; at 700pt and above it also offers an
+  optional inspector column.
 - **Lists.** One row anatomy everywhere (see Components). Swipe
   actions are 74pt per action with a full-swipe commit; long-press
   opens native context menus on iOS and themed menus on Android.

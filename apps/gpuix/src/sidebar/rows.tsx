@@ -46,7 +46,7 @@ import { SnoozeMenuItems } from './snoozeMenu.tsx'
 import { relativeTime } from '@/lib/format'
 import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
-import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
+import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
@@ -70,6 +70,7 @@ import { popAnimation, popTransform, usePopOnChange } from '../kit/Pop.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { SwapOnChange } from '../motion/kit.tsx'
 import { pressRow } from '../shell/motion.ts'
+import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
 
@@ -154,8 +155,10 @@ export interface RowKeyEvent {
   modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean; alt?: boolean }
 }
 
-/** A row's focus ring while the keyboard cursor sits on it. */
-const focusRing = (t: Theme) => [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }]
+/** A row's focus ring while the keyboard cursor sits on it: the shared 2 px
+ *  inset ring (kit/highlightRing.ts), distinct from the selected row's
+ *  background and unclippable by the virtualized list. */
+const focusRing = highlightRing
 
 /**
  * Roving focus for one row: only the cursor row is tabbable, focus leases the
@@ -330,6 +333,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const t = useTheme()
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
+  const hideEmptyProjects = useNav((s) => s.hideEmptyProjects)
   const threads = useNav(() => getState().threads)
   const [menuOpen, setMenuOpen] = useState(false)
   useSidebarRowLease(menuOpen)
@@ -369,7 +373,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               align="end"
               minWidth={192}
               testId="sidebar-filter"
-              trigger={() => <SidebarIconButton icon={N.filter} size="sm" glyph={15} label="Filter threads" tooltip={menuOpen ? undefined : 'Filter threads'} active={filtering} />}
+              trigger={() => <SidebarIconButton icon={N.filter} size="sm" glyph={15} label="Filter threads" tooltip={menuOpen ? undefined : 'Filter threads'} active={filtering || (view === 'projects' && hideEmptyProjects)} />}
             >
               <MenuLabel>Show</MenuLabel>
               {(['all', 'pinned', 'working'] as const).map((value) => (
@@ -381,6 +385,13 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
                   onSelect={() => setNav({ filter: { ...getNav().filter, threads: value } })}
                 />
               ))}
+              {view === 'projects' && (
+                <>
+                  <MenuSeparator />
+                  <MenuCheckboxItem id="hide-empty-projects" testId="filter-hide-empty-projects" label="Hide empty projects" checked={hideEmptyProjects}
+                    onCheckedChange={(checked) => setNav({ hideEmptyProjects: checked })} />
+                </>
+              )}
               {agents.length > 1 && (
                 <>
                   <MenuSeparator />
@@ -429,14 +440,17 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
 })
 
 /** Empty states under "Projects". */
-export const MessageRow = memo(function MessageRow({ text, clearFilter }: { text: string; clearFilter?: boolean }) {
+export const MessageRow = memo(function MessageRow({ text, clearFilter, showEmptyProjects }: { text: string; clearFilter?: boolean; showEmptyProjects?: boolean }) {
   const t = useTheme()
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 6, paddingLeft: 14, paddingRight: 14, paddingTop: 8, paddingBottom: 8, minWidth: 0 }}>
       {/* `flexShrink` + `minWidth: 0` let the sentence wrap inside the column instead of running out of it. */}
-      <Label color={muted(t, clearFilter ? 0.6 : 0.48)} lineHeight={21} style={{ minWidth: 0, flexShrink: 1 }}>{text}</Label>
+      <Label color={muted(t, clearFilter || showEmptyProjects ? 0.6 : 0.48)} lineHeight={21} style={{ minWidth: 0, flexShrink: 1 }}>{text}</Label>
       {clearFilter && (
         <Button variant="ghost" size="sm" onClick={() => setNav({ filter: DEFAULT_FILTER })}>Show all threads</Button>
+      )}
+      {showEmptyProjects && (
+        <Button variant="ghost" size="sm" onClick={() => setNav({ hideEmptyProjects: false })}>Show empty projects</Button>
       )}
     </div>
   )

@@ -1,0 +1,392 @@
+// The schedule editor's rules (#732), pure so they are tested alone: how a timing choice is carried
+// over, when a form is dirty, how an outside change is followed, and what a draft still needs.
+// The screen (`app/schedule-edit.tsx`) owns the fields; the daemon owns the truth, including the
+// next-runs preview this model only words.
+import type {
+  MachineId,
+  PermissionMode,
+  ScheduleDraft,
+  ScheduleRun,
+  ScheduleTiming,
+} from "../../../../packages/koko-client/src/types";
+import type { ListedSchedule } from "./schedulesModel";
+
+/** The timing choices the editor offers. Daily is Days with every day picked. */
+export type TimingChoice = "days" | "hours" | "once" | "after_finish" | "cron";
+
+export const TIMING_CHOICES: readonly { value: TimingChoice; label: string }[] = [
+  { value: "days", label: "Days" },
+  { value: "hours", label: "Hours" },
+  { value: "once", label: "Once" },
+  { value: "after_finish", label: "After finish" },
+  { value: "cron", label: "Cron" },
+];
+
+export function choiceOf(timing: ScheduleTiming): TimingChoice {
+  switch (timing.kind) {
+    case "daily":
+    case "weekly":
+      return "days";
+    case "every_hours":
+      return "hours";
+    case "once":
+      return "once";
+    case "after_finish":
+      return "after_finish";
+    case "cron":
+      return "cron";
+  }
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Local `YYYY-MM-DD` and `HH:MM` of an instant, for the Once fields. A past instant stays as it is. */
+export function onceParts(iso: string): { date: string; time: string } {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return { date: "", time: "09:00" };
+  return {
+    date: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`,
+    time: `${pad(at.getHours())}:${pad(at.getMinutes())}`,
+  };
+}
+
+/** The instant the Once fields name, or null when they do not name one. Past is kept, not rolled forward. */
+export function onceFromParts(date: string, time: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+  const at = new Date(`${date}T${time}:00`);
+  // A rolled-over date (Feb 31) is not the date that was typed.
+  if (Number.isNaN(at.getTime()) || onceParts(at.toISOString()).date !== date) return null;
+  return at.toISOString();
+}
+
+/** The time of day a timing runs at, carried into the next choice. */
+function timeOf(timing: ScheduleTiming): string {
+  if (timing.kind === "daily" || timing.kind === "weekly") return timing.time;
+  if (timing.kind === "once") return onceParts(timing.at).time;
+  return "09:00";
+}
+
+/** The timing a choice starts with, carrying the time of day (and the interval) over from `from`. */
+export function timingForChoice(choice: TimingChoice, from: ScheduleTiming, now = new Date()): ScheduleTiming {
+  const time = timeOf(from);
+  switch (choice) {
+    case "days":
+      return from.kind === "daily" || from.kind === "weekly"
+        ? from
+        : { kind: "weekly", days: [1, 2, 3, 4, 5], time };
+    case "hours":
+      return {
+        kind: "every_hours",
+        hours: from.kind === "every_hours" ? from.hours : from.kind === "after_finish" ? Math.max(1, Math.round(from.minutes / 60)) : 4,
+        from: from.kind === "every_hours" ? from.from : now.toISOString(),
+      };
+    case "once": {
+      if (from.kind === "once") return from;
+      const at = new Date(now.getTime() + 86_400_000);
+      const [hour, minute] = time.split(":").map(Number);
+      at.setHours(hour ?? 9, minute ?? 0, 0, 0);
+      return { kind: "once", at: at.toISOString() };
+    }
+    case "after_finish":
+      return {
+        kind: "after_finish",
+        minutes: from.kind === "after_finish" ? from.minutes : from.kind === "every_hours" ? from.hours * 60 : 30,
+      };
+    case "cron":
+      return from.kind === "cron"
+        ? from
+        : { kind: "cron", expr: `${Number(time.slice(3, 5))} ${Number(time.slice(0, 2))} * * 1-5` };
+  }
+}
+
+/** Days a Days timing runs on; daily is every day. */
+export function daysOf(timing: ScheduleTiming): number[] {
+  if (timing.kind === "daily") return [0, 1, 2, 3, 4, 5, 6];
+  if (timing.kind === "weekly") return [...new Set(timing.days)].sort((a, b) => a - b);
+  return [];
+}
+
+/**
+ * Tap a day chip. At least one day stays picked: dropping the last one changes nothing, so the
+ * form can say why instead of saving a schedule that never runs.
+ */
+export function toggleDay(timing: ScheduleTiming, day: number): ScheduleTiming {
+  if (timing.kind !== "daily" && timing.kind !== "weekly") return timing;
+  const days = daysOf(timing);
+  const next = days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b);
+  if (next.length === 0) return timing;
+  return next.length === 7 ? { kind: "daily", time: timing.time } : { kind: "weekly", days: next, time: timing.time };
+}
+
+/** Clock times skip what was missed; intervals and one-time runs catch up once. */
+export function missedDefault(choice: TimingChoice): ScheduleDraft["missed"] {
+  return choice === "days" || choice === "cron" ? "skip" : "run_once";
+}
+
+/**
+ * A listed schedule as the form edits it. "Home" is named as the machine that keeps it, so the
+ * Computer picker shows a real computer; saving it back unchanged keeps the stored form (the
+ * screen compares against this draft and only moves when the computer actually changes).
+ * Script and pre-run check ride along untouched: the phone does not edit them yet.
+ */
+export function draftOfSchedule(schedule: ListedSchedule, keeperName: string): ScheduleDraft {
+  return {
+    name: schedule.name,
+    prompt: schedule.prompt,
+    pre_run_check: schedule.pre_run_check ?? null,
+    script: schedule.script ?? null,
+    project_id: schedule.project_id,
+    provider: schedule.provider,
+    model: schedule.model ?? null,
+    effort: schedule.effort ?? null,
+    permission_mode: schedule.permission_mode ?? null,
+    machine:
+      schedule.machine.kind === "home"
+        ? { kind: "fixed", machine_id: schedule.holder, name: keeperName }
+        : schedule.machine,
+    timing: schedule.timing,
+    time_zone: schedule.time_zone,
+    thread_policy: schedule.thread_policy,
+    delivery: schedule.delivery ?? "queue",
+    missed: schedule.missed,
+    enabled: schedule.enabled,
+  };
+}
+
+/** A new schedule's starting draft: weekdays at 9, in the phone's zone, on the chosen computer. */
+export function newDraft(input: {
+  projectId: string;
+  provider: ScheduleDraft["provider"];
+  machine: ScheduleDraft["machine"];
+  timeZone: string;
+  permission?: PermissionMode | null;
+}): ScheduleDraft {
+  return {
+    name: "",
+    prompt: "",
+    pre_run_check: null,
+    script: null,
+    project_id: input.projectId,
+    provider: input.provider,
+    model: null,
+    effort: null,
+    permission_mode: input.permission ?? "supervised",
+    machine: input.machine,
+    timing: { kind: "weekly", days: [1, 2, 3, 4, 5], time: "09:00" },
+    time_zone: input.timeZone,
+    thread_policy: "new_each",
+    delivery: "queue",
+    missed: "skip",
+    enabled: true,
+  };
+}
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
+
+/** Whether the form differs from the copy it was opened (or last saved) from. */
+export function isDirty(draft: ScheduleDraft, baseline: ScheduleDraft): boolean {
+  return canonical(draft) !== canonical(baseline);
+}
+
+/**
+ * An outside change (paused elsewhere, edited on the computer) replaces the form only while it is
+ * untouched. A dirty form keeps the person's edits and reports that it did not follow.
+ */
+export function followExternal(
+  draft: ScheduleDraft,
+  baseline: ScheduleDraft,
+  external: ScheduleDraft,
+): { draft: ScheduleDraft; baseline: ScheduleDraft; followed: boolean } {
+  if (isDirty(draft, baseline)) return { draft, baseline, followed: false };
+  return { draft: external, baseline: external, followed: true };
+}
+
+export function validTimeZone(zone: string): boolean {
+  if (!zone) return true;
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What still stops a save, worded for the person, or null when the draft can go to the daemon. */
+export function validateDraft(draft: ScheduleDraft, now = new Date()): string | null {
+  if (!draft.prompt.trim() && !draft.script?.trim()) return "Write what the agent should do each time.";
+  if (!draft.project_id) return "Choose a project for this schedule.";
+  const timing = draft.timing;
+  if (timing.kind === "weekly" && timing.days.length === 0) return "Pick at least one day.";
+  if ((timing.kind === "daily" || timing.kind === "weekly") && !/^([01]\d|2[0-3]):[0-5]\d$/.test(timing.time))
+    return "Pick a time of day, like 09:00.";
+  if (timing.kind === "every_hours" && (!Number.isInteger(timing.hours) || timing.hours < 1 || timing.hours > 168))
+    return "Hours between runs must be from 1 to 168.";
+  if (timing.kind === "after_finish" && (!Number.isInteger(timing.minutes) || timing.minutes < 1 || timing.minutes > 10_080))
+    return "Minutes after it finishes must be from 1 to 10080.";
+  if (timing.kind === "cron" && !timing.expr.trim()) return "Write a cron line, like 30 9 * * 1-5.";
+  if (timing.kind === "once") {
+    const at = new Date(timing.at);
+    if (Number.isNaN(at.getTime())) return "Pick a date and time.";
+    if (at.getTime() <= now.getTime()) return "That time has passed. Pick one in the future.";
+  }
+  if (!validTimeZone(draft.time_zone)) return `“${draft.time_zone}” is not a time zone Koko knows.`;
+  return null;
+}
+
+export type PreviewState =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "past"; message: string }
+  | { kind: "times"; times: string[] };
+
+/**
+ * The next-runs preview as the form shows it. The daemon's preview is the truth; an empty preview
+ * with no error is a time that has passed, named as such instead of a blank.
+ */
+export function previewState(
+  preview: { times: string[]; error?: string | null } | null,
+  timing: ScheduleTiming,
+  now = new Date(),
+): PreviewState {
+  if (timing.kind === "once" && new Date(timing.at).getTime() <= now.getTime())
+    return { kind: "past", message: "That time has passed. Pick one in the future." };
+  if (!preview) return { kind: "loading" };
+  if (preview.error) return { kind: "error", message: preview.error };
+  if (preview.times.length === 0)
+    return { kind: "past", message: "That time has passed. Pick one in the future." };
+  return { kind: "times", times: preview.times };
+}
+
+/** The hash an Approve tap approves: the shared entry's, else the proposal's, else nothing to approve. */
+export function approvalHash(schedule: ListedSchedule): string | null {
+  if (schedule.repo && !schedule.repo.retired_at && schedule.repo.content_hash && schedule.repo.approved_hash !== schedule.repo.content_hash)
+    return schedule.repo.content_hash;
+  const proposal = schedule.proposal;
+  if (proposal && proposal.content_hash && proposal.approved_hash !== proposal.content_hash) return proposal.content_hash;
+  return null;
+}
+
+/** "Ran", "Failed", "Didn't start", "Skipped", "Starting": what one past run did. */
+export function runOutcomeLabel(run: Pick<ScheduleRun, "outcome" | "thread_id" | "queued">): string {
+  if (run.queued) return "Queued";
+  switch (run.outcome) {
+    case "succeeded":
+      return "Ran";
+    case "started":
+      return "Started";
+    case "starting":
+      return "Starting";
+    case "skipped":
+      return "Skipped";
+    case "failed":
+      return run.thread_id ? "Failed" : "Didn’t start";
+  }
+}
+
+export interface MoveCandidate {
+  machineId: MachineId;
+  name: string;
+  offline: boolean;
+  /** Keeps its own schedules, so it can take over the timer. */
+  keeps: boolean;
+  /** Stays reachable while the others sleep. */
+  staysOn: boolean;
+}
+
+/**
+ * When the keeper sleeps, the always-on machine to offer moving to: the first reachable one that
+ * keeps schedules and stays on. No offer when the keeper already stays on.
+ */
+export function moveOfferTarget(
+  holder: MachineId,
+  keeperStaysOn: boolean,
+  candidates: readonly MoveCandidate[],
+): MoveCandidate | null {
+  if (keeperStaysOn) return null;
+  return candidates.find((c) => c.machineId !== holder && !c.offline && c.keeps && c.staysOn) ?? null;
+}
+
+/** One project as the editor needs it: its copies, one per machine. */
+export interface EditorProject {
+  key: string;
+  name: string;
+  instances: { machineId: MachineId; projectId: string }[];
+}
+
+/**
+ * The same project's copy on another machine, so changing the computer keeps the project when it
+ * can. Null when that machine has no copy.
+ */
+export function projectCopyOn(
+  projects: readonly EditorProject[],
+  projectId: string,
+  machineId: MachineId,
+): string | null {
+  const project = projects.find((p) => p.instances.some((i) => i.projectId === projectId));
+  return project?.instances.find((i) => i.machineId === machineId)?.projectId ?? null;
+}
+
+const ZONES = [
+  "UTC",
+  "Pacific/Auckland",
+  "Australia/Sydney",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Asia/Shanghai",
+  "Asia/Singapore",
+  "Asia/Jakarta",
+  "Asia/Bangkok",
+  "Asia/Kolkata",
+  "Asia/Dubai",
+  "Europe/Moscow",
+  "Europe/Berlin",
+  "Europe/Paris",
+  "Europe/London",
+  "Africa/Cairo",
+  "Africa/Lagos",
+  "America/Sao_Paulo",
+  "America/New_York",
+  "America/Toronto",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "America/Anchorage",
+  "Pacific/Honolulu",
+];
+
+/**
+ * Time zones the picker offers: the schedule's own and the phone's first (so neither is silently
+ * shifted), then the common ones. An empty zone means the keeper's own.
+ */
+export function zoneChoices(current: string, phoneZone: string): string[] {
+  const out: string[] = [];
+  for (const zone of [current, phoneZone, ...ZONES]) if (zone && !out.includes(zone)) out.push(zone);
+  return out;
+}
+
+export const PERMISSION_LABELS: Record<PermissionMode, string> = {
+  supervised: "Supervised",
+  "accept-edits": "Accept edits",
+  auto: "Auto",
+  "full-access": "Full access",
+};
+
+export const THREAD_POLICY_LABELS: Record<ScheduleDraft["thread_policy"], string> = {
+  new_each: "Starts a new thread",
+  continue: "Adds to one thread",
+  fresh_session: "Adds to one thread, new session",
+};
+
+export const MISSED_LABELS: Record<ScheduleDraft["missed"], string> = {
+  run_once: "Run once when possible",
+  skip: "Skip that run",
+};

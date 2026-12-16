@@ -52,6 +52,43 @@ function samePendingMessage(sent: UserMessage, received: UserMessage) {
   );
 }
 
+/**
+ * How a synced row stands against the pending send: `full` when every part
+ * is there, `partial` when a new thread's first message is still syncing
+ * its images one at a time (the images present are the first ones picked,
+ * in selection order, and the rest of the message already matches). A
+ * partial row never confirms delivery: the pending copy, with every image
+ * in selection order, stays protected until the host row is whole.
+ */
+function pendingMatch(
+  sent: UserMessage,
+  received: UserMessage,
+): "full" | "partial" | null {
+  if (samePendingMessage(sent, received)) return "full";
+  const imageType = (part: UserMessage["parts"][number]) =>
+    (part.type === "attachment" && part.media_type.startsWith("image/")) ||
+    part.type === "image"
+      ? part.media_type
+      : null;
+  const sentImages = sent.parts.flatMap((part) => {
+    const type = imageType(part);
+    return type ? [type] : [];
+  });
+  const receivedImages = received.parts.flatMap((part) => {
+    const type = imageType(part);
+    return type ? [type] : [];
+  });
+  if (!sentImages.length || receivedImages.length >= sentImages.length)
+    return null;
+  if (!receivedImages.every((type, index) => type === sentImages[index]))
+    return null;
+  const rest = (message: UserMessage) =>
+    message.parts.filter((part) => !imageType(part));
+  return JSON.stringify(rest(sent)) === JSON.stringify(rest(received))
+    ? "partial"
+    : null;
+}
+
 /** Keep a local row through event/receipt ordering, without changing history.
  * A provisional event match only deduplicates presentation; the receipt alone
  * confirms delivery. If another client sends identical content, its row returns
@@ -64,17 +101,37 @@ export function createOutgoingProjection() {
     rows: TurnRow[],
     outgoing: OutgoingSend | null,
   ): { rows: TurnRow[]; received: boolean } => {
+    const matchOf = (row: TurnRow) =>
+      outgoing && row.kind === "block" && row.block.kind === "user"
+        ? pendingMatch(outgoing.message, row.block.message)
+        : null;
     const candidate = outgoing
-      ? rows.find(
+      ? (rows.find(
           (row) =>
             row.kind === "block" &&
             row.block.kind === "user" &&
             (outgoing.receipt?.messageId
               ? row.block.id === outgoing.receipt.messageId
               : row.block.seq > outgoing.afterSeq &&
-                samePendingMessage(outgoing.message, row.block.message)),
-        )
+                matchOf(row) === "full"),
+        ) ??
+        rows.find(
+          (row) =>
+            row.kind === "block" &&
+            row.block.kind === "user" &&
+            !outgoing.receipt?.messageId &&
+            row.block.seq > outgoing.afterSeq &&
+            matchOf(row) === "partial",
+        ))
       : undefined;
+    // Delivery is confirmed only by the receipt and the whole host row:
+    // images still syncing one at a time keep the pending copy protected,
+    // and deleting it after confirmation leaves the host row standing.
+    const confirmed =
+      !!outgoing?.receipt &&
+      !!candidate &&
+      candidate.kind === "block" &&
+      matchOf(candidate) !== "partial";
     if (outgoing?.receipt && candidate?.kind === "block")
       aliases.set(candidate.block.id, outgoing.key);
     // Only identities for mounted/history rows need to survive this projection.
@@ -113,7 +170,7 @@ export function createOutgoingProjection() {
         nested: false,
         thinking: false,
       });
-    return { rows: projected, received: !!outgoing?.receipt && !!candidate };
+    return { rows: projected, received: confirmed };
   };
 }
 

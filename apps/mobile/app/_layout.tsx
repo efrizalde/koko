@@ -19,14 +19,14 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 import { boot } from "../src/state/runtime";
 import {
+  CONVERSATION_MIN_WIDTH,
   hydrateLayout,
-  SIDEBAR_MAX_WIDTH,
-  SIDEBAR_MIN_WIDTH,
-  SPLIT_MIN_WIDTH,
   useLayout,
+  WIDE_MIN_WIDTH,
 } from "../src/state/layout";
 import { PANE } from "../src/components/liquid/motion";
 import { Sidebar } from "../src/features/Sidebar";
+import { BottomBar } from "../src/features/BottomBar";
 import { ThemeProvider, useTheme } from "../src/ui/theme";
 
 import {
@@ -52,13 +52,21 @@ export const unstable_settings = { anchor: "index" };
 // full-screen exactly as the phone stack does.
 function Shell({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
-  const { regular, sidebarOpen, sidebarWidth, setSidebarWidth } = useLayout();
+  const {
+    regular,
+    sidebarOpen,
+    sidebarWidth,
+    setSidebarWidth,
+    resizeMinWidth,
+    resizeMaxWidth,
+    resizeAdjustable,
+  } = useLayout();
   const { width: screenWidth } = useWindowDimensions();
   // In the phone stack the detail fills the screen; in the split it leaves room
   // for the rail. Either way the detail keeps the same tree slot, so the native
   // navigator never remounts when a window crosses the split width.
   const detailWidth = regular
-    ? Math.max(360, screenWidth - sidebarWidth)
+    ? Math.max(CONVERSATION_MIN_WIDTH, screenWidth - sidebarWidth)
     : screenWidth;
 
   const split = useSharedValue(regular ? 1 : 0);
@@ -99,17 +107,19 @@ function Shell({ children }: { children: ReactNode }) {
     .onUpdate((e) => {
       const raw = startWidth.value + e.translationX;
       // Rubber-band past the clamp so the edge resists instead of walling.
+      // The clamp is the range that fits this window, so a drag can never
+      // squeeze the conversation under its readable minimum.
       liveWidth.value =
-        raw < SIDEBAR_MIN_WIDTH
-          ? SIDEBAR_MIN_WIDTH - (SIDEBAR_MIN_WIDTH - raw) * 0.2
-          : raw > SIDEBAR_MAX_WIDTH
-            ? SIDEBAR_MAX_WIDTH + (raw - SIDEBAR_MAX_WIDTH) * 0.2
+        raw < resizeMinWidth
+          ? resizeMinWidth - (resizeMinWidth - raw) * 0.2
+          : raw > resizeMaxWidth
+            ? resizeMaxWidth + (raw - resizeMaxWidth) * 0.2
             : raw;
     })
     .onEnd(() => {
       const w = Math.min(
-        SIDEBAR_MAX_WIDTH,
-        Math.max(SIDEBAR_MIN_WIDTH, liveWidth.value),
+        resizeMaxWidth,
+        Math.max(resizeMinWidth, liveWidth.value),
       );
       liveWidth.value = withSpring(w, PANE);
       scheduleOnRN(setSidebarWidth, w);
@@ -156,8 +166,23 @@ function Shell({ children }: { children: ReactNode }) {
           >
             <Sidebar />
           </Animated.View>
+          {resizeAdjustable && (
           <GestureDetector gesture={resize}>
             <Animated.View
+              accessible={sidebarOpen}
+              accessibilityRole="adjustable"
+              accessibilityLabel="Resize sidebar"
+              accessibilityValue={{ text: `${sidebarWidth} points` }}
+              accessibilityActions={[
+                { name: "increment", label: "Widen sidebar" },
+                { name: "decrement", label: "Narrow sidebar" },
+              ]}
+              onAccessibilityAction={(event) => {
+                const step = event.nativeEvent.actionName === "increment" ? 16 : -16;
+                setSidebarWidth(
+                  Math.min(resizeMaxWidth, Math.max(resizeMinWidth, sidebarWidth + step)),
+                );
+              }}
               pointerEvents={sidebarOpen ? "auto" : "none"}
               style={[
                 { position: "absolute", top: 0, bottom: 0, left: -12, width: 24 },
@@ -182,6 +207,7 @@ function Shell({ children }: { children: ReactNode }) {
               </View>
             </Animated.View>
           </GestureDetector>
+          )}
         </>
       )}
     </View>
@@ -195,7 +221,7 @@ function Navigation() {
   // On tablet iOS centers a form sheet; a full-height detent fills the screen so
   // it reads as grounded rather than a card floating in the middle.
   const sheet = sheetOptions({
-    detents: width >= SPLIT_MIN_WIDTH ? [1] : [0.75, 1],
+    detents: width >= WIDE_MIN_WIDTH ? [1] : [0.75, 1],
   });
   useEffect(() => {
     void boot();
@@ -208,6 +234,7 @@ function Navigation() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={dark ? "light" : "dark"} />
       <NavigationBar style={dark ? "light" : "dark"} />
+      <View style={{ flex: 1 }}>
       <Shell>
       <Stack
         screenLayout={
@@ -272,6 +299,7 @@ function Navigation() {
         <Stack.Screen name="workspace" options={{ title: "Workspace" }} />
         <Stack.Screen name="pulls" options={{ title: "Pull requests", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedules" options={{ title: "Schedules", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
         <Stack.Screen name="pull-send" options={{ title: "Send to agent", ...sheet }} />
@@ -366,6 +394,8 @@ function Navigation() {
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />
       </Stack>
       </Shell>
+      </View>
+      <BottomBar />
       <PreviewRequests />
       <ShareImageHost />
       <ToastHost />

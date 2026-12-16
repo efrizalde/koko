@@ -2411,7 +2411,11 @@ fn claude_task_started(value: &Value) -> Option<DriverRuntimeTask> {
         .or_else(|| value.get("prompt"))
         .and_then(Value::as_str)
         .filter(|title| !title.trim().is_empty())
-        .map(|title| title.lines().next().unwrap_or(title).chars().take(120).collect())
+        .map(|title| match kind {
+            RuntimeTaskKind::Process => crate::background_command_label(title),
+            _ => title.lines().next().unwrap_or(title),
+        })
+        .map(|title| title.chars().take(120).collect())
         .unwrap_or_else(|| match kind {
             RuntimeTaskKind::Agent => "Subagent".into(),
             RuntimeTaskKind::Process => "Background process".into(),
@@ -3886,6 +3890,15 @@ mod tests {
             ]
         );
         child.kill().await;
+    }
+
+    #[test]
+    fn labels_background_shell_here_strings() {
+        let task = claude_task_started(&json!({
+            "task_id": "shell-1", "task_type": "local_bash", "description": "@'\ninput\n'@ | node"
+        }))
+        .unwrap();
+        assert_eq!(task.title, "node");
     }
 
     #[test]

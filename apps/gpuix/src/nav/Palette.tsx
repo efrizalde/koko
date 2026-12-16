@@ -22,6 +22,7 @@ import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts
 import { matchSearchText, prepareSearchQuery, prepareSearchText, type SearchMatchRange } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
+import { rowHighlightStyle } from '../kit/highlightRing.ts'
 import {
   DEFAULT_PALETTE_TAB,
   PALETTE_ARCHIVED_LIMIT,
@@ -78,6 +79,8 @@ interface Item {
   /** Label highlight ranges for the current query, when the label matched. */
   ranges?: SearchMatchRange[]
   group: 'Suggested' | 'Threads' | 'Notes' | 'Tasks' | 'Projects' | 'Themes'
+  /** Thread rows only: this is the open thread, painted with the current-row background. */
+  current?: boolean
   icon: ReactNode
   meta?: ReactNode
   /** Thread rows only: last activity, for the All tab's mixed order. */
@@ -186,6 +189,10 @@ function PaletteDialog() {
     return () => { live = false; clearTimeout(timer) }
   }, [query, tab, onlineKey])
   const rowRefs = useRef(new Map<number, PublicInstance>())
+  // The pointer's last position over the list: results streaming in (or the
+  // list scrolling) under a stationary pointer must not steal the keyboard
+  // highlight, so hover only moves it when the pointer actually moved.
+  const pointerAt = useRef<{ x: number; y: number } | null>(null)
   // Closing hands the keyboard back to the composer, where typing continues.
   const close = () => {
     setNav({ paletteOpen: false })
@@ -302,6 +309,7 @@ function PaletteDialog() {
         label: thread.title || 'Untitled',
         keywords: `${thread.title} ${projectName(thread.project_id)}`,
         group: 'Threads',
+        current: thread.id === selectedId,
         updated_at: thread.updated_at,
         icon: thread.status === 'running' ? <MatrixLoader /> : <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
@@ -385,6 +393,7 @@ function PaletteDialog() {
         label: thread.title || 'Untitled',
         keywords: '',
         group: 'Threads' as const,
+        current: thread.id === selectedId,
         updated_at: thread.updated_at,
         icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
@@ -529,7 +538,7 @@ function PaletteDialog() {
             </Label>
           </div>
         ) : (
-          <div testId="palette-list" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>
+          <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>
             {groups.map((group, groupIndex) => (
               <div key={group.group} style={{ display: 'flex', flexDirection: 'column' }}>
                 {groupIndex > 0 && <div style={{ height: 1, marginTop: 5, marginBottom: 5, marginLeft: 8, marginRight: 8, backgroundColor: t.border }} />}
@@ -549,8 +558,12 @@ function PaletteDialog() {
                         else rowRefs.current.delete(at)
                       }}
                       testId={`palette-item-${item.id}`}
-                      onMouseMove={() => {
-                        if (active !== at) setHighlight(at)
+                      role="option"
+                      aria-selected={at === active}
+                      onMouseMove={(e) => {
+                        const moved = e.x === undefined || e.y === undefined || !pointerAt.current || pointerAt.current.x !== e.x || pointerAt.current.y !== e.y
+                        if (e.x !== undefined && e.y !== undefined) pointerAt.current = { x: e.x, y: e.y }
+                        if (moved && active !== at) setHighlight(at)
                       }}
                       onClick={() => run(item)}
                       style={{
@@ -564,7 +577,7 @@ function PaletteDialog() {
                         paddingBottom: item.group === 'Threads' ? 8 : 6,
                         borderRadius: 10,
                         cursor: 'pointer',
-                        ...(at === active ? { backgroundColor: t.buttonSecondaryHover } : {}),
+                        ...rowHighlightStyle(t, { highlighted: at === active, current: item.current }),
                       }}
                     >
                       <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{item.icon}</div>
