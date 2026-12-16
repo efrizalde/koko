@@ -83,16 +83,17 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     const start = rows.length
     for (const thread of threads) {
       const project = projects.get(thread.project_id) ?? null
+      const projectName = (thread as { ownProjectName?: string }).ownProjectName
       const kids = descendants.get(thread.id)
       const canSettle = section !== 'snoozed' && thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busy.has(thread.id)
       const settle = section === 'settled' ? 'reopen' : canSettle ? 'settle' : undefined
       if (!kids) {
-        rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false, activityProject: project, settle })
+        rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false, activityProject: project, ...(projectName ? { activityProjectName: projectName } : {}), settle })
         continue
       }
       for (const item of nestedThreadRows([thread, ...kids], input.expanded, selectedId ?? undefined, () => true)) {
         const row = { key: item.thread.id, thread: item.thread, depth: item.depth, childCount: item.childCount, childrenOpen: item.open }
-        if (item.thread === thread) rows.push({ kind: 'thread', ...row, nested: true, activityProject: project, settle })
+        if (item.thread === thread) rows.push({ kind: 'thread', ...row, nested: true, activityProject: project, ...(projectName ? { activityProjectName: projectName } : {}), settle })
         else rows.push({ kind: 'child', ...row, settled: section === 'settled' })
       }
     }
