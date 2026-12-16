@@ -1,4 +1,5 @@
 import { ProviderMark } from '../ui.tsx'
+import { WorkWindow } from './WorkWindow.tsx'
 import { getState, usePaneId, type StateThread } from '../state.ts'
 import { getNav } from '../nav/store.ts'
 import { PanelPresence, PanelEnter } from '../requests/Panel.tsx'
@@ -67,7 +68,7 @@ import { Collapse, Rise } from '../motion/kit.tsx'
 import { markTreeOpen, TICK_GAP, TreeBox, TreeGroup, TreeItem, TreeLines, useTreeSlot, type Joint, type TreeShape } from '../tree/Tree.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
-import { copyText, hydrateToolOutput, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
+import { copyText, hydrateToolOutput, useSavedDisclosure, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
 import { narrationVisible, useTranscriptDensity } from './density.ts'
 import { useFind } from '../find/store.ts'
@@ -84,6 +85,11 @@ export interface RowContext {
   children: readonly Thread[]
   /** Tool rows (by call id) that get the "Sign in to …" chip: the turn's latest signed-out failure of each CLI. */
   signIn?: ReadonlyMap<string, LoginRecipe>
+}
+
+export function matchesWork(block: Block, seq: number, ctx: RowContext): boolean {
+  return block.seq === seq || (block.kind === 'tool' &&
+    !!ctx.childrenByParent.get(block.call.id)?.some(child => child.seq === seq))
 }
 
 /** The child thread a launch started: a subagent by its task or call
@@ -231,6 +237,7 @@ export const WorkRows = memo(function WorkRows({
 }) {
   // A streamed event re-chunks the turn; runs whose members did not change keep their chunk object, so their memoized
   // rows skip the render (only the run that grew, or whose call settled, recounts its summary).
+  const saved = useSavedDisclosure()
   const previous = useRef(new Map<string, WorkChunk>())
   const chunks = useMemo<WorkChunk[]>(() => {
     if (!compact) return blocks.map((block) => ({ kind: 'single', block }))
@@ -250,29 +257,42 @@ export const WorkRows = memo(function WorkRows({
     return list.map((place, i) => ({ ...place, last: i >= lastNode }))
   }, [chunks])
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      {chunks.map((chunk, i) => (
-        <TreeItem key={chunk.kind === 'single' ? chunk.block.id : chunkKey(chunk)} index={i} count={chunks.length} {...places[i]!}>
-          {chunk.kind === 'single' ? (
-            <NarrationGate block={chunk.block}>
-              <WorkRow
-                block={chunk.block}
-                ctx={ctx}
-                tone={tone}
-                live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
-                thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
-                // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
-                textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
-              />
-            </NarrationGate>
-          ) : chunk.kind === 'run' || chunk.kind === 'tools' ? (
-            // Streaming reasoning is always a run's last member: only that run hears about it.
-            <WorkRunRow blocks={chunk.blocks} ctx={ctx} liveThinkingId={chunk.blocks.at(-1)?.id === liveThinkingId ? liveThinkingId : null} waiting={waiting && i === chunks.length - 1} />
-          ) : (
-            <LaunchGroupRow kind={chunk.kind} blocks={chunk.blocks} ctx={ctx} />
-          )}
-        </TreeItem>
-      ))}
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2 }}>
+      <WorkWindow count={chunks.length} gap={2} pageSize={4} rowKey={i => chunkKey(chunks[i]!)} matches={(i, seq) => {
+        const chunk = chunks[i]!
+        return chunk.kind === 'single' ? matchesWork(chunk.block, seq, ctx) : chunk.blocks.some(b => matchesWork(b, seq, ctx))
+      }} estimate={i => {
+        const chunk = chunks[i]!
+        if (chunk.kind !== 'run' && chunk.kind !== 'tools') return 26
+        if (!saved(chunkKey(chunk))) return 26
+        return 28 + chunk.blocks.reduce((h, b) => h + 26 + (saved('tool:' + b.id) ? 110 : 0), 0)
+      }}>
+        {i => {
+          const chunk = chunks[i]!
+          return (
+            <TreeItem key={chunk.kind === 'single' ? chunk.block.id : chunkKey(chunk)} index={i} count={chunks.length} {...places[i]!}>
+              {chunk.kind === 'single' ? (
+                <NarrationGate block={chunk.block}>
+                  <WorkRow
+                    block={chunk.block}
+                    ctx={ctx}
+                    tone={tone}
+                    live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
+                    thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
+                    // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
+                    textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
+                  />
+                </NarrationGate>
+              ) : chunk.kind === 'run' || chunk.kind === 'tools' ? (
+                // Streaming reasoning is always a run's last member: only that run hears about it.
+                <WorkRunRow blocks={chunk.blocks} ctx={ctx} liveThinkingId={chunk.blocks.at(-1)?.id === liveThinkingId ? liveThinkingId : null} waiting={waiting && i === chunks.length - 1} />
+              ) : (
+                <LaunchGroupRow kind={chunk.kind} blocks={chunk.blocks} ctx={ctx} />
+              )}
+            </TreeItem>
+          )
+        }}
+      </WorkWindow>
     </div>
   )
 })
@@ -595,7 +615,7 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
         }
         chevron={opensActivity ? 'forward' : canExpand ? (open ? 'open' : 'closed') : undefined}
         stem={open && canExpand && children.length > 0}
-        onClick={child ? () => openThread(child.id, (child as StateThread).machineId) : canExpand ? () => { if (!open) markTreeOpen(); setOpen(!open) } : undefined}
+        onClick={child ? () => openThread(child.id, (child as StateThread).machineId) : canExpand ? () => setOpen(!open) : undefined}
       />
       {view.item?.write && agentItemWriteResult(view.itemResult) && (!ctx.inlineItemIds || ctx.inlineItemIds.has(block.call.id)) && <AgentItemCard result={agentItemWriteResult(view.itemResult)!} threadId={ctx.threadId} />}
       {canExpand && <ToolPanel block={block} ctx={ctx} view={view} open={open} nested={children} />}
@@ -607,9 +627,11 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
 /** A tool row's disclosure: its nested calls ("Nested activity"), then its result. */
 export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock; ctx: RowContext; view: ReturnType<typeof toolView>; open: boolean; nested: ToolBlock[] }) {
   const t = useTheme()
+  // A height tween repeatedly lays out the entire transcript item, including long terminal output.
+  if (!open) return null
   const label = view.activity.kind === 'delegate' ? 'Subagent activity' : 'Nested activity'
   return (
-    <Collapse open={open} testId={`tool-panel-${block.call.id}`}>
+    <div testId={`tool-panel-${block.call.id}`} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', marginLeft: 22, paddingTop: 6, minWidth: 0 }}>
         {nested.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: view.hasOutput ? 10 : 0 }}>
@@ -633,7 +655,7 @@ export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock
           </div>
         )}
       </div>
-    </Collapse>
+    </div>
   )
 }
 
@@ -686,22 +708,31 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
     const text = outputText(block.output, block.stream)
     return item ? agentItemResultText(text) : text
   }, [diff, surface, item, block.output, block.stream, raw, rich, target])
-  const lines = useMemo(() => out.replace(/\n+$/, '').split('\n'), [out])
+  const structured = !raw && !target && rich && rich.kind !== 'text' && rich.kind !== 'read' ? rich : null
+  const lines = useMemo(() => structured ? [] : out.replace(/\n+$/, '').split('\n'), [out, structured])
   // Find in thread: the active match in this result. Past the first lines, the card shows the lines around it instead.
   // Use the original text while finding so collapsed branches cannot hide matches.
   const query = useFind((session) => (target ? session?.searched ?? '' : ''))
   const at = target && out.trim() ? nthMatch(out, query, false, target.occurrence) : -1
-  const view = useMemo(() => resultWindow(out, lines, at), [out, lines, at])
+  const view = useMemo(() => {
+    if (!structured) return resultWindow(out, lines, at)
+    // Structured cards render their own body. Only the full-output button needs a threshold.
+    let pos = -1
+    for (let i = 0; i < PREVIEW_LINES; i++) {
+      pos = out.indexOf('\n', pos + 1)
+      if (pos < 0) break
+    }
+    return { preview: '', start: 0, hidden: pos >= 0 && /[^\n]/.test(out.slice(pos + 1)) ? 1 : 0 }
+  }, [out, lines, at, structured])
   const mark = useFindMark(at >= 0 ? target : null, at >= 0 ? matchesBefore(view.preview, query, false, at - view.start) : null, at >= 0 ? 10 + lineCountBefore(view.preview, at - view.start) * CODE.lineHeight : 0)
   if ((block.outputOmitted || block.streamOmitted) && !out.trim() && screenshots.length === 0)
     return <Para color={muted(t, 0.7)} size={13} lineHeight={19.5}>Loading the saved result.</Para>
   const { preview, hidden } = view
   const path = !raw && rich?.kind === 'read' ? rich.path : undefined
-  const structured = !raw && !target && rich && rich.kind !== 'text' && rich.kind !== 'read' ? rich : null
   const title = raw ? 'Raw output' : diff ? 'Changes' : previewTitle(rich)
   const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 8, minWidth: 0 }}>
       {screenshots.length > 0 && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           {screenshots.map((source, i) => (

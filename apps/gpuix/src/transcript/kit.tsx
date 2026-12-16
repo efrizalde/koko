@@ -7,7 +7,7 @@ import { transcriptMarkdownStyle } from '../native/markdown.ts'
 import type { StyleDesc } from '@gpuix/react'
 import { Icon } from '../icons.tsx'
 import { FONT_MONO, FONT_UI, type Theme } from '../theme.ts'
-import { ink, Label, useTheme } from '../ui.tsx'
+import { ink, Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
 
 
@@ -73,6 +73,8 @@ export function CountBadge({ text }: { text: string }) {
 
 /** Plain paragraph text that wraps. */
 export function Para({ children, color, size = TEXT.size, lineHeight = TEXT.lineHeight, weight, selectable, style }: { children: string; color: string; size?: number; lineHeight?: number; weight?: number; selectable?: boolean; style?: StyleDesc }) {
+  // A clamped paragraph follows its own direction, like a truncated label.
+  const direction = style?.lineClamp != null ? truncatedDirectionStyle(children, style.lineClamp === 1) : {}
   return (
     <text
       style={{
@@ -83,7 +85,9 @@ export function Para({ children, color, size = TEXT.size, lineHeight = TEXT.line
         ...(weight ? { fontWeight: weight } : {}),
         ...(selectable ? { userSelect: 'text' } : {}),
         minWidth: 0,
+        ...direction,
         ...style,
+        ...(direction.textOverflow ? { textOverflow: direction.textOverflow } : {}),
       }}
     >
       {children}

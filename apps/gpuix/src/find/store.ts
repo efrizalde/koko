@@ -7,7 +7,7 @@ import { useSyncExternalStore } from 'react'
 import type { ThreadFindHit } from '../../../../packages/koko-client/src/types.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import { threadClient, usePaneId } from '../state.ts'
-import { firstIndexFrom, stepIndex, targetOf, type FindTarget } from './model.ts'
+import { firstIndexFrom, resolveSearchHit, searchHitPageDirection, stepIndex, targetOf, type FindTarget, type SearchJumpTarget } from './model.ts'
 
 /** Typing settles this long before a search is sent. */
 export const FIND_DEBOUNCE_MS = 120
@@ -54,6 +54,8 @@ export interface FindSession {
   /** A plain headline for a failed search. */
   failure: string | null
   hits: ThreadFindHit[]
+  /** Rank of `hits[0]` among every match; nonzero when a search jump landed in a later window. */
+  hitsOffset: number
   truncated: boolean
   /** Every match in the searched history; null when an older daemon did not count. */
   total: number | null
@@ -76,6 +78,8 @@ let requestSeq = 0
 let generation = 0
 /** Where the transcript reader is (a row `seq`), so the first jump goes forward from there. */
 const readingSeq = new Map<string, () => number | null>()
+/** A cross-thread search jump still resolving its message, per pane (#734). */
+const pendingJumps = new Map<string, { threadId: string; token: number }>()
 
 function emit() { for (const listener of listeners) listener() }
 function update(paneId: string, patch: Partial<FindSession>) {
@@ -105,12 +109,14 @@ export function setFindReadingPosition(paneId: string, read: (() => number | nul
 export function openFind(paneId: string, threadId: string) {
   const session = sessions.get(paneId)
   if (session && session.threadId === threadId) { update(paneId, { focusGeneration: session.focusGeneration + 1 }); return }
-  sessions.set(paneId, { threadId, query: session?.query ?? '', from: session?.from ?? '', to: session?.to ?? '', searched: '', searchedKey: '', status: 'idle', failure: null, hits: [], truncated: false, total: null, paging: false, index: -1, target: null, focusGeneration: 1 })
+  pendingJumps.delete(paneId)
+  sessions.set(paneId, { threadId, query: session?.query ?? '', from: session?.from ?? '', to: session?.to ?? '', searched: '', searchedKey: '', status: 'idle', failure: null, hits: [], hitsOffset: 0, truncated: false, total: null, paging: false, index: -1, target: null, focusGeneration: 1 })
   emit()
   if (session && hasFindCriteria(session.query, session.from, session.to)) search(paneId)
 }
 
 export function closeFind(paneId: string) {
+  pendingJumps.delete(paneId)
   if (!sessions.has(paneId)) return
   clearTimeout(timers.get(paneId))
   timers.delete(paneId)
@@ -119,12 +125,14 @@ export function closeFind(paneId: string) {
   emit()
 }
 
-const cleared = { searched: '', searchedKey: '', hits: [] as ThreadFindHit[], truncated: false, total: null, paging: false, index: -1, target: null, status: 'idle' as const, failure: null }
+const cleared = { searched: '', searchedKey: '', hits: [] as ThreadFindHit[], hitsOffset: 0, truncated: false, total: null, paging: false, index: -1, target: null, status: 'idle' as const, failure: null }
 
 /** A field changed: search after a short pause, or clear when nothing is left to search for. */
 function criteriaChanged(paneId: string) {
   const session = sessions.get(paneId)
   if (!session) return
+  // Editing the criteria supersedes a jump still resolving.
+  pendingJumps.delete(paneId)
   clearTimeout(timers.get(paneId))
   if (!hasFindCriteria(session.query, session.from, session.to)) { requests.delete(paneId); update(paneId, cleared); return }
   timers.set(paneId, setTimeout(() => search(paneId), FIND_DEBOUNCE_MS))
@@ -144,13 +152,13 @@ export function setFindDates(paneId: string, from: string, to: string) {
   criteriaChanged(paneId)
 }
 
-function search(paneId: string, page?: { offset: number; selectNext?: boolean }) {
+function search(paneId: string, page?: { offset: number; selectNext?: boolean; selectPrev?: boolean; replace?: boolean }) {
   timers.delete(paneId)
   const session = sessions.get(paneId)
   if (!session || !hasFindCriteria(session.query, session.from, session.to)) return
   const { threadId, query, from, to } = session
   const range = findRange(from, to)
-  if (!range) { update(paneId, { status: 'failed', failure: 'Check the dates', searched: query, searchedKey: findKey(query, from, to), hits: [], truncated: false, total: null, paging: false, index: -1, target: null }); return }
+  if (!range) { update(paneId, { status: 'failed', failure: 'Check the dates', searched: query, searchedKey: findKey(query, from, to), hits: [], hitsOffset: 0, truncated: false, total: null, paging: false, index: -1, target: null }); return }
   const key = findKey(query, from, to)
   const id = ++requestSeq
   requests.set(paneId, id)
@@ -162,6 +170,19 @@ function search(paneId: string, page?: { offset: number; selectNext?: boolean })
     if (requests.get(paneId) !== id) return
     const current = sessions.get(paneId)
     if (!current) return
+    if (page?.replace) {
+      const index = result.hits.length ? 0 : -1
+      update(paneId, { status: 'done', failure: null, searched: query, searchedKey: key, hits: result.hits, hitsOffset: 0, truncated: !!result.truncated, total: result.total ?? current.total, paging: false, index, target: targetOf(result.hits, index, ++generation) })
+      return
+    }
+    if (page && page.offset < current.hitsOffset) {
+      // The page before a jump window: prepend only the part that precedes it.
+      const gap = current.hitsOffset - page.offset
+      const hits = [...result.hits.slice(0, gap), ...current.hits]
+      const index = page.selectPrev && gap > 0 ? gap - 1 : current.index + Math.min(gap, result.hits.length)
+      update(paneId, { status: 'done', failure: null, searched: query, searchedKey: key, hits, hitsOffset: page.offset, truncated: current.truncated, total: result.total ?? current.total, paging: false, index, target: page.selectPrev ? targetOf(hits, index, ++generation) : current.target })
+      return
+    }
     if (page) {
       const hits = [...current.hits, ...result.hits]
       const index = page.selectNext && current.index + 1 < hits.length ? current.index + 1 : current.index
@@ -169,14 +190,14 @@ function search(paneId: string, page?: { offset: number; selectNext?: boolean })
       return
     }
     const index = firstIndexFrom(result.hits, readingSeq.get(paneId)?.() ?? null)
-    update(paneId, { status: 'done', failure: null, searched: query, searchedKey: key, hits: result.hits, truncated: !!result.truncated, total: result.total ?? null, paging: false, index, target: targetOf(result.hits, index, ++generation) })
+    update(paneId, { status: 'done', failure: null, searched: query, searchedKey: key, hits: result.hits, hitsOffset: 0, truncated: !!result.truncated, total: result.total ?? null, paging: false, index, target: targetOf(result.hits, index, ++generation) })
   }, (error: unknown) => {
     if (requests.get(paneId) !== id) return
     const view = describeProblem(error, { action: 'search this thread' })
     if (view.detail) console.warn(`${view.title}: ${view.detail}`)
     // A failed further page keeps the results already shown; a failed search shows the failure.
     if (page) { update(paneId, { paging: false, failure: view.title }); return }
-    update(paneId, { status: 'failed', failure: view.title, searched: query, searchedKey: key, hits: [], truncated: false, total: null, paging: false, index: -1, target: null })
+    update(paneId, { status: 'failed', failure: view.title, searched: query, searchedKey: key, hits: [], hitsOffset: 0, truncated: false, total: null, paging: false, index: -1, target: null })
   })
 }
 
@@ -184,7 +205,7 @@ function search(paneId: string, page?: { offset: number; selectNext?: boolean })
 export function loadMoreFind(paneId: string) {
   const session = sessions.get(paneId)
   if (!session?.truncated || session.paging || session.status === 'searching') return
-  search(paneId, { offset: session.hits.length })
+  search(paneId, { offset: session.hitsOffset + session.hits.length })
 }
 
 /** Pick a result from the list: jump to it. */
@@ -206,7 +227,17 @@ export function stepFind(paneId: string, backwards: boolean): boolean {
   if (!session.hits.length) return true
   // Past the loaded page, the next hit comes in with its page instead of wrapping early.
   if (!backwards && session.index >= session.hits.length - 1 && session.truncated && !session.paging) {
-    search(paneId, { offset: session.hits.length, selectNext: true })
+    search(paneId, { offset: session.hitsOffset + session.hits.length, selectNext: true })
+    return true
+  }
+  // Before a jump window, the previous hit comes in with its page.
+  if (backwards && session.index <= 0 && session.hitsOffset > 0 && !session.paging) {
+    search(paneId, { offset: Math.max(0, session.hitsOffset - FIND_LIMIT), selectPrev: true })
+    return true
+  }
+  // Wrapping forward from a jump window's end goes to the first match overall.
+  if (!backwards && session.index >= session.hits.length - 1 && !session.truncated && session.hitsOffset > 0 && !session.paging) {
+    search(paneId, { offset: 0, replace: true })
     return true
   }
   const index = stepIndex(session.index, session.hits.length, backwards)
@@ -215,12 +246,158 @@ export function stepFind(paneId: string, backwards: boolean): boolean {
 }
 
 /** The bar's count: "3 of 41" against the whole-history total, "Searching…" while the daemon looks. */
-export function findCount(session: Pick<FindSession, 'query' | 'from' | 'to' | 'searchedKey' | 'status' | 'hits' | 'truncated' | 'total' | 'index' | 'failure'>): string {
+export function findCount(session: Pick<FindSession, 'query' | 'from' | 'to' | 'searchedKey' | 'status' | 'hits' | 'hitsOffset' | 'truncated' | 'total' | 'index' | 'failure'>): string {
   if (!hasFindCriteria(session.query, session.from, session.to)) return ''
   if (session.status === 'failed') return session.failure ?? ''
   if (session.searchedKey !== findKey(session.query, session.from, session.to)) return session.hits.length ? countLabel(session) : session.status === 'searching' ? 'Searching…' : ''
   if (!session.hits.length) return session.status === 'searching' ? 'Searching…' : 'No results'
   return countLabel(session)
 }
-const countLabel = ({ hits, truncated, total, index }: Pick<FindSession, 'hits' | 'truncated' | 'total' | 'index'>) =>
-  `${Math.max(0, index) + 1} of ${total ?? hits.length}${total == null && truncated ? '+' : ''}`
+const countLabel = ({ hits, hitsOffset, truncated, total, index }: Pick<FindSession, 'hits' | 'hitsOffset' | 'truncated' | 'total' | 'index'>) =>
+  `${hitsOffset + Math.max(0, index) + 1} of ${total ?? hitsOffset + hits.length}${total == null && truncated ? '+' : ''}`
+
+/** Find pages probed at most while resolving one search jump. */
+export const MAX_JUMP_PROBES = 24
+
+function jumpFailedToast() {
+  void import('../shell/toasts.tsx')
+    .then(({ toast }) => toast.warning("Couldn't jump to the matched message", {
+      description: 'The thread is open, but that message could not be found. It may have been removed.',
+    }))
+    .catch(() => {})
+}
+
+/** Cancel a pane's pending search jump, if any: a newer navigation supersedes it. */
+export function cancelSearchJump(paneId: string) {
+  if (!pendingJumps.has(paneId)) return
+  pendingJumps.delete(paneId)
+  closeFind(paneId)
+}
+
+/** Cancel every pending search jump that is not for `threadId` (null cancels all). */
+export function cancelSearchJumpsExcept(threadId: string | null) {
+  for (const [paneId, pending] of [...pendingJumps]) {
+    if (pending.threadId !== threadId) cancelSearchJump(paneId)
+  }
+}
+
+/**
+ * Open a cross-thread search hit at its matched message (#734): seed the
+ * pane's find session with the search text, resolve the message through
+ * `threads.find` (probing pages by sequence, bounded and cancellable), then
+ * publish its target so the transcript pages it in, scrolls to it and
+ * highlights the match, exactly like an in-thread find jump. A message that
+ * no longer exists (or no longer matches) leaves the thread open and says
+ * the jump failed.
+ */
+export function jumpToSearchHit(paneId: string, threadId: string, jump: SearchJumpTarget) {
+  const query = jump.query.trim()
+  if (!query || query.includes('\n') || query.includes('\r') || query.length > 1000) { jumpFailedToast(); return }
+  clearTimeout(timers.get(paneId))
+  timers.delete(paneId)
+  const token = ++requestSeq
+  requests.set(paneId, token)
+  pendingJumps.set(paneId, { threadId, token })
+  sessions.set(paneId, {
+    threadId, query, from: '', to: '', searched: '', searchedKey: '', status: 'searching', failure: null,
+    hits: [], hitsOffset: 0, truncated: false, total: null, paging: false, index: -1, target: null, focusGeneration: 1,
+  })
+  emit()
+  const live = () => pendingJumps.get(paneId)?.token === token && sessions.get(paneId)?.threadId === threadId
+  const key = findKey(query, '', '')
+  type Page = { offset: number; hits: ThreadFindHit[]; truncated: boolean; total: number | null }
+  const probe = async (offset: number): Promise<Page> => {
+    const client = threadClient(threadId)
+    if (!client) throw new Error('Not connected')
+    const result = await client.call('threads.find', { thread_id: threadId, query, limit: FIND_LIMIT, ...(offset ? { offset } : {}) })
+    return { offset, hits: result.hits, truncated: !!result.truncated, total: result.total ?? null }
+  }
+  void (async () => {
+    let first: Page | null = null
+    try {
+      // The snippet is the newest matching message, so after the first page
+      // the last page is the likeliest holder; from there, binary-search by
+      // sequence. Every probe is one bounded find page.
+      let page = await probe(0)
+      first = page
+      for (let probes = 1; live(); probes++) {
+        const index = resolveSearchHit(page.hits, jump)
+        if (index >= 0) {
+          pendingJumps.delete(paneId)
+          update(paneId, {
+            status: 'done', failure: null, searched: query, searchedKey: key, hits: page.hits, hitsOffset: page.offset,
+            truncated: page.truncated, total: page.total, paging: false, index, target: targetOf(page.hits, index, ++generation),
+          })
+          return
+        }
+        if (!page.truncated || probes >= MAX_JUMP_PROBES) break
+        if (page.total == null) {
+          // An older daemon does not count: walk forward, still bounded.
+          page = await probe(page.offset + page.hits.length)
+          continue
+        }
+        const total = page.total
+        let low = 0
+        let high = total
+        // Narrow from the page just read, then probe the last page first.
+        const direction = searchHitPageDirection(page.hits, jump.matchedSeq)
+        if (direction === 'later') low = page.offset + page.hits.length
+        else if (direction === 'earlier') high = page.offset
+        else break
+        if (probes === 1 && direction === 'later') {
+          const last = Math.max(low, total - FIND_LIMIT)
+          if (last <= page.offset) break
+          page = await probe(last)
+          continue
+        }
+        // Re-derive the bounds from every probe by keeping them on the page:
+        // binary search between the ruled-out ranks.
+        let lo = low
+        let hi = high
+        let resolved: Page | null = null
+        let resolvedIndex = -1
+        while (live() && lo < hi && probes < MAX_JUMP_PROBES) {
+          const offset = lo + Math.floor((hi - lo) / 2)
+          const next = await probe(offset)
+          probes++
+          const at = resolveSearchHit(next.hits, jump)
+          if (at >= 0) { resolved = next; resolvedIndex = at; break }
+          const where = searchHitPageDirection(next.hits, jump.matchedSeq)
+          if (where === 'later') lo = Math.max(lo + 1, offset + next.hits.length)
+          else if (where === 'earlier') hi = offset
+          else break
+          if (!next.hits.length) break
+        }
+        if (!live()) return
+        if (resolved) {
+          pendingJumps.delete(paneId)
+          update(paneId, {
+            status: 'done', failure: null, searched: query, searchedKey: key, hits: resolved.hits, hitsOffset: resolved.offset,
+            truncated: resolved.truncated, total: resolved.total, paging: false, index: resolvedIndex,
+            target: targetOf(resolved.hits, resolvedIndex, ++generation),
+          })
+        }
+        break
+      }
+      if (!live()) return
+      pendingJumps.delete(paneId)
+      update(paneId, {
+        status: 'done', failure: null, searched: query, searchedKey: key,
+        hits: first?.hits ?? [], hitsOffset: 0, truncated: first?.truncated ?? false, total: first?.total ?? null,
+        paging: false, index: -1, target: null,
+      })
+      jumpFailedToast()
+    } catch (error) {
+      if (!live()) return
+      pendingJumps.delete(paneId)
+      const view = describeProblem(error, { action: 'search this thread' })
+      if (view.detail) console.warn(`${view.title}: ${view.detail}`)
+      update(paneId, {
+        status: first ? 'done' : 'failed', failure: first ? null : view.title, searched: query, searchedKey: key,
+        hits: first?.hits ?? [], hitsOffset: 0, truncated: first?.truncated ?? false, total: first?.total ?? null,
+        paging: false, index: -1, target: null,
+      })
+      jumpFailedToast()
+    }
+  })()
+}

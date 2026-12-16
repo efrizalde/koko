@@ -12,6 +12,7 @@ mod mcp_gateway;
 mod media;
 mod network;
 mod notes;
+mod open_work;
 mod outbox;
 mod pins;
 mod pricing;
@@ -42,6 +43,7 @@ pub use notes::{
     NOTE_BODY_MAX_BYTES, NOTE_RETENTION_DAYS, NOTE_TITLE_MAX_CHARS, NoteError, NoteTarget, checklist as note_checklist,
     preview as note_preview,
 };
+pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
 pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
 pub use schedules::ScheduleClaim;
@@ -317,6 +319,20 @@ pub struct TurnUsageRow {
     pub duration_ms: u64,
     pub at: DateTime<Utc>,
 }
+
+/// The first page's side-state reads (`provider_usage_through`, `pending_questions_through`,
+/// `provider_commands_through`). Each kind list matches a partial index in `schema.rs`
+/// word for word: SQLite uses a partial index only when the query repeats its condition,
+/// and without one each read walks the thread's whole event log.
+const PROVIDER_USAGE_THROUGH_SQL: &str = "SELECT seq, thread_id, turn_id, at, payload FROM events
+     WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated')
+     ORDER BY seq";
+const PENDING_QUESTIONS_THROUGH_SQL: &str = "SELECT seq, thread_id, turn_id, at, payload FROM events
+     WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('async_questions_requested', 'async_questions_answered')
+     ORDER BY seq";
+const PROVIDER_COMMANDS_THROUGH_SQL: &str = "SELECT payload FROM events
+     WHERE thread_id = ?1 AND seq <= ?2 AND kind = 'provider_commands_updated'
+     ORDER BY seq DESC LIMIT 1";
 
 /// Backoff between `event_append` attempts: three retries, bounded so a
 /// locked database delays one event by well under a second before the
@@ -2481,7 +2497,7 @@ impl Store {
 
     pub fn runtime_tasks_for_thread_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<Vec<RuntimeTask>> {
         self.with(|c| {
-            let mut st = c.prepare(
+            let mut st = c.prepare_cached(
                 "SELECT seq, thread_id, turn_id, at, payload FROM events
                  WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('runtime_task_started', 'runtime_task_updated', 'runtime_task_completed', 'provider_session_bound')
                  ORDER BY seq",
@@ -2507,11 +2523,7 @@ impl Store {
 
     pub fn provider_usage_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<ProviderUsage> {
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT seq, thread_id, turn_id, at, payload FROM events
-                 WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated')
-                 ORDER BY seq",
-            )?;
+            let mut st = c.prepare_cached(PROVIDER_USAGE_THROUGH_SQL)?;
             let events = st.query_map(params![thread_id.to_string(), through_seq], row_to_event)?.collect::<Result<Vec<_>, _>>()?;
             Ok(project_provider_usage(&events))
         })
@@ -2519,11 +2531,7 @@ impl Store {
 
     pub fn pending_questions_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<Vec<AsyncQuestionRequest>> {
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT seq, thread_id, turn_id, at, payload FROM events
-                 WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('async_questions_requested', 'async_questions_answered')
-                 ORDER BY seq",
-            )?;
+            let mut st = c.prepare_cached(PENDING_QUESTIONS_THROUGH_SQL)?;
             let events = st.query_map(params![thread_id.to_string(), through_seq], row_to_event)?.collect::<Result<Vec<_>, _>>()?;
             Ok(project_pending_questions(&events))
         })
@@ -2532,13 +2540,8 @@ impl Store {
     pub fn provider_commands_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<Vec<ProviderCommand>> {
         self.with(|c| {
             let payload: Option<String> = c
-                .query_row(
-                    "SELECT payload FROM events
-                     WHERE thread_id = ?1 AND seq <= ?2 AND kind = 'provider_commands_updated'
-                     ORDER BY seq DESC LIMIT 1",
-                    params![thread_id.to_string(), through_seq],
-                    |row| row.get(0),
-                )
+                .prepare_cached(PROVIDER_COMMANDS_THROUGH_SQL)?
+                .query_row(params![thread_id.to_string(), through_seq], |row| row.get(0))
                 .optional()?;
             match payload {
                 None => Ok(Vec::new()),
@@ -4077,6 +4080,27 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn side_state_reads_use_their_partial_indexes() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with(|connection| {
+                for (sql, index) in [
+                    (PROVIDER_USAGE_THROUGH_SQL, "events_provider_usage"),
+                    (PENDING_QUESTIONS_THROUGH_SQL, "events_async_questions"),
+                    (PROVIDER_COMMANDS_THROUGH_SQL, "events_provider_commands"),
+                ] {
+                    let plan: String =
+                        connection.query_row(&format!("EXPLAIN QUERY PLAN {sql}"), params![Uuid::nil().to_string(), i64::MAX], |row| {
+                            row.get(3)
+                        })?;
+                    assert!(plan.contains(index), "a first page must not walk the thread's whole log: {plan}");
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

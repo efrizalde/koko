@@ -24,12 +24,13 @@ import {
 } from '../../../../packages/koko-client/src/types.ts'
 import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
 import { activityRows, settlementKey } from './activity.ts'
+import { byRecentLiveDesktop } from '../liveProgress.ts'
 import { frameRows } from './cards.ts'
 
 export const MAX_PROJECT_THREADS = 8
 
 export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
-  | { kind: 'message'; key: string; text: string; clearFilter?: boolean }
+  | { kind: 'message'; key: string; text: string; clearFilter?: boolean; showEmptyProjects?: boolean }
   | { kind: 'section'; key: string; section: ActivitySection; count: number; open: boolean; first: boolean }
   | {
       kind: 'project'
@@ -132,7 +133,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -215,15 +216,32 @@ export function buildRows(input: SidebarInput): Row[] {
 
   const spaceId = input.space?.id ?? null
   const ordered = orderProjects(input.projects.filter((p) => !isFreeChatProject(p.id) && (spaceId === null || p.space_id === spaceId)), nav.projectOrder)
+  // "Hide empty projects" (#744): with no filter or bell narrowing the list, a
+  // project with nothing to show leaves the panel until a thread appears in
+  // it. Threads the bounded list left out, a draft being written there, a
+  // gone copy awaiting a decision, and visible child threads all count as
+  // something to show; archived threads alone do not. The project record,
+  // its order, and the new-thread picker never change.
+  const hasVisibleContent = (project: Project) =>
+    (byProject.get(project.id)?.length ?? 0) > 0 ||
+    (input.omitted?.[project.id] ?? 0) > 0 ||
+    draftProjects.has(project.id) ||
+    input.draft?.projectId === project.id ||
+    (input.goneCopies?.(project.id)?.length ?? 0) > 0 ||
+    visibleSubagentThreads(childrenByProject.get(project.id) ?? [], { selectedId: input.selectedId, dismissed, now: input.now }).length > 0
   const visibleProjects = shown
     ? ordered.filter((p) => byProject.get(p.id)?.some((t) => shown!.has(t.id)))
-    : ordered
+    : nav.hideEmptyProjects
+      ? ordered.filter(hasVisibleContent)
+      : ordered
 
   if (ordered.length === 0) {
     if (spaceId !== null) rows.push({ kind: 'empty-space', key: '__empty-space', onlySpace: (input.space?.count ?? 0) < 2 })
     else rows.push({ kind: 'message', key: '__none', text: 'No projects yet. Add a folder to see its threads here.' })
   } else if (shown && shown.size === 0 && nav.attentionFilter && !filtering) {
     rows.push({ kind: 'message', key: '__caught-up', text: "You're all caught up. No threads need attention." })
+  } else if (!shown && nav.hideEmptyProjects && visibleProjects.length === 0) {
+    rows.push({ kind: 'message', key: '__empty-hidden', text: 'No projects with threads here. Empty projects are hidden.', showEmptyProjects: true })
   } else if (filtering && visibleProjects.length === 0) {
     rows.push({ kind: 'message', key: '__filtered', text: `${filterEmptyText(nav.filter)}${free.length > 0 ? ' in projects' : ''}.`, clearFilter: true })
   } else {
@@ -361,7 +379,7 @@ export function buildRows(input: SidebarInput): Row[] {
     const open = shown ? true : !input.collapsed[FREE_CHAT_PROJECT_ID]
     rows.push({ kind: 'recents', key: '__recents', open })
     if (open)
-      for (const thread of [...free].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, MAX_PROJECT_THREADS))
+      for (const thread of [...free].sort(byRecentLiveDesktop).slice(0, MAX_PROJECT_THREADS))
         rows.push({
           kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false,
           settle: thread.older_at || nav.settled?.[settlementKey(thread as Thread & { machineId?: string })] ? 'reopen'

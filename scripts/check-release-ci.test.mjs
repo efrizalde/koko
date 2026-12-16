@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { assessCI, dispatchRef, qualifies, requiredJobs, verifyJobs } from './check-release-ci.mjs'
+import { retryCandidate } from './retry-mac-release.mjs'
 import { releaseTag } from './release-tag.mjs'
 
 function readText(file) {
@@ -36,6 +37,17 @@ test('the gate can dispatch CI: write permission and the dispatches endpoint', (
 test('pending or unsuccessful CI cannot publish', () => {
   assert.equal(assessCI([{ ...run, status: 'in_progress' }], sha, 'main').state, 'waiting')
   for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', 'timed_out', null]) assert.equal(assessCI([{ ...run, conclusion }], sha, 'main').state, 'failed')
+})
+test('cancelled manual duplicates do not mask the underlying release CI result', () => {
+  const duplicate = { ...run, id: 2, run_number: 2, event: 'workflow_dispatch', conclusion: 'cancelled' }
+  assert.equal(assessCI([duplicate, run], sha, 'main').run.id, run.id)
+  assert.equal(assessCI([duplicate], sha, 'main').state, 'failed')
+  assert.equal(assessCI([duplicate, { ...run, status: 'in_progress' }], sha, 'main').state, 'waiting')
+  for (const change of [{ conclusion: 'failure' }, { run_attempt: 2 }, { event: 'push' }]) {
+    assert.equal(assessCI([run, { ...duplicate, ...change }], sha, 'main').state, 'failed')
+  }
+  const failed = { ...run, run_number: 2, conclusion: 'failure' }
+  assert.equal(assessCI([run, failed, { ...duplicate, run_number: 3 }], sha, 'main').state, 'failed')
 })
 test('latest run and attempt take precedence over prior success', () => {
   assert.equal(assessCI([run, { ...run, run_attempt: 2, conclusion: 'failure' }], sha, 'main').state, 'failed')
@@ -97,6 +109,58 @@ test('staging builds artifacts but cannot package a desktop bundle or publish', 
   }
 })
 
+test('only a single unassigned Mac job with a hosted capacity error can be retried once', () => {
+  const release = { ...run, path: '.github/workflows/release.yml', head_branch: 'release-v1.2.3', conclusion: 'failure' }
+  const job = { id: 42, name: 'custom-desktop / bundle (gpuix x86_64-apple-darwin)', labels: ['macos-15'], runner_id: 0, steps: [], conclusion: 'cancelled' }
+  const capacity = 'The job was not acquired by Runner of type hosted even after multiple attempts'
+  const candidate = (changes = {}, jobs = [job], message = capacity, tip = sha) => retryCandidate({ ...release, ...changes }, path => {
+    if (path === 'actions/runs/1/attempts/1/jobs?per_page=100') return { jobs, total_count: jobs.length }
+    if (path === 'check-runs/42/annotations') return [{ message }]
+    if (path === 'commits/refs/tags/release-v1.2.3') return { sha: tip }
+    assert.fail(path)
+  })
+  assert.equal(candidate(), 42)
+  assert.equal(candidate({}, [{ ...job, name: 'build-local-artifacts (aarch64-apple-darwin)' }, { conclusion: 'skipped' }]), 42)
+  for (const change of [{ run_attempt: 2 }, { conclusion: 'cancelled' }, { event: 'pull_request' }, { head_branch: 'main' }, { head_branch: 'staging-v1.2.3' }]) {
+    assert.equal(candidate(change), undefined)
+  }
+  for (const change of [{ name: 'host' }, { runner_id: 1 }, { steps: [{}] }, { conclusion: 'failure' }]) {
+    assert.equal(candidate({}, [{ ...job, ...change }]), undefined)
+  }
+  assert.equal(candidate({}, [job, { conclusion: 'failure' }]), undefined)
+  assert.equal(candidate({}, [job], 'Cancelled by user'), undefined)
+  assert.equal(candidate({}, [job], capacity, 'other'), undefined)
+})
+
+test('main refreshes all desktop addon caches when a hashed input changes', () => {
+  const warmer = readWorkflow('gpuix-addon.yml')
+  assert.match(warmer, /push:\n    branches: \[main\]\n    paths:/)
+  const action = readText(new URL('../.github/actions/gpuix-addon/action.yml', import.meta.url))
+  const inputs = action.match(/hashFiles\(([^)]+)\)/)[1].split(', ')
+  for (const file of inputs) assert.ok(warmer.includes('      - ' + file.slice(1, -1) + '\n'), file)
+  for (const target of ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']) {
+    assert.ok(warmer.includes('- target: ' + target))
+  }
+})
+
+test('Android builds alongside dist and attaches the signed APK only after publication', () => {
+  const jobs = releaseJobs()
+  const build = jobs['android-build']
+  assert.match(build, /if: needs\.plan\.outputs\.channel != 'staging'/)
+  assert.match(build, /needs: \[plan, custom-release-ci\]/)
+  assert.match(build, /uses: \.\/\.github\/workflows\/android\.yml/)
+  assert.doesNotMatch(jobs.host, /android-build/)
+  const publish = jobs['android-publish']
+  assert.match(publish, /needs: \[host, custom-release-assets, android-build\]/)
+  assert.match(publish, /environment: koko-release-publication/)
+  assert.match(publish, /name: koko-android-apk[\s\S]*openssl dgst[\s\S]*attest-build-provenance@[\s\S]*gh release upload/)
+  assert.doesNotMatch(publish, /sleep |always\(/)
+  const android = readWorkflow('android.yml')
+  assert.match(android, /workflow_call:[\s\S]*jobs\.build\.outputs\.apk_name/)
+  assert.match(android, /push:\n    tags:\n      - 'staging-v[^\n]+\n  workflow_dispatch:/)
+  assert.doesNotMatch(android, /KOKO_RELEASE_SIGNING_KEY|gh release upload/)
+})
+
 test('every required job is a job of ci.yml, with manual full runs and tested path selection', async () => {
   const workflow = readWorkflow('ci.yml')
   const jobs = workflow.split('\njobs:\n')[1].split(/\n  (?=[\w-]+:\n)/)
@@ -138,13 +202,13 @@ test('every required job is a job of ci.yml, with manual full runs and tested pa
 
 test('GPUIX bundles both macOS targets from dist binaries without compiling the daemon', async () => {
   const workflow = readWorkflow('desktop.yml')
-  const gpuix = workflow.split('\n  gpuix:\n')[1].split('\n  gpuix-wpe:')[0]
+  const gpuix = workflow.split('\n  gpuix:\n')[1].split('\n  gpuix-linux:')[0]
   assert.match(gpuix, /- target: aarch64-apple-darwin\n\s+os: macos-15/)
   assert.match(gpuix, /- target: x86_64-apple-darwin\n\s+os: macos-15/)
   // Linux and Windows are jobs of their own; nothing about them lives in the macOS matrix.
   assert.doesNotMatch(gpuix, /windows-2022|msvc|ubuntu|unknown-linux|bundle-gpuix-linux|continue-on-error|matrix\.beta/)
   assert.match(gpuix, /dist-binaries\.mjs --target "\$KOKO_GPUIX_TARGET"/)
-  assert.match(gpuix, /pattern: artifacts-build-local-\*/)
+  assert.ok(gpuix.includes('name: artifacts-build-local-${{ env.KOKO_GPUIX_TARGET }}'))
   assert.doesNotMatch(gpuix, /cargo build/)
   assert.match(gpuix, /name: desktop-gpuix-\$\{\{ matrix\.target \}\}/)
 })
@@ -152,7 +216,7 @@ test('GPUIX bundles both macOS targets from dist binaries without compiling the 
 test('the release archives and desktop bundles use the same supported macOS runners', async () => {
   const config = readText(new URL('../dist-workspace.toml', import.meta.url))
   const runners = config.split('\n[dist.github-custom-runners]\n')[1].split('\n[')[0]
-  const desktop = readWorkflow('desktop.yml').split('\n  gpuix:\n')[1].split('\n  gpuix-wpe:')[0]
+  const desktop = readWorkflow('desktop.yml').split('\n  gpuix:\n')[1].split('\n  gpuix-linux:')[0]
   // Without an entry dist falls back to its own default runner, macos-14 in dist 0.32.
   for (const target of ['aarch64-apple-darwin', 'x86_64-apple-darwin']) {
     const runner = runners.match(new RegExp(`^${target} = (?:"([\\w.-]+)"|\\{ runner = "([\\w.-]+)")`, 'm'))
@@ -173,7 +237,7 @@ test('the Linux GPUIX beta is its own job: dist\'s musl binaries on the ubuntu-2
   assert.doesNotMatch(linux, /matrix\./)
   assert.match(linux, /KOKO_DIST_TARGET: x86_64-unknown-linux-musl/)
   assert.match(linux, /dist-binaries\.mjs --target "\$KOKO_DIST_TARGET"/)
-  assert.match(linux, /pattern: artifacts-build-local-\*/)
+  assert.ok(linux.includes('name: artifacts-build-local-${{ env.KOKO_DIST_TARGET }}'))
   assert.match(linux, /scripts\/bundle-gpuix-linux\.sh/)
   assert.doesNotMatch(linux, /cargo build/)
   // No step is let off: a broken package fails the job before its upload.
@@ -188,6 +252,7 @@ test('the Windows GPUIX beta is its own job, and its installer is checked before
   assert.doesNotMatch(windows, /matrix\./)
   assert.match(windows, /scripts\/bundle-gpuix-windows\.sh/)
   assert.match(windows, /dist-binaries\.mjs --target "\$KOKO_GPUIX_TARGET"/)
+  assert.ok(windows.includes('name: artifacts-build-local-${{ env.KOKO_GPUIX_TARGET }}'))
   assert.doesNotMatch(windows, /cargo build/)
   assert.match(windows, /name: desktop-gpuix-x86_64-pc-windows-msvc/)
   // The blocking installer check (smoke run included) precedes the upload; only the real-launch step is informational.
@@ -202,12 +267,16 @@ test('the Windows GPUIX beta is its own job, and its installer is checked before
 test('a Linux or Windows bundle failure only drops its latest.json entry: it cannot fail the desktop workflow that host waits for', async () => {
   const workflow = readWorkflow('desktop.yml')
   const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/).map(job => [job.match(/^  ([\w-]+):/)[1], job]))
-  assert.deepEqual(Object.keys(jobs), ['gpuix', 'gpuix-wpe', 'gpuix-linux', 'gpuix-windows', 'collect'])
+  assert.deepEqual(Object.keys(jobs), ['gpuix', 'gpuix-linux', 'gpuix-windows', 'collect'])
   const jobLevel = job => jobs[job].match(/^ {4}continue-on-error: (.*)$/m)?.[1]
   assert.match(releaseJobs().host, /needs:[\s\S]*- custom-desktop/)
   // A beta failure must not make the desktop workflow fail.
   for (const job of ['gpuix-linux', 'gpuix-windows']) assert.equal(jobLevel(job), 'true', job)
-  assert.match(jobs['gpuix-wpe'], /uses: \.\/\.github\/workflows\/gpuix-wpe\.yml\n\s+with:\n\s+optional: true\n/)
+  const release = releaseJobs()
+  assert.match(release['gpuix-wpe'], /if: needs\.plan\.outputs\.channel != 'staging'/)
+  assert.match(release['gpuix-wpe'], /needs: \[plan, custom-release-ci\]/)
+  assert.match(release['custom-desktop'], /- build-local-artifacts\n\s+- custom-release-ci\n\s+- gpuix-wpe\n/)
+  assert.match(release['gpuix-wpe'], /uses: \.\/\.github\/workflows\/gpuix-wpe\.yml\n\s+with:\n\s+optional: true\n/)
   const wpe = readWorkflow('gpuix-wpe.yml')
   assert.match(wpe, /\n {6}optional:\n(?: {8}.*\n)*? {8}default: false\n/)
   assert.match(wpe, /\n {4}continue-on-error: \$\{\{ inputs\.optional == true \}\}\n/)

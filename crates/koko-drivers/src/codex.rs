@@ -150,13 +150,31 @@ async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Prov
     models
 }
 
+/// Codex's own background compaction (Labs, "Compact in the background"). Codex
+/// compacts beside the turn and swaps the result in at a step boundary, keeping
+/// everything after its cut, and drops a result the thread has moved past. It
+/// starts at `model_async_compact_threshold_percent` of the window (65% unless the
+/// user's config.toml says otherwise) and works only with a provider that speaks
+/// remote compaction v2: built in for OpenAI and Azure; any other provider, such
+/// as a proxy, needs `capabilities.remote_compaction = "v2"` in its
+/// `[model_providers.<id>]` table. The feature is still marked under development,
+/// so Codex would warn about it on every thread without the second key.
+const BACKGROUND_COMPACTION_OVERRIDES: [&str; 2] = ["features.async_compaction=true", "suppress_unstable_features_warning=true"];
+
 /// `-c` overrides for this process only, ahead of the user's `config.toml`:
-/// Koko's auto-compact threshold is Codex's `model_auto_compact_token_limit`.
+/// Koko's auto-compact threshold is Codex's `model_auto_compact_token_limit`,
+/// and "Compact in the background" turns on Codex's async compaction.
 fn config_overrides(compaction: &crate::CompactionLaunch) -> Vec<String> {
-    compaction
-        .auto_compact_tokens
-        .map(|tokens| vec!["-c".to_string(), format!("model_auto_compact_token_limit={tokens}")])
-        .unwrap_or_default()
+    let mut args = Vec::new();
+    if let Some(tokens) = compaction.auto_compact_tokens {
+        args.extend(["-c".to_string(), format!("model_auto_compact_token_limit={tokens}")]);
+    }
+    if compaction.background {
+        for key in BACKGROUND_COMPACTION_OVERRIDES {
+            args.extend(["-c".to_string(), key.to_string()]);
+        }
+    }
+    args
 }
 
 /// Features a title or summary must not start: they would act on its prompt.
@@ -776,6 +794,7 @@ impl AgentDriver for CodexDriver {
         state.model = config.model.clone();
         state.effort = config.effort.clone();
         let session = CodexSession::new(child, tx, state, config.native_tool_bridge.clone());
+        session.native_compaction.store(config.compaction.background, Ordering::Relaxed);
         let reader = session.clone();
         lifetime.track(tokio::spawn(async move { reader.read_loop().await }));
 
@@ -1176,6 +1195,8 @@ struct CodexSession {
     turn_usage: Mutex<Option<Usage>>,
     bridge: Option<NativeToolBridge>,
     closed: AtomicBool,
+    /// Started with Codex's own async compaction ([`BACKGROUND_COMPACTION_OVERRIDES`]).
+    native_compaction: AtomicBool,
 }
 
 /// Sessions that run on a login another machine lent, by the address of their child process handle.
@@ -1200,6 +1221,7 @@ impl CodexSession {
             turn_usage: Mutex::new(None),
             bridge,
             closed: AtomicBool::new(false),
+            native_compaction: AtomicBool::new(false),
         })
     }
 
@@ -2537,7 +2559,7 @@ fn codex_background_process(process_id: &str, value: &Value, stats: RuntimeTaskS
         id: format!("process:{process_id}"),
         kind: RuntimeTaskKind::Process,
         status: RuntimeTaskStatus::Running,
-        title: command.lines().next().unwrap_or(&command).chars().take(120).collect(),
+        title: crate::background_command_label(&command).chars().take(120).collect(),
         detail: value.get("cwd").and_then(Value::as_str).map(str::to_string),
         provider_type: Some("background_terminal".into()),
         parent_id: None,
@@ -2690,6 +2712,14 @@ fn input_items(message: &UserMessage) -> Vec<Value> {
 
 #[async_trait]
 impl AgentSession for Handle {
+    fn background_compaction(&self) -> crate::BackgroundCompaction {
+        if self.0.native_compaction.load(Ordering::Relaxed) {
+            crate::BackgroundCompaction::Native
+        } else {
+            crate::BackgroundCompaction::Koko
+        }
+    }
+
     async fn mcp_app_tools(&self, server: &str) -> Result<Vec<Value>> {
         let thread_id = self.0.state.lock().await.thread_id.clone().ok_or_else(|| DriverError::Protocol("no Codex thread".into()))?;
         let response = self
@@ -3319,6 +3349,20 @@ fi
     }
 
     #[test]
+    fn background_process_labels_powershell_here_strings() {
+        for (command, expected) in [
+            ("@'\nprint(42)\n'@ | python -", "python -"),
+            ("@\"\r\npayload\r\n\"@|Set-Content file.txt", "Set-Content file.txt"),
+            ("@'\nprivate data\n'@", "PowerShell here-string"),
+            ("@'\nprivate data", "PowerShell here-string"),
+            ("echo hello\necho world", "echo hello"),
+        ] {
+            let task = codex_background_process("42", &json!({ "command": command }), RuntimeTaskStats::default());
+            assert_eq!(task.title, expected);
+        }
+    }
+
+    #[test]
     fn suppresses_noisy_background_process_metric_updates() {
         let before = RuntimeTaskStats { cpu_percent: Some(2.0), rss_kb: Some(4096), ..Default::default() };
         let noise = RuntimeTaskStats { cpu_percent: Some(2.5), rss_kb: Some(4600), ..Default::default() };
@@ -3811,9 +3855,25 @@ mod orchestration_part_tests {
 mod compaction_tests {
     #[test]
     fn the_auto_compact_threshold_is_codexs_token_limit_for_this_process_only() {
-        let launch = |tokens| crate::CompactionLaunch { auto_compact_tokens: tokens, decline_resume_prompt: false };
+        let launch = |tokens| crate::CompactionLaunch { auto_compact_tokens: tokens, ..crate::CompactionLaunch::default() };
         assert!(super::config_overrides(&launch(None)).is_empty(), "no threshold keeps the user's config.toml");
         assert_eq!(super::config_overrides(&launch(Some(400_000))), ["-c", "model_auto_compact_token_limit=400000"]);
+    }
+
+    #[test]
+    fn compacting_in_the_background_turns_on_codexs_own_async_compaction() {
+        let background = crate::CompactionLaunch { auto_compact_tokens: Some(400_000), background: true, ..Default::default() };
+        assert_eq!(
+            super::config_overrides(&background),
+            [
+                "-c",
+                "model_auto_compact_token_limit=400000",
+                "-c",
+                "features.async_compaction=true",
+                "-c",
+                "suppress_unstable_features_warning=true"
+            ]
+        );
     }
 }
 

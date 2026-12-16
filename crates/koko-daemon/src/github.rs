@@ -364,7 +364,7 @@ const BRANCH_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 pub async fn branches(cwd: &Path, fetch: bool, include_remote: bool) -> Result<GitBranchesResult> {
     if !Repo::check(cwd).await? {
-        return Ok(GitBranchesResult { current: None, branches: Vec::new() });
+        return Ok(GitBranchesResult { current: None, branches: Vec::new(), remembered: None });
     }
     let repo = Repo::new(cwd);
     if fetch {
@@ -401,7 +401,7 @@ pub async fn branches(cwd: &Path, fetch: bool, include_remote: bool) -> Result<G
             }),
         );
     }
-    Ok(GitBranchesResult { current, branches })
+    Ok(GitBranchesResult { current, branches, remembered: None })
 }
 
 /// How long "gh isn't there" stands before the next ask runs `gh --version` again. A yes stands
@@ -579,9 +579,51 @@ pub(crate) fn check_bucket(v: &Value) -> Bucket {
     }
 }
 
-pub(crate) fn summarize_checks(rollup: &[Value]) -> PrChecksSummary {
-    let mut out = PrChecksSummary { total: rollup.len() as u32, ..Default::default() };
+/// The workflow run a check belongs to, when the source names it exactly:
+/// (workflow id, triggering event, run id). The `gh` rollup carries none of
+/// these, so its checks never match and always stay visible.
+fn check_run_identity(v: &Value) -> Option<(u64, &str, u64)> {
+    let run = v.pointer("/checkSuite/workflowRun")?;
+    let workflow = run.pointer("/workflow/databaseId")?.as_u64()?;
+    let event = run.get("event")?.as_str().filter(|s| !s.is_empty())?;
+    Some((workflow, event, run.get("databaseId")?.as_u64()?))
+}
+
+/// Drop cancelled jobs from a workflow run that a newer run of the same
+/// workflow and event replaced on this commit. Name-based deduplication
+/// misses jobs cancelled before their names were evaluated, so they linger
+/// as phantom failures beside the current round. Only cancelled jobs go:
+/// a superseded failure stays, and so does every check whose run is not
+/// named exactly, since hiding a current failure is the worse mistake.
+/// Run ids grow with creation and a rerun keeps its id, so rerunning an
+/// old round cannot make it the current one again.
+pub(crate) fn without_superseded_cancelled(rollup: &[Value]) -> Vec<&Value> {
+    let mut current: std::collections::HashMap<(u64, &str), u64> = std::collections::HashMap::new();
     for v in rollup {
+        if let Some((workflow, event, run)) = check_run_identity(v) {
+            let newest = current.entry((workflow, event)).or_default();
+            *newest = (*newest).max(run);
+        }
+    }
+    rollup
+        .iter()
+        .filter(|v| {
+            let cancelled = v.get("conclusion").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("CANCELLED"));
+            if !cancelled {
+                return true;
+            }
+            match check_run_identity(v) {
+                Some((workflow, event, run)) => current.get(&(workflow, event)).is_none_or(|newest| run >= *newest),
+                None => true,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn summarize_checks(rollup: &[Value]) -> PrChecksSummary {
+    let visible = without_superseded_cancelled(rollup);
+    let mut out = PrChecksSummary { total: visible.len() as u32, ..Default::default() };
+    for v in visible {
         match check_bucket(v) {
             Bucket::Passed => out.passed += 1,
             Bucket::Failed => out.failed += 1,
@@ -1009,20 +1051,23 @@ pub async fn has_github_remote(cwd: &Path) -> bool {
     run(cwd, "git", &["remote", "get-url", "origin"]).await.is_ok_and(|url| url.contains("github.com"))
 }
 
-/// Commits of HEAD that `origin/<base>` (else the local `base`) does not have.
+/// Commits of HEAD that the base does not have. The base is its remote
+/// counterpart while the local branch is only behind it, so commits that
+/// merely arrived on the base never count as this branch's work; unpushed
+/// or diverged local base commits stay in the comparison.
 pub async fn commits_ahead_of(cwd: &Path, base: &str) -> u32 {
-    for range in [format!("origin/{base}..HEAD"), format!("{base}..HEAD")] {
-        if let Ok(count) = run(cwd, "git", &["rev-list", "--count", &range]).await {
-            return count.trim().parse().unwrap_or(0);
-        }
-    }
-    0
+    let Some(base_ref) = Repo::new(cwd).comparison_base(base).await else { return 0 };
+    run(cwd, "git", &["rev-list", "--count", &format!("{base_ref}..HEAD")])
+        .await
+        .map(|count| count.trim().parse().unwrap_or(0))
+        .unwrap_or(0)
 }
 
 /// Diff of what would go into a PR: committed changes vs the base branch plus the working tree.
+/// The base resolves as in `commits_ahead_of`.
 pub async fn diff_against_base(cwd: &Path, base: &str) -> Result<String> {
-    let merge_base =
-        run(cwd, "git", &["merge-base", &format!("origin/{base}"), "HEAD"]).await.or_else(|_| Ok::<_, anyhow::Error>(base.to_string()))?;
+    let base_ref = Repo::new(cwd).comparison_base(base).await.unwrap_or_else(|| base.to_string());
+    let merge_base = run(cwd, "git", &["merge-base", &base_ref, "HEAD"]).await.or_else(|_| Ok::<_, anyhow::Error>(base_ref.clone()))?;
     run(cwd, "git", &["diff", "--no-color", "--stat", "-p", &merge_base]).await
 }
 
@@ -1301,6 +1346,52 @@ mod tests {
         assert_eq!(ctx("ERROR"), Bucket::Failed);
         assert_eq!(ctx("PENDING"), Bucket::Pending);
         assert_eq!(ctx("EXPECTED"), Bucket::Pending);
+    }
+
+    #[test]
+    fn cancelled_jobs_from_a_superseded_run_leave_the_summary_and_list() {
+        let check = |name: &str, conclusion: &str, workflow: u64, event: &str, run: u64| {
+            json!({"__typename":"CheckRun","name":name,"status":"COMPLETED","conclusion":conclusion,
+                "checkSuite":{"workflowRun":{"databaseId":run,"event":event,"workflow":{"databaseId":workflow,"name":"CI"}}}})
+        };
+        let rollup = vec![
+            // The replaced round: its cancelled job is the phantom, its failure stays.
+            check("Tests (1/4)", "CANCELLED", 10, "pull_request", 100),
+            check("lint", "FAILURE", 10, "pull_request", 100),
+            // The current round: cancelled and failed jobs both still show.
+            check("Tests (1/4)", "SUCCESS", 10, "pull_request", 200),
+            check("docs", "CANCELLED", 10, "pull_request", 200),
+            check("build", "FAILURE", 10, "pull_request", 200),
+            // Another workflow and another event on the same commit are untouched,
+            // even though their runs are older than the current CI round.
+            check("release", "CANCELLED", 20, "pull_request", 50),
+            check("push-ci", "CANCELLED", 10, "push", 60),
+            // No exact run identity (the `gh` rollup shape): never hidden.
+            json!({"__typename":"CheckRun","name":"external","status":"COMPLETED","conclusion":"CANCELLED","workflowName":"CI"}),
+            json!({"__typename":"StatusContext","context":"deploy/preview","state":"FAILURE"}),
+        ];
+        let names: Vec<_> =
+            without_superseded_cancelled(&rollup).into_iter().filter_map(|v| v.get("name").and_then(Value::as_str)).collect();
+        assert_eq!(names, ["lint", "Tests (1/4)", "docs", "build", "release", "push-ci", "external"]);
+        let s = summarize_checks(&rollup);
+        assert_eq!((s.total, s.passed, s.failed, s.pending, s.skipped), (8, 1, 7, 0, 0));
+    }
+
+    #[test]
+    fn a_rerun_of_the_old_round_does_not_become_current_again() {
+        // The rerun keeps run 100 and starts after run 200 finished; only the
+        // run id orders rounds, so its cancelled job stays superseded.
+        let check = |name: &str, conclusion: &str, run: u64, started: &str| {
+            json!({"__typename":"CheckRun","name":name,"status":"COMPLETED","conclusion":conclusion,"startedAt":started,
+                "checkSuite":{"workflowRun":{"databaseId":run,"event":"pull_request","workflow":{"databaseId":10,"name":"CI"}}}})
+        };
+        let rollup =
+            vec![check("Tests", "SUCCESS", 200, "2026-10-28T02:00:00Z"), check("Tests (2/4)", "CANCELLED", 100, "2026-10-28T03:00:00Z")];
+        let visible = without_superseded_cancelled(&rollup);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["name"], "Tests");
+        // With no newer round, a lone cancelled run is the current one.
+        assert_eq!(without_superseded_cancelled(&rollup[1..]).len(), 1);
     }
 
     #[test]

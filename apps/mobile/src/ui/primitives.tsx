@@ -34,6 +34,10 @@ import {
   useType,
 } from "./theme";
 import { scaleMetrics } from "./textScale";
+import {
+  firstStrongDirectionOf,
+  isRightToLeftText,
+} from "../../../../packages/koko-client/src/textDirection";
 
 export type Tone = Extract<
   ColorToken,
@@ -58,11 +62,25 @@ export function T({
   variant = "body",
   tone = "ink",
   style,
+  children,
   ...props
 }: TextProps & { variant?: TypeRole; tone?: Tone }) {
   const { colors } = useTheme();
   const { textScale } = useTextScale();
   const typography = useType();
+  // Clipped text follows its own direction: a right-to-left name or title
+  // starts at the right of its own box (the row around it never flips), so
+  // the cut falls at the logical end and the opening words survive. A
+  // caller's alignment in `style` still wins, and an explicit head or
+  // middle ellipsize (paths) keeps its alignment. The text itself is
+  // untouched, so selection, copy, and screen-reader reading are unchanged.
+  const clipped = props.numberOfLines != null && props.numberOfLines > 0;
+  const rtl = clipped && firstStrongDirectionOf(children) === "rtl";
+  const direction = rtl
+    ? props.ellipsizeMode === "head" || props.ellipsizeMode === "middle"
+      ? { writingDirection: "rtl" as const }
+      : { writingDirection: "rtl" as const, textAlign: "right" as const }
+    : null;
   return (
     <Text
       maxFontSizeMultiplier={maxScale(variant)}
@@ -70,9 +88,12 @@ export function T({
       style={[
         typography[variant],
         { color: colors[tone] },
+        direction,
         textScale === 1 || !style ? style : scaleMetrics(StyleSheet.flatten(style), textScale),
       ]}
-    />
+    >
+      {children}
+    </Text>
   );
 }
 export type { IconName } from "./icons";
@@ -114,6 +135,7 @@ export function Icon({
 export function Tap({
   children,
   onPress,
+  onPressIn,
   onLongPress,
   label,
   hint,
@@ -126,6 +148,8 @@ export function Tap({
   static: isStatic = false,
 }: PropsWithChildren<{
   onPress?: (event: GestureResponderEvent) => void;
+  /** The finger landed, before the press ends: a thread row starts warming here. */
+  onPressIn?: () => void;
   onLongPress?: (event: GestureResponderEvent) => void;
   label: string;
   hint?: string;
@@ -159,7 +183,10 @@ export function Tap({
       disabled={disabled}
       onPress={onPress}
       onLongPress={onLongPress}
-      onPressIn={() => setPressed(true)}
+      onPressIn={() => {
+        setPressed(true);
+        onPressIn?.();
+      }}
       onPressOut={() => setPressed(false)}
       // Trackpad/pointer feedback on iPad; touch devices never fire these.
       onHoverIn={() => setHovered(true)}
@@ -401,6 +428,9 @@ export function Field({
             paddingVertical: 12,
             minHeight: 48,
           },
+          typeof props.value === "string" && isRightToLeftText(props.value)
+            ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+            : null,
           props.style,
           { letterSpacing: 0 },
         ]}

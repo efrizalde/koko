@@ -57,4 +57,13 @@ pub struct ThreadSearchHit {
     pub snippet: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_at: Option<DateTime<Utc>>,
+    /// Event sequence of the message the snippet came from, when a message
+    /// (not only the title) matched. Absent for title-only and browse hits,
+    /// and from older daemons. With `matched_item_id` it identifies the
+    /// matched message so a client can jump to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_seq: Option<crate::EventSeq>,
+    /// Message id of the matched message (the find hit's `item_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_item_id: Option<crate::MessageId>,
 }

@@ -1,5 +1,5 @@
 # Keeps the cache of the patched GPUIX native addon (the cargo build inside
-# apps/gpuix/native/update.sh) warm for releases. Run this workflow manually;
+# apps/gpuix/native/update.sh) warm for releases. Refresh on build inputs and before a release;
 # GitHub deletes a cache nobody has restored for seven days.
 #
 # The cache lives in .github/actions/gpuix-addon; desktop.yml's gpuix,
@@ -8,6 +8,16 @@ name: GPUIX addon cache
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - apps/gpuix/native/VERSION
+      - apps/gpuix/native/FORK
+      - apps/gpuix/native/update.sh
+      - apps/gpuix/native/markdown-document-test.py
+      - .github/actions/gpuix-addon/action.yml
+      - .github/workflows/gpuix-addon.yml
 
 concurrency:
   group: gpuix-addon-${{ github.ref }}

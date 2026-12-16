@@ -33,7 +33,7 @@ async fn sent_to(agent: &ScriptedChild, count: usize) -> Vec<UserMessage> {
 }
 
 fn setup_row() -> ContentPart {
-    ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None }
+    ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None, context: None }
 }
 
 async fn end_turn(fixture: &Fixture, thread_id: ThreadId) {
@@ -821,7 +821,7 @@ async fn tidy_notes_sends_the_lead_a_row_for_clients_and_the_instructions_for_th
 
     let stored = started_messages(&fixture, lead.id);
     assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].parts, vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorTidyNotes, text: "Tidy notes".into(), schedule_id: None }]);
+    assert_eq!(stored[0].parts, vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorTidyNotes, text: "Tidy notes".into(), schedule_id: None, context: None }]);
     let agent = eventually(|| async { spawned.lock().unwrap().first().cloned() }).await;
     let text = sent_to(&agent, 1).await[0].plain_text();
     for needed in ["2 notes cite files that changed", "Claim a", "`src/a.ts` changed in", "Claim b", "read-only child", "koko_coordinator_propose_note_changes", "supersedes"] {

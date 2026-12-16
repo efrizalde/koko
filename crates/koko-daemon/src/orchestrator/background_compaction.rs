@@ -42,6 +42,15 @@
 //! it take part ([`BACKGROUND_COMPACTION_HARNESSES`]): Claude Code, Codex, OpenCode,
 //! Pi and OMP. Cursor, Antigravity, Grok Build and ACP agents cannot fork one.
 //!
+//! Where the harness can write the summary in the background itself, the switch
+//! turns that on and Koko prepares no copy ([`Skip::Native`]): Codex with
+//! `features.async_compaction` and OpenCode 2.3.1+ with `compaction.background`.
+//! Claude Code's own background summary is turned off while Koko prepares one; a
+//! person who turned it off themselves (`precomputeCompactionEnabled: false`) gets
+//! no copy either ([`Skip::OptedOut`]). After a switch the next copy is measured
+//! from the context the summary kept ([`Adopted`]), so a large summary does not set
+//! off another copy straight away.
+//!
 //! The decisions are pure functions ([`start`], [`check_copy`], [`decide_switch`]),
 //! tested without a harness.
 
@@ -49,7 +58,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use koko_drivers::{DriverEvent, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors};
+use koko_drivers::{BackgroundCompaction, DriverEvent, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors};
 use koko_protocol::*;
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +93,10 @@ fn copy_key(thread_id: ThreadId) -> String {
 
 fn tail_key(thread_id: ThreadId) -> String {
     format!("bg_compaction_tail:{thread_id}")
+}
+
+fn adopted_key(thread_id: ThreadId) -> String {
+    format!("bg_compaction_adopted:{thread_id}")
 }
 
 fn attempt_key(thread_id: ThreadId) -> String {
@@ -152,6 +165,15 @@ pub(super) struct Copy {
 }
 
 /// The last copy started on a session, so a discarded one is not prepared again at once.
+/// The copy a thread switched to, and the context its summary left: the next copy
+/// is measured from there, so a large summary does not set off another one at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Adopted {
+    pub session_id: String,
+    /// The first context measured on the copy; unknown until its first report.
+    pub retained_tokens: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Attempt {
     pub session_id: String,
@@ -173,6 +195,9 @@ pub(super) struct StartFacts {
     /// A copy is being prepared, or one is ready.
     pub copy_pending: bool,
     pub last_attempt: Option<Attempt>,
+    /// How the live harness process compacts in the background, if one is running.
+    pub harness: Option<BackgroundCompaction>,
+    pub adopted: Option<Adopted>,
 }
 
 /// A copy to prepare.
@@ -198,6 +223,10 @@ pub(super) enum Skip {
     Pending,
     /// A copy of this session was tried at about this size.
     Retried,
+    /// The harness writes the summary in the background itself (Codex, OpenCode 2.3.1+).
+    Native,
+    /// The person turned the harness's own background summaries off (Claude Code).
+    OptedOut,
 }
 
 /// The limit a thread's context is measured against: the harness compacts there.
@@ -220,6 +249,14 @@ pub(super) fn start(facts: &StartFacts) -> Result<StartPlan, Skip> {
     if facts.excluded {
         return Err(Skip::Excluded);
     }
+    // Codex always writes its own summary when the switch is on; the others say so once running.
+    let harness =
+        facts.harness.unwrap_or(if facts.kind == ProviderKind::Codex { BackgroundCompaction::Native } else { BackgroundCompaction::Koko });
+    match harness {
+        BackgroundCompaction::Koko => {}
+        BackgroundCompaction::Native => return Err(Skip::Native),
+        BackgroundCompaction::OptedOut => return Err(Skip::OptedOut),
+    }
     let session = facts.session.clone().ok_or(Skip::NoSession)?;
     let anchor = facts
         .anchor
@@ -228,7 +265,14 @@ pub(super) fn start(facts: &StartFacts) -> Result<StartPlan, Skip> {
         .ok_or(Skip::NoAnchor)?;
     let context = facts.context.as_ref().ok_or(Skip::Small)?;
     let limit = limit(context, facts.auto_compact_tokens);
-    if limit == 0 || context.used_tokens * 100 < limit * u64::from(facts.start_percent) {
+    let retained = facts
+        .adopted
+        .as_ref()
+        .filter(|adopted| adopted.session_id == session)
+        .and_then(|adopted| adopted.retained_tokens)
+        .filter(|retained| *retained < limit)
+        .unwrap_or(0);
+    if limit == 0 || context.used_tokens.saturating_sub(retained) * 100 < (limit - retained) * u64::from(facts.start_percent) {
         return Err(Skip::Small);
     }
     if facts.copy_pending {
@@ -511,16 +555,31 @@ impl Orchestrator {
     }
 
     /// Everything [`start`] reads.
-    pub(super) fn background_start_facts(&self, thread_id: ThreadId, context: Option<ContextUsage>) -> Result<StartFacts> {
+    pub(super) fn background_start_facts(
+        &self,
+        thread_id: ThreadId,
+        context: Option<ContextUsage>,
+        harness: Option<BackgroundCompaction>,
+    ) -> Result<StartFacts> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         let settings = self.inner.settings.get();
         let enabled = settings.compaction.background_for(thread.provider.kind);
         let read = |key: String| -> Result<Option<String>> { Ok(self.inner.store.meta_get(&key)?.filter(|saved| !saved.is_empty())) };
+        let reported = context.clone();
         let context = match context {
             Some(context) => Some(context),
             None if enabled => self.inner.store.provider_usage_through(thread_id, EventSeq::MAX)?.context,
             None => None,
         };
+        let session = thread.provider_session_id.clone();
+        let mut adopted: Option<Adopted> = read(adopted_key(thread_id))?.and_then(|saved| serde_json::from_str(&saved).ok());
+        if let (Some(entry), Some(context)) = (adopted.as_mut(), &reported)
+            && entry.retained_tokens.is_none()
+            && session.as_ref() == Some(&entry.session_id)
+        {
+            entry.retained_tokens = Some(context.used_tokens);
+            self.inner.store.meta_set(&adopted_key(thread_id), &serde_json::to_string(&entry)?)?;
+        }
         Ok(StartFacts {
             enabled,
             kind: thread.provider.kind,
@@ -528,13 +587,15 @@ impl Orchestrator {
                 || thread.coordinator_project_id.is_some()
                 || thread.inbound.is_some()
                 || thread.moved.is_some(),
-            session: thread.provider_session_id.clone(),
+            session,
             anchor: read(anchor_key(thread_id))?.and_then(|saved| serde_json::from_str(&saved).ok()),
             context,
             auto_compact_tokens: settings.compaction.auto_compact_tokens.get(&thread.provider.kind).copied(),
             start_percent: settings.compaction.background_start_percent(),
             copy_pending: self.inner.background_compactions.preparing(thread_id) || self.background_copy(thread_id)?.is_some(),
             last_attempt: read(attempt_key(thread_id))?.and_then(|saved| serde_json::from_str(&saved).ok()),
+            harness,
+            adopted,
         })
     }
 
@@ -545,7 +606,8 @@ impl Orchestrator {
         }
         let this = self.clone();
         tokio::spawn(async move {
-            let plan = match this.background_start_facts(thread_id, context) {
+            let harness = this.inner.sessions.lock().await.get(&thread_id).map(|live| live.session.background_compaction());
+            let plan = match this.background_start_facts(thread_id, context, harness) {
                 Ok(facts) => start(&facts),
                 Err(error) => {
                     tracing::debug!(%thread_id, %error, "could not check for a background compaction");
@@ -888,6 +950,8 @@ impl Orchestrator {
             None => String::new(),
         };
         self.inner.store.meta_set(&tail_key(thread.id), &tail_saved)?;
+        let adopted = Adopted { session_id: copy.session_id.clone(), retained_tokens: None };
+        self.inner.store.meta_set(&adopted_key(thread.id), &serde_json::to_string(&adopted)?)?;
         tracing::info!(thread_id = %thread.id, tail_turns = tail.turns, "switched to the compacted copy");
         self.emit(
             thread.id,

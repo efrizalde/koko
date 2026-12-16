@@ -1491,6 +1491,11 @@ pub enum ContentPart {
         /// without a link to the schedule.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schedule_id: Option<Uuid>,
+        /// Provider-only context for this row (a late schedule run's timing note): the daemon puts
+        /// it in the provider's copy in place of the row, and clients never draw it. Absent when
+        /// the provider gets nothing for the row, as on an on-time run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
 }
 
@@ -3497,6 +3502,12 @@ pub struct Settings {
     pub default_permission_mode: PermissionMode,
     /// Global default for new threads; projects can override.
     pub worktrees_default: bool,
+    /// Fetch a new worktree's base branch first (briefly, never blocking or
+    /// failing creation) and start from the newest remote commit when the
+    /// local base is only behind it. On by default; off starts worktrees
+    /// from the local branch as it stands.
+    #[serde(default = "default_true")]
+    pub fetch_base_branch: bool,
     /// Remove clean, merged, inactive managed worktrees when their thread is archived.
     pub automatic_worktree_cleanup: bool,
     /// Generate thread titles with a model after the first turn.
@@ -4354,6 +4365,7 @@ impl Default for Settings {
             disabled_providers: Default::default(),
             default_permission_mode: PermissionMode::Supervised,
             worktrees_default: false,
+            fetch_base_branch: true,
             automatic_worktree_cleanup: false,
             generate_titles: true,
             title_provider: None,
@@ -5484,7 +5496,12 @@ mod orchestration_tests {
 
     #[test]
     fn a_system_row_flattens_to_its_text_and_parses_back() {
-        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None };
+        let row = ContentPart::SystemRow {
+            kind: SystemRowKind::CoordinatorSetup,
+            text: "Setup started".into(),
+            schedule_id: None,
+            context: None,
+        };
         assert_eq!(
             serde_json::to_value(&row).unwrap(),
             serde_json::json!({ "type": "system_row", "kind": "coordinator_setup", "text": "Setup started" })

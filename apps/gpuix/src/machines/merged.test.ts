@@ -7,6 +7,7 @@ import { setSpacePlacements, spaceProject } from '../../../../packages/koko-clie
 beforeEach(() => setSpacePlacements([]))
 import { ListMerger, byPinnedThenNewest, ownProjectOf } from './merged.ts'
 import { underParents } from '../nav/remoteChildren.ts'
+import { liveProgress } from '../liveProgress.ts'
 
 const project = (id: string, name: string, root: string | null, extra: Partial<Project> = {}): Project => ({ id, name, path: `/w/${name}`, is_git: true, brief_in_all_threads: false, repo: root ? { root_commit: root } : null, space_id: 's-mac', created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', ...extra }) as Project
 const thread = (id: string, project_id: string, updated_at: string, extra: Record<string, unknown> = {}): Thread => ({ id, project_id, title: id, status: 'idle', pinned: false, updated_at, ...extra }) as unknown as Thread
@@ -91,6 +92,33 @@ test('rows that did not change keep their identity between merges', () => {
 test('pinned threads sort first, then the newest', () => {
   const rows = [thread('a', 'p', '2026-10-01T00:00:00Z'), thread('b', 'p', '2026-10-03T00:00:00Z'), thread('c', 'p', '2026-10-02T00:00:00Z', { pinned: true })]
   expect([...rows].sort(byPinnedThenNewest).map((t) => t.id)).toEqual(['c', 'b', 'a'])
+})
+
+test('a running remote thread rises on live progress, keyed by its machine (#658)', () => {
+  liveProgress.clearAll()
+  try {
+    const rows = [
+      thread('same', 'p', '2026-10-01T00:00:00Z', { status: 'running', machineId: 'vps' }),
+      thread('same', 'p', '2026-10-03T00:00:00Z', { status: 'idle' }),
+      thread('newer', 'p', '2026-10-02T00:00:00Z', { status: 'idle' }),
+    ]
+    expect([...rows].sort(byPinnedThenNewest).map((t) => t.updated_at)).toEqual([
+      '2026-10-03T00:00:00Z', '2026-10-02T00:00:00Z', '2026-10-01T00:00:00Z',
+    ])
+    // Substantive output on the remote machine raises only its copy.
+    liveProgress.note('vps', {
+      kind: 'assistant_text_delta', seq: 7, thread_id: 'same', at: '2026-10-04T00:00:00Z',
+      message_id: 'm', origin: { kind: 'root' }, delta: 'x'.repeat(64),
+    } as never)
+    const sorted = [...rows].sort(byPinnedThenNewest)
+    expect(sorted[0]).toBe(rows[0]!)
+    expect(sorted[1]).toBe(rows[1]!)
+    // Disconnecting that machine settles it back to its persisted position.
+    liveProgress.clearMachine('vps')
+    expect([...rows].sort(byPinnedThenNewest)[2]).toBe(rows[0]!)
+  } finally {
+    liveProgress.clearAll()
+  }
 })
 
 test('a child another machine runs for a local thread is a child of that thread, not a thread of its own', () => {

@@ -227,6 +227,56 @@ pub struct CompactionLaunch {
     /// Answer Claude Code's "compact when you return" offer with "Don't ask
     /// again" instead of asking the user ("Compact idle threads: Never").
     pub decline_resume_prompt: bool,
+    /// Labs, "Compact in the background" is on for this harness. Codex and
+    /// OpenCode 2.3.1+ then compact beside the turn by themselves; Claude Code
+    /// stops writing its own background summary while Koko prepares one.
+    pub background: bool,
+}
+
+/// Recent-history amount to keep verbatim when a harness's default would
+/// starve a small window: at or below the compaction trigger line, keeping
+/// the default leaves no room for a summary plus usable output, so the next
+/// request dies on the output limit and dies again on retry. Half the
+/// trigger line (floored, at least 1K once the trigger allows it) keeps the
+/// latest tool result in the retained tail while older history summarizes.
+/// `None` when the trigger clears the default: large windows are unchanged.
+pub(crate) fn scaled_keep_recent(trigger_tokens: u64, default_keep_tokens: u64) -> Option<u64> {
+    if trigger_tokens == 0 || trigger_tokens > default_keep_tokens {
+        return None;
+    }
+    let half = trigger_tokens / 2;
+    Some(if trigger_tokens >= 4096 { half.max(1024) } else { half }.min(default_keep_tokens))
+}
+
+#[cfg(test)]
+mod scaled_keep_recent_tests {
+    #[test]
+    fn only_a_trigger_at_or_below_the_default_scales_keep_recent_down() {
+        // Small window: trigger 16K, default keep 20K would starve output.
+        assert_eq!(super::scaled_keep_recent(16_384, 20_000), Some(8192));
+        assert_eq!(super::scaled_keep_recent(20_000, 20_000), Some(10_000));
+        // Large windows keep the harness default untouched.
+        assert_eq!(super::scaled_keep_recent(20_001, 20_000), None);
+        assert_eq!(super::scaled_keep_recent(900_000, 20_000), None);
+        assert_eq!(super::scaled_keep_recent(0, 20_000), None);
+        // Bounded below so the latest tool result still fits the tail.
+        assert_eq!(super::scaled_keep_recent(4096, 20_000), Some(2048));
+        assert_eq!(super::scaled_keep_recent(2048, 20_000), Some(1024));
+    }
+}
+
+/// Who prepares a compaction in the background for a live session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackgroundCompaction {
+    /// Koko prepares a compacted copy of the session and switches to it.
+    #[default]
+    Koko,
+    /// The harness compacts beside the turn and swaps the result in itself
+    /// (Codex's async compaction, OpenCode 2.3.1+), so Koko prepares no copy.
+    Native,
+    /// The user's own harness settings turn background summaries off
+    /// (Claude Code's `precomputeCompactionEnabled: false`), so Koko prepares none.
+    OptedOut,
 }
 
 /// A provider-neutral description of tools that the daemon is willing to
@@ -404,6 +454,22 @@ pub struct DriverRuntimeTask {
     pub usage: Option<Usage>,
     pub stats: RuntimeTaskStats,
     pub capabilities: RuntimeTaskCapabilities,
+}
+
+pub(crate) fn background_command_label(command: &str) -> &str {
+    let mut lines = command.lines();
+    let first = lines.next().unwrap_or_default();
+    let delimiter = match first.trim() {
+        "@'" => "'@",
+        "@\"" => "\"@",
+        _ => return first,
+    };
+    lines
+        .find_map(|line| line.strip_prefix(delimiter))
+        .and_then(|tail| tail.trim_start().strip_prefix('|'))
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("PowerShell here-string")
 }
 
 #[derive(Debug, Clone)]
@@ -640,6 +706,10 @@ pub trait AgentSession: Send + Sync {
     /// Deliver explicit user input to the current turn without interrupting it.
     async fn steer(&self, _message_id: &str, _message: &UserMessage) -> Result<()> {
         Err(DriverError::Unsupported(NO_STEERING.into()))
+    }
+    /// Who prepares this session's background compaction.
+    fn background_compaction(&self) -> BackgroundCompaction {
+        BackgroundCompaction::Koko
     }
     /// Initiate native compaction; report completion through the usual turn events.
     async fn compact(&self) -> Result<()> {

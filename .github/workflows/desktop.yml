@@ -88,12 +88,11 @@ jobs:
             echo "::error::MACOS_SIGNING_P12_BASE64 and MACOS_SIGNING_P12_PASSWORD are not set; an ad-hoc app would ask every user for their keychain password again" >&2
             exit 1
           fi
-      - name: Download dist's archives from this run
+      - name: Download this target's dist archive and checksum
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: artifacts-build-local-*
+          name: artifacts-build-local-${{ env.KOKO_GPUIX_TARGET }}
           path: dist-binaries/archives
-          merge-multiple: true
       - name: Extract the daemon and CLI
         run: node scripts/dist-binaries.mjs --target "$KOKO_GPUIX_TARGET" --from dist-binaries/archives --out "$KOKO_BIN_DIR"
       - uses: ./.github/actions/setup-pnpm-apps
@@ -115,16 +114,6 @@ jobs:
           path: dist/koko-gpuix_*
           if-no-files-found: error
 
-  gpuix-wpe:
-    # The private WPE WebKit the Linux GPUIX packages carry for the embedded web
-    # view (WP10), from main's cache or built cold (about 92 minutes, alongside
-    # `binaries`); see gpuix-wpe.yml. Only `gpuix-linux` needs it, so it is a
-    # beta too: `optional` gives its job `continue-on-error` (a job that calls a
-    # workflow cannot set that itself).
-    uses: ./.github/workflows/gpuix-wpe.yml
-    with:
-      optional: true
-
   gpuix-linux:
     # Koko for x86_64 Linux (beta): an AppImage (the updater artifact),
     # a .deb and an .rpm (scripts/bundle-gpuix-linux.sh). It builds on
@@ -135,7 +124,6 @@ jobs:
     # then simply has no `linux-x86_64-gpuix` entry (scripts/updater-manifest.mjs
     # skips a missing AppImage). It runs whatever `gpuix-wpe` did, so a failed
     # WPE build fails this job instead of skipping it.
-    needs: gpuix-wpe
     if: github.event_name == 'push' && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
     continue-on-error: true
     name: bundle (gpuix x86_64-unknown-linux-gnu)
@@ -176,12 +164,11 @@ jobs:
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is required in the desktop signing environment" >&2
             exit 1
           fi
-      - name: Download dist's archives from this run
+      - name: Download this target's dist archive and checksum
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: artifacts-build-local-*
+          name: artifacts-build-local-${{ env.KOKO_DIST_TARGET }}
           path: dist-binaries/archives
-          merge-multiple: true
       - name: Extract the daemon and CLI
         run: node scripts/dist-binaries.mjs --target "$KOKO_DIST_TARGET" --from dist-binaries/archives --out "$KOKO_BIN_DIR"
       - uses: ./.github/actions/setup-pnpm-apps
@@ -301,12 +288,11 @@ jobs:
             echo "::error::TAURI_SIGNING_PRIVATE_KEY is required in the desktop signing environment" >&2
             exit 1
           fi
-      - name: Download dist's archives from this run
+      - name: Download this target's dist archive and checksum
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: artifacts-build-local-*
+          name: artifacts-build-local-${{ env.KOKO_GPUIX_TARGET }}
           path: dist-binaries/archives
-          merge-multiple: true
       - name: Extract the daemon and CLI
         run: node scripts/dist-binaries.mjs --target "$KOKO_GPUIX_TARGET" --from dist-binaries/archives --out "$KOKO_BIN_DIR"
       - uses: ./.github/actions/setup-pnpm-apps

@@ -36,6 +36,9 @@ use crate::{
 const MIN_VERSION: (u64, u64, u64) = (1, 10, 0);
 /// The v2 API Koko was built against; earlier 2.x builds predate it.
 const MIN_V2_VERSION: (u64, u64, u64) = (2, 2, 0);
+/// OpenCode writes the compaction summary in the background on its own from this
+/// version (`compaction.background`, on by default).
+const NATIVE_BACKGROUND_COMPACTION_VERSION: (u64, u64, u64) = (2, 3, 1);
 const MAX_SKILL_DISCOVERY_BYTES: usize = 8 * 1024 * 1024;
 const MODEL_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -238,20 +241,25 @@ fn api_for(version: (u64, u64, u64)) -> std::result::Result<Api, String> {
 /// Binary path -> (modification time, parsed version).
 type VersionCache = HashMap<PathBuf, (Option<std::time::SystemTime>, Option<(u64, u64, u64)>)>;
 
-/// The API of `bin`, cached by path and modification time. An unreadable
-/// version keeps the v1 path, as before v2 support.
-pub(crate) async fn api_of(bin: &Path) -> std::result::Result<Api, String> {
+/// The version of `bin`, cached by path and modification time.
+async fn cached_version(bin: &Path) -> Option<(u64, u64, u64)> {
     static CACHE: std::sync::Mutex<Option<VersionCache>> = std::sync::Mutex::new(None);
     let modified = std::fs::metadata(bin).and_then(|meta| meta.modified()).ok();
     let cached = CACHE.lock().unwrap().as_ref().and_then(|cache| cache.get(bin).cloned());
-    let version = match cached {
+    match cached {
         Some((stamp, version)) if stamp == modified && modified.is_some() => version,
         _ => {
             let version = version_of(bin, &["--version"]).await.and_then(|line| parse_semver(&line));
             CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(bin.to_path_buf(), (modified, version));
             version
         }
-    };
+    }
+}
+
+/// The API of `bin`, cached by path and modification time. An unreadable
+/// version keeps the v1 path, as before v2 support.
+pub(crate) async fn api_of(bin: &Path) -> std::result::Result<Api, String> {
+    let version = cached_version(bin).await;
     match version {
         // Spawning never rejected an old 1.x build; only 2.x and later are gated here.
         Some(version) if version.0 >= 2 => api_for(version),
@@ -406,7 +414,8 @@ impl AgentDriver for OpencodeDriver {
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession> {
         let bin = resolve(ProviderKind::Opencode, config.binary.as_ref())?;
         if api_of(&bin).await.map_err(DriverError::Unsupported)? == Api::V2 {
-            return v2::spawn(&bin, config).await;
+            let native_background = cached_version(&bin).await.is_some_and(|version| version >= NATIVE_BACKGROUND_COMPACTION_VERSION);
+            return v2::spawn(&bin, config, native_background).await;
         }
         let native_config = config
             .native_tool_bridge
@@ -888,19 +897,86 @@ pub(super) fn remember_windows(windows: &HashMap<String, u64>) {
     }
 }
 
+/// OpenCode's default recent-history amount kept verbatim beside a summary
+/// (`compaction.keep.tokens`; the legacy name is `preserve_recent_tokens`).
+const DEFAULT_KEEP_RECENT_TOKENS: u64 = 15_000;
+/// OpenCode's default buffer below the window when none is set: 15% of the
+/// window, at least 16K.
+fn default_buffer(window: u64) -> u64 {
+    (window * 15 / 100).max(16_000)
+}
+
 /// OpenCode compacts once the context passes the model's window less
 /// `compaction.buffer`, so a threshold needs the window. A model this daemon
 /// has not seen yet keeps OpenCode's default until the next launch.
+///
+/// On a small window the default keep-recent amount can reach past that
+/// trigger line, leaving no room for a summary plus usable output. Then the
+/// keep amount scales to half the trigger line (`scaled_keep_recent`), so
+/// compaction runs between a tool result and the next request and the latest
+/// tool result stays in the retained tail. Large windows set nothing new.
 pub(super) fn compaction_config(model: Option<&str>, tokens: Option<u64>) -> Option<Value> {
-    let (model, tokens) = (model?, tokens?);
-    let window = KNOWN_WINDOWS.lock().ok()?.get(model).copied()?;
-    (tokens < window).then(|| json!({ "auto": true, "buffer": window - tokens }))
+    let model = model?;
+    let window = KNOWN_WINDOWS.lock().ok()?.get(model).copied().filter(|window| *window > 0)?;
+    let mut config = serde_json::Map::new();
+    let trigger = match tokens {
+        Some(tokens) if tokens < window => {
+            config.insert("auto".into(), json!(true));
+            config.insert("buffer".into(), json!(window - tokens));
+            tokens
+        }
+        _ => {
+            // The default buffer can eat most of a small window, leaving a
+            // trigger line too low to summarize against. Cap it at half the
+            // window so compaction runs with output room after it.
+            let buffer = default_buffer(window).min(window / 2);
+            if buffer < default_buffer(window) {
+                config.insert("auto".into(), json!(true));
+                config.insert("buffer".into(), json!(buffer));
+            }
+            window - buffer
+        }
+    };
+    if let Some(keep) = crate::scaled_keep_recent(trigger, DEFAULT_KEEP_RECENT_TOKENS) {
+        config.insert("auto".into(), json!(true));
+        config.insert("keep".into(), json!({ "tokens": keep }));
+        config.insert("preserve_recent_tokens".into(), json!(keep));
+        tracing::info!(model, window, trigger, keep, "small window: scaling OpenCode keep-recent so compaction leaves output room");
+    }
+    (!config.is_empty()).then_some(Value::Object(config))
+}
+
+/// Whether the user's own inline config already sets the keep-recent amount
+/// (either name) or the buffer the trigger line is derived from. An explicit
+/// value is respected: Koko's scaled keep is dropped, never silently merged
+/// over it.
+fn explicit_compaction_knobs(raw: Option<&String>) -> bool {
+    let Some(raw) = raw else { return false };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else { return false };
+    let Some(section) = value.get("compaction").and_then(Value::as_object) else { return false };
+    ["keep", "preserve_recent_tokens", "buffer", "reserved"].iter().any(|key| section.contains_key(*key))
 }
 
 /// The inline config with `compaction` merged in, over the user's own inline
 /// config when Koko adds nothing else.
 pub(super) fn with_compaction(native: Option<String>, base: Option<&String>, compaction: Option<Value>) -> Result<Option<String>> {
-    let Some(compaction) = compaction else { return Ok(native) };
+    let Some(mut compaction) = compaction else { return Ok(native) };
+    if (explicit_compaction_knobs(base) || explicit_compaction_knobs(native.as_ref()))
+        && let Some(object) = compaction.as_object_mut()
+    {
+        // A scaled keep travels with its capped buffer; both give way to
+        // an explicit user value. A threshold buffer (no keep beside it)
+        // is Koko's own setting and stays.
+        if object.remove("keep").is_some() {
+            object.remove("buffer");
+        }
+        object.remove("preserve_recent_tokens");
+        // Nothing left but forcing auto-compaction on: leave the user's
+        // own config exactly as it was.
+        if object.len() == 1 && object.contains_key("auto") {
+            return Ok(native);
+        }
+    }
     let mut config = match native.as_ref().or(base) {
         Some(raw) => serde_json::from_str::<Value>(raw)
             .map_err(|error| DriverError::Unsupported(format!("OPENCODE_CONFIG_CONTENT is not valid JSON: {error}")))?,
@@ -915,6 +991,29 @@ pub(super) fn with_compaction(native: Option<String>, base: Option<&String>, com
     };
     section.extend(compaction.as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
     serde_json::to_string(&config).map(Some).map_err(|error| DriverError::Other(error.into()))
+}
+
+/// OpenCode 2.3.1+ writes its compaction summary in the background unless told
+/// not to. With "Compact in the background" off, Koko tells it not to; with it
+/// on, OpenCode's own config (an explicit `background: false` or `auto: false`
+/// included) is left alone. An inline config Koko can't read, such as one with an
+/// unquoted `{env:…}` substitution, is passed on unchanged.
+pub(super) fn with_background(native: Option<String>, base: Option<&String>, background: bool) -> Option<String> {
+    if background {
+        return native;
+    }
+    let mut config = match native.as_ref().or(base) {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(config) => config,
+            Err(_) => return native,
+        },
+        None => json!({}),
+    };
+    let Some(object) = config.as_object_mut() else { return native };
+    let section = object.entry("compaction").or_insert_with(|| json!({}));
+    let Some(section) = section.as_object_mut() else { return native };
+    section.insert("background".into(), json!(false));
+    serde_json::to_string(&config).ok().or(native)
 }
 
 /// The inline config with the Koko MCP server added. Both APIs read this
@@ -3279,6 +3378,38 @@ pub(crate) mod compaction_tests {
     }
 
     #[test]
+    fn a_small_window_scales_keep_recent_below_the_trigger_line() {
+        // 32K window: buffer 16K, trigger 16,768, default keep 15K fits.
+        super::remember_windows(&[("vendor/small-32k".to_string(), 32_768)].into_iter().collect());
+        assert_eq!(super::compaction_config(Some("vendor/small-32k"), None), None);
+        // 24K window: the 16K default buffer caps at half the window, the
+        // 12,288 trigger is below the 15K default keep, so keep halves the
+        // trigger and a summary plus output room remain.
+        super::remember_windows(&[("vendor/small-24k".to_string(), 24_576)].into_iter().collect());
+        assert_eq!(
+            super::compaction_config(Some("vendor/small-24k"), None),
+            Some(json!({ "auto": true, "buffer": 12288, "keep": { "tokens": 6144 }, "preserve_recent_tokens": 6144 }))
+        );
+        // 16K window: the default buffer eats the window, so it caps at
+        // half and compaction can run at all.
+        super::remember_windows(&[("vendor/small-16k".to_string(), 16_384)].into_iter().collect());
+        assert_eq!(
+            super::compaction_config(Some("vendor/small-16k"), None),
+            Some(json!({ "auto": true, "buffer": 8192, "keep": { "tokens": 4096 }, "preserve_recent_tokens": 4096 }))
+        );
+        // An explicit user keep or buffer in the inline config is respected:
+        // the scaled keep is dropped, never merged over it.
+        let scaled = super::compaction_config(Some("vendor/small-24k"), None);
+        for base in [
+            r#"{"compaction":{"keep":{"tokens":9000}}}"#.to_string(),
+            r#"{"compaction":{"preserve_recent_tokens":9000}}"#.to_string(),
+            r#"{"compaction":{"buffer":2000}}"#.to_string(),
+        ] {
+            assert_eq!(super::with_compaction(None, Some(&base), scaled.clone()).unwrap(), None, "{base}");
+        }
+    }
+
+    #[test]
     fn compaction_merges_into_the_inline_config_without_dropping_the_users_keys() {
         let base = r#"{"model":"anthropic/x","compaction":{"prune":true}}"#.to_string();
         let compaction = Some(json!({ "auto": true, "buffer": 500 }));
@@ -3289,6 +3420,27 @@ pub(crate) mod compaction_tests {
         let merged: Value = serde_json::from_str(&super::with_compaction(Some(native), Some(&base), compaction).unwrap().unwrap()).unwrap();
         assert_eq!(merged, json!({ "mcp": { "koko": {} }, "compaction": { "auto": true, "buffer": 500 } }));
         assert_eq!(super::with_compaction(None, Some(&base), None).unwrap(), None, "nothing to add: the user's env stays as it is");
+    }
+
+    #[test]
+    fn opencodes_own_background_summary_follows_the_labs_switch() {
+        let base = r#"{"model":"anthropic/x","compaction":{"auto":true}}"#.to_string();
+        // On: OpenCode's own config decides, an explicit opt-out included.
+        assert_eq!(super::with_background(None, Some(&base), true), None, "switch on: the user's env stays as it is");
+        let native = r#"{"compaction":{"buffer":500}}"#.to_string();
+        assert_eq!(super::with_background(Some(native.clone()), Some(&base), true), Some(native.clone()));
+        // Off: OpenCode is told not to write one, over the user's inline config or Koko's own.
+        let off: Value = serde_json::from_str(&super::with_background(None, Some(&base), false).unwrap()).unwrap();
+        assert_eq!(off, json!({ "model": "anthropic/x", "compaction": { "auto": true, "background": false } }));
+        let off: Value = serde_json::from_str(&super::with_background(Some(native), Some(&base), false).unwrap()).unwrap();
+        assert_eq!(off, json!({ "compaction": { "buffer": 500, "background": false } }));
+        let off: Value = serde_json::from_str(&super::with_background(None, None, false).unwrap()).unwrap();
+        assert_eq!(off, json!({ "compaction": { "background": false } }));
+        // An inline config Koko can't read is passed on as it is.
+        let substituted = r#"{"compaction": {env:COMPACTION}}"#.to_string();
+        assert_eq!(super::with_background(None, Some(&substituted), false), None);
+        let odd = r#"{"compaction": true}"#.to_string();
+        assert_eq!(super::with_background(None, Some(&odd), false), None);
     }
 
     pub(crate) async fn verify_deny_and_cancel() {

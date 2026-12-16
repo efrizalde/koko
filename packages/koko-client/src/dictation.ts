@@ -287,31 +287,153 @@ const NO_SPACE_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/
 // danda, and the Arabic question mark, comma, and semicolon plus the Urdu
 // full stop.
 const WORD_END_PUNCTUATION = new Set(["।", "॥", "؟", "،", "؛", "۔", ".", "!", "?", ",", ";", ":"]);
-const OPENING_PUNCTUATION = new Set(["(", "[", "{", "“", "‘", '"', "'"]);
+const OPENING_PUNCTUATION = new Set(["(", "[", "{", '"', "'"]);
 const CLOSING_PUNCTUATION = new Set([")", "]", "}", "”", "’", ".", "!", "?", ",", ";", ":", "%"]);
+// Guillemets open in one language and close in another («mot» in French,
+// »Wort« in German), and the high curly quotes do the same (“hello” in
+// English, „Wort“ in German), so their direction cannot come from the
+// glyph alone. The low quotes „ and ‚ always open, never close. An
+// ellipsis attaches to the word before it and ends that word.
+const GUILLEMETS = new Set(["«", "»", "‹", "›"]);
+const HIGH_QUOTES = new Set(["“", "‘"]);
+const LOW_OPENING_QUOTES = new Set(["„", "‚"]);
+const ELLIPSIS = "…";
+// A no-break space (including the narrow one French typography uses)
+// between a quote mark and its word counts as hugging that word; a
+// regular space is spacing, not hugging.
+const NO_BREAK_SPACES = new Set(["\u00a0", "\u202f", "\u2007"]);
 
 export type DictationLanguageMode = "automatic" | "spaced" | "unspaced";
+
+// Quote marks and the ellipsis also earn a space on their outer side
+// (after a closing mark, before an opening one); brackets and other
+// closing punctuation keep the spacing they already had.
+type MarkDirection = "opening" | "closing" | "opening-quote" | "closing-quote" | "ambiguous" | null;
+
+function firstChar(text: string): string {
+  return [...text][0] ?? "";
+}
+
+function lastChar(text: string): string {
+  return [...text].at(-1) ?? "";
+}
+
+function isWordChar(char: string): boolean {
+  return /[\p{L}\p{M}\p{N}_]/u.test(char);
+}
+
+/**
+ * Whether the text before a mark hugs it: a word (or its closing
+ * punctuation) directly against the mark, or set off only by a
+ * no-break space.
+ */
+function hugsLeft(context: string): boolean {
+  const chars = [...context];
+  const last = chars.at(-1) ?? "";
+  const neighbour = NO_BREAK_SPACES.has(last) ? (chars.at(-2) ?? "") : last;
+  return (
+    isWordChar(neighbour) ||
+    CLOSING_PUNCTUATION.has(neighbour) ||
+    WORD_END_PUNCTUATION.has(neighbour) ||
+    neighbour === ELLIPSIS
+  );
+}
+
+/**
+ * Whether the text after a mark hugs it, mirroring `hugsLeft`.
+ */
+function hugsRight(context: string): boolean {
+  const chars = [...context];
+  const first = chars[0] ?? "";
+  const neighbour = NO_BREAK_SPACES.has(first) ? (chars[1] ?? "") : first;
+  return (
+    isWordChar(neighbour) ||
+    OPENING_PUNCTUATION.has(neighbour) ||
+    LOW_OPENING_QUOTES.has(neighbour)
+  );
+}
+
+/**
+ * The direction of the mark between two pieces of its own text. A
+ * guillemet or high quote that hugs a word on one side only opens or
+ * closes accordingly; one that hugs both sides or neither (spaced on
+ * both sides, for example) is ambiguous and must not be guessed.
+ */
+function contextualDirection(mark: string, leftContext: string, rightContext: string): MarkDirection {
+  if (LOW_OPENING_QUOTES.has(mark)) return "opening-quote";
+  if (GUILLEMETS.has(mark) || HIGH_QUOTES.has(mark)) {
+    const left = hugsLeft(leftContext);
+    const right = hugsRight(rightContext);
+    if (left && !right) return "closing-quote";
+    if (right && !left) return "opening-quote";
+    return "ambiguous";
+  }
+  if (OPENING_PUNCTUATION.has(mark)) return "opening";
+  if (mark === "”" || mark === "’" || mark === ELLIPSIS) return "closing-quote";
+  if (CLOSING_PUNCTUATION.has(mark)) return "closing";
+  return null;
+}
+
+/**
+ * The direction a mark takes with no surrounding text to judge by, for
+ * the pairwise check below: the French and English defaults. Insertion
+ * itself always has context and never falls back to this guess.
+ */
+function defaultDirection(mark: string): MarkDirection {
+  if (mark === "«" || mark === "‹") return "opening-quote";
+  if (mark === "»" || mark === "›") return "closing-quote";
+  if (HIGH_QUOTES.has(mark)) return "opening-quote";
+  return contextualDirection(mark, "", "");
+}
+
+function boundaryNeedsSpace(
+  leftText: string,
+  rightText: string,
+  leftDirection: MarkDirection,
+  rightDirection: MarkDirection,
+  mode: DictationLanguageMode,
+): boolean {
+  const left = lastChar(leftText);
+  const right = firstChar(rightText);
+  if (!left || !right) return false;
+  if (/\s/u.test(left) || /\s/u.test(right)) return false;
+  // An ambiguous quote mark is left as dictated: no space is added
+  // against it rather than guessing which way it points.
+  if (leftDirection === "ambiguous" || rightDirection === "ambiguous") return false;
+  if (leftDirection === "opening" || leftDirection === "opening-quote") return false;
+  if (rightDirection === "closing" || rightDirection === "closing-quote") return false;
+  if (WORD_END_PUNCTUATION.has(left)) return true;
+  // A closing mark (a closing guillemet or quote, an ellipsis) ends its
+  // word, and an opening mark takes a space before it, but neither
+  // forces a space into a CJK boundary in automatic mode.
+  if (leftDirection === "closing-quote") return mode === "spaced" || !NO_SPACE_SCRIPT.test(right);
+  if (rightDirection === "opening-quote") return mode === "spaced" || !NO_SPACE_SCRIPT.test(left);
+  if (mode === "spaced") return true;
+  if (mode === "unspaced") return false;
+  if (NO_SPACE_SCRIPT.test(left) || NO_SPACE_SCRIPT.test(right)) return false;
+  return WORD_SEPARATED.test(left) || WORD_SEPARATED.test(right);
+}
 
 /**
  * Whether a space belongs between two adjacent characters at an insertion
  * boundary. In automatic mode the scripts on both sides decide; an
  * explicit language choice overrides the script guess but never the
- * punctuation rules.
+ * punctuation rules. With no surrounding text, guillemets and high
+ * quotes take their French and English defaults; `insertTranscript`
+ * judges them by which side hugs a word instead.
  */
 export function needsSpaceBetween(
   left: string,
   right: string,
   mode: DictationLanguageMode = "automatic",
 ): boolean {
-  if (!left || !right) return false;
-  if (/\s/u.test(left) || /\s/u.test(right)) return false;
-  if (OPENING_PUNCTUATION.has(left)) return false;
-  if (CLOSING_PUNCTUATION.has(right)) return false;
-  if (WORD_END_PUNCTUATION.has(left)) return true;
-  if (mode === "spaced") return true;
-  if (mode === "unspaced") return false;
-  if (NO_SPACE_SCRIPT.test(left) || NO_SPACE_SCRIPT.test(right)) return false;
-  return WORD_SEPARATED.test(left) || WORD_SEPARATED.test(right);
+  return boundaryNeedsSpace(
+    left,
+    right,
+    defaultDirection(lastChar(left)),
+    defaultDirection(firstChar(right)),
+    mode,
+  );
 }
 
 export interface TranscriptInsertion {
@@ -324,7 +446,11 @@ export interface TranscriptInsertion {
  * Insert a transcript into an existing draft at the cursor. Existing draft
  * content is preserved verbatim on both sides; spacing is added only where
  * the boundary scripts call for it, so mixed-language drafts keep their
- * spacing and CJK drafts gain none.
+ * spacing and CJK drafts gain none. Quote marks at either boundary are
+ * judged by which side of them hugs a word in their own text (the draft
+ * for a mark already there, the transcript for a mark it brings), with a
+ * no-break space counting as hugging; a mark spaced on both sides is
+ * left as dictated.
  */
 export function insertTranscript(
   draft: string,
@@ -337,10 +463,28 @@ export function insertTranscript(
   if (!text) return { text: draft, cursor: at };
   const before = draft.slice(0, at);
   const after = draft.slice(at);
-  const leftChar = [...before].at(-1) ?? "";
-  const rightChar = [...after][0] ?? "";
-  const lead = needsSpaceBetween(leftChar, [...text][0] ?? "", mode) ? " " : "";
-  const trail = needsSpaceBetween([...text].at(-1) ?? "", rightChar, mode) ? " " : "";
+  const beforeMark = lastChar(before);
+  const textFirstMark = firstChar(text);
+  const textLastMark = lastChar(text);
+  const afterMark = firstChar(after);
+  const lead = boundaryNeedsSpace(
+    before,
+    text,
+    contextualDirection(beforeMark, before.slice(0, before.length - beforeMark.length), after),
+    contextualDirection(textFirstMark, "", text.slice(textFirstMark.length)),
+    mode,
+  )
+    ? " "
+    : "";
+  const trail = boundaryNeedsSpace(
+    text,
+    after,
+    contextualDirection(textLastMark, text.slice(0, text.length - textLastMark.length), ""),
+    contextualDirection(afterMark, before, after.slice(afterMark.length)),
+    mode,
+  )
+    ? " "
+    : "";
   const inserted = `${lead}${text}${trail}`;
   return { text: before + inserted + after, cursor: at + lead.length + text.length };
 }

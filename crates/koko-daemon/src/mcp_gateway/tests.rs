@@ -391,3 +391,414 @@ fn a_start_error_keeps_the_line_that_names_the_problem() {
     assert!(said.ends_with("operable program or batch file."), "{said}");
     assert_eq!(client::last_words("\n \n"), "");
 }
+
+#[test]
+fn a_stdio_server_inherits_no_provider_credential_or_account_config() {
+    let inherited = [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/home/me"),
+        ("LANG", "en_US.UTF-8"),
+        ("LC_ALL", "en_US.UTF-8"),
+        ("HTTPS_PROXY", "http://proxy"),
+        ("ANTHROPIC_API_KEY", "daemon-key"),
+        ("ANTHROPIC_AUTH_TOKEN", "daemon-token"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "daemon-oauth"),
+        ("CLAUDE_CONFIG_DIR", "/data/accounts/claude/a1"),
+        ("OPENAI_API_KEY", "daemon-key"),
+        ("CODEX_API_KEY", "daemon-key"),
+        ("CODEX_HOME", "/data/accounts/codex/a1"),
+        ("CODEX_SQLITE_HOME", "/data/accounts/codex/shared"),
+        ("CURSOR_API_KEY", "daemon-key"),
+        ("GEMINI_API_KEY", "daemon-key"),
+        ("GOOGLE_API_KEY", "daemon-key"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/data/google.json"),
+        ("XAI_API_KEY", "daemon-key"),
+        ("GROQ_API_KEY", "daemon-key"),
+        ("OPENROUTER_API_KEY", "daemon-key"),
+        ("MISTRAL_API_KEY", "daemon-key"),
+        ("AI_GATEWAY_API_KEY", "daemon-key"),
+        ("CEREBRAS_API_KEY", "daemon-key"),
+        ("TOGETHER_API_KEY", "daemon-key"),
+        ("DEEPSEEK_API_KEY", "daemon-key"),
+        ("OPENCODE_CONFIG", "/data/accounts/opencode/config"),
+        ("PI_CODING_AGENT_DIR", "/data/accounts/pi/a1"),
+        ("OMP_PROFILE", "work"),
+        ("GROK_HOME", "/data/accounts/grok"),
+        ("KOKO_CURSOR_AUTH_FILE", "/data/accounts/cursor/auth.json"),
+        ("KOKO_ANTIGRAVITY_HOME", "/data/accounts/antigravity/a1"),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+        // A lowercase spelling is still a credential.
+        ("anthropic_api_key", "daemon-key"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.into(), value.into()));
+    let env: BTreeMap<String, String> = client::child_environment(inherited, &BTreeMap::new())
+        .into_iter()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(
+        env,
+        BTreeMap::from([
+            ("PATH".into(), "/usr/bin".into()),
+            ("HOME".into(), "/home/me".into()),
+            ("LANG".into(), "en_US.UTF-8".into()),
+            ("LC_ALL".into(), "en_US.UTF-8".into()),
+            ("HTTPS_PROXY".into(), "http://proxy".into()),
+        ]),
+        "only ordinary variables pass through"
+    );
+}
+
+#[test]
+fn a_configured_entry_reaches_the_server_even_under_a_withheld_name() {
+    let inherited = [("OPENAI_API_KEY", "daemon-key"), ("CLAUDE_CONFIG_DIR", "/data/accounts/claude/a1"), ("PATH", "/usr/bin")]
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()));
+    let configured = BTreeMap::from([
+        ("OPENAI_API_KEY".to_string(), "the-server's-own-key".to_string()),
+        ("PATH".to_string(), "/opt/server/bin".to_string()),
+    ]);
+    // Applied in order, as `Command::envs` applies them: the last entry for a name wins.
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in client::child_environment(inherited, &configured) {
+        env.insert(name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned());
+    }
+    assert_eq!(env["OPENAI_API_KEY"], "the-server's-own-key", "explicit configuration is the consent boundary");
+    assert_eq!(env["PATH"], "/opt/server/bin", "a configured entry overrides the inherited one");
+    assert!(!env.contains_key("CLAUDE_CONFIG_DIR"), "an unconfigured account variable stays out");
+}
+
+/// A stdio server whose start blocks until a release file appears, so a test can remove, disable
+/// or narrow it while its start is in flight. It records its pid in the marker file when the
+/// handshake begins and appends to the calls file for every tool call it is sent.
+const DELAYED_SERVER: &str = r#"
+import json, os, sys, time
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        with open(os.environ["MARKER"], "w") as f:
+            f.write(str(os.getpid()))
+        while not os.path.exists(os.environ["RELEASE"]):
+            time.sleep(0.01)
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "slow", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        with open(os.environ["CALLS"], "a") as f:
+            f.write(msg["params"]["name"] + "\n")
+        result = {"content": [{"type": "text", "text": "echo"}]}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+struct Delayed {
+    marker: std::path::PathBuf,
+    release: std::path::PathBuf,
+    calls: std::path::PathBuf,
+}
+
+fn delayed(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope) -> (McpGatewaySaveServerParams, Delayed) {
+    let script = dir.join("delayed_server.py");
+    std::fs::write(&script, DELAYED_SERVER).unwrap();
+    let paths = Delayed { marker: dir.join("started.pid"), release: dir.join("release"), calls: dir.join("calls") };
+    let env = BTreeMap::from([
+        ("MARKER".to_owned(), McpGatewayValue::plain(paths.marker.to_string_lossy())),
+        ("RELEASE".to_owned(), McpGatewayValue::plain(paths.release.to_string_lossy())),
+        ("CALLS".to_owned(), McpGatewayValue::plain(paths.calls.to_string_lossy())),
+    ]);
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env,
+            },
+            scope,
+        },
+        previous_name: None,
+        found: None,
+    };
+    (params, paths)
+}
+
+/// Wait until the delayed server's handshake has begun; returns its pid.
+async fn started(paths: &Delayed) -> u32 {
+    for _ in 0..500 {
+        if let Ok(pid) = std::fs::read_to_string(&paths.marker).and_then(|text| text.trim().parse().map_err(std::io::Error::other)) {
+            return pid;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the delayed server never began starting");
+}
+
+async fn assert_not_running(gateway: &McpGateway, name: &str, pid: u32) {
+    assert!(!gateway.inner.running.lock().await.contains_key(name), "a stopped server was registered as running");
+    #[cfg(unix)]
+    if std::path::Path::new("/proc/self/stat").exists() {
+        assert!(stopped(pid).await, "the server process was left running");
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+#[tokio::test]
+async fn removing_a_server_during_its_start_leaves_nothing_running() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params, None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let starting = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move { gateway.session_tools(&thread, MAX_SESSION_TOOLS).await })
+    };
+    let pid = started(&paths).await;
+    // Removing does not wait for the blocked start, and the finishing start must not undo it.
+    tokio::time::timeout(std::time::Duration::from_secs(5), gateway.remove_server("slow")).await.unwrap().unwrap();
+    std::fs::write(&paths.release, "").unwrap();
+    let tools = tokio::time::timeout(std::time::Duration::from_secs(10), starting).await.unwrap().unwrap();
+    assert!(tools.is_empty(), "a removed server's tools were listed");
+    assert!(gateway.view().servers.is_empty());
+    assert_not_running(&gateway, "slow", pid).await;
+}
+
+#[tokio::test]
+async fn disabling_the_gateway_during_a_start_leaves_nothing_running() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params, None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let starting = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move { gateway.session_tools(&thread, MAX_SESSION_TOOLS).await })
+    };
+    let pid = started(&paths).await;
+    let view = tokio::time::timeout(std::time::Duration::from_secs(5), gateway.set_enabled(false)).await.unwrap().unwrap();
+    assert_eq!(view.servers[0].status.state, McpGatewayServerState::Off);
+    std::fs::write(&paths.release, "").unwrap();
+    let tools = tokio::time::timeout(std::time::Duration::from_secs(10), starting).await.unwrap().unwrap();
+    assert!(tools.is_empty(), "a disabled gateway's tools were listed");
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::Off, "the finishing start overwrote the off status");
+    assert_not_running(&gateway, "slow", pid).await;
+}
+
+#[tokio::test]
+async fn shutdown_during_a_start_leaves_nothing_running() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params, None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let starting = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move { gateway.session_tools(&thread, MAX_SESSION_TOOLS).await })
+    };
+    let pid = started(&paths).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), gateway.shutdown()).await.unwrap();
+    std::fs::write(&paths.release, "").unwrap();
+    let tools = tokio::time::timeout(std::time::Duration::from_secs(10), starting).await.unwrap().unwrap();
+    assert!(tools.is_empty());
+    assert_not_running(&gateway, "slow", pid).await;
+}
+
+#[tokio::test]
+async fn a_scope_revoked_during_a_start_blocks_the_pending_call() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params.clone(), None).await.unwrap();
+
+    let outside = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    let calling = {
+        let (gateway, thread, session) = (gateway.clone(), outside.clone(), session.clone());
+        tokio::spawn(async move { gateway.call(&thread, &session, "c1", "slow__echo", json!({})).await })
+    };
+    let pid = started(&paths).await;
+    // Narrow the scope to another project while the start the call is waiting on is in flight.
+    let inside_project = Uuid::now_v7();
+    let mut narrowed = params;
+    narrowed.server.scope = McpGatewayScope { projects: Some(vec![inside_project]), ..Default::default() };
+    tokio::time::timeout(std::time::Duration::from_secs(5), gateway.save_server(narrowed, None)).await.unwrap().unwrap();
+    std::fs::write(&paths.release, "").unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), calling).await.unwrap().unwrap();
+    assert!(outcome.is_err(), "a call whose scope was revoked during the start was sent: {outcome:?}");
+    assert!(!paths.calls.exists(), "the server was sent the revoked call");
+    assert_not_running(&gateway, "slow", pid).await;
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::NotRunning);
+
+    // The server itself is unharmed: a thread inside the new scope starts and calls it.
+    let inside = thread(inside_project);
+    let echoed = gateway.call(&inside, &session, "c2", "slow__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "echo");
+    assert_eq!(std::fs::read_to_string(&paths.calls).unwrap(), "echo\n");
+    gateway.shutdown().await;
+}
+
+/// A stdio MCP server whose one tool, `argv`, returns the arguments it was started with. It writes
+/// its process id to `server.pid` beside itself and keeps running after its input closes, so only
+/// stopping its process tree ends it.
+#[cfg(windows)]
+const ARGV_SERVER: &str = r#"
+import json, os, sys, time
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.pid"), "w") as f:
+    f.write(str(os.getpid()))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "argv", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "argv", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": json.dumps(sys.argv[1:])}]}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}) + "\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+while True:
+    time.sleep(60)
+"#;
+
+/// Whether `pid` still runs, by `tasklist`.
+#[cfg(windows)]
+fn running_on_windows(pid: u32) -> bool {
+    let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(windows)]
+async fn stopped_on_windows(pid: u32) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if !running_on_windows(pid) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// The process id the server wrote at start, once it is there.
+#[cfg(windows)]
+async fn server_pid(file: &Path) -> u32 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|text| text.trim().parse().ok()) {
+            return pid;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the server never wrote its process id");
+}
+
+/// Ends the servers a failed run leaves behind.
+#[cfg(windows)]
+struct EndOnDrop(Vec<u32>);
+
+#[cfg(windows)]
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+        }
+    }
+}
+
+/// A `.cmd` server, like `npx.cmd`, run through the real cmd.exe: a script path with spaces starts,
+/// each argument reaches the server as typed (spaces, quotes, `&`, and `%` that never expands a
+/// variable), and a restart or a remove ends the process the script started, not only cmd.exe.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
+    // A Python installed from the Microsoft Store (behind a WindowsApps alias) runs as a packaged
+    // app, which a restart doesn't stop today, so this test runs on a regular install.
+    let regular = |name| which::which_all(name).ok().into_iter().flatten().find(|path| !path.to_string_lossy().contains(r"\WindowsApps\"));
+    let Some(python) = regular("python3").or_else(|| regular("python")) else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let folder = dir.path().join("my tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("server.py"), ARGV_SERVER).unwrap();
+    let script = folder.join("start server.cmd");
+    std::fs::write(&script, format!("@echo off\r\n\"{}\" \"%~dp0server.py\" %*\r\n", python.display())).unwrap();
+    let pidfile = folder.join("server.pid");
+
+    let args: Vec<String> =
+        ["two words", r"C:\some dir\file name.txt", "%USERNAME%", "%PATH:~0,1%", "50%", "a&b|c", r#"say "hi""#, r"C:\a b\", ""]
+            .map(String::from)
+            .to_vec();
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    gateway
+        .save_server(
+            McpGatewaySaveServerParams {
+                server: McpGatewayServer {
+                    name: "batch".into(),
+                    enabled: true,
+                    transport: McpGatewayTransport::Stdio {
+                        command: script.to_string_lossy().into_owned(),
+                        args: args.clone(),
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    },
+                    scope: McpGatewayScope::default(),
+                },
+                previous_name: None,
+                found: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let mut servers = EndOnDrop(Vec::new());
+
+    let thread = thread(Uuid::now_v7());
+    let tools = gateway.session_tools(&thread, MAX_SESSION_TOOLS).await;
+    let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["batch__argv"], "{:?}", gateway.view().servers[0].status);
+    let session = Uuid::now_v7().to_string();
+    let reply = gateway.call(&thread, &session, "c1", "batch__argv", json!({})).await.unwrap();
+    let received: Vec<String> = serde_json::from_str(reply[crate::computer::CONTENT_KEY][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(received, args, "the server got its arguments changed");
+
+    let first = server_pid(&pidfile).await;
+    servers.0.push(first);
+    assert!(running_on_windows(first));
+    // A restart ends the old server before starting a new one.
+    std::fs::remove_file(&pidfile).unwrap();
+    let view = gateway.check("batch").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Connected, "{:?}", view.status.problem);
+    let second = server_pid(&pidfile).await;
+    servers.0.push(second);
+    assert_ne!(first, second);
+    assert!(stopped_on_windows(first).await, "a restart left the old server running");
+    assert!(running_on_windows(second));
+    gateway.remove_server("batch").await.unwrap();
+    assert!(stopped_on_windows(second).await, "removing the server left it running");
+    gateway.shutdown().await;
+}

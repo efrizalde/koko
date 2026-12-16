@@ -242,7 +242,7 @@ let disclosureGeneration = 2_000_000
 let instantUntil = 0
 /** The next folds to open within a moment open instantly (a find jump opens the folds around its match). */
 export function skipCollapseMotion(ms = 400) { instantUntil = performance.now() + ms }
-export function Collapse({ open, children, height: known, testId, closeDuration }: { open: boolean; children: ReactNode; height?: number; testId?: string; /** Closing is faster than opening when set (toasts leave in 160 ms). */ closeDuration?: number }) {
+export function Collapse({ open, children, height: known, testId, closeDuration, instant }: { instant?: boolean; open: boolean; children: ReactNode; height?: number; testId?: string; /** Closing is faster than opening when set (toasts leave in 160 ms). */ closeDuration?: number }) {
   const renderer = useGpuixRequired()
   const inner = useRef<PublicInstance>(null)
   // 'open': natural height. 'opening'/'closing': tweening. 'closed': unmounted.
@@ -259,7 +259,7 @@ export function Collapse({ open, children, height: known, testId, closeDuration 
   }
 
   useLayoutEffect(() => {
-    if (REDUCED_MOTION || (open && performance.now() < instantUntil)) {
+    if (instant || REDUCED_MOTION || (open && performance.now() < instantUntil)) {
       setPhase(open ? 'open' : 'closed')
       return
     }
@@ -299,7 +299,7 @@ export function Collapse({ open, children, height: known, testId, closeDuration 
   }, [phase, to, generation])
 
   const nativeGeneration = useMemo(() => ++disclosureGeneration, [phase, from, to, generation])
-  if (REDUCED_MOTION) return open ? <div testId={testId} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>{children}</div> : null
+  if (instant || REDUCED_MOTION) return open ? <div testId={testId} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>{children}</div> : null
   if (phase === 'closed') return null
   // One element carries the content from the start of an opening through its
   // whole open life, so settling never remounts the children (their state

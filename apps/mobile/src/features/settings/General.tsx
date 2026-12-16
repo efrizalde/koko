@@ -73,6 +73,12 @@ function GeneralBody() {
         footer="Removes clean, merged worktrees after you archive a thread. Branches and conversations stay; continuing a thread restores its folder."
       >
         <ToggleRow
+          title="Fetch the base branch"
+          subtitle="New worktrees start from the newest remote commit when the local base branch is only behind it. A slow or unreachable remote never blocks a chat."
+          value={settings.fetch_base_branch ?? true}
+          onChange={(value) => set({ fetch_base_branch: value })}
+        />
+        <ToggleRow
           title="Remove eligible archived worktrees"
           value={settings.automatic_worktree_cleanup ?? false}
           onChange={(value) => set({ automatic_worktree_cleanup: value })}

@@ -174,7 +174,8 @@ impl Orchestrator {
                             })?;
                         starts.insert(member.path.clone(), after);
                     }
-                    let (worktree, members) = self.create_group_workspace(&project, fork_id, source.members.clone(), &starts, None).await?;
+                    let (worktree, members) =
+                        self.create_group_workspace(&project, fork_id, source.members.clone(), &starts, None, None).await?;
                     let cwd = worktree.path.clone();
                     (Some(worktree), cwd, members)
                 } else {
@@ -183,7 +184,7 @@ impl Orchestrator {
                             "There's no checkpoint for this turn, so the fork can't start from its files. Fork into the same folder instead."
                         ));
                     };
-                    let worktree = self.create_worktree(&project, fork_id, Some(after)).await?;
+                    let worktree = self.create_worktree(&project, fork_id, Some(after), None).await?;
                     let cwd = worktree.path.clone();
                     (Some(worktree), cwd, Vec::new())
                 }

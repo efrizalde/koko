@@ -944,7 +944,7 @@ impl Orchestrator {
                     };
                     starts.insert(target.repo_path().to_string(), base);
                 }
-                let (worktree, members) = self.create_group_workspace(&project, child_id, template, &starts, None).await?;
+                let (worktree, members) = self.create_group_workspace(&project, child_id, template, &starts, None, None).await?;
                 let base = members.iter().filter(|m| m.included).find_map(|m| m.base_commit.clone());
                 let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members);
                 (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch), members, Some(guard))
@@ -1793,7 +1793,10 @@ impl Orchestrator {
         cap_batch(&mut items);
         if matches!(parent.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) && harness_supports_steer(parent.provider.kind) {
             let message = UserMessage { parts: vec![ContentPart::AgentResults { items: items.clone() }] };
-            match self.steer_from(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: parent_id, message }, SteerSource::Koko).await {
+            match self
+                .steer_from(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: parent_id, message }, SteerSource::Koko, None)
+                .await
+            {
                 Ok(_) => return Ok(()),
                 Err(error) => tracing::debug!(%parent_id, %error, "steering agent results failed; queueing them instead"),
             }

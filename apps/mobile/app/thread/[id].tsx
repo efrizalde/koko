@@ -1,7 +1,7 @@
 import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from "../../../../packages/koko-client/src/historyPaging";
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
 import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
-import { canSteer } from "../../../../packages/koko-client/src/steering";
+import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import { ChatFileContext } from "../../src/state/chatFileContext";
 import { randomUUID } from "expo-crypto";
@@ -11,10 +11,11 @@ import {
 } from "@legendapp/list/react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Platform, View, useWindowDimensions } from "react-native";
+import { AppState, Keyboard, Platform, View, useWindowDimensions } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, useSharedValue } from "react-native-reanimated";
-import { ApprovalPanel, AsyncQuestions } from "../../src/features/Approvals";
+import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
+import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
 import { Composer } from "../../src/features/Composer";
 import { ArchivedBar } from "../../src/features/ArchivedBar";
 import { InspectorColumn } from "../../src/features/Inspector";
@@ -86,6 +87,16 @@ import { waitingLabel } from "../../../../packages/koko-client/src/pendingSends"
 import { Working } from "../../src/ui/Working";
 import { useSendTransition } from "../../src/components/liquid/SendTransition";
 import { createOutgoingProjection } from "../../src/state/sendTransition";
+import {
+  advanceSendHold,
+  createSendHold,
+  maintainAtEnd,
+  shouldInstantRepin,
+  workingSlotShown,
+  SEND_HOLD_CAP_MS,
+  type SendHold,
+  type SendHoldEvent,
+} from "../../src/state/sendHoldModel";
 
 const followOptions = { animated: false };
 const anchorOptions = { data: true, size: true };
@@ -281,6 +292,15 @@ function ThreadScreenBody() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const app = useApp();
   const snapshot = useThread(id);
+  // Pending questions hoist into one sheet above the composer (#599); other
+  // approvals stay inline in the transcript.
+  const [questionCollapseSignal, setQuestionCollapseSignal] = useState(0);
+  const questionApprovals = snapshot.pendingApprovals.filter(isQuestionApproval);
+  const questionIds = [
+    ...questionApprovals.map((a) => a.id),
+    ...(snapshot.pendingQuestions ?? []).map((q) => q.id),
+  ];
+  const hoistedQuestionIds = useMemo(() => new Set(questionApprovals.map((a) => a.id)), [snapshot.pendingApprovals]);
   const sendMotion = useSendTransition();
   const outgoing =
     sendMotion.outgoing?.threadId === id ? sendMotion.outgoing : null;
@@ -306,6 +326,31 @@ function ThreadScreenBody() {
     () => openAtLast && !readReadingPosition(machineHub().machineOfThread(id) ?? "", id),
   );
   const [listHeight, setListHeight] = useState(0);
+  // Send hold (#649): from the render the outgoing bubble joins until its
+  // row is measured (and, on Android, the keyboard has finished closing),
+  // the list does not chase the end, so the estimated row height cannot
+  // teleport the transcript up and let it fall back. Created during render
+  // so maintain-at-end is already off in that first render.
+  const keyboardUp = useRef(false);
+  const [sendHold, setSendHold] = useState<SendHold | null>(null);
+  const [settledSendKey, setSettledSendKey] = useState("");
+  const sendHoldRef = useRef<SendHold | null>(null);
+  const receivedSendKey = useRef("");
+  const [workingSlotFor, setWorkingSlotFor] = useState("");
+  if (
+    outgoing &&
+    outgoing.key !== settledSendKey &&
+    sendHold?.key !== outgoing.key
+  ) {
+    const hold = createSendHold({
+      key: outgoing.key,
+      now: Date.now(),
+      platform: Platform.OS,
+      keyboardUp: keyboardUp.current,
+    });
+    sendHoldRef.current = hold;
+    setSendHold(hold);
+  }
   const [historyError, setHistoryError] = useState<ProblemModel | "">("");
   const expansions = useRef(new Map<string, boolean>()).current;
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(
@@ -349,6 +394,9 @@ function ThreadScreenBody() {
     setAligning(openAtLast && !saved);
     userScrolled.current = false;
     nearEnd.current = !saved;
+    sendHoldRef.current = null;
+    setSendHold(null);
+    setSettledSendKey("");
     expansions.clear();
     setExpandedTurns(new Set());
   }, [id, expansions]);
@@ -716,9 +764,89 @@ function ThreadScreenBody() {
     setAway(false);
     list.current?.scrollToEnd({ animated: false });
   }, [openAtLast]);
+  // Release the send hold: one animated scroll settles the bubble (a no-op
+  // if the keyboard already uncovered it), unless the reader grabbed the
+  // list while it settled. With open-at-last on, the anchor moves to the
+  // new message instead, animated the same way.
+  const releaseSendHold = useCallback(
+    (event: SendHoldEvent) => {
+      const current = sendHoldRef.current;
+      if (!current) return;
+      const step = advanceSendHold(current, event);
+      if (step.hold === current) return;
+      sendHoldRef.current = step.hold;
+      setSendHold(step.hold);
+      if (step.hold || !step.settleScroll || userScrolled.current) {
+        if (!step.hold) setSettledSendKey(current.key);
+        return;
+      }
+      setSettledSendKey(current.key);
+      if (openAtLast) {
+        const rowsNow = readingLive.current.rows;
+        let index = -1;
+        for (let i = rowsNow.length - 1; i >= 0; i--) {
+          const row = rowsNow[i]!;
+          if (row.kind === "block" && row.block.kind === "user") { index = i; break; }
+        }
+        if (index >= 0) {
+          setFollowing(false);
+          setAway(true);
+          nearEnd.current = false;
+          requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: true, viewPosition: 0 }));
+          return;
+        }
+      }
+      setFollowing(true);
+      setAway(false);
+      requestAnimationFrame(() => list.current?.scrollToEnd({ animated: true }));
+    },
+    [openAtLast],
+  );
+  // A send takes the reader to their message as before, but the scroll
+  // itself waits for the hold above; state only arms following here.
   useEffect(() => {
-    if (outgoing) jump(true);
-  }, [outgoing?.id, jump]);
+    if (!outgoing) return;
+    userScrolled.current = false;
+    if (!openAtLast) {
+      setFollowing(true);
+      setAway(false);
+    }
+  }, [outgoing?.id, openAtLast]);
+  useEffect(() => {
+    if (outgoing && outgoingRows.received) receivedSendKey.current = outgoing.key;
+  }, [outgoing?.key, outgoingRows.received]);
+  // A send that vanishes unreceived was cancelled: give the list back at
+  // once, with no settle scroll to a bubble that is gone.
+  useEffect(() => {
+    if (sendHold && !outgoing && receivedSendKey.current !== sendHold.key)
+      releaseSendHold({ type: "cancelled" });
+  }, [sendHold, outgoing, releaseSendHold]);
+  // The release cap: a missed size or keyboard event must not strand the
+  // reader away from the end.
+  const sendHoldKey = sendHold?.key;
+  useEffect(() => {
+    if (!sendHoldKey) return;
+    const timer = setTimeout(
+      () => releaseSendHold({ type: "tick", now: Date.now() }),
+      SEND_HOLD_CAP_MS,
+    );
+    return () => clearTimeout(timer);
+    // Keyed by the hold's identity; a sized step must not extend the cap.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sendHoldKey]);
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", () => {
+      keyboardUp.current = true;
+    });
+    const hide = Keyboard.addListener("keyboardDidHide", () => {
+      keyboardUp.current = false;
+      releaseSendHold({ type: "keyboard-hidden" });
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [releaseSendHold]);
   // When a turn ends, completed work folds into a single row and the iOS list can
   // strand its native scroll anchor at the top. If the reader was following the
   // output, re-pin them to the end so they land on the final answer, not row one.
@@ -726,23 +854,23 @@ function ThreadScreenBody() {
   useEffect(() => {
     const running =
       thread?.status === "running" || thread?.status === "awaiting-approval";
-    if (wasRunning.current && !running && following) jump();
+    if (wasRunning.current && !running && following && shouldInstantRepin(Platform.OS) && !sendHoldRef.current) jump();
     wasRunning.current = running;
   }, [thread?.status, following, jump]);
   // Rows can still arrive after that (the outside-change warning follows the turn's
   // end); keep a following reader on them instead of leaving them under the bar.
   const lastRow = rows.length ? rowKey(rows[rows.length - 1]!) : "";
   useEffect(() => {
-    if (lastRow && following && !wasRunning.current) jump();
+    if (lastRow && following && !wasRunning.current && shouldInstantRepin(Platform.OS) && !sendHoldRef.current) jump();
   }, [lastRow]);
   // A held message arrived (or left) at the end: a following reader keeps seeing the end.
   useEffect(() => {
-    if (following) requestAnimationFrame(() => list.current?.scrollToEnd({ animated: true }));
+    if (following && !sendHoldRef.current) requestAnimationFrame(() => list.current?.scrollToEnd({ animated: true }));
   }, [held.length]);
   // The bottom bar grew or shrank (a status strip, the capsule row): a following
   // reader stays on the last line instead of having it slide under the bar.
   useEffect(() => {
-    if (following) requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
+    if (following && !sendHoldRef.current) requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
   }, [chrome.bottom]);
   const steeringAttempt = useRef<{ signature: string; id: string } | null>(
     null,
@@ -752,16 +880,32 @@ function ThreadScreenBody() {
       const signature = JSON.stringify([id, message]);
       if (steeringAttempt.current?.signature !== signature)
         steeringAttempt.current = { signature, id: randomUUID() };
-      const receipt = await rpc("threads.steer", {
-        thread_id: id,
-        id: steeringAttempt.current.id,
-        message,
-      });
-      steeringAttempt.current = null;
-      jump(true);
-      return { threadId: id, messageId: receipt.message_id };
+      const messageId = steeringAttempt.current.id;
+      // Name the turn this steer means to join, from the transcript tail
+      // already on screen. If it ended in flight, the daemon refuses before
+      // recording anything instead of starting a turn ahead of the queued
+      // follow-ups; the message then queues behind them, in sent order.
+      const expectedTurnId = runningTurnId(snapshot.blocks, snapshot.thread?.status ?? thread?.status);
+      try {
+        const receipt = await rpc("threads.steer", {
+          thread_id: id,
+          id: messageId,
+          message,
+          ...(expectedTurnId ? { expected_turn_id: expectedTurnId } : {}),
+        });
+        steeringAttempt.current = null;
+        jump(true);
+        return { threadId: id, messageId: receipt.message_id };
+      } catch (e) {
+        if (!isSteerTurnEnded(e)) throw e;
+        await rpc("queue.add", { thread_id: id, id: messageId, message });
+        steeringAttempt.current = null;
+        await refresh(threadMachine(id));
+        jump(true);
+        return undefined;
+      }
     },
-    [id, jump],
+    [id, jump, snapshot.blocks, snapshot.thread?.status, thread?.status],
   );
   const subagentAttempt = useRef<{ signature: string; id: string } | null>(null);
   const send = useCallback(
@@ -855,8 +999,19 @@ function ThreadScreenBody() {
     [chrome.top, chrome.bottom],
   );
   const running = thread?.status === "running" || thread?.status === "awaiting-approval";
+  // The working slot joins with the outgoing bubble (or the first running
+  // render) and stays while the thread is open (#649), so the indicator
+  // fading in and out inside it never changes the content height.
+  const workingSlot = workingSlotShown({
+    joined: workingSlotFor === id,
+    outgoing: !!outgoing,
+    running,
+  });
+  useEffect(() => {
+    if (workingSlot && workingSlotFor !== id) setWorkingSlotFor(id);
+  }, [workingSlot, workingSlotFor, id]);
   return (
-    <ChatFileContext value={fileContext}><KeyboardAvoidingView
+    <ChatFileContext value={fileContext}><HoistedQuestionsContext value={hoistedQuestionIds}><KeyboardAvoidingView
       behavior="padding"
       style={{ flex: 1, flexDirection: "row", backgroundColor: colors.background }}
     >
@@ -901,13 +1056,14 @@ function ThreadScreenBody() {
             estimatedItemSize={170}
             drawDistance={400}
             recycleItems={false}
-            maintainScrollAtEnd={following ? followOptions : false}
+            maintainScrollAtEnd={maintainAtEnd(following, sendHold) ? followOptions : false}
+            onItemSizeChanged={({ itemKey }) => releaseSendHold({ type: "sized", key: itemKey })}
             maintainScrollAtEndThreshold={0.05}
             // iOS keeps a native anchor across mounting transactions. Toggling
             // it during a drag changes native child retention and can reuse a
             // stale virtual-list anchor, sending the scroll offset to the top.
             maintainVisibleContentPosition={
-              Platform.OS === "ios" || !following ? anchorOptions : false
+              Platform.OS === "ios" || !following || sendHold ? anchorOptions : false
             }
             contentInsetAdjustmentBehavior="never"
             scrollIndicatorInsets={listIndicatorInsets}
@@ -915,6 +1071,9 @@ function ThreadScreenBody() {
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={listContentStyle}
             onScrollBeginDrag={() => {
+              // Reading the transcript yields the screen to it: the question
+              // sheet collapses to its bar and the keyboard drops (#599).
+              if (questionIds.length) setQuestionCollapseSignal((n) => n + 1);
               userScrolled.current = true;
               setFollowing(false);
               prefetchEarlier();
@@ -995,6 +1154,7 @@ function ThreadScreenBody() {
                 {snapshot.pendingApprovals
                   .filter(
                     (a) =>
+                      !isQuestionApproval(a) &&
                       !snapshot.blocks.some(
                         (b) =>
                           b.kind === "approval" && b.approval.id === a.id,
@@ -1004,12 +1164,14 @@ function ThreadScreenBody() {
                     <ApprovalPanel key={a.id} approval={a} />
                   ))}
                 <ThreadPanels thread={thread} />
-                {snapshot.pendingQuestions?.map((q) => (
-                  <AsyncQuestions key={q.id} request={q} threadId={id} />
-                ))}
                 <HeldBubbles held={held} senderName={senderName} onResolved={heldResolved} />
-                {running && !subagent && (
-                  <View style={{ paddingVertical: 15 }}>
+                {workingSlot && !subagent && (
+                  <View style={{ height: 48, justifyContent: "center" }}>
+                    {running && (
+                    <Animated.View
+                      entering={FadeIn.duration(DURATION.enter)}
+                      exiting={FadeOut.duration(DURATION.exit)}
+                    >
                     <Working
                       label={
                         chat?.state === "waiting"
@@ -1024,6 +1186,8 @@ function ThreadScreenBody() {
                       }
                       active={focused}
                     />
+                    </Animated.View>
+                    )}
                   </View>
                 )}
               </View>
@@ -1059,6 +1223,16 @@ function ThreadScreenBody() {
             }}
           >
             <View style={{ paddingHorizontal: side, gap: space.sm }}>
+              {questionIds.length > 0 && (
+                <QuestionSheet key={id} questionIds={questionIds} collapseSignal={questionCollapseSignal}>
+                  {questionApprovals.map((a) => (
+                    <ApprovalPanel key={a.id} approval={a} />
+                  ))}
+                  {snapshot.pendingQuestions?.map((q) => (
+                    <AsyncQuestions key={q.id} request={q} threadId={id} />
+                  ))}
+                </QuestionSheet>
+              )}
               <ChildThreadBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
@@ -1119,6 +1293,6 @@ function ThreadScreenBody() {
         </ChromeBar>
       </View>
       <InspectorColumn threadId={id} />
-    </KeyboardAvoidingView></ChatFileContext>
+    </KeyboardAvoidingView></HoistedQuestionsContext></ChatFileContext>
   );
 }

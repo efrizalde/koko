@@ -130,9 +130,9 @@ async fn launches_carry_the_threshold_and_never_declines_the_resume_offer_per_ac
     claude.idle_compaction.insert("work".into(), IdleCompaction::Never);
     fixture.orchestrator.inner.settings.set(settings).unwrap();
     let default = fixture.orchestrator.compaction_launch(&ProviderInstance::default_for(ProviderKind::ClaudeCode));
-    assert_eq!(default, koko_drivers::CompactionLaunch { auto_compact_tokens: Some(400_000), decline_resume_prompt: false });
+    assert_eq!(default, koko_drivers::CompactionLaunch { auto_compact_tokens: Some(400_000), decline_resume_prompt: false, background: false });
     let work = fixture.orchestrator.compaction_launch(&ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() });
-    assert_eq!(work, koko_drivers::CompactionLaunch { auto_compact_tokens: Some(400_000), decline_resume_prompt: true });
+    assert_eq!(work, koko_drivers::CompactionLaunch { auto_compact_tokens: Some(400_000), decline_resume_prompt: true, background: false });
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
-// Terminal finished/failed notifications (#115): follow every machine's
-// `terminal.activity` reports (name and outcome only, never output), and
+// Terminal finished/failed notifications (#115): follow each linked
+// machine's `terminal.activity` reports (name and outcome only, never
+// output), and
 // announce a long command, an exited program, or sustained output gone
 // quiet for a terminal that has a tab here, unless the reader is looking
 // at it. The rules and thresholds live in `attention.ts`; this module is
@@ -11,7 +12,8 @@
 // announces: there is nothing to focus, and its own surface already shows
 // the outcome. A terminal the user closed never reports an exit at all
 // (the daemon suppresses it), so closing a tab cannot announce itself.
-import { TERMINAL_ACTIVITY_NOTIFICATION, type Settings, type TerminalActivityNotification } from '../../../../packages/koko-client/src/types.ts'
+import { TERMINAL_ACTIVITY_NOTIFICATION, TERMINALS_ACTIVITY_FEATURE, type Settings, type TerminalActivityNotification } from '../../../../packages/koko-client/src/types.ts'
+import { backgroundSyncMode, subscribeBackgroundSync, TerminalLinkGate } from '../machines/backgroundSync.ts'
 import { dockDocument, getDock, knownDockStates, setDock, subscribeDock, type DockTab } from '../dock/store.ts'
 import { machineHub } from '../machines/index.ts'
 import { notifications } from '../native/notifications.ts'
@@ -22,7 +24,7 @@ import { environmentKey } from '../shell/environment.ts'
 import { toast } from '../shell/toasts.tsx'
 import { isWindowFocused } from '../shell/window.ts'
 import { getGroups, rememberedGroups, subscribeTabs } from '../split/store.ts'
-import { getPane, getState, localClient } from '../state.ts'
+import { getPane, getPaneIds, getState, localClient, machineOfThreadId, subscribe as subscribeApp } from '../state.ts'
 import { tabKey, type Tab } from '../tabs/model.ts'
 import { openTab, selectTab } from '../tabs/open.ts'
 import { terminalAttention, terminalNoticeText, type TerminalNotice } from './attention.ts'
@@ -192,19 +194,91 @@ export function startTerminalNotifications() {
     }
   }
 
-  // Every machine the app talks to, as machines come and go.
+  // Every machine the app talks to, as machines come and go, gated by
+  // Background sync (#655): Full follows every machine's terminal reports;
+  // Light follows this computer and any computer shown since, and asks the
+  // rest to stop sending reports (`terminals.activity.set`) until shown.
+  // Links never close on a mode switch or on hiding; a machine that leaves
+  // is forgotten. An older daemon without the opt-out still sends reports,
+  // but with no handler here they announce nothing.
   const hub = machineHub()
-  const subs = new Map<string, () => void>()
+  const gate = new TerminalLinkGate(backgroundSyncMode())
+  interface Link { handler?: () => void; statusStop: () => void; applied?: boolean }
+  const links = new Map<string, Link>()
+  /** Computers on screen: a pane's thread's machine, and any terminal tab in the layout naming its machine. */
+  const shownMachines = (): Set<string> => {
+    const shown = new Set<string>()
+    for (const paneId of getPaneIds()) {
+      const pane = getPane(paneId)
+      const machine = pane?.machineId ?? (pane?.selectedId ? machineOfThreadId(pane.selectedId) : undefined)
+      if (machine) shown.add(machine)
+    }
+    for (const group of Object.values(getGroups())) {
+      for (const tab of group.tabs) if (tab.kind === 'terminal' && tab.machineId) shown.add(tab.machineId)
+    }
+    const selected = getState().selectedId
+    if (selected) {
+      for (const dockTab of getDock(selected).tabs) {
+        const doc = dockDocument(dockTab)
+        if (doc?.kind === 'terminal' && doc.machineId) shown.add(doc.machineId)
+      }
+    }
+    return shown
+  }
+  const applyLink = (id: string) => {
+    const link = links.get(id)
+    if (!link) return
+    const want = gate.isLinked(id)
+    let handle
+    try { handle = hub.set.handleFor(id) } catch { return }
+    if (handle.status !== 'open' || link.applied === want) return
+    if (!handle.info?.features?.includes(TERMINALS_ACTIVITY_FEATURE)) { link.applied = want; return }
+    // Optimistic, rolled back on failure so the next sync or reconnect retries.
+    link.applied = want
+    void handle.call('terminals.activity.set', { enabled: want }).catch(() => { if (links.get(id) === link && link.applied === want) { link.applied = undefined; lastSync = '' } })
+  }
+  let lastSync = ''
   const syncMachines = () => {
     const ids = new Set(hub.connections().map((connection) => connection.record.machineId))
-    for (const [id, stop] of subs) if (!ids.has(id)) { stop(); subs.delete(id) }
+    const shown = shownMachines()
+    // App state emits often; only a changed machine set, shown set, local
+    // machine or mode can change a link.
+    const signature = `${gate.mode}\0${hub.localMachineId ?? ''}\0${[...ids].sort().join(',')}\0${[...shown].sort().join(',')}`
+    if (signature === lastSync) return
+    lastSync = signature
+    gate.setMachines(ids, hub.localMachineId)
+    gate.markShown(shown)
+    for (const [id, link] of links) {
+      if (ids.has(id)) continue
+      link.handler?.()
+      link.statusStop()
+      links.delete(id)
+    }
     for (const id of ids) {
-      if (!subs.has(id)) subs.set(id, hub.set.handleFor(id).onNotification(TERMINAL_ACTIVITY_NOTIFICATION, onActivity))
+      let link = links.get(id)
+      if (!link) {
+        // A reconnect is a fresh daemon connection with reports on again:
+        // forget what was applied and re-apply the gate's answer.
+        const entry: Link = { statusStop: hub.set.handleFor(id).onStatus((status) => {
+          if (status === 'open') applyLink(id)
+          else entry.applied = undefined
+        }) }
+        link = entry
+        links.set(id, link)
+      }
+      if (gate.isLinked(id) && !link.handler) {
+        link.handler = hub.set.handleFor(id).onNotification(TERMINAL_ACTIVITY_NOTIFICATION, onActivity)
+      }
+      applyLink(id)
     }
   }
   syncMachines()
   stops.push(hub.onMachinesChanged(syncMachines))
-  stops.push(() => { for (const stop of subs.values()) stop(); subs.clear() })
+  stops.push(subscribeBackgroundSync(() => { gate.setMode(backgroundSyncMode()); syncMachines() }))
+  stops.push(subscribeApp(syncMachines))
+  stops.push(subscribeTabs(syncMachines))
+  stops.push(subscribeDock(syncMachines))
+  stops.push(() => { for (const link of links.values()) { link.handler?.(); link.statusStop() } links.clear() })
 
   // The toggle is a shared setting; the local daemon's copy governs here.
   const readSettings = (settings: Settings | undefined) => {

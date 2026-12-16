@@ -142,8 +142,14 @@ import {
 } from "../state/sendTransition";
 import { imageSource, thumbnailSource } from "./MessagePart";
 import { AuthedImage } from "../ui/AuthedImage";
-import { budgetLabel } from "../../../../packages/koko-client/src/attachmentBudget";
+import {
+  MAX_ATTACHMENT_BYTES_PER_MESSAGE,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  budgetLabel,
+  formatBudgetBytes,
+} from "../../../../packages/koko-client/src/attachmentBudget";
 import { admitFiles, draftBudgetUsage } from "../state/attachmentBudgetModel";
+import { recordingCap, videoAttachment } from "../state/cameraRecordingModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
@@ -575,17 +581,47 @@ export const Composer = memo(function Composer({
     if (rect) setCameraOrigin(rect);
   }
   async function landPhoto(uri: string): Promise<SendRect | null> {
+    return landCapture({
+      uri,
+      name: `Photo-${Date.now()}.jpg`,
+      mimeType: "image/jpeg",
+      label: "Photo",
+    });
+  }
+  async function landVideo(uri: string, size?: number): Promise<SendRect | null> {
+    const { name, mimeType } = videoAttachment(uri, Date.now());
+    return landCapture({ uri, name, mimeType, size, label: "Video" });
+  }
+  // A camera capture joins the draft like a picked file: admitted against
+  // the same budget before it stages, refused with its size named.
+  async function landCapture(capture: {
+    uri: string;
+    name: string;
+    mimeType: string;
+    size?: number;
+    label: string;
+  }): Promise<SendRect | null> {
     const admission = admitFiles(
       draftBudgetUsage(
         attachments.map((entry) => entry.part),
         uploads.map((entry) => ({ size: entry.result?.size ?? entry.meta.size })),
       ),
-      [{ name: "Photo" }],
+      [{ name: capture.label, size: capture.size }],
     );
-    if (admission.refused.length) throw new Error(admission.refused[0]!.reason);
+    if (admission.refused.length)
+      throw new Error(
+        capture.size !== undefined
+          ? `That ${capture.label.toLowerCase()} is ${formatBudgetBytes(capture.size)}. ${admission.refused[0]!.reason}`
+          : admission.refused[0]!.reason,
+      );
     const entry = await stageAttachment(
       queueKey,
-      { uri, name: `Photo-${Date.now()}.jpg`, mimeType: "image/jpeg" },
+      {
+        uri: capture.uri,
+        name: capture.name,
+        mimeType: capture.mimeType,
+        ...(capture.size !== undefined ? { size: capture.size } : {}),
+      },
       uploadOwner,
       attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
     );
@@ -1682,6 +1718,15 @@ export const Composer = memo(function Composer({
         <ComposerCamera
           origin={cameraOrigin}
           onAttach={landPhoto}
+          onAttachVideo={landVideo}
+          maxVideoBytes={
+            budget.count >= MAX_ATTACHMENTS_PER_MESSAGE
+              ? 0
+              : recordingCap(
+                  MAX_ATTACHMENT_BYTES_PER_MESSAGE - budget.bytes,
+                  MAX_ATTACHMENT_BYTES,
+                ).maxFileSize
+          }
           onClosed={finishCamera}
         />
       )}

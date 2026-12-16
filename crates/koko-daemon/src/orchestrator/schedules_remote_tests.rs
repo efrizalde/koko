@@ -297,6 +297,8 @@ mod schedule_remote_tests {
                 schedule_id: home.schedule.id,
                 schedule_name: home.schedule.name.clone(),
                 prompt: home.schedule.prompt.clone(),
+                late_context: None,
+                late_label: None,
                 pre_run_check: None,
                 script: None,
                 provider: home.schedule.provider.clone(),
@@ -339,6 +341,7 @@ mod schedule_remote_tests {
                 base_branches: None,
                 quoted_from: None,
                 comparison_group_id: None,
+                fresh_base: false,
             })
             .await
             .unwrap()
@@ -544,6 +547,8 @@ mod schedule_home_tests {
             outcome: ScheduleRunOutcome::Skipped,
             queued: false,
             reason: Some("skipped".into()),
+            late_note: None,
+            after_sleep: false,
             ended_at: None,
             check_output: None,
             output: None,
@@ -623,6 +628,7 @@ mod schedule_home_tests {
                 base_branches: None,
                 quoted_from: None,
                 comparison_group_id: None,
+                fresh_base: false,
             })
             .await
             .unwrap()

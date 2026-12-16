@@ -1,7 +1,14 @@
 // App self-update from the release feed and minisign public key in
 // `updater.json` (the ones the retired Tauri updater used): checked 15 s after
-// launch and every 6 h, announced once per version, installed on request with
-// download progress, then relaunched.
+// launch and every 6 h, announced in a toast offering Download, Remind me
+// tomorrow and Install and restart (behind a confirmation in the toast), and
+// installed on request, then relaunched. A check that finds a release also
+// downloads and verifies it in the background and keeps the verified bytes
+// cached for the session, so installing starts at once; a newer release
+// replaces the cache and a failed background download never blocks the
+// manual path. Remind me tomorrow is persisted per version for one day and
+// a newer version still surfaces; dismissing the toast only hides it for
+// the session. The settings page always shows the pending update.
 // The packaged daemon is restarted by the shell on the next launch because its
 // version no longer matches (`shell/daemon.ts`).
 //
@@ -96,6 +103,10 @@ export interface AppUpdateState {
   checkedAt: number | null
   announcementOpen: boolean
   detailsOpen: boolean
+  /** A download (background or asked for) is fetching and verifying the pending release. */
+  downloading: boolean
+  /** The pending release is downloaded, verified and cached; installing needs no download. */
+  downloaded: boolean
   /** A newer release whose feed has no GPUIX build yet (not installable). */
   unpublished: string | null
   /** For a deb or rpm install (or an unpacked AppImage): where to download the release, and the command that installs it. */
@@ -104,7 +115,7 @@ export interface AppUpdateState {
 export interface ManualUpdate { url: string; file: string; command: string | null }
 export type UpdateTrack = 'stable' | 'dev'
 
-let state: AppUpdateState = { phase: 'idle', appVersion: null, version: null, notes: null, progress: null, error: null, errorKind: null, checkedAt: null, announcementOpen: false, detailsOpen: false, unpublished: null, manual: null }
+let state: AppUpdateState = { phase: 'idle', appVersion: null, version: null, notes: null, progress: null, error: null, errorKind: null, checkedAt: null, announcementOpen: false, detailsOpen: false, unpublished: null, manual: null, downloading: false, downloaded: false }
 const listeners = new Set<() => void>()
 const set = (patch: Partial<AppUpdateState>) => { state = { ...state, ...patch }; for (const l of listeners) l() }
 export const getAppUpdate = () => state
@@ -114,7 +125,7 @@ export function useAppUpdate<T>(select: (s: AppUpdateState) => T): T {
 
 const FIRST_CHECK_DELAY = 15_000
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000
-const DISMISSED_UPDATE_KEY = 'koko.update.dismissed-version'
+const REMIND_KEY = 'koko.update.remind'
 const TRACK_KEY = 'koko.update.track'
 /** The feed entry for this build (Tauri's `{os}-{arch}-{bundle}` form). Windows is x64 only. */
 export const platformKey = (platform: NodeJS.Platform, arch: string) =>
@@ -127,7 +138,11 @@ let pending: Pending | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let checkInFlight: Promise<void> | null = null
 let installInFlight: Promise<void> | null = null
+let downloadInFlight: Promise<(() => Promise<void>) | null> | null = null
 let dismissedInSession: string | null = null
+/** The verified download kept for the offered version; `apply` swaps it in and restarts. */
+let cached: { version: string; url: string; signature: string; apply: () => Promise<void> } | null = null
+const cacheMatches = (update: Pending) => cached?.version === update.version && cached.url === update.entry.url && cached.signature === update.entry.signature ? cached : null
 
 /** The `.app` this process runs from, or null outside a packaged build. */
 export function appBundle(execPath = process.execPath): string | null {
@@ -280,6 +295,21 @@ export function updateTrackChanged(track: UpdateTrack) {
   void (checkInFlight ?? Promise.resolve()).then(() => checkForAppUpdate())
 }
 
+/** A persisted Remind me tomorrow: the version it silences and when it stops silencing it. */
+export interface UpdateReminder { version: string; until: number }
+/** Remind me tomorrow silences this version's toast for one day, never longer. */
+export const remindUntil = (now: number) => now + 24 * 60 * 60 * 1000
+/** Whether `reminder` still silences `version` at `now`; a newer version is never silenced by an older reminder. */
+export function reminderSuppresses(reminder: UpdateReminder | null, version: string, now: number): boolean {
+  return !!reminder && reminder.version === version && Number.isFinite(reminder.until) && now < reminder.until
+}
+function storedReminder(): UpdateReminder | null {
+  const raw = readPref<unknown>(REMIND_KEY, null)
+  if (!raw || typeof raw !== 'object') return null
+  const { version, until } = raw as Partial<UpdateReminder>
+  return typeof version === 'string' && typeof until === 'number' ? { version, until } : null
+}
+
 async function runUpdateCheck(options: { manual?: boolean }) {
   if (state.phase === 'installing') return
   set({ phase: 'checking', error: null, errorKind: null })
@@ -287,18 +317,24 @@ async function runUpdateCheck(options: { manual?: boolean }) {
     const result = await readTrack(desktopVersion(), await currentTrack(), feed())
     if (!result || !result.entry) {
       pending = null
-      set({ phase: 'current', version: null, notes: null, checkedAt: Date.now(), announcementOpen: false, detailsOpen: false, unpublished: result?.version ?? null, manual: null })
+      cached = null
+      set({ phase: 'current', version: null, notes: null, checkedAt: Date.now(), announcementOpen: false, detailsOpen: false, unpublished: result?.version ?? null, manual: null, downloading: false, downloaded: false, progress: null })
       return
     }
     pending = { version: result.version, notes: result.notes, entry: result.entry }
-    set({ phase: 'available', version: result.version, notes: result.notes, checkedAt: Date.now(), unpublished: null, manual: manualUpdate(result.entry), announcementOpen: dismissedUpdateVersion() !== result.version })
+    const manual = manualUpdate(result.entry)
+    if (!cacheMatches(pending)) cached = null
+    set({ phase: 'available', version: result.version, notes: result.notes, checkedAt: Date.now(), unpublished: null, manual, downloaded: !!cacheMatches(pending), announcementOpen: dismissedInSession !== result.version && !reminderSuppresses(storedReminder(), result.version, Date.now()) })
+    // Fetch and verify before the restart decision, so Install and restart
+    // starts immediately. A package install has nothing to pre-download.
+    if (!manual) void downloadAppUpdate({ background: true })
   } catch (error) {
     set({ phase: pending ? 'available' : 'error', error: describe(error), errorKind: 'check', checkedAt: Date.now() })
     if (options.manual) void import('../shell/toasts.tsx').then(({ toast }) => toast.error('Unable to check for updates', { description: describe(error) }))
   }
 }
 
-/** Download, verify and install the pending update, then relaunch. A deb or rpm install opens the package's download instead. */
+/** Download, verify and install the pending update, then relaunch. A deb or rpm install opens the package's download instead. A cached verified download installs at once, with no feed read and no second download. */
 export function installAppUpdate(): Promise<void> {
   if (installInFlight) return installInFlight
   if (state.phase === 'installing') return Promise.resolve()
@@ -308,6 +344,52 @@ export function installAppUpdate(): Promise<void> {
   if (state.manual) return import('../pulls/PrStates.tsx').then(({ openUrl }) => openUrl(state.manual!.url))
   installInFlight = runUpdateInstall(update).finally(() => { installInFlight = null })
   return installInFlight
+}
+
+/**
+ * Download and verify the pending update and keep it cached, without installing: the toast's Download, and the
+ * background fetch after a check. Progress lands in the same state the toast, rail and settings read, so the
+ * toast updates in place. A background failure is silent and leaves the manual path untouched; an asked-for
+ * failure is reported like an install failure. A package install opens its download instead.
+ */
+export function downloadAppUpdate(options: { background?: boolean } = {}): Promise<void> {
+  const update = pending
+  if (!update || state.phase === 'installing') return Promise.resolve()
+  if (state.manual) return options.background ? Promise.resolve() : import('../pulls/PrStates.tsx').then(({ openUrl }) => openUrl(state.manual!.url))
+  return ensurePrepared(update, options).then(() => {})
+}
+
+/** The verified step that installs `update`: the cache, the download already running, or a fresh download. Null when a background download failed. */
+function ensurePrepared(update: Pending, options: { background?: boolean; silentFailure?: boolean; report?: (progress: number | null) => void } = {}): Promise<(() => Promise<void>) | null> {
+  const hit = cacheMatches(update)
+  if (hit) { if (!state.downloaded) set({ downloaded: true, downloading: false }); return Promise.resolve(hit.apply) }
+  // The offer moved on (a newer release, or the same version re-published): never retry the stale download.
+  const stale = () => !!pending && (pending.version !== update.version || pending.entry.url !== update.entry.url || pending.entry.signature !== update.entry.signature)
+  if (downloadInFlight) return downloadInFlight.then(apply => apply && cacheMatches(update) ? apply : stale() ? null : ensurePrepared(update, options))
+  set({ downloading: true, downloaded: false, progress: null, ...(options.background ? {} : { error: null, errorKind: null }) })
+  downloadInFlight = prepareInstall(update, (progress) => { set({ progress }); options.report?.(progress) })
+    .then(apply => {
+      // A newer release may have replaced this one mid-download; its own background fetch follows below.
+      if (pending && pending.version === update.version && pending.entry.url === update.entry.url && pending.entry.signature === update.entry.signature) {
+        cached = { version: update.version, url: update.entry.url, signature: update.entry.signature, apply }
+        set({ downloading: false, downloaded: true, progress: null, error: null, errorKind: null })
+        return apply
+      }
+      set({ downloading: false, progress: null })
+      return null
+    })
+    .catch(error => {
+      set({ downloading: false, downloaded: false, progress: null, ...(options.background || options.silentFailure ? {} : { error: describe(error), errorKind: 'install' as const }) })
+      if (!options.background && !options.silentFailure) void import('../shell/toasts.tsx').then(({ toast }) => toast.error('Unable to download the update', { description: describe(error) }))
+      return null
+    })
+    .finally(() => {
+      downloadInFlight = null
+      // The offered version moved on while downloading: fetch the new one in the background instead. The same
+      // version is never retried here, so a failed download cannot loop.
+      if (pending && stale() && !state.manual && state.phase === 'available' && !cacheMatches(pending)) void downloadAppUpdate({ background: true })
+    })
+  return downloadInFlight
 }
 
 /** Stream the download, reporting progress like Tauri's Started/Progress/Finished events. */
@@ -441,12 +523,14 @@ async function prepareInstall(update: Pending, onProgress: (progress: number | n
 }
 
 async function runUpdateInstall(update: Pending) {
-  set({ phase: 'installing', progress: null, error: null, errorKind: null })
+  set({ phase: 'installing', error: null, errorKind: null, ...(cacheMatches(update) ? { progress: null } : {}) })
   try {
-    const apply = await prepareInstall(update, (progress) => set({ progress }))
+    const apply = await ensurePrepared(update, { silentFailure: true })
+    if (!apply) throw Error('The update could not be downloaded. Try again.')
+    set({ progress: null })
     await apply()
   } catch (error) {
-    set({ phase: 'available', progress: null, error: describe(error), errorKind: 'install' })
+    set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' })
     void import('../shell/toasts.tsx').then(({ toast }) => toast.error('Unable to install the update', { description: describe(error) }))
   }
 }
@@ -663,28 +747,31 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
   if (installInFlight || state.phase === 'installing') return Promise.resolve('busy')
   requestedInFlight = runRequestedUpdate({
     check: async () => {
+      // A cached verified download for the offered version needs no feed read.
+      if (pending && cacheMatches(pending)) return pending
       const result = await readTrack(desktopVersion(), await currentTrack(), feed())
       return result?.entry ? { version: result.version, notes: result.notes, entry: result.entry } : null
     },
     prepare: async (update) => {
       pending = update
-      set({ phase: 'installing', version: update.version, notes: update.notes, progress: null, error: null, errorKind: null, announcementOpen: false, unpublished: null, manual: null })
+      set({ phase: 'installing', version: update.version, notes: update.notes, progress: null, error: null, errorKind: null, announcementOpen: false, unpublished: null, manual: null, downloaded: !!cacheMatches(update) })
       let reports = Promise.resolve()
       let lastPercent: number | null | undefined
       const report = (params: AppUpdaterReportParams) => client.call('app_updater.report', params).then(() => {}, () => {})
       try {
-        const apply = await prepareInstall(update, progress => {
+        const apply = await ensurePrepared(update, { silentFailure: true, report: progress => {
           set({ progress })
           const percent = progress === null ? null : Math.round(progress * 100)
           if (percent === lastPercent) return
           lastPercent = percent
           reports = reports.then(() => report({ phase: 'installing', version: update.version, message: 'Downloading', ...(percent === null ? {} : { download_percent: percent }) }))
-        })
+        } })
+        if (!apply) throw Error('The update could not be downloaded. Try again.')
         await reports
         await report({ phase: 'installing', version: update.version })
         return apply
       }
-      catch (error) { await reports; set({ phase: 'available', progress: null, error: describe(error), errorKind: 'install' }); throw error }
+      catch (error) { await reports; set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' }); throw error }
     },
     idle: async () => { try { return activityIdle(await client.call('daemon.activity', {}), automatic) } catch { return false } },
     report: (params) => client.call('app_updater.report', params).then(() => {}, () => {}),
@@ -742,14 +829,21 @@ export function takeUpdateRequests(client: UpdaterClient) {
   return client.call('app_updater.attach', { version, can_install: reason === null, ...(reason ? { reason } : {}) }).then(() => {}, () => {})
 }
 
-/** Hide this version's launch announcement across app restarts. */
+/** Hide the toast for this session only: dismissing without choosing is not a reminder choice, so it returns next launch. */
 export function dismissUpdateAnnouncement() {
-  if (state.version) storeDismissedUpdateVersion(state.version)
+  dismissedInSession = state.version
+  set({ announcementOpen: false })
+}
+/** Remind me tomorrow: silence this version's toast for one day, across restarts; a newer version still surfaces. */
+export function remindUpdateTomorrow() {
+  if (!state.version) return
+  // No session dismissal: once the day passes, the next poll surfaces the toast again.
+  try { writePref(REMIND_KEY, { version: state.version, until: remindUntil(Date.now()) } satisfies UpdateReminder) } catch { /* the toast returns on the next check */ }
   set({ announcementOpen: false })
 }
 export function openUpdateDetails() {
   if (!state.version) return
-  storeDismissedUpdateVersion(state.version)
+  dismissedInSession = state.version
   set({ announcementOpen: false, detailsOpen: true })
 }
 export const closeUpdateDetails = () => set({ detailsOpen: false })
@@ -773,9 +867,4 @@ function describe(error: unknown): string {
   if (/release JSON|fetch|network|timed out|dns|connect|Unable to connect/i.test(text)) return 'The release feed is unavailable right now. Check your connection or try again in a few minutes.'
   // A sentence a person can read stays as it is ("The update signature does not match the download"); anything technical is reworded.
   return plainSentence(text) ? text : problemSentence(error, { action: 'check for updates' })
-}
-const dismissedUpdateVersion = () => readPref<string | null>(DISMISSED_UPDATE_KEY, null) ?? dismissedInSession
-function storeDismissedUpdateVersion(version: string) {
-  dismissedInSession = version
-  try { writePref(DISMISSED_UPDATE_KEY, version) } catch { /* An unavailable store must not block update controls. */ }
 }

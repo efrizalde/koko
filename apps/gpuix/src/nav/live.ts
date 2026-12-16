@@ -14,7 +14,8 @@ import { environmentKey } from '../shell/environment.ts'
 // - plan limits follow `usage.limits` and `usage.limits.changed`;
 // - the other machines' threads follow their own event streams (`remoteLive.ts`), only while another machine is connected.
 //
-// Text deltas cost one switch here and nothing else: no state changes, no render.
+// Text deltas cost one switch here and nothing else: no state changes, no render,
+// beyond the live-progress fold (#658), which re-sorts only on a throttled advance.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -49,13 +50,22 @@ import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { isWindowFocused } from '../shell/window.ts'
 import { reloadComposerCatalogs } from '../composer/store.ts'
 import { RemoteLive, activityMaps, withRemote } from './remoteLive.ts'
+import { liveProgress } from '../liveProgress.ts'
+import { byPinnedThenNewest } from '../machines/merged.ts'
 import { remoteChildStore } from './remoteChildren.ts'
 import { RemoteDelegations, remoteDelegationStore } from './remoteDelegations.ts'
 
 const LIMITS_POLL_MS = 60_000
 const ACTIVITY_DEBOUNCE_MS = 600
 
-const byRecent = (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
+const byRecent = byPinnedThenNewest
+
+/** Re-sort the listed threads after a live-progress advance or clear (#658); a no-op when the order stands. */
+function resortThreads() {
+  const threads = getState().threads
+  const sorted = [...threads].sort(byPinnedThenNewest)
+  if (sorted.some((thread, index) => thread !== threads[index])) set({ threads: sorted })
+}
 
 /** Fields a sidebar row shows; children re-render only when one of these changes (`state/subagents.ts` `sidebarKey`). */
 const childKey = (t: Thread) =>
@@ -171,6 +181,9 @@ function onEvent(event: ThreadEvent) {
   notePendingAgentUpdateWait(event)
   for (const tap of eventTaps) tap(event)
   if (idleCompactions.silent(event)) return
+  // Live progress ordering (#658): substantive activity raises a running thread;
+  // stopping clears it back to its persisted position.
+  if (liveProgress.note(null, event)) resortThreads()
   switch (event.kind) {
     case 'thread_created':
     case 'thread_updated': {
@@ -344,6 +357,7 @@ interface Prefs {
   snoozedOpen?: NavState['snoozedOpen']
   snoozeWokeSeen?: NavState['snoozeWokeSeen']
   sidebarView?: NavState['sidebarView']
+  hideEmptyProjects?: boolean
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
   spaceId?: string
@@ -377,6 +391,7 @@ function persistPrefs() {
     snoozedOpen: getNav().snoozedOpen,
     snoozeWokeSeen: getNav().snoozeWokeSeen,
     sidebarView: getNav().sidebarView,
+    hideEmptyProjects: getNav().hideEmptyProjects,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
     spaceId: getNav().spaceId ?? undefined,
@@ -430,6 +445,7 @@ export function startLive() {
     projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
     automaticUnread: prefs.unread ?? {}, manualUnread: [], mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, snoozedOpen: prefs.snoozedOpen ?? {}, snoozeWokeSeen: prefs.snoozeWokeSeen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
+    hideEmptyProjects: prefs.hideEmptyProjects === true,
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
@@ -448,6 +464,7 @@ export function startLive() {
     unread: () => getNav().automaticUnread,
     setUnread: (automaticUnread) => setNav({ automaticUnread }),
     publish: publishActivity,
+    onProgress: resortThreads,
   })
   remote.start()
   stops.push(() => { remote?.stop(); remote = undefined; localActivity = {}; localPending = {} })
@@ -529,6 +546,9 @@ export function startLive() {
   }
   stops.push(client.onStatus((status) => {
     if (status === 'open' && getClient() === client) onOpen()
+    // Disconnecting clears the live values (#658); replay after reconnect
+    // restores the original progress times from the events themselves.
+    else if (getClient() === client && liveProgress.clearMachine(null)) resortThreads()
   }))
   if (client.status === 'open') onOpen()
   limitsTimer ??= setInterval(() => askLimits(), LIMITS_POLL_MS)
@@ -546,5 +566,5 @@ function stopLive() {
   clearTimeout(prefsTimer); pendingPrefs?.(); pendingPrefs = undefined
   clearTimeout(activityTimer); clearInterval(limitsTimer); limitsTimer = undefined
   previousPrefs = undefined
-  started = false; owner = null; lastPrefs = ''; childLoads.clear(); archived.clear()
+  started = false; owner = null; lastPrefs = ''; childLoads.clear(); archived.clear(); liveProgress.clearAll()
 }

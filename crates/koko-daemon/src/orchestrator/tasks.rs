@@ -316,6 +316,7 @@ impl Orchestrator {
                         base_branches: None,
                         quoted_from: None,
                         comparison_group_id: None,
+                        fresh_base: false,
                     },
                     client_thread.unwrap_or_else(Uuid::now_v7),
                 )
@@ -581,6 +582,7 @@ impl Orchestrator {
                     base_branches: None,
                     quoted_from: None,
                     comparison_group_id: None,
+                    fresh_base: false,
                 },
                 Uuid::now_v7(),
             )

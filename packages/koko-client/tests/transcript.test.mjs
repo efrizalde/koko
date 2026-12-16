@@ -1269,3 +1269,27 @@ test("tail merge guards keep root tools, explicit terminal ids, and post-turn co
     ["Waiting for task."],
   );
 });
+
+test("a retried message supersedes its old copy and intervening errors", () => {
+  const shape = (state) =>
+    state.blocks.map((block) =>
+      block.kind === "user" ? `user:${block.turnId}` : block.kind === "turn_end" ? `error:${block.error}` : block.kind,
+    )
+  const started = (turn_id) => ({ turn_id, kind: "turn_started", message_id: "u1", message: { parts: [{ type: "text", text: "look" }] } })
+  const failed = (turn_id, error) => ({ turn_id, kind: "turn_failed", error })
+  // Written, refused as too large, written again on the retry, and the
+  // retry fails too: one question, the latest error.
+  assert.deepEqual(shape(fold([started("t1"), failed("t1", "too large"), started("t2"), failed("t2", "compaction failed")])), [
+    "user:t2",
+    "error:compaction failed",
+  ])
+  // A repeated failure of one turn keeps only its latest error.
+  assert.deepEqual(shape(fold([started("t1"), failed("t1", "one"), failed("t1", "two")])), ["user:t1", "error:two"])
+  // A split batch reaching back behind a newer question touches nothing.
+  const later = { turn_id: "t3", kind: "turn_started", message_id: "u2", message: { parts: [{ type: "text", text: "next" }] } }
+  assert.deepEqual(shape(fold([started("t1"), failed("t1", "too large"), later, started("t2")])), [
+    "user:t1",
+    "error:too large",
+    "user:t3",
+  ])
+})

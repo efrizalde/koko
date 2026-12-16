@@ -1437,7 +1437,7 @@ impl Orchestrator {
                 let starts: std::collections::BTreeMap<String, String> =
                     matched.iter().filter_map(|member| member.work.commit.clone().map(|commit| (member.path.clone(), commit))).collect();
                 let (worktree, group_members) = self
-                    .create_group_workspace(&project, child_id, template, &starts, None)
+                    .create_group_workspace(&project, child_id, template, &starts, None, None)
                     .await
                     .map_err(|error| RpcError::new(codes::CONFLICT, format!("Could not create the worktrees for this group: {error:#}")))?;
                 members = group_members;

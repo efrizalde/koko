@@ -8,6 +8,7 @@ import { codes, isFreeChatProject, type DiffLayout, type MachineId, type Provide
 import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
+import { byPinnedThenNewest } from '../machines/merged.ts'
 import { getPane, getPaneIds, getState, localClient, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -42,11 +43,11 @@ export async function updateThread(threadId: ThreadId, patch: { title?: string; 
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.
-  set({ threads: [...getState().threads].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)) })
+  set({ threads: [...getState().threads].sort(byPinnedThenNewest) })
   return thread
 }
 
-const byPinnedThenRecent = (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
+const byPinnedThenRecent = byPinnedThenNewest
 
 /**
  * Settle or reopen a thread. The daemon records the settle, so every client groups it the same way and it

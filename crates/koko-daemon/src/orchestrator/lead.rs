@@ -208,6 +208,7 @@ impl Orchestrator {
                     base_branches: None,
                     quoted_from: None,
                     comparison_group_id: None,
+                    fresh_base: false,
                 },
                 params.thread_id.unwrap_or_else(Uuid::now_v7),
             )
@@ -439,7 +440,12 @@ impl Orchestrator {
 /// The Koko-originated kickoff of the setup interview: a "Setup started" row,
 /// then the user's opening words (their first answer) as their own message.
 pub(super) fn setup_message(opening: Option<&str>) -> UserMessage {
-    let mut parts = vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: SETUP_STARTED.into(), schedule_id: None }];
+    let mut parts = vec![ContentPart::SystemRow {
+        kind: SystemRowKind::CoordinatorSetup,
+        text: SETUP_STARTED.into(),
+        schedule_id: None,
+        context: None,
+    }];
     if let Some(opening) = opening.map(str::trim).filter(|text| !text.is_empty()) {
         parts.push(ContentPart::Text { text: opening.to_owned() });
     }

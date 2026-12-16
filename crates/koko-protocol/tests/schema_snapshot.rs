@@ -103,6 +103,35 @@ fn wire_examples_roundtrip() {
 }
 
 #[test]
+fn named_steer_wire_shape_is_compatible_both_ways() {
+    insta::assert_json_snapshot!("threads_steer_params", schema_for!(ThreadsSteerParams));
+    let id = uuid::Uuid::now_v7();
+    let thread_id = uuid::Uuid::now_v7();
+    let turn_id = uuid::Uuid::now_v7();
+    let message = serde_json::json!({ "parts": [{ "type": "text", "text": "also this" }] });
+    // A steer naming its turn.
+    let named: ThreadsSteerParams = serde_json::from_value(serde_json::json!({
+        "id": id, "thread_id": thread_id, "message": message, "expected_turn_id": turn_id,
+    }))
+    .unwrap();
+    assert_eq!(named.expected_turn_id, Some(turn_id));
+    // An older client omits the field: today's behavior, and it stays absent.
+    let unnamed: ThreadsSteerParams =
+        serde_json::from_value(serde_json::json!({ "id": id, "thread_id": thread_id, "message": message })).unwrap();
+    assert_eq!(unnamed.expected_turn_id, None);
+    assert!(serde_json::to_value(&unnamed).unwrap().get("expected_turn_id").is_none());
+    // An older daemon reads a named steer as a plain queued message: the
+    // unknown field is stripped, never an error. The same holds on
+    // `queue.add`, where the field is ignored on a queued follow-up.
+    let queued: QueuedMessage = serde_json::from_value(serde_json::json!({
+        "id": id, "thread_id": thread_id, "message": message, "expected_turn_id": turn_id,
+    }))
+    .unwrap();
+    assert_eq!(queued.id, id);
+    assert!(serde_json::to_value(&queued).unwrap().get("expected_turn_id").is_none());
+}
+
+#[test]
 fn replay_ready_schema_is_stable() {
     insta::assert_json_snapshot!("events_subscribe_result", schema_for!(EventsSubscribeResult));
     insta::assert_json_snapshot!("events_ready_notification", schema_for!(EventsReadyNotification));

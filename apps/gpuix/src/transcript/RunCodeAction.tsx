@@ -44,7 +44,7 @@ export const RunCodeAction = memo(function RunCodeAction({ text, language, threa
         <AlertDialogTitle>Run in terminal?</AlertDialogTitle>
         <AlertDialogDescription>{`Runs on ${machine}, in this thread's folder, exactly as written:`}</AlertDialogDescription>
       </AlertDialogHeader>
-      <div style={{ paddingLeft: 16, paddingRight: 16, maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ paddingLeft: 16, paddingRight: 16, maxHeight: 280, overflowY: 'scroll', display: 'flex', flexDirection: 'column' }}>
         <div style={{ backgroundColor: t.codeSurface, borderRadius: CODE.radius, padding: 9.6, overflow: 'hidden' }}>
           <code softWrap={false} code={text.replace(/\n$/, '')} language={language} theme={cachedCodeTheme(t, language)} style={{ minWidth: 0, userSelect: 'text' }} />
         </div>

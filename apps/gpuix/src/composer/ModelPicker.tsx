@@ -25,7 +25,6 @@ import {
   modelSections,
   parameterSwitch,
   rememberModel,
-  searchModels,
   selectedVariant,
   selectorEffort,
   toggleFavoriteModel,
@@ -65,6 +64,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
 import { compareKey, type CompareSelection } from './compare.ts'
+import { searchModelsCached } from './modelSearch.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { halo, planets, trails, ULTRA_AURA_REST, ultraSky, ultraSurge, universe, type SkyLayerStyle } from './effortSky.ts'
@@ -335,11 +335,12 @@ function ModelPickerPanel({
   const current = useMemo(() => model ? findModel(catalog, model) : catalog.find((item) => item.is_default), [catalog, model])
   const selectedId = model ? current?.id ?? model : ''
   const multiBackend = useMemo(() => catalogBackends(catalog).length > 1, [catalog])
+  const sections = useMemo(() => modelSections(catalog), [catalog])
   const large = catalog.length > MODEL_FLAT_LIMIT
   const agentName = status?.display_name ?? PROVIDER_LABEL[viewed.kind]
   const effortValue = effort ?? selectorEffort(current, model) ?? current?.default_effort ?? null
   const search = query.trim()
-  const results = useMemo(() => (search && !showFavorites ? searchModels(catalog, search) : []), [catalog, search, showFavorites])
+  const results = useMemo(() => (search && !showFavorites ? searchModelsCached(catalog, search) : []), [catalog, search, showFavorites])
 
   const tabs = useMemo(
     () =>
@@ -436,7 +437,7 @@ function ModelPickerPanel({
     if (showFavorites) {
       const out: Block[] = []
       for (const { account, label, models, backends } of favoriteGroups) {
-        const shown = offeredModels(account, search ? searchModels(models, search) : models)
+        const shown = offeredModels(account, search ? searchModelsCached(models, search) : models)
         if (!shown.length) continue
         out.push({ key: `favorites:${account.kind}:${account.instance}`, label, icon: account.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, account)) })
       }
@@ -455,7 +456,6 @@ function ModelPickerPanel({
     }
     const out: Block[] = [{ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] }]
     if (model && !current) out[0]!.rows.push({ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed), model) })
-    const sections = modelSections(catalog)
     const grouped = sections.length > 1
     if (grouped) {
       const starred = offeredModels(viewed, [...catalogFavorites.keys()])
@@ -479,7 +479,7 @@ function ModelPickerPanel({
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, provider.instance, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
+  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, provider.instance, sections, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
 
   // The list fills what the pane leaves it (the footer varies with the model), so it is read back from the layout.
   const [measured, setMeasured] = useState<number | null>(null)
@@ -863,7 +863,9 @@ function ModelPickerPanel({
               setQuery(value)
               cursor.move(null)
             }}
-            onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift)}
+            // Escape closes the picker only: marked prevented so the composer's
+            // Escape-to-stop (#735) does not take the same press.
+            onKeyDown={(e) => { if (e.key === 'escape') e.preventDefault(); onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift) }}
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
             onSubmit={() => onKeyDown('enter', false)}
           />
@@ -1685,6 +1687,7 @@ export function EffortSlider({
         }}
         onKeyDown={(e) => {
           if (e.key === 'escape') {
+            e.preventDefault()
             onEscape()
             return
           }

@@ -9,6 +9,7 @@ import { N } from './nav/glyphs.ts'
 import { newThread, openThread } from './nav/history.ts'
 import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
+import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
@@ -99,6 +100,7 @@ export function Sidebar() {
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
   const sidebarView = useNav(s => s.sidebarView)
+  const hideEmptyProjects = useNav(s => s.hideEmptyProjects)
   const activityCollapsed = useNav(s => s.activityCollapsed)
   const settled = useNav(s => s.settled)
   const pending = useNav((s) => s.pending)
@@ -134,13 +136,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, activityCollapsed, settled, pending },
+        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -527,7 +529,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
   if (a === b) return true
   if (a.kind !== b.kind || a.key !== b.key || a.frame !== b.frame) return false
   switch (a.kind) {
-    case 'message': return a.text === (b as typeof a).text && a.clearFilter === (b as typeof a).clearFilter
+    case 'message': return a.text === (b as typeof a).text && a.clearFilter === (b as typeof a).clearFilter && a.showEmptyProjects === (b as typeof a).showEmptyProjects
     case 'section': {
       const o = b as typeof a
       return a.open === o.open && a.count === o.count && a.first === o.first
@@ -575,7 +577,7 @@ function renderRow(row: Row, ctx: RowContext) {
     case 'section':
       return <ActivityHeader row={row} kb={ctx.kb} cursorFocused={focused} />
     case 'message':
-      return <MessageRow key={row.key} text={row.text} clearFilter={row.clearFilter} />
+      return <MessageRow key={row.key} text={row.text} clearFilter={row.clearFilter} showEmptyProjects={row.showEmptyProjects} />
     case 'project':
       return (
         <ProjectHeader
@@ -784,6 +786,7 @@ function PrimaryAction({
         borderRadius: 8,
         cursor: 'pointer',
         ...(active ? { backgroundColor: accentActive(t) } : hover || focused ? { backgroundColor: accent(t) } : {}),
+        ...(focused ? { boxShadow: highlightRing(t) } : {}),
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >

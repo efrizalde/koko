@@ -6,7 +6,7 @@ async fn ordinary_worktree_fixture() -> (Fixture, Thread) {
     fixture.project.is_git = true;
     fixture.store.project_update(&fixture.project).unwrap();
     let mut thread = fixture.thread(ThreadStatus::Idle);
-    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
     thread.cwd = wt.path.clone();
     thread.worktree = Some(wt);
     fixture.store.thread_upsert(&thread).unwrap();
@@ -570,12 +570,12 @@ async fn a_worktree_that_fails_half_way_can_be_created_again_with_the_same_id() 
     koko_protocol::process::write_executable(&hooks.join("post-checkout"), "#!/bin/sh\nexit 1\n").unwrap();
     run_git(&fixture.root, &["config", "core.hooksPath", &hooks.to_string_lossy()]);
     let thread = fixture.thread(ThreadStatus::Idle);
-    assert!(fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.is_err());
+    assert!(fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.is_err());
     let repo = Repo::new(&fixture.project.path);
     assert!(repo.rev_parse(&format!("refs/heads/koko/{}", thread.id)).await.is_err(), "the half-made branch is gone");
 
     run_git(&fixture.root, &["config", "--unset", "core.hooksPath"]);
-    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
     assert_eq!(Repo::new(&wt.path).current_branch().await, Some(format!("koko/{}", thread.id)));
 }
 
@@ -593,7 +593,7 @@ async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
     fixture.project.is_git = true;
     fixture.store.project_update(&fixture.project).unwrap();
     let thread = fixture.thread(ThreadStatus::Idle);
-    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
     Repo::new(&wt.path).snapshot("first").await.unwrap();
 
     // Sparse checkout excluding every tracked file.
@@ -605,7 +605,7 @@ async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
     fixture.project.is_git = true;
     fixture.store.project_update(&fixture.project).unwrap();
     let thread = fixture.thread(ThreadStatus::Idle);
-    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
     assert!(!PathBuf::from(&wt.path).join("tracked.txt").exists(), "the sparse scope holds no file");
     Repo::new(&wt.path).snapshot("first").await.unwrap();
 }
@@ -722,4 +722,72 @@ async fn a_retry_reclaims_the_worktree_an_uncommitted_attempt_left_behind() {
     assert_eq!(thread.id, thread_id);
     assert_eq!(thread.worktree.as_ref().map(|worktree| worktree.path.as_str()), Some(dir.to_string_lossy().as_ref()));
     assert_eq!(fixture.store.threads_list(None, true).unwrap().len(), 1, "exactly one thread");
+}
+
+#[tokio::test]
+async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let main = run_git(&fixture.root, &["branch", "--show-current"]);
+    run_git(&fixture.root, &["checkout", "-q", "-b", "dev"]);
+    std::fs::write(fixture.root.join("dev.txt"), "dev only\n").unwrap();
+    run_git(&fixture.root, &["add", "."]);
+    run_git(&fixture.root, &["commit", "-q", "-m", "dev work"]);
+    run_git(&fixture.root, &["checkout", "-q", &main]);
+
+    let create = |base_branch: Option<&str>, fresh_base: bool| methods::ThreadsCreateParams {
+        pin_account: false,
+        project_id: Some(fixture.project.id),
+        provider: ProviderInstance::default_for(ProviderKind::Codex),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        use_worktree: Some(true),
+        base_branch: base_branch.map(str::to_string),
+        title: None,
+        message: None,
+        thread_id: None,
+        message_id: None,
+        members: None,
+        base_branches: None,
+        quoted_from: None,
+        comparison_group_id: None,
+        fresh_base,
+    };
+    let has_dev = |thread: &Thread| PathBuf::from(&thread.cwd).join("dev.txt").exists();
+
+    // Picking dev once remembers it for the project on this machine.
+    let picked = fixture.orchestrator.create_thread(create(Some("dev"), true)).await.unwrap();
+    assert!(has_dev(&picked));
+    assert_eq!(
+        fixture.orchestrator.remembered_base(&fixture.project, None, &fixture.root).await.as_deref(),
+        Some("dev")
+    );
+    let listed = fixture.orchestrator.branches_with_remembered(&fixture.project, None, false, false).await.unwrap();
+    assert_eq!(listed.remembered.as_deref(), Some("dev"));
+
+    // A later composer chat with no pick opens on the remembered branch,
+    // even though the project folder is checked out on the other one.
+    let later = fixture.orchestrator.create_thread(create(None, true)).await.unwrap();
+    assert!(has_dev(&later), "the remembered base is the fork point");
+
+    // A create that does not ask (agents, schedules, handoffs) still forks
+    // from the checked-out branch and does not touch the memory.
+    let plain = fixture.orchestrator.create_thread(create(None, false)).await.unwrap();
+    assert!(!has_dev(&plain));
+    assert_eq!(
+        fixture.orchestrator.remembered_base(&fixture.project, None, &fixture.root).await.as_deref(),
+        Some("dev")
+    );
+
+    // Deleting the remembered branch forgets it: later chats fall back to
+    // the checked-out branch.
+    run_git(&fixture.root, &["branch", "-q", "-D", "dev"]);
+    assert_eq!(fixture.orchestrator.remembered_base(&fixture.project, None, &fixture.root).await, None);
+    let listed = fixture.orchestrator.branches_with_remembered(&fixture.project, None, false, false).await.unwrap();
+    assert_eq!(listed.remembered, None);
+    let fallback = fixture.orchestrator.create_thread(create(None, true)).await.unwrap();
+    assert!(!has_dev(&fallback));
 }

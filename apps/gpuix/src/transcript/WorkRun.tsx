@@ -6,7 +6,7 @@
 // Motion is paint-only and fresh-only: a new run fades and rises 4 px (`arrivalTransform`), members arriving in an open
 // run do the same 65 ms apart while their connectors draw (`TreeGroup arrive`). History never animates; the key is
 // the first block's, so a growing run never remounts. No height reveal: GPUIX has no analytic row heights.
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { toolLineCounts, toolTarget, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
@@ -22,12 +22,12 @@ import { allowOutsideFile } from './outsideFile.ts'
 import { ThreadImagePreview } from './ThreadImage.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { Collapse } from '../motion/kit.tsx'
-import { arrivalTransform, ARRIVAL, markTreeOpen, TICK_GAP, TreeGroup, TreeItem, TreeLines, useTreeSlot, type TreeShape } from '../tree/Tree.tsx'
+import { WorkWindow } from './WorkWindow.tsx'
+import { arrivalTransform, ARRIVAL, TICK_GAP, TreeGroup, TreeItem, TreeLines, useTreeSlot, type TreeShape } from '../tree/Tree.tsx'
 import { Chevron, destructive, fg, muted, TEXT } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
-import { isTaskActive, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
-import { reportError, usePacedAssistant, useRowState, type ToolBlock } from './store.ts'
+import { isTaskActive, matchesWork, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
+import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type ToolBlock } from './store.ts'
 import { BoundedMarkdown } from './markdown.tsx'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { useTranscriptDensity, visibleMembers } from './density.ts'
@@ -50,6 +50,7 @@ const MEMBER_ANCHOR = 1 + MEMBER_LINE / 2
 /** One summary row for a run of work (`chunkRuns`). */
 export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId = null, waiting = false }: { blocks: Block[]; ctx: RowContext; liveThinkingId?: string | null; /** The live turn's newest work, with nothing in flight: the tail reads "thinking". */ waiting?: boolean }) {
   const t = useTheme()
+  const saved = useSavedDisclosure()
   const first = blocks[0]!
   const [open, setOpen] = useRowState(`group:${first.id}`, false)
   // Find in thread: a match in one of its members opens the run, and reveals what density hid.
@@ -60,7 +61,19 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const density = useTranscriptDensity()
   const filtered = density !== 'all' && !findInside
   const members = useMemo(() => filtered ? visibleMembers(blocks, density, liveThinkingId) : blocks, [blocks, filtered, density, liveThinkingId])
-  const summary = useMemo(() => runSummary(members, liveThinkingId, waiting), [members, liveThinkingId, waiting])
+  // Output deltas change block identity but leave the summary's inputs intact.
+  const prior = useRef<typeof members>([])
+  const summaryMembers = useMemo(() => {
+    const old = prior.current
+    if (old.length === members.length && members.every((b, i) => {
+      const a = old[i]!
+      return a === b || (a.kind === 'tool' && b.kind === 'tool' && a.call === b.call &&
+        a.isError === b.isError && a.complete === b.complete)
+    })) return old
+    prior.current = members
+    return members
+  }, [members])
+  const summary = useMemo(() => runSummary(summaryMembers, liveThinkingId, waiting), [summaryMembers, liveThinkingId, waiting])
   const tree = useTreeSlot()
   // Its own entrance only outside an opening group (whose stagger it then follows), and only when it just arrived.
   const fresh = useFresh(first.at)
@@ -70,8 +83,8 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   if (filtered && members.length === 0) return <>{tree.lines}</>
   const shown = filtered || open
   return (
-    <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
-      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => { if (!open) markTreeOpen(); setOpen(!open) }} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
+    <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
+      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
         {shown && <TreeLines shape={RUN_STEM} />}
         <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
           {!filtered && <Chevron open={open} size={12} color={muted(t, 0.7)} />}
@@ -99,15 +112,19 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
           )}
         </div>
       </div>
-      <Collapse open={shown} testId={`work-run-panel-${first.id}`}>
-        <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
+      {shown && (
+        <div testId={`work-run-panel-${first.id}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
           <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={shown} arrive>
-            {members.map((block, i) => (
-              <RunMember key={block.id} block={block} ctx={ctx} index={i} count={members.length} live={block.id === liveThinkingId} />
-            ))}
+            <WorkWindow count={members.length} pageSize={10} matches={(i, seq) => matchesWork(members[i]!, seq, ctx)}
+              estimate={i => 26 + (saved('tool:' + members[i]!.id) ? 110 : 0)} rowKey={i => members[i]!.id}>
+              {i => {
+                const block = members[i]!
+                return <RunMember key={block.id} block={block} ctx={ctx} index={i} count={members.length} live={block.id === liveThinkingId} />
+              }}
+            </WorkWindow>
           </TreeGroup>
         </div>
-      </Collapse>
+      )}
       {tree.lines}
     </div>
   )
@@ -119,7 +136,7 @@ function Dot() {
 }
 
 /** A member's place on the run's stem; history (an old row remounted) never animates in. */
-function RunMember({ block, ctx, index, count, live }: { block: Block; ctx: RowContext; index: number; count: number; live: boolean }) {
+const RunMember = memo(function RunMember({ block, ctx, index, count, live }: { block: Block; ctx: RowContext; index: number; count: number; live: boolean }) {
   const fresh = useFresh(block.at)
   const anchor = block.kind === 'runtime_task' ? 16 : MEMBER_ANCHOR
   return (
@@ -127,7 +144,15 @@ function RunMember({ block, ctx, index, count, live }: { block: Block; ctx: RowC
       {block.kind === 'tool' ? <ToolChipRow block={block} ctx={ctx} /> : block.kind === 'assistant' ? <ThoughtRow block={block} live={live} /> : <WorkRow block={block} ctx={ctx} />}
     </TreeItem>
   )
-}
+}, (a, b) => {
+  if (a.block !== b.block || a.index !== b.index || a.count !== b.count || a.live !== b.live) return false
+  if (a.ctx === b.ctx) return true
+  if (a.block.kind !== 'tool' || a.ctx.threadId !== b.ctx.threadId) return false
+  // Nested calls consume the full context. A leaf chip only reads its task.
+  const id = a.block.call.id
+  return !a.ctx.childrenByParent.has(id) && !b.ctx.childrenByParent.has(id)
+    && a.ctx.tasksByToolCall.get(id) === b.ctx.tasksByToolCall.get(id)
+})
 
 /** The verb of a member: past or present tense, or what failed ("Failed to read"). */
 function memberVerb(view: ReturnType<typeof toolView>, target: ToolTarget | null, isError: boolean): string {
@@ -156,10 +181,10 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const tree = useTreeSlot()
   const running = !block.complete || active
   const tone = block.isError ? destructive(t, 0.85) : muted(t)
-  const toggle = canExpand ? () => { if (!open) markTreeOpen(); setOpen(!open) } : undefined
+  const toggle = canExpand ? () => setOpen(!open) : undefined
   const verb = memberVerb(view, target, block.isError)
   return (
-    <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
+    <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
         <div
           role={toggle ? 'button' : undefined}
@@ -318,11 +343,11 @@ const ThoughtRow = memo(function ThoughtRow({ block, live }: { block: Extract<Bl
         {live ? <Shimmer text="Thinking" color={muted(t)} size={13} lineHeight={MEMBER_LINE} /> : <Label color={muted(t)} size={13} lineHeight={MEMBER_LINE} style={{ hover: { color: t.text } }}>Thought</Label>}
         <Chevron open={open} size={12} color={muted(t, 0.55)} />
       </div>
-      <Collapse open={open}>
+      {open && (
         <div ref={mark.ref} highlight={mark.highlight} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: 4, paddingBottom: 4 }}>
           <BoundedMarkdown text={block.thinking} tone="muted" at={block.at} />
         </div>
-      </Collapse>
+      )}
       {tree.lines}
     </div>
   )

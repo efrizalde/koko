@@ -81,7 +81,7 @@ import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
-import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
+import { isCardHeld, isSensitiveCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
   draftReferences,
@@ -106,10 +106,12 @@ import { terminalHasFocus } from './terminal/focus.ts'
 import { editorHasFocus } from './dock/editorFocus.ts'
 import { editableHasFocus, keyboardOwnerFocused } from './platform/editableFocus.ts'
 import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
-import { getQuoteSelection } from './transcript/quoteSelection.ts'
+import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
+import { closeFind, getFind } from './find/store.ts'
+import { composerEscapeAction } from './composer/escapeStop.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { readClipboardText } from './platform/os.ts'
+import { clearNativeSelection, readClipboardText } from './platform/os.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
@@ -218,6 +220,10 @@ import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.t
 
 export const COMPOSER_RADIUS = 19.2
 const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention, $ skills, or / commands'
+
+function StashRows({ children }: { children: () => ReactNode }) {
+  return <>{children()}</>
+}
 
 export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | null; tray?: ReactNode; placeholderEnter?: PaintTransformProps }) {
   const status = useApp((s) => s.status)
@@ -683,6 +689,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               effort: run.effort,
               use_worktree: true,
               ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+              fresh_base: true,
               ...(project && isGroupProject(project)
                 ? groupCreateParams(project, target
                     ? mappedGroupChoice(draft.group, projectId, draft.groupPaths?.[groupPathsKey(machine.key, projectId, target.machineId)])
@@ -723,6 +730,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             effort: choice?.effort,
             use_worktree: useWorktree && !freeChat,
             ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+            fresh_base: true,
             ...(project && isGroupProject(project) ? groupCreateParams(project, mappedGroupChoice(draft.group, projectId!, draft.groupPaths?.[groupPathsKey(machine.key, projectId!, target.machineId)]), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
@@ -741,6 +749,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             effort: choice?.effort,
             use_worktree: useWorktree,
             base_branch: draft.baseBranch ?? undefined,
+            fresh_base: true,
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
@@ -1351,7 +1360,15 @@ export function ComposerView(input: ComposerViewProps) {
     // Return is never taken from the composer, so a stray Enter cannot approve anything; ↑ ↓ hand the keyboard to the card.
     if (e.key === 'up' || e.key === 'down') { focusCard(); return route(e.key) }
     keyboardAnswer()
-    if (!route(e.key!)) return false
+    if (!route(e.key!)) {
+      // An Escape the card did not claim stops the running turn (#735), exactly
+      // like the stop control; an open overlay owns the press instead. The
+      // composer's own claims (menu, selection, find) already took theirs in
+      // the card handler before this window handler saw the press.
+      if (e.key !== 'escape' || !running || props.starting || !props.onStop || props.readOnly || kitOverlayOpen() || pickerMenuOpen() || navMenuOpen() || navDialogOpen() || fullscreenLayerOpen() || getNav().paletteOpen || getNav().settingsOpen) return false
+      props.onStop()
+      return true
+    }
     if (!/^[1-9]$/.test(e.key!)) return true
     approvalDigit.current = e.key!
     // GPUIX 0.10 delivers events asynchronously and cannot prevent native text
@@ -1361,7 +1378,7 @@ export function ComposerView(input: ComposerViewProps) {
       approvalDigit.current = null
     }, 0)
     return true
-  }), [renderer, empty, sending, props.currentThreadId])
+  }), [renderer, empty, sending, props.currentThreadId, running, props.starting, props.onStop, props.readOnly])
 
   // A card waiting for a pause (`requests/typingGuard.ts`) opens at once on Esc in the composer; a password or secret never does.
   useEffect(() => addWindowKeyHandler((e) => {
@@ -1976,8 +1993,54 @@ export function ComposerView(input: ComposerViewProps) {
     />
   ), [attachments, uploading, moving, reattach, stableFocusEditor])
 
+  // Escape in the composer (#735), on the whole composer stack so a press from
+  // a footer chip (where focus lands after a picker closes) counts too. Inner
+  // handlers that claimed the press marked it prevented (the editor's secret,
+  // queued-edit and completion branches, a picker's close, a tooltip's hide);
+  // the claim order itself is `composer/escapeStop.ts`. An action here consumes
+  // the press, so no window handler also takes it; `none` lets it travel on to
+  // the approval and held-card window handlers, which own their Escape.
+  const onComposerEscape = (e: { key?: string; modifiers?: { cmd?: boolean; alt?: boolean; ctrl?: boolean; shift?: boolean }; defaultPrevented?: boolean; preventDefault: () => void; stopPropagation?: () => void }) => {
+    const m = e.modifiers
+    if (e.key !== 'escape' || e.defaultPrevented || m?.cmd || m?.alt || m?.ctrl || m?.shift) return
+    const approval = pane.get().open.pendingApprovals[0]
+    const editorFocused = !!editor.current && renderer.getFocusedElementId?.() === editor.current.id
+    const cardClaims = !!approval && approval.thread_id === props.currentThreadId && editorFocused && !pane.frozen
+      && ((empty && !sending && (!!cardKeyHandler(approval.id) || isRowCard(approval)))
+        || (isCardHeld(approval.id) && !isSensitiveCard(approval)))
+    const nav = getNav()
+    const quote = getQuoteSelection()
+    const menu = getMessageMenu()
+    const find = getFind(pane.id)
+    const action = composerEscapeAction({
+      composing: selection.composing,
+      secretCaught: !!secretCatchRef.current,
+      editingQueued: !!editingQueuedRef.current,
+      completionOpen: completion.menuOpen,
+      stashOpen: stashOpen && stashEntries.length > 0,
+      selectionActive: (!!quote && quote.paneId === pane.id && (!props.currentThreadId || quote.threadId === props.currentThreadId))
+        || (!!menu && menu.paneId === pane.id && (!props.currentThreadId || menu.threadId === props.currentThreadId)),
+      findOpen: !!find && (!props.currentThreadId || find.threadId === props.currentThreadId),
+      blocked: cardClaims || pickerMenuOpen() || navMenuOpen() || navDialogOpen() || kitOverlayOpen() || fullscreenLayerOpen() || nav.paletteOpen || nav.settingsOpen,
+      running: !!running,
+      starting: !!props.starting,
+      hasStop: !!props.onStop,
+      readOnly: !!props.readOnly,
+    })
+    if (action === 'none') return
+    e.preventDefault()
+    e.stopPropagation?.()
+    if (action === 'keep-secret') keepSecret(false)
+    else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft') }
+    else if (action === 'dismiss-completion') completion.onKey('escape', false)
+    else if (action === 'close-stash') setStashOpen(false)
+    else if (action === 'clear-selection') { closeMessageMenu(); clearQuoteSelection(); clearNativeSelection() }
+    else if (action === 'close-find') closeFind(pane.id)
+    else props.onStop?.()
+  }
+
   return (
-    <div ref={measureOverlay} testId="composer-overlay" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: 736 }}>
+    <div ref={measureOverlay} testId="composer-overlay" onKeyDown={onComposerEscape} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: 736 }}>
       {props.above}
       <PanelPresence show={!!secretCatch}>
         <PanelEnter>
@@ -1998,7 +2061,7 @@ export function ComposerView(input: ComposerViewProps) {
                 <IconButton testId="stash-close" label="Close stashed prompts" icon={G.x} glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'scroll' }}>
-                {stashEntries.map((entry) => (
+                <StashRows>{() => stashEntries.map((entry) => (
                   <div key={entry.id} testId={`stash-entry-${entry.id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, paddingLeft: 4, paddingRight: 2, minWidth: 0 }}>
                     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                       <Label color={t.text} size={13} lineHeight={17} truncate>{stashPreview(entry)}</Label>
@@ -2009,7 +2072,7 @@ export function ComposerView(input: ComposerViewProps) {
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
                     <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
-                ))}
+                ))}</StashRows>
               </div>
             </div>
           </TrayFrame>

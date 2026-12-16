@@ -8,6 +8,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { isRightToLeftText } from '../../../../packages/koko-client/src/textDirection.ts'
 import { CONTROL, HEIGHT, RADIUS, useControls } from './controls.ts'
 
 /** `sm` is the toolbar height (24, the radius of a `sm` button): a filter row's search sits level with its segmented control and chips. */
@@ -125,7 +126,7 @@ export function TextField({ label, value, onChange, size = 'md', width, invalid 
           onChange={(e) => onChange(e.value ?? '')}
           onFocus={(e) => { editableFocus.onFocus(); setFocused(true); onFocus?.(e) }}
           onBlur={() => { editableFocus.onBlur(); setFocused(false); onBlur?.() }}
-          style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontFamily: font, fontSize, color: disabled ? t.textTertiary : t.text, backgroundColor: 'rgba(0, 0, 0, 0)', ...style }}
+          style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontFamily: font, fontSize, color: disabled ? t.textTertiary : t.text, backgroundColor: 'rgba(0, 0, 0, 0)', ...(isRightToLeftText(value) ? { textAlign: 'right' as const } : {}), ...style }}
         />
       </div>
     </FieldShell>

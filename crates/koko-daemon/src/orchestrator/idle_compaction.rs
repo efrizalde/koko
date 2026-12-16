@@ -234,6 +234,7 @@ impl Orchestrator {
         koko_drivers::CompactionLaunch {
             auto_compact_tokens: settings.compaction.auto_compact_tokens.get(&provider.kind).copied(),
             decline_resume_prompt: settings.idle_compaction_for(provider) == IdleCompaction::Never,
+            background: settings.compaction.background_for(provider.kind),
         }
     }
 

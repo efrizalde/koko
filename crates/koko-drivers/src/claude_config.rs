@@ -58,6 +58,8 @@ struct ClaudePreferences {
     model_efforts: BTreeMap<String, String>,
     /// `subagentPromptCacheTtl`: `5m` or `1h`, how long Claude keeps a subagent's prompt cache.
     subagent_prompt_cache_ttl: Option<String>,
+    /// `precomputeCompactionEnabled`: whether Claude Code writes the compaction summary in the background.
+    precompute_compaction: Option<bool>,
 }
 
 impl ClaudePreferences {
@@ -70,6 +72,9 @@ impl ClaudePreferences {
         }
         if let Some(ttl) = value.get("subagentPromptCacheTtl").and_then(Value::as_str).and_then(cache_ttl) {
             self.subagent_prompt_cache_ttl = Some(ttl.to_string());
+        }
+        if let Some(enabled) = value.get("precomputeCompactionEnabled").and_then(Value::as_bool) {
+            self.precompute_compaction = Some(enabled);
         }
         if let Some(settings) = value.get("modelSettings").and_then(Value::as_object) {
             for (model, settings) in settings {
@@ -122,6 +127,12 @@ pub(super) fn cache_ttl(value: &str) -> Option<&'static str> {
 /// The user's `subagentPromptCacheTtl` from Claude Code's settings files (user, project, local, managed).
 pub(super) fn subagent_prompt_cache_ttl(context: &ProbeContext) -> Option<String> {
     load_preferences(context).subagent_prompt_cache_ttl
+}
+
+/// The user's `precomputeCompactionEnabled` from Claude Code's settings files
+/// (user, project, local, managed; the last one that sets it wins).
+pub(super) fn precompute_compaction(context: &ProbeContext) -> Option<bool> {
+    load_preferences(context).precompute_compaction
 }
 
 fn load_preferences(context: &ProbeContext) -> ClaudePreferences {

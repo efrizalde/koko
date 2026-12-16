@@ -612,7 +612,11 @@ impl Orchestrator {
     /// member's path, added from its `source_path`. `starts` gives a member's
     /// fork point (a branch or commit; its HEAD otherwise). On any failure
     /// everything created so far is removed. The branch is `koko/<thread-id>` unless `branch` names
-    /// another (a fork or move uses the branch it carried).
+    /// another (a fork or move uses the branch it carried). `fresh` is the
+    /// fetch setting for a composer create: each member's base branch (its
+    /// checked-out branch when `starts` does not name one) is fetched,
+    /// bounded and in parallel, and the member forks from its newest
+    /// commit; `None` forks from `starts` exactly as given.
     pub(super) async fn create_group_workspace(
         &self,
         project: &Project,
@@ -620,8 +624,39 @@ impl Orchestrator {
         mut members: Vec<ThreadMember>,
         starts: &BTreeMap<String, String>,
         branch: Option<&str>,
+        fresh: Option<bool>,
     ) -> Result<(WorktreeInfo, Vec<ThreadMember>)> {
         ensure!(members.iter().any(|m| m.included), "Choose at least one available repository for this chat.");
+        // Resolve fresh starts before any worktree exists, so the bounded
+        // fetches overlap instead of adding up member by member.
+        let (resolved, base_names): (BTreeMap<String, String>, BTreeMap<String, String>) = match fresh {
+            Some(fetch) => {
+                let jobs: Vec<_> = members
+                    .iter()
+                    .filter(|m| m.included)
+                    .map(|m| {
+                        let dir = PathBuf::from(&m.source_path);
+                        let picked = starts.get(&m.path).cloned();
+                        let path = m.path.clone();
+                        async move {
+                            let name = match picked {
+                                Some(branch) => Some(branch),
+                                None => Repo::new(&dir).current_branch().await,
+                            };
+                            let start = super::base_branch::fresh_start(&dir, name.as_deref(), fetch).await;
+                            (path, start, name)
+                        }
+                    })
+                    .collect();
+                let rows: Vec<_> = stream::iter(jobs).buffered(PARALLEL).collect().await;
+                (
+                    rows.iter().filter_map(|(path, start, _)| start.clone().map(|s| (path.clone(), s))).collect(),
+                    rows.into_iter().filter_map(|(path, _, name)| name.map(|n| (path, n))).collect(),
+                )
+            }
+            None => (starts.clone(), BTreeMap::new()),
+        };
+        let starts = &resolved;
         let id = thread_id.to_string();
         let branch = branch.map_or_else(|| format!("koko/{id}"), str::to_string);
         let container = self.worktree_dir(project, &id);
@@ -693,9 +728,13 @@ impl Orchestrator {
                 created.push((repo_dir.clone(), target.clone()));
                 let tree = Repo::new(&target);
                 member.base_commit = tree.head().await;
-                member.base_branch = match start {
-                    Some(start) if git.rev_parse(&format!("refs/heads/{start}")).await.is_ok() => Some(start),
-                    _ => git.current_branch().await,
+                member.base_branch = match base_names.get(&member.path) {
+                    // A fresh start is a commit; the branch it came from is the base.
+                    Some(name) => Some(name.clone()),
+                    None => match start {
+                        Some(start) if git.rev_parse(&format!("refs/heads/{start}")).await.is_ok() => Some(start),
+                        _ => git.current_branch().await,
+                    },
                 };
                 member.worktree = Some(WorktreeInfo { path: target.to_string_lossy().into_owned(), branch: branch.clone() });
                 self.seed_worktree(

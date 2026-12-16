@@ -9,7 +9,9 @@ import { machineParity } from "../state/machineActions";
 import { machineHub, useMachineView } from "../state/runtime";
 import { offersMachineMoves, threadMachineModel } from "../state/threadMachineModel";
 import type { Thread } from "../state/protocol";
-import { errorText, mutate, rpc } from "../state/runtime";
+import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
+import { optimisticThreadWrite } from "../state/optimisticThread";
+import { errorText, listedThread, mutate, rpc } from "../state/runtime";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
@@ -17,7 +19,10 @@ import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type Sno
 
 /** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
 export async function archiveThread(threadId: string, updatedAt?: string) {
-  const result = await mutate("threads.archive", { thread_id: threadId });
+  // The row leaves the live lists at once; a refused archive puts it back (#711).
+  const result = await optimisticThreadWrite(listedThread(threadId), { status: "archived" }, () =>
+    mutate("threads.archive", { thread_id: threadId }),
+  );
   showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
 }
 
@@ -29,11 +34,19 @@ export function showArchivedToast(threadId: string, updatedAt?: string, archived
 
 /** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */
 export async function unarchiveThread(threadId: string, updatedAt?: string): Promise<boolean> {
+  // Undo keeps the thread's prior place on this phone too (#710), for a
+  // computer that restamps it anyway; an explicit unarchive goes to the top.
+  if (updatedAt) rememberRestoredPlace(threadId, updatedAt);
+  else forgetRestoredPlace(threadId);
   try {
-    await mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) });
+    // The row reads idle at once; a refused unarchive restores it (#711).
+    await optimisticThreadWrite(listedThread(threadId), { status: "idle" }, () =>
+      mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) }),
+    );
     return true;
   } catch (e) {
-    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId) });
+    forgetRestoredPlace(threadId);
+    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt) });
     return false;
   }
 }
@@ -63,13 +76,20 @@ export async function exportThread(thread: Thread) {
   }
 }
 
+/** Pin or unpin, the row showing it at once and rolling back on a refusal (#711). Rejects when the write failed. */
+export async function pinThread(thread: Thread, pinned: boolean) {
+  await optimisticThreadWrite(listedThread(thread.id), { pinned }, () =>
+    mutate("threads.update", { thread_id: thread.id, pinned }),
+  );
+}
+
 /** Pin or unpin with a five-second Undo toast (#47). */
 export async function togglePinThread(thread: Thread) {
   const pinned = !thread.pinned;
-  await mutate("threads.update", { thread_id: thread.id, pinned });
+  await pinThread(thread, pinned);
   showToast(pinned ? "Thread pinned" : "Thread unpinned", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, pinned: !pinned }).catch(() => {}),
+    onPress: () => void pinThread(thread, !pinned).catch(() => {}),
   }, 5000);
 }
 
@@ -175,7 +195,7 @@ export function threadMenuItems(
   items.push(
     archived
       ? { title: "Unarchive thread", icon: "tray.and.arrow.up", onPress: () => void unarchiveThread(thread.id) }
-      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, thread.updated_at).catch(fail) },
+      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, restoredSortTime(thread)).catch(fail) },
   );
   return items;
 }

@@ -1,4 +1,4 @@
-import { isThreadCached, prefetchThreads, threadHasActivity } from "../src/state/runtime";
+import { isThreadCached, prefetchThreads, threadHasActivity, warmPressedThread } from "../src/state/runtime";
 import { markThreadTap } from "../src/state/devTiming";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -17,13 +17,16 @@ import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/p
 import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
+import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
+import type { LiveProgressOf } from "../../../packages/koko-client/src/liveProgress";
 import { useMachineTarget, recordMachineUse } from "../src/state/machineTarget";
 import { useProviders } from "../src/state/machineProviders";
 import { queueNewChat } from "../src/state/outbox";
 import { newThreadId } from "../src/state/ids";
 import { groupCreateFields, supportsWorktree } from "../src/state/groups";
 import { currentSpaceId, loadSpacesThroughNetwork, useInSpace, useSpaceProjects, useSpaces } from "../src/state/spaces";
-import { activityLine, bucketWord, BUCKET_RANK, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
+import { activityLine, bucketWord, BUCKET_RANK, byRecentRestoredLive, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
+import { reconcileRestoredPlaces, restoredSortTime } from "../src/state/restoredPlace";
 import { attentionSignals, useListState } from "../src/state/listState";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
@@ -37,9 +40,6 @@ import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/th
 import { useSendTransition } from "../src/components/liquid/SendTransition";
 import { DRAFT_SEND_THREAD, outgoingBlock } from "../src/state/sendTransition";
 import { UserMessageBubble } from "../src/features/UserMessageBubble";
-
-/** Each header side fits two 44 pt buttons, so the title stays centred. */
-const HEADER_SIDE = 96;
 
 /** Rows in Continue. */
 const PICKUP_ROWS = 3;
@@ -59,8 +59,9 @@ const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] 
 ];
 
 /** The project's most recent top-level threads (no subagents, delegated children or archived). */
-function continueThreads(threads: readonly Thread[], projectId: string | undefined) {
+function continueThreads(threads: readonly Thread[], projectId: string | undefined, progressOf?: LiveProgressOf) {
   if (!projectId) return [];
+  reconcileRestoredPlaces(threads);
   return threads
     .filter(
       (t) =>
@@ -70,7 +71,7 @@ function continueThreads(threads: readonly Thread[], projectId: string | undefin
         !t.delegation &&
         t.status !== "archived",
     )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .sort(byRecentRestoredLive(progressOf))
     .slice(0, PICKUP_ROWS);
 }
 
@@ -123,6 +124,9 @@ function FooterChip({
 function HomeScreen() {
   const app = useApp();
   const lists = useLists();
+  // Live progress ordering (#658): re-sort as running threads make progress.
+  const progressVersion = useLiveProgressVersion();
+  const progressOf = progressOfLists(lists);
   const draft = useDraft();
   const { colors } = useTheme();
   const { width, fontScale } = useWindowDimensions();
@@ -177,7 +181,7 @@ function HomeScreen() {
   const chosenMachine = target.remote || !target.reachable ? target.chosen : undefined;
   // The agents follow the machine: another machine's come from that machine.
   const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
-  const recent = useMemo(() => continueThreads(lists.threads, project?.id), [lists.threads, project?.id]);
+  const recent = useMemo(() => continueThreads(lists.threads, project?.id, progressOf), [lists.threads, project?.id, progressVersion]);
   // Home's overview (#436): the same shelves the thread list shows, counted
   // only from what the phone holds in this space. A count with none is
   // omitted, and the whole block hides when nothing runs or waits.
@@ -192,8 +196,9 @@ function HomeScreen() {
       spaceId: currentSpaceId(spaces),
       filter: DEFAULT_FILTER,
       isWorking,
+      progressOf,
     });
-    const shelves = threadShelves(spaceThreads, signals, isWorking);
+    const shelves = threadShelves(spaceThreads, signals, isWorking, progressOf);
     // The live line counts only this space's threads and their children.
     const inSpace = new Set(spaceThreads.map((t) => t.id));
     for (const child of Object.values(listState.children))
@@ -201,17 +206,17 @@ function HomeScreen() {
     return { ...shelves, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
     // `signals` is rebuilt each render from listState; its fields are the deps that matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking]);
+  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking, progressVersion]);
   // Pick-up order: what waits first, then running, then most recent.
   const pickupThreads = useMemo(
     () =>
       recent.filter((t) => t.id !== overview.newestNeedsYou?.id).sort(
         (a, b) =>
           BUCKET_RANK[threadBucket(a, signals, isWorking)] - BUCKET_RANK[threadBucket(b, signals, isWorking)] ||
-          b.updated_at.localeCompare(a.updated_at),
+          byRecentRestoredLive(progressOf)(a, b),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [recent, overview.newestNeedsYou, listState, isWorking],
+    [recent, overview.newestNeedsYou, listState, isWorking, progressVersion],
   );
   const liveLine = overview.liveLine;
   const overviewParts = [
@@ -264,6 +269,7 @@ function HomeScreen() {
       ...(draft.effort ? { effort: draft.effort } : {}),
       // A group names a base branch per repository instead.
       ...(draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
+      fresh_base: true,
       ...groupCreateFields(chosen, draft, worktree),
       ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
     };
@@ -350,39 +356,19 @@ function HomeScreen() {
           )}
         </View>
       ) : (
-        // 44 pt targets on an 8 pt grid: Threads leads, the computer (a switcher)
-        // centres, Tasks and Notes trail. Equal side columns keep the title centred.
-        // Settings lives on the Threads screen.
+        // The bottom bar carries Threads, Tasks and Notes; the header only
+        // names the computer, centred.
         <View
           style={{
             paddingTop: insets.top + space.xs,
             paddingHorizontal: space.sm,
             flexDirection: "row",
             alignItems: "center",
+            justifyContent: "center",
+            minHeight: 44,
           }}
         >
-          <View style={{ flex: 1, minWidth: HEADER_SIDE, alignItems: "flex-start" }}>
-            <IconButton
-              name="list.bullet"
-              label="Threads"
-              onPress={() => router.push("/library")}
-            />
-          </View>
-          <View style={{ flexShrink: 1, alignItems: "center" }}>
-            <MachineTitle />
-          </View>
-          <View style={{ flex: 1, minWidth: HEADER_SIDE, flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <IconButton
-              name="checklist"
-              label="Tasks"
-              onPress={() => router.push("/todo")}
-            />
-            <IconButton
-              name="doc.text"
-              label="Notes"
-              onPress={() => router.push("/notes")}
-            />
-          </View>
+          <MachineTitle />
         </View>
       )}
       <ScrollView
@@ -465,6 +451,7 @@ function HomeScreen() {
                 leading={<StatusGlyph phase="waiting" animated />}
                 separator={false}
                 onPress={() => open(overview.newestNeedsYou!)}
+                onPressIn={() => warmPressedThread(overview.newestNeedsYou!.id)}
               />
             ) : null}
           </View>
@@ -490,11 +477,12 @@ function HomeScreen() {
                       title={thread.title || "Untitled thread"}
                       meta={
                         bucketWord(threadBucket(thread, signals, isWorking)) ??
-                        (working ? "Working" : relativeTime(thread.updated_at))
+                        (working ? "Working" : relativeTime(restoredSortTime(thread)))
                       }
-                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(thread.updated_at))}`}
+                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
                       separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
+                      onPressIn={() => warmPressedThread(thread.id)}
                     />
                   );
                 })}

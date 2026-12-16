@@ -377,6 +377,24 @@ export class TranscriptCache<T> {
     }, undefined);
   }
 
+  /**
+   * Saved copies, most recently used first, from the index only (no bodies
+   * read): which threads a launch is most likely to reopen. Records of
+   * another schema and expired ones are left out, as `load` would miss them.
+   */
+  async recent(limit?: number): Promise<TranscriptCacheIndexRow[]> {
+    if (!this.enabled) return [];
+    const index = await this.serial(() => this.loadIndex(), new Map<string, TranscriptCacheIndexRow>());
+    if (!this.enabled) return [];
+    const ttlMs = this.limits.ttlMs;
+    const now = this.now();
+    const rows = [...index.values()]
+      .filter((row) => row.schema === this.schema && (ttlMs === undefined || ttlMs < 0 || now - row.usedAt <= ttlMs))
+      .sort((a, b) => b.usedAt - a.usedAt)
+      .map((row) => ({ ...row }));
+    return limit === undefined ? rows : rows.slice(0, Math.max(0, limit));
+  }
+
   /** Records and bytes held, for diagnostics and tests. */
   async stats(): Promise<{ entries: number; bytes: number }> {
     const index = await this.serial(() => this.loadIndex(), new Map());

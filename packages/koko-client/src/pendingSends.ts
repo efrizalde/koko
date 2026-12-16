@@ -14,6 +14,9 @@ export interface PendingSend {
   message: UserMessage;
   at: string;
   delivery: "send" | "steer";
+  /** A steer that names the turn it means to join (`expected_turn_id`): a refusal
+   * (`steer_turn_ended`) requeues it behind the follow-ups instead of sending it ahead. */
+  expectedTurnId?: TurnId;
   /** `accepted`: the daemon answered; the block shows until its own event arrives. `waiting`: queued in the outbox for a
    *  machine that is away; it stays until the machine takes it (no timeout, the wait can be days).
    *  `waiting_update`: the daemon holds the send while its agent updates (`send_waiting_for_agent_update`). */

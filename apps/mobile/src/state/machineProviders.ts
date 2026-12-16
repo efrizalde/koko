@@ -1,12 +1,12 @@
 // The agents a new thread can use on the machine it will run on. The phone's own computer reads `app.providers`; another
 // machine's come from that machine (`providers.list` there), so changing the machine chip changes the agent list.
-// A machine that is away keeps the list it last answered; one never heard from this launch borrows a live member's
+// A machine that is away keeps the list it last answered, from disk after a cold start (#650); one with no known list borrows a live member's
 // (`providerSource.ts`), so the composer can still pick agents and models for a send that waits in the outbox (#245).
 import { useEffect, useMemo } from "react";
 import type { ProviderStatus, Thread } from "../../../../packages/koko-client/src/types";
 import { useDraft } from "./draft";
 import { useMachineTarget } from "./machineTarget";
-import { loadProviders, providersList, rememberProviders, useProvidersVersion } from "./providerLists";
+import { hasFreshProviders, loadProviders, providersList, rememberProviders, useProvidersVersion } from "./providerLists";
 import { providerMachine, standInMachine, threadProviderMachine, type ProviderMachine } from "./providerSource";
 import { machineHub, useApp, useMachineView, useThreadConnection } from "./runtime";
 import { useLists } from "./useLists";
@@ -35,7 +35,8 @@ export function useProviders(machine: ProviderMachine | undefined): ProviderStat
     [own, view, machine?.machineId, machine?.reachable, seen],
   );
   useEffect(() => {
-    if (stand && !providersList(stand)) void load(stand);
+    // A stand-in with only a cached catalog still answers fresh; the cache never stands in for a read.
+    if (stand && !hasFreshProviders(stand)) void load(stand);
   }, [stand]);
   if (own?.length) return own;
   return (stand && providersList(stand)) || own || NONE;

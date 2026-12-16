@@ -1,9 +1,7 @@
 # Builds a signed Android release APK for Koko mobile (apps/mobile).
 #
-# - `release-v*` / `nightly-v*` tags: signs with the production Android keystore
-#   (`koko-android-release-signing`), waits for Release publication, signs the
-#   APK with `KOKO_RELEASE_SIGNING_KEY` (`.koko.sig`), attests provenance, and
-#   attaches both files to the GitHub Release.
+# - Release calls this workflow for stable and nightly tags, then publishes
+#   the resulting APK once the matching GitHub Release exists.
 # - `staging-v*` tags: signs with the separate staging Android keystore
 #   (`koko-android-staging-signing`) and uploads the APK as a workflow artifact.
 # - Manual dispatch (`workflow_dispatch`): builds either `staging` or `release`
@@ -11,10 +9,13 @@
 name: Android APK
 
 on:
+  workflow_call:
+    outputs:
+      apk_name:
+        description: Filename in the koko-android-apk artifact
+        value: ${{ jobs.build.outputs.apk_name }}
   push:
     tags:
-      - 'release-v[0-9]+.[0-9]+.[0-9]+'
-      - 'nightly-v[0-9]+.[0-9]+.[0-9]+'
       - 'staging-v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
@@ -47,13 +48,12 @@ jobs:
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
       env_name: ${{ steps.plan.outputs.env_name }}
-      attach_release: ${{ steps.plan.outputs.attach_release }}
-      tag: ${{ steps.plan.outputs.tag }}
       architectures: ${{ steps.plan.outputs.architectures }}
     steps:
       - id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_ARCHS: ${{ inputs.architectures }}
@@ -63,18 +63,15 @@ jobs:
           archs="${INPUT_ARCHS:-arm64-v8a,armeabi-v7a}"
           case "$EVENT_NAME" in
             push)
+              test "$REF_TYPE" = tag
               case "$REF_NAME" in
                 release-v*|nightly-v*)
                   echo "channel=release" >> "$GITHUB_OUTPUT"
                   echo "env_name=koko-android-release-signing" >> "$GITHUB_OUTPUT"
-                  echo "attach_release=true" >> "$GITHUB_OUTPUT"
-                  echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
                   ;;
                 staging-v*)
                   echo "channel=staging" >> "$GITHUB_OUTPUT"
                   echo "env_name=koko-android-staging-signing" >> "$GITHUB_OUTPUT"
-                  echo "attach_release=false" >> "$GITHUB_OUTPUT"
-                  echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
                   ;;
                 *)
                   echo "Unsupported tag: $REF_NAME" >&2
@@ -90,8 +87,6 @@ jobs:
               else
                 echo "env_name=koko-android-staging-signing" >> "$GITHUB_OUTPUT"
               fi
-              echo "attach_release=false" >> "$GITHUB_OUTPUT"
-              echo "tag=" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unsupported event: $EVENT_NAME" >&2
@@ -214,57 +209,3 @@ jobs:
           compression-level: 0
           path: dist/koko-mobile_*.apk
           if-no-files-found: error
-
-  publish:
-    name: attach signed APK to GitHub Release
-    needs: [plan, build]
-    if: needs.plan.outputs.attach_release == 'true'
-    runs-on: ubuntu-24.04
-    environment: koko-release-publication
-    timeout-minutes: 120
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      TAG: ${{ needs.plan.outputs.tag }}
-      APK_NAME: ${{ needs.build.outputs.apk_name }}
-    steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: koko-android-apk
-          path: dist
-      - name: Sign APK with KOKO_RELEASE_SIGNING_KEY
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.KOKO_RELEASE_SIGNING_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$RELEASE_SIGNING_KEY" || { echo 'KOKO_RELEASE_SIGNING_KEY is required' >&2; exit 1; }
-          key="$(mktemp "$RUNNER_TEMP/koko-signing-key.XXXXXX")"
-          trap 'rm -f "$key"' EXIT
-          chmod 600 "$key"
-          printf '%s' "$RELEASE_SIGNING_KEY" > "$key"
-          openssl pkey -in "$key" -noout
-          openssl dgst -sha256 -sign "$key" -out "dist/$APK_NAME.koko.sig" "dist/$APK_NAME"
-      - name: Attest Android APK
-        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
-        with:
-          subject-path: |
-            dist/${{ needs.build.outputs.apk_name }}
-            dist/${{ needs.build.outputs.apk_name }}.koko.sig
-      - name: Wait for GitHub Release and upload APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          deadline=$((SECONDS + 6300))
-          while ! gh release view "$TAG" --json isDraft --jq 'select(.isDraft == false)' 2>/dev/null | grep -q .; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::Timed out waiting for GitHub Release $TAG to be published" >&2
-              exit 1
-            fi
-            sleep 30
-          done
-          gh release upload "$TAG" "dist/$APK_NAME" "dist/$APK_NAME.koko.sig" --clobber

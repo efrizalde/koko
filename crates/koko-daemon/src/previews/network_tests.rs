@@ -166,6 +166,7 @@ async fn run_server_preview() {
             quoted_from: None,
             comparison_group_id: None,
             pin_account: false,
+            fresh_base: false,
         })
         .await
         .unwrap();

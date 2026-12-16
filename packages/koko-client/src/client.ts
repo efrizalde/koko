@@ -592,11 +592,18 @@ export class KokoClient {
           redirect: "error",
         });
         if (this.stopped || generation !== this.generation) return;
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
           this.fail(
             "Access to this computer was revoked or is no longer valid. Pair it again",
             "auth",
           );
+          return;
+        }
+        if (response.status === 403) {
+          // A 403 here refuses the origin or the scope, not the credential: it is not
+          // revocation, so the client stops without an auth failure and the machine set
+          // retries with backoff instead of discarding the token as removed.
+          this.fail("This computer refused the connection. Koko will try again");
           return;
         }
         if (response.status === 404) {
