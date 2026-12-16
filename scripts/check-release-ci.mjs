@@ -14,9 +14,14 @@ export const qualifies = (channel, jobs) => verifyJobs(jobs,
 export function assessCI(runs, sha, branch, tag) {
   // A manual run dispatched on the release tag reports the tag as its branch;
   // it still tests the exact tagged commit, so it qualifies like a branch run.
-  const run = runs.filter(run => run.head_sha === sha && ['push', 'workflow_dispatch'].includes(run.event)
+  const eligible = runs.filter(run => run.head_sha === sha && ['push', 'workflow_dispatch'].includes(run.event)
     && (run.head_branch === branch || (run.event === 'workflow_dispatch' && tag !== undefined && run.head_branch === tag)))
-    .sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0]
+    .sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)
+  // A cancelled manual duplicate can obscure the main push (release v0.2.6).
+  // Keep cancelled reruns blocking: a previous attempt may have failed.
+  const run = eligible.find(candidate => !(candidate.event === 'workflow_dispatch'
+    && candidate.run_attempt === 1 && candidate.status === 'completed'
+    && candidate.conclusion === 'cancelled')) ?? eligible[0]
   if (!run) return { state: 'waiting', reason: `No ${branch} CI run exists for the release commit yet.` }
   if (run.status !== 'completed') return { state: 'waiting', reason: `CI is ${run.status}.`, run }
   return { state: run.conclusion === 'success' ? 'success' : 'failed', reason: `CI concluded ${run.conclusion}.`, run }

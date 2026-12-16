@@ -5,15 +5,18 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { affectedJobs, selectJobs, withoutWorkspaceVersion, workspaceVersion } from './ci-paths.mjs'
+import { affectedJobs, selectJobs, versionOnlyPush, withoutWorkspaceVersion, workspaceVersion } from './ci-paths.mjs'
 
-const all = { rust: true, release: true, gpuix: true }
-const none = { rust: false, release: false, gpuix: false }
+const all = { macos: true, rust: true, release: true, gpuix: true }
+const none = { macos: false, rust: false, release: false, gpuix: false }
 const manifest = version => `[workspace]\nmembers = []\n[workspace.package]\nversion = "${version}"\nedition = "2024"\n[workspace.dependencies]\n`
 
 test('ordinary changes run only affected jobs, including cache inputs', () => {
   assert.deepEqual(affectedJobs(['README.md', 'docs/architecture.md']), none)
   assert.deepEqual(affectedJobs(['crates/koko-daemon/src/lib.rs']), { ...none, rust: true })
+  for (const path of ['native/webview.m', 'packaging/notifications.m', 'scripts/companion-flags.ts', 'src/native/webview-support.ts']) {
+    assert.deepEqual(affectedJobs(['apps/gpuix/' + path]), { ...none, gpuix: true, macos: true })
+  }
   assert.deepEqual(affectedJobs(['apps/gpuix/src/App.tsx']), { ...none, gpuix: true })
   assert.deepEqual(affectedJobs(['packages/koko-client/src/types.ts']), { ...none, gpuix: true })
   assert.deepEqual(affectedJobs(['Cargo.lock', '.cargo/config.toml']), { ...none, rust: true })
@@ -141,6 +144,9 @@ test('main compares the entire push, fetches a shallow base, and runs full check
   assert.deepEqual(selectJobs('push', { ref: 'refs/heads/staging', before: base, after: docs }, '', run), all)
   write('Cargo.toml', manifest('1.0.1'))
   const release = commit('release')
+  assert.equal(versionOnlyPush(renamed, release, run), true)
+  assert.equal(versionOnlyPush(base, release, run), false)
+  assert.equal(versionOnlyPush('missing', release, run), false)
   assert.deepEqual(jobs(renamed, release), all)
   assert.deepEqual(development(renamed, release), { ...none, rust: true, release: true })
 })

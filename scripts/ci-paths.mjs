@@ -3,9 +3,10 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const all = { rust: true, release: true, gpuix: true }
+const all = { macos: true, rust: true, release: true, gpuix: true }
 const self = /^(\.github\/(workflows\/ci\.yml|actions\/setup-pnpm-apps\/)|scripts\/ci-paths\.(mjs|test\.mjs)$)/
 const paths = {
+  macos: /^apps\/gpuix\/(native\/(webview\.m|build-webview\.ts)|packaging\/notifications\.m|scripts\/(companion-flags|package-app)\.ts|src\/native\/(notifications|webview)[^/]*\.ts)$/,
   rust: /^(crates\/|fixtures\/|Cargo\.(toml|lock)$|rust(-toolchain|fmt)\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/report-flaky-tests\.mjs$)/,
   release: /^(scripts\/|\.github\/|dist-workspace\.toml$|Cargo\.toml$|crates\/koko\/dist\.toml$|crates\/koko-drivers\/src\/cursor\/sdk\/|(pr-)?screenshots?-\d+\/)/,
   gpuix: /^(apps\/gpuix\/|packages\/|assets\/release-background\.png$|fixtures\/|crates\/koko-daemon\/src\/visuals\/)/,
@@ -42,6 +43,20 @@ export function workspaceVersion(manifest) {
 const command = (bin, args) => execFileSync(bin, args, {
   encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
 })
+
+// A missing base (e.g. a multi-commit push in a shallow checkout) should still warm the cache.
+export function versionOnlyPush(before, after, run = command) {
+  try {
+    const files = run('git', ['diff', '--no-renames', '--name-only', '-z', before, after, '--']).split('\0').filter(Boolean)
+    return files.length > 0 && files.every(file => {
+      if (!['Cargo.toml', 'Cargo.lock'].includes(file)) return false
+      const normalized = sha => withoutWorkspaceVersion(file, run('git', ['show', sha + ':' + file]))
+      return normalized(before) === normalized(after)
+    })
+  } catch {
+    return false
+  }
+}
 
 // Whether a pull request changes `file` (root Cargo.toml or Cargo.lock) only in the workspace version,
 // comparing the base branch's tip with the pull request's head. Anything unclear counts as a change.

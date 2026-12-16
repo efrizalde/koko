@@ -17,6 +17,16 @@ name: Dist cache
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - 'crates/**/Cargo.toml'
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - dist-workspace.toml
+      - .github/workflows/dist-cache.yml
 
 concurrency:
   group: dist-cache-${{ github.ref }}
@@ -33,18 +43,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      # Avoid competing with a release for runners on a version-only bump.
+      - id: inputs
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs'
+          import { versionOnlyPush } from './scripts/ci-paths.mjs'
+          appendFileSync(process.env.GITHUB_OUTPUT, 'skip=' + versionOnlyPush(process.env.BEFORE, process.env.GITHUB_SHA) + '\n')
+          NODE
       - name: Install dist
+        if: steps.inputs.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: bash scripts/install-verified-dist.sh
       - id: plan
+        if: steps.inputs.outputs.skip != 'true'
         run: echo "matrix=$(dist plan --output-format=json | jq -c '.ci.github.artifacts_matrix')" >> "$GITHUB_OUTPUT"
 
   warm:
     name: warm (${{ join(matrix.targets, ', ') }})
     needs: plan
+    if: needs.plan.outputs.matrix != ''
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
