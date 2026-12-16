@@ -8,7 +8,7 @@ import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { editorHasFocus, noteEditorFocus } from '../dock/editorFocus.ts'
 import { setNav } from '../nav/store.ts'
 import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
-import { nthMatch, stepIndex, targetOf } from './model.ts'
+import { findRanges, matchesBefore, nthMatch, stepIndex, targetOf } from './model.ts'
 import { closeFind, findCount, findDay, findKey, findRange, getFind } from './store.ts'
 import { onFindKey } from './keys.ts'
 
@@ -41,6 +41,27 @@ function entries(from: number, to: number): TranscriptEntry[] {
 const page = (from: number, to: number, nextBefore: number | null): ThreadsGetResult => ({
   thread: { id: 'thread', last_seq: 200 } as never, transcript: entries(from, to), pending_approvals: [], next_before_seq: nextBefore ?? undefined,
 } as unknown as ThreadsGetResult)
+
+describe('composed and decomposed spellings', () => {
+  test('either spelling of the query finds both spellings in the text, whole', () => {
+    const text = 'café cafe\u0301 CAFÉ'
+    // UTF-16 offsets: the decomposed spelling is one unit longer than the composed one.
+    expect(findRanges(text, 'café', false)).toEqual([[0, 4], [5, 10], [11, 15]])
+    expect(findRanges(text, 'cafe\u0301', false)).toEqual([[0, 4], [5, 10], [11, 15]])
+    expect(findRanges(text, 'café', true)).toEqual([[0, 4], [5, 10]])
+    expect(nthMatch(text, 'cafe\u0301', false, 1)).toBe(5)
+    expect(matchesBefore(text, 'café', false, 11)).toBe(2)
+  })
+
+  test('a query never matches the first part of a longer character', () => {
+    expect(findRanges('ế e\u0302\u0301', 'ê', false)).toEqual([])
+    expect(findRanges('café cafe\u0301', 'e', false)).toEqual([])
+    expect(findRanges('각', '가', false)).toEqual([])
+    expect(findRanges('\u1100\u1161\u11a8', '\u1100\u1161', false)).toEqual([])
+    expect(findRanges('가', '\u1100\u1161', false)).toEqual([[0, 1]])
+    expect(findRanges('\u1100\u1161\u11a8', '각', false)).toEqual([[0, 3]])
+  })
+})
 
 describe('jumping to a match in unloaded history', () => {
   test('older pages come in one at a time until the block is loaded, and loaded turns keep their identity', async () => {

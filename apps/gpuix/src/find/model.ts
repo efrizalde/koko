@@ -1,7 +1,6 @@
 // Find in thread (#297): the pure parts. The daemon (`threads.find`) returns every hit of the query in the thread's whole
 // history, in transcript order; these helpers step through them, say which block and which of its matches a hit is, and
 // whether the block still has to be paged in through the older-history paging.
-import { findRanges } from '@gpuix/react'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadFindHit, ThreadFindPart } from '../../../../packages/koko-client/src/types.ts'
 
@@ -51,10 +50,96 @@ export function needsOlderPage(blocks: readonly Block[], target: { seq: number }
   return oldest === undefined || oldest > target.seq
 }
 
+// The daemon's matcher, mirrored for the text on screen: query and text are decomposed (NFD, after
+// per-character lowercasing when case-insensitive), so composed and decomposed spellings match each
+// other, and a match must start and end where a character ends (a starter plus its combining marks; a
+// Hangul syllable's jamo are one character), so an accented letter never matches the first part of a
+// letter carrying a further mark. Ranges are UTF-16 offsets into the original text and cover the whole
+// original character(s).
+interface Decomposed { ch: string; start: number; end: number; mark: boolean }
+
+const markCache = new Map<string, boolean>()
+/** Whether `ch` (already decomposed) is a combining mark: canonical ordering moves it before a mark of
+ *  the highest combining class, unless it is that mark itself. */
+function isMark(ch: string): boolean {
+  let mark = markCache.get(ch)
+  if (mark === undefined) {
+    mark = ch === '\u0345' || ('\u0345' + ch).normalize('NFD') !== '\u0345' + ch
+    markCache.set(ch, mark)
+  }
+  return mark
+}
+
+/** Combining-class order of two marks, read off canonical ordering itself. */
+function compareMarks(a: string, b: string): number {
+  if (a === b) return 0
+  if ((a + b).normalize('NFD').startsWith(b)) return 1
+  if ((b + a).normalize('NFD').startsWith(a)) return -1
+  return 0
+}
+
+function decompose(text: string, caseSensitive: boolean): Decomposed[] {
+  const out: Decomposed[] = []
+  for (let at = 0; at < text.length;) {
+    const ch = String.fromCodePoint(text.codePointAt(at)!)
+    const folded = caseSensitive ? ch : ch.toLowerCase()
+    for (const part of folded.normalize('NFD')) out.push({ ch: part, start: at, end: at + ch.length, mark: isMark(part) })
+    at += ch.length
+  }
+  // Canonical ordering: each run of combining marks sorts stably by combining class.
+  for (let run = 0; run < out.length;) {
+    if (!out[run]!.mark) { run++; continue }
+    let end = run + 1
+    while (end < out.length && out[end]!.mark) end++
+    const sorted = out.slice(run, end).sort((a, b) => compareMarks(a.ch, b.ch))
+    out.splice(run, end - run, ...sorted)
+    run = end
+  }
+  return out
+}
+
+const isLead = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x1100 && c <= 0x115f) || (c >= 0xa960 && c <= 0xa97c) }
+const isVowel = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x1160 && c <= 0x11a7) || (c >= 0xd7b0 && c <= 0xd7c6) }
+const isTail = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x11a8 && c <= 0x11ff) || (c >= 0xd7cb && c <= 0xd7fb) }
+
+/** Non-overlapping match ranges of `query` in `text`, in order, as UTF-16 offsets. */
+export function findRanges(text: string, query: string, caseSensitive: boolean): [number, number][] {
+  if (!query || query.includes('\n') || query.includes('\r')) return []
+  const needle = decompose(query, caseSensitive).map((part) => part.ch).join('')
+  const parts = decompose(text, caseSensitive)
+  const haystack = parts.map((part) => part.ch).join('')
+  const indexAt = new Map<number, number>()
+  let at = 0
+  parts.forEach((part, index) => { indexAt.set(at, index); at += part.ch.length })
+  const edgeBefore = (index: number): boolean => {
+    const part = parts[index]!
+    if (part.mark) return false
+    if (isVowel(part.ch) && index > 0 && isLead(parts[index - 1]!.ch)) return false
+    return !(isTail(part.ch) && index > 1 && isVowel(parts[index - 1]!.ch) && isLead(parts[index - 2]!.ch))
+  }
+  const ranges: [number, number][] = []
+  for (let from = 0;;) {
+    const start = haystack.indexOf(needle, from)
+    if (start < 0) return ranges
+    const end = start + needle.length
+    const first = indexAt.get(start)
+    const past = end === haystack.length ? parts.length : indexAt.get(end)
+    if (first !== undefined && past !== undefined && first < past
+      && (first === 0 || edgeBefore(first)) && (past === parts.length || edgeBefore(past))) {
+      const covered = parts.slice(first, past)
+      ranges.push([Math.min(...covered.map((part) => part.start)), Math.max(...covered.map((part) => part.end))])
+      from = end
+    } else {
+      // A refused candidate may overlap a real match, so step one character, not past it.
+      from = start + String.fromCodePoint(haystack.codePointAt(start)!).length
+    }
+  }
+}
+
 /** Where the nth match of `query` in `text` starts (the last one when the daemon counted more than the text shows), or -1. */
 export function nthMatch(text: string, query: string, caseSensitive: boolean, occurrence: number): number {
   if (!query) return -1
-  const ranges = findRanges({ text, query, caseSensitive })
+  const ranges = findRanges(text, query, caseSensitive)
   if (!ranges.length) return -1
   return ranges[Math.min(occurrence, ranges.length - 1)]![0]
 }
@@ -62,5 +147,5 @@ export function nthMatch(text: string, query: string, caseSensitive: boolean, oc
 /** How many matches of `query` start before `offset` in `text` (the active index inside a piece that starts at 0). */
 export function matchesBefore(text: string, query: string, caseSensitive: boolean, offset: number): number {
   if (!query) return 0
-  return findRanges({ text, query, caseSensitive }).filter(([start]) => start < offset).length
+  return findRanges(text, query, caseSensitive).filter(([start]) => start < offset).length
 }
