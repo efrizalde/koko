@@ -40,6 +40,8 @@ export function modesFor(kind: string | undefined, legacyCursor: boolean): ModeI
 
 export function PermissionPicker({
   mode: modeProp,
+  trigger,
+  labels,
   kind,
   status,
   legacyCursor = false,
@@ -48,6 +50,8 @@ export function PermissionPicker({
   onOpenChange,
   onChange,
 }: {
+  trigger?: (open: boolean) => React.ReactNode
+  labels?: Record<PermissionMode, string>
   mode: PermissionMode
   kind: string | undefined
   status: ProviderStatus | undefined
@@ -74,11 +78,13 @@ export function PermissionPicker({
   const info = current ?? { ...effective, label: 'Choose permissions', description: `${effective.label} is not supported by the selected agent` }
   const accent = mode === 'full-access' ? t.fullAccess : mode === 'auto' ? t.link : undefined
   // `@max-[480px]:sr-only` (and always in a split pane): the label leaves, the icon chip stays.
-  const showLabel = useFooterFit().labels && !usePaneCompact()
+  const fit = useFooterFit()
+  const compact = usePaneCompact()
+  const showLabel = !!trigger || (fit.labels && !compact)
 
   return (
     <PickerMenu
-      testId="mode-picker"
+      testId={trigger ? "schedule-permission" : "mode-picker"}
       label="Permission mode"
       side="top"
       align="start"
@@ -87,7 +93,8 @@ export function PermissionPicker({
       gap={4}
       disabled={locked}
       onOpenChange={onOpenChange}
-      trigger={(open) => (
+      rootStyle={trigger ? { flexDirection: 'column' } : undefined}
+      trigger={trigger && current && mode === modeProp ? trigger : (open) => (
         <PickerChip
           bare
           truncate
@@ -119,7 +126,7 @@ export function PermissionPicker({
               <Icon source={m.icon} size={18} color={tone ?? t.text} />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexShrink: 1 }}>
                 <Label color={tone ?? t.text} weight={500} lineHeight={17.5}>
-                  {m.label}
+                  {labels?.[m.mode] ?? m.label}
                 </Label>
                 <Label color={tone ?? t.textSecondary} size={12} lineHeight={16.5}>
                   {refused ? 'Not available for this agent' : m.description}
