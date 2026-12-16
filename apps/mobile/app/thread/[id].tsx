@@ -1,7 +1,7 @@
 import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from "../../../../packages/koko-client/src/historyPaging";
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
 import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
-import { canSteer } from "../../../../packages/koko-client/src/steering";
+import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import { ChatFileContext } from "../../src/state/chatFileContext";
 import { randomUUID } from "expo-crypto";
@@ -762,16 +762,32 @@ function ThreadScreenBody() {
       const signature = JSON.stringify([id, message]);
       if (steeringAttempt.current?.signature !== signature)
         steeringAttempt.current = { signature, id: randomUUID() };
-      const receipt = await rpc("threads.steer", {
-        thread_id: id,
-        id: steeringAttempt.current.id,
-        message,
-      });
-      steeringAttempt.current = null;
-      jump(true);
-      return { threadId: id, messageId: receipt.message_id };
+      const messageId = steeringAttempt.current.id;
+      // Name the turn this steer means to join, from the transcript tail
+      // already on screen. If it ended in flight, the daemon refuses before
+      // recording anything instead of starting a turn ahead of the queued
+      // follow-ups; the message then queues behind them, in sent order.
+      const expectedTurnId = runningTurnId(snapshot.blocks, snapshot.thread?.status ?? thread?.status);
+      try {
+        const receipt = await rpc("threads.steer", {
+          thread_id: id,
+          id: messageId,
+          message,
+          ...(expectedTurnId ? { expected_turn_id: expectedTurnId } : {}),
+        });
+        steeringAttempt.current = null;
+        jump(true);
+        return { threadId: id, messageId: receipt.message_id };
+      } catch (e) {
+        if (!isSteerTurnEnded(e)) throw e;
+        await rpc("queue.add", { thread_id: id, id: messageId, message });
+        steeringAttempt.current = null;
+        await refresh(threadMachine(id));
+        jump(true);
+        return undefined;
+      }
     },
-    [id, jump],
+    [id, jump, snapshot.blocks, snapshot.thread?.status, thread?.status],
   );
   const subagentAttempt = useRef<{ signature: string; id: string } | null>(null);
   const send = useCallback(
