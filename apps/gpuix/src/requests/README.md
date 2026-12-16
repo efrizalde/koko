@@ -14,7 +14,7 @@ Approval, question, password, secret, sign-in, permission, and pick requests sha
 | `Login.tsx`, `Prompt.tsx`, `Permission.tsx`, `Deadline.tsx` | Host summoned auth and permission flows. Only timed questions show a countdown. |
 | `progress.ts` | Restores request progress after connect and clears it on resolution. A terminal progress item can open its tab. |
 
-Digits match visible options and Decline is last. Arrows move focus. Return chooses from the card root, while a field or link keeps its native key action. Escape cancels a turn unless a form or overlay takes precedence. Cmd+E expands clamped content. Input from another thread’s composer does not select a choice.
+Digits match visible options and Decline is last. The schedule toolbar keeps Reject on digit 4 at the left and Approve on digit 1 at the right. Its arrow keys follow the visual order. Arrows move focus. Return chooses from the card root, while a field or link keeps its native key action. Escape cancels a turn unless a form or overlay takes precedence. Cmd+E expands clamped content. Input from another thread’s composer does not select a choice.
 
 In a multipart question, each item retains attachments and a draft. The custom reply opens inline, with Return to send and Shift+Return for a new line. A wide card can show the option preview to the side. Narrower cards show it under the focused option. Answers go through `koko_answers`; the daemon adapts them to the provider. For decline notes, the native Claude and daemon cards preserve the reason. Where a provider discards it, the follow-up queue carries the text.
 

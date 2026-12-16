@@ -64,7 +64,7 @@ export function facts(s: ScheduleDraft, next: string | undefined, now: Date, hom
     where,
     agent: [s.model || s.provider.kind, s.effort && (s.effort + ' effort')].filter(Boolean).join(' · '),
     policy: threadPolicies[s.thread_policy],
-    permission: { supervised: 'Supervised', auto: 'Auto', 'accept-edits': 'Accept edits', 'full-access': 'Full access' }[mode],
+    permission: { supervised: 'Supervised', auto: 'Auto approval', 'accept-edits': 'Accept edits', 'full-access': 'Full access' }[mode],
     elevated: mode !== 'supervised',
   }
 }
@@ -76,12 +76,20 @@ export const threadPolicies = {
 }
 
 export const choices = ['Approve', 'Edit', 'Ask for changes', 'Reject']
-export function scheduleKey(key: string, index: number, count: number, grid = false) {
-  if (grid && (key === 'up' || key === 'down')) return { move: (index + 2) % count }
-  if (key === 'up' || key === 'left') return { move: (index + count - 1) % count }
-  if (key === 'down' || key === 'right') return { move: (index + 1) % count }
+// Digits belong to actions. Arrow keys follow their position on screen.
+export const reviewOrder = [3, 1, 2, 0] as const
+export const editOrder = [1, 0] as const
+
+export function scheduleKey(key: string, index: number, order: readonly number[]) {
+  const direction = key === 'left' || key === 'up' ? -1 : key === 'right' || key === 'down' ? 1 : 0
+  if (direction) return { move: order[(order.indexOf(index) + direction + order.length) % order.length]! }
   if (key === 'enter') return { choose: index }
-  if (/^[1-9]$/.test(key) && Number(key) <= count) return { choose: Number(key) - 1 }
+  if (/^[1-9]$/.test(key) && order.includes(Number(key) - 1)) return { choose: Number(key) - 1 }
   if (key === 'escape') return { back: true }
   return null
+}
+
+export function approvalHint(proposal: NonNullable<ListedSchedule['proposal']>) {
+  if (proposal.approved_hash && proposal.approved_hash !== proposal.content_hash) return 'Your previous approval doesn’t cover these changes.'
+  return proposal.revision > 1 ? 'This revision needs your approval before it can run.' : 'Won’t run until you approve.'
 }

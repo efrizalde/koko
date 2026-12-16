@@ -13,13 +13,16 @@ const preview = { times: ['2026-12-16T04:59:00Z'] }
 function Fixture() {
   const t = useTheme()
   const [edits, setEdits] = useState({})
+  const [decision, setDecision] = useState('')
   const mode = process.env.SCHEDULE_MODE ?? 'default'
   const schedule = sampleSchedule(['revised', 'narrow'].includes(mode) ? 2 : 1)
+  if (mode === 'narrow-wrap') schedule.prompt = schedule.prompt.replaceAll('\n', ' ')
   return <div testId="fixture-ready" style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', backgroundColor: t.surface, justifyContent: 'center' }}>
     <div style={{ display: 'flex', flexDirection: 'column', alignSelf: 'center', width: mode.startsWith('narrow') ? 440 : 700 }}>
+      {decision && <div testId={decision} style={{ height: 1 }} />}
       <StackedPanel closed={false}>
         <ScheduleReview at={at} edits={edits} setEdits={setEdits} schedule={schedule}
-          collapsed={false} onHide={() => {}} decide={() => {}} preview={preview}
+          collapsed={false} onHide={() => {}} decide={(action, _, note) => setDecision(action + (note ? '-with-note' : '-alone'))} preview={preview}
           error={mode === 'error' ? 'The schedule changed. Review the latest proposal.' : ''}
           busy={mode === 'busy' ? 'Approving…' : ''} />
       </StackedPanel>

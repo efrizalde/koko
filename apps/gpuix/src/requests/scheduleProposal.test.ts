@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { sampleSchedule } from './scheduleSample.ts'
-import { choices, facts, proposalDraft, reviewedHash, retainedEdits, reviewKey, scheduleHoldId, scheduleKey, scheduleTitle, validZone, waitingSchedule } from './scheduleProposal.ts'
+import { approvalHint, choices, editOrder, reviewOrder, facts, proposalDraft, reviewedHash, retainedEdits, reviewKey, scheduleHoldId, scheduleKey, scheduleTitle, validZone, waitingSchedule } from './scheduleProposal.ts'
 
 const s = sampleSchedule()
 const approved = { ...s, proposal: { ...s.proposal!, approved_hash: '1' } }
@@ -38,21 +38,24 @@ test('approve only the reviewed hash, including after an inline save', () => {
 
 test('digits, arrows, Return and Escape follow the visible actions', () => {
   expect(choices).toEqual(['Approve', 'Edit', 'Ask for changes', 'Reject'])
-  expect(scheduleKey('down', 0, 4, true)).toEqual({ move: 2 })
-  expect(scheduleKey('up', 3, 4, true)).toEqual({ move: 1 })
-  expect(scheduleKey('right', 2, 4, true)).toEqual({ move: 3 })
-  for (const count of [2, 4]) {
-    for (let i = 0; i < count; i++) {
-      expect(scheduleKey(String(i + 1), 0, count)).toEqual({ choose: i })
-      expect(scheduleKey('enter', i, count)).toEqual({ choose: i })
-    }
-    expect(scheduleKey(String(count + 1), 0, count)).toBeNull()
-    expect(scheduleKey('down', count - 1, count)).toEqual({ move: 0 })
-    expect(scheduleKey('left', 0, count)).toEqual({ move: count - 1 })
-    expect(scheduleKey('right', count - 1, count)).toEqual({ move: 0 })
-    expect(scheduleKey('up', 0, count)).toEqual({ move: count - 1 })
-    expect(scheduleKey('escape', 0, count)).toEqual({ back: true })
+  expect(reviewOrder.map(i => choices[i])).toEqual(['Reject', 'Edit', 'Ask for changes', 'Approve'])
+  for (const order of [editOrder, reviewOrder]) {
+    order.forEach((i, position) => {
+      expect(scheduleKey(String(i + 1), 0, order)).toEqual({ choose: i })
+      expect(scheduleKey('enter', i, order)).toEqual({ choose: i })
+      for (const key of ['left', 'up']) expect(scheduleKey(key, i, order)).toEqual({ move: order.at(position - 1)! })
+      for (const key of ['right', 'down']) expect(scheduleKey(key, i, order)).toEqual({ move: order[(position + 1) % order.length]! })
+    })
+    expect(scheduleKey(String(order.length + 1), 0, order)).toBeNull()
+    expect(scheduleKey('escape', 0, order)).toEqual({ back: true })
   }
+})
+
+test('a revision does not imply the person approved anything', () => {
+  const revised = sampleSchedule(2).proposal!
+  expect(approvalHint(revised)).toBe('This revision needs your approval before it can run.')
+  expect(approvalHint({ ...revised, approved_hash: 'older' })).toContain('previous approval')
+  expect(approvalHint(s.proposal!)).toBe('Won’t run until you approve.')
 })
 
 test('timing and countdown use the proposal zone', () => {
@@ -89,7 +92,7 @@ test('inline execution changes apply only to the reviewed revision', () => {
 })
 
 test('execution facts flag every elevated mode', () => {
-  for (const [permission_mode, label] of [['supervised', 'Supervised'], ['auto', 'Auto'], ['accept-edits', 'Accept edits'], ['full-access', 'Full access']] as const) {
+  for (const [permission_mode, label] of [['supervised', 'Supervised'], ['auto', 'Auto approval'], ['accept-edits', 'Accept edits'], ['full-access', 'Full access']] as const) {
     const info = facts({ ...s, permission_mode }, undefined, new Date(), 'This computer')
     expect(info.permission).toBe(label)
     expect(info.elevated).toBe(permission_mode !== 'supervised')

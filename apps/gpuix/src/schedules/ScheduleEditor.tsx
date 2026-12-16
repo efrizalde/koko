@@ -732,7 +732,7 @@ export function WhenCard({ preset, timing, preview, timingError, onPreset, onTim
   const t = useTheme()
   const passed = !!preview && preview.times.length === 0 && !timingError
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: compact ? 8 : 14 }}>
       {preset === 'cron' ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <Label color={t.textSecondary} size={13} lineHeight={18}>Cron line</Label>
@@ -743,7 +743,7 @@ export function WhenCard({ preset, timing, preview, timingError, onPreset, onTim
           <div style={{ display: 'flex' }}>
             <Segmented testId="schedule-preset" aria-label="Repeat" options={SEGMENTS} value={segmentOf(preset)} onChange={(value) => onPreset(value === 'hours' ? (preset === 'after_finish' ? 'after_finish' : 'every_hours') : value === 'once' ? 'once' : 'weekdays')} />
           </div>
-          <TimingControls timing={timing} onChange={onTiming} onPreset={onPreset} />
+          <TimingControls compact={compact} timing={timing} onChange={onTiming} onPreset={onPreset} />
         </>
       )}
       {!compact && <div style={{ height: 1, marginLeft: -14, marginRight: -14, backgroundColor: t.cardEdge }} />}
@@ -759,7 +759,7 @@ export function WhenCard({ preset, timing, preview, timingError, onPreset, onTim
 }
 
 /** What a repeat needs besides itself: the time and days, the hours between runs, or the date and time. */
-function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming; onChange: (timing: ScheduleTiming) => void; onPreset: (preset: Preset) => void }) {
+function TimingControls({ timing, onChange, onPreset, compact }: { compact?: boolean; timing: ScheduleTiming; onChange: (timing: ScheduleTiming) => void; onPreset: (preset: Preset) => void }) {
   const t = useTheme()
   switch (timing.kind) {
     case 'once': {
@@ -770,7 +770,7 @@ function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming
       }
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <TimeHero value={parts.time} onChange={(time) => set(parts.date, time)} />
+          <TimeHero compact={compact} value={parts.time} onChange={(time) => set(parts.date, time)} />
           <Label color={t.textSecondary} size={13} lineHeight={18}>on</Label>
           <DateField value={parts.date} onCommit={(date) => set(date, parts.time)} />
         </div>
@@ -801,9 +801,9 @@ function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming
     case 'weekly': {
       const days = timing.kind === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : timing.days
       return (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 22, flexWrap: 'wrap' }}>
-          <TimeHero value={timing.time} onChange={(time) => onChange({ ...timing, time })} />
-          <DayPills days={days} onChange={(next) => onChange(next.length === 7 ? { kind: 'daily', time: timing.time } : { kind: 'weekly', days: next, time: timing.time })} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: compact ? 10 : 22, flexWrap: 'wrap' }}>
+          <TimeHero compact={compact} value={timing.time} onChange={(time) => onChange({ ...timing, time })} />
+          <DayPills compact={compact} days={days} onChange={(next) => onChange(next.length === 7 ? { kind: 'daily', time: timing.time } : { kind: 'weekly', days: next, time: timing.time })} />
         </div>
       )
     }
@@ -813,7 +813,7 @@ function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming
 }
 
 /** The seven days as round pills: tap to add or drop one. Under them, what the days amount to ("Every weekday"). */
-function DayPills({ days, onChange }: { days: readonly number[]; onChange: (days: number[]) => void }) {
+function DayPills({ days, onChange, compact }: { compact?: boolean; days: readonly number[]; onChange: (days: number[]) => void }) {
   const t = useTheme()
   const c = useControls()
   const caption = daysCaption(days)
@@ -834,8 +834,8 @@ function DayPills({ days, onChange }: { days: readonly number[]; onChange: (days
               onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onChange(on ? days.filter((d) => d !== day) : [...days, day].sort()) }}
               style={{
                 display: 'flex',
-                width: 32,
-                height: 32,
+                width: compact ? 26 : 32,
+                height: compact ? 26 : 32,
                 borderRadius: 16,
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -864,7 +864,7 @@ function clockParts(time: string): { main: string; period: string } {
 }
 
 /** The time of day, large, on a tile that opens the kit time picker on the chosen hour and minute. */
-function TimeHero({ value, onChange }: { value: string; onChange: (time: string) => void }) {
+function TimeHero({ value, onChange, compact }: { compact?: boolean; value: string; onChange: (time: string) => void }) {
   const t = useTheme()
   const c = useControls()
   const { main, period } = clockParts(value)
@@ -875,7 +875,9 @@ function TimeHero({ value, onChange }: { value: string; onChange: (time: string)
       align="start"
       padding={6}
       minWidth={0}
-      trigger={(open) => (
+      trigger={(open) => compact ? (
+        <PickerChip icon={N.clock} square open={open} label="Time">{clockLabel(value)}</PickerChip>
+      ) : (
         <div aria-label={`Time, ${clockLabel(value)}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: 54, paddingLeft: 14, paddingRight: 10, borderRadius: 13, cursor: 'pointer', backgroundColor: open ? c.chip.open : c.chip.bg, hover: { backgroundColor: c.chip.hover } }}>
           <Label color={t.text} size={32} lineHeight={38} weight={650} style={{ pointerEvents: 'none' }}>{main}</Label>
           {period && <Label color={t.textSecondary} size={15} lineHeight={20} weight={600} style={{ paddingTop: 8, pointerEvents: 'none' }}>{period}</Label>}

@@ -5,7 +5,7 @@ import { launchFixture } from './harness.ts'
 
 const out = path.resolve(import.meta.dir, '../../../../.koko-artifacts/schedule')
 mkdirSync(out, { recursive: true })
-const modes = process.argv.length > 2 ? process.argv.slice(2) : ['default', 'revised', 'edit', 'expanded', 'error', 'busy', 'narrow', 'narrow-edit', 'note', 'tooltip', 'action-tooltip', 'settings']
+const modes = process.argv.length > 2 ? process.argv.slice(2) : ['default', 'revised', 'edit', 'expanded', 'error', 'busy', 'narrow', 'narrow-wrap', 'narrow-edit', 'note', 'tooltip', 'action-tooltip', 'settings']
 for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) for (const mode of modes) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-schedule-'))
   const fixture = await launchFixture(path.join(import.meta.dir, 'schedule.fixture.tsx'), {
@@ -23,6 +23,7 @@ for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) fo
     } else if (mode === 'settings') {
       const card = app.getByTestId('schedule-card')
       await card.press('right')
+      await card.press('right')
       await card.press('enter')
       await app.getByTestId('schedule-target').waitFor({ timeoutMs: 4000 })
       await app.getByTestId('schedule-target').click()
@@ -34,16 +35,31 @@ for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) fo
       await app.getByTestId('schedule-note').click()
       await app.getByTestId('schedule-reason').waitFor({ timeoutMs: 4000 })
     } else if (mode.endsWith('tooltip')) {
-      await app.mouse.move(await app.getByTestId(mode === 'tooltip' ? 'schedule-expand' : 'schedule-choice-1').center())
+      const target = await app.getByTestId(mode === 'tooltip' ? 'schedule-expand' : 'schedule-choice-1').center()
+      await app.mouse.move({ ...target, x: target.x - 6 })
+      await app.mouse.move(target)
       await app.getByTestId('tooltip').waitFor({ timeoutMs: 4000 })
     }
     await app.clock.fastForward(300)
     await app.screenshot({ path: out + '/' + mode + '-' + theme + '.png' })
+    if (mode === 'note') {
+      // An abandoned reason must not be sent by a later rejection.
+      await app.getByTestId('schedule-reason').fill('Discard me')
+      await app.getByTestId('schedule-choice-1').click()
+      await app.getByTestId('schedule-preset').waitFor({ timeoutMs: 4000 })
+      await app.getByTestId('schedule-choice-1').click()
+      await app.getByTestId('schedule-note').waitFor({ timeoutMs: 4000 })
+      await app.getByTestId('schedule-card').press('4')
+      await app.getByTestId('reject-alone').waitFor({ timeoutMs: 4000 })
+    }
+    if (mode === 'narrow-wrap') {
+      await app.getByTestId('schedule-expand').waitFor({ timeoutMs: 4000 })
+    }
     if (mode === 'narrow') {
-      // Move from Approve to Reject and then up to Edit in the two-column layout.
+      // Move left through Ask for changes to Edit.
       const card = app.getByTestId('schedule-card')
       await card.press('left')
-      await card.press('up')
+      await card.press('left')
       await card.press('enter')
       await app.getByTestId('schedule-thread').waitFor({ timeoutMs: 4000 })
     }
