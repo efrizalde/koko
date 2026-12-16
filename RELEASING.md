@@ -93,8 +93,12 @@ The Mac bundles use the persistent self-signed Koko identity. macOS may ask abou
 
 ## Maintain the workflow and mobile version
 
-Regenerate the cargo-dist 0.32.0 CI baseline in a scratch directory with `dist generate --mode=ci` after temporarily removing `allow-dirty`. Update [release-workflow.patch](scripts/release-workflow.patch) and run `node scripts/check-release-workflow.mjs` to verify the complete generated result. Cache warmers and the GPUIX canary are dispatch-only. Release jobs can call GPUIX WPE.
+Regenerate the cargo-dist 0.32.0 CI baseline in a scratch directory with `dist generate --mode=ci` after temporarily removing `allow-dirty`. Update [release-workflow.patch](scripts/release-workflow.patch) and run `node scripts/check-release-workflow.mjs` to verify the complete generated result. Main warms dist and GPUIX addon caches when their build inputs change. Both warmers also support manual dispatch. The GPUIX canary remains dispatch-only.
+
+After the tag passes CI, stable and nightly releases build Android and prepare Linux WebKit alongside the dist targets. Desktop packaging uses the archive for each target. Android uploads its signed APK and signature after the GitHub Release exists. A failed Android job leaves the desktop release independent and appears in the Release run. Retry failed jobs to finish the APK upload. Staging tags and manual Android builds still produce artifacts only.
 
 Mobile uses `expo.version` in `apps/mobile/app.json`. EAS advances preview and production build numbers, while publication and OTA remain manual. OTA depends on the configured project and signing certificate. Native changes need a new binary, and a mobile change that requires daemon support should ship after that support. [Mobile build and OTA setup](apps/mobile/README.md#eas) gives the commands.
 
 Bump `PROTOCOL_VERSION` when introducing a breaking wire change, and update the daemon and both clients together.
+
+Stable and nightly runs get one automatic retry when a single Mac archive or bundle job never acquired a hosted runner. The retry checks the tag commit and GitHub's runner annotation. A cancelled workflow, a failed step, multiple failures or a second attempt require manual review.

@@ -143,20 +143,36 @@
      with:
 -      plan: ${{ needs.plan.outputs.val }}
 -    secrets: inherit
-+      commit: ${{ needs.plan.outputs.commit }}
-     permissions:
+-    permissions:
 -      "actions": "read"
++      commit: ${{ needs.plan.outputs.commit }}
++    permissions:
 +      "actions": "write"
        "contents": "read"
-@@ -231,35 +203,45 @@
+@@ -230,36 +202,60 @@
+             ${{ steps.cargo-dist.outputs.paths }}
              ${{ env.BUILD_MANIFEST_NAME }}
  
++  # Prepare the optional Linux web view alongside the five dist targets.
++  gpuix-wpe:
++    if: needs.plan.outputs.channel != 'staging'
++    needs: [plan, custom-release-ci]
++    uses: ./.github/workflows/gpuix-wpe.yml
++    with:
++      optional: true
++
++  android-build:
++    if: needs.plan.outputs.channel != 'staging'
++    needs: [plan, custom-release-ci]
++    uses: ./.github/workflows/android.yml
++
    custom-desktop:
 +    if: needs.plan.outputs.channel != 'staging'
      needs:
        - plan
        - build-local-artifacts
        - custom-release-ci
++      - gpuix-wpe
      uses: ./.github/workflows/desktop.yml
 -    with:
 -      plan: ${{ needs.plan.outputs.val }}
@@ -201,7 +217,7 @@
            submodules: recursive
        - name: Install cached dist
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -274,66 +256,66 @@
+@@ -274,66 +270,111 @@
            pattern: artifacts-*
            path: target/distrib/
            merge-multiple: true
@@ -323,3 +339,48 @@
 -    secrets: inherit
      permissions:
        "contents": "read"
++
++  android-publish:
++    name: attach signed APK to GitHub Release
++    needs: [host, custom-release-assets, android-build]
++    runs-on: ubuntu-24.04
++    environment: koko-release-publication
++    timeout-minutes: 15
++    permissions:
++      contents: write
++      id-token: write
++      attestations: write
++    env:
++      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++      GH_REPO: ${{ github.repository }}
++      TAG: ${{ github.ref_name }}
++      APK_NAME: ${{ needs.android-build.outputs.apk_name }}
++    steps:
++      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
++        with:
++          name: koko-android-apk
++          path: dist
++      - name: Sign APK with KOKO_RELEASE_SIGNING_KEY
++        env:
++          RELEASE_SIGNING_KEY: ${{ secrets.KOKO_RELEASE_SIGNING_KEY }}
++        shell: bash
++        run: |
++          set -euo pipefail
++          test -n "$RELEASE_SIGNING_KEY" || { echo 'KOKO_RELEASE_SIGNING_KEY is required' >&2; exit 1; }
++          key="$(mktemp "$RUNNER_TEMP/koko-signing-key.XXXXXX")"
++          trap 'rm -f "$key"' EXIT
++          chmod 600 "$key"
++          printf '%s' "$RELEASE_SIGNING_KEY" > "$key"
++          openssl pkey -in "$key" -noout
++          openssl dgst -sha256 -sign "$key" -out "dist/$APK_NAME.koko.sig" "dist/$APK_NAME"
++      - name: Attest Android APK
++        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
++        with:
++          subject-path: |
++            dist/${{ needs.android-build.outputs.apk_name }}
++            dist/${{ needs.android-build.outputs.apk_name }}.koko.sig
++      - name: Upload the signed APK to the published release
++        shell: bash
++        run: |
++          set -euo pipefail
++          gh release upload "$TAG" "dist/$APK_NAME" "dist/$APK_NAME.koko.sig" --clobber
