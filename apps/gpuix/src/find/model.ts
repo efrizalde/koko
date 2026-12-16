@@ -64,3 +64,47 @@ export function matchesBefore(text: string, query: string, caseSensitive: boolea
   if (!query) return 0
   return findRanges({ text, query, caseSensitive }).filter(([start]) => start < offset).length
 }
+
+/** The identity a cross-thread search hit carries for its matched message (#734). */
+export interface SearchJumpTarget {
+  /** The search text that matched, for highlighting. */
+  query: string
+  /** Event sequence of the matched message. */
+  matchedSeq: number
+  /** Message id of the matched message (a find hit's `item_id`). */
+  matchedItemId: string
+}
+
+/**
+ * Which of one find page's hits is the first match inside the search hit's
+ * message, or -1 when this page holds none. Only the message part counts:
+ * reasoning or tool text in the same turn is not the message the snippet
+ * promised.
+ */
+export function resolveSearchHit(hits: readonly ThreadFindHit[], target: Pick<SearchJumpTarget, 'matchedItemId'>): number {
+  return hits.findIndex((hit) => hit.part === 'message' && hit.item_id === target.matchedItemId)
+}
+
+/**
+ * Where the matched message sits relative to one find page (hits are in
+ * transcript order): a later page, an earlier page, or this page's span.
+ * The message's block sequence can precede its completion event, so a page
+ * whose span covers `matchedSeq` without holding the message means the
+ * message is gone or no longer matches, not that another page holds it.
+ */
+export function searchHitPageDirection(hits: readonly ThreadFindHit[], matchedSeq: number): 'earlier' | 'later' | 'here' {
+  if (!hits.length) return 'here'
+  if (hits[hits.length - 1]!.seq < matchedSeq) return 'later'
+  if (hits[0]!.seq > matchedSeq) return 'earlier'
+  return 'here'
+}
+
+/** A search hit's jump target, or null when the hit is a title/browse hit (or an older daemon sent no identity). */
+export function searchJumpTarget(
+  hit: { matched_seq?: number | null; matched_item_id?: string | null },
+  query: string,
+): SearchJumpTarget | null {
+  const trimmed = query.trim()
+  if (!trimmed || hit.matched_seq == null || !hit.matched_item_id) return null
+  return { query: trimmed, matchedSeq: hit.matched_seq, matchedItemId: hit.matched_item_id }
+}

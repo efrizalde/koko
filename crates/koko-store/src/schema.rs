@@ -1091,6 +1091,21 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN archived_with TEXT;
     COMMIT;
     ",
+    // A thread's first page reads its provider usage, async questions and
+    // provider commands at the snapshot (`ThreadSideState`). Without these
+    // the three reads walked every event of the thread, about 37 ms on a
+    // 40k-event thread for every new head of a live one. The kind lists
+    // must stay identical to the queries' lists for SQLite to use them.
+    "
+    BEGIN;
+    CREATE INDEX events_provider_usage ON events(thread_id, seq)
+      WHERE kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated');
+    CREATE INDEX events_async_questions ON events(thread_id, seq)
+      WHERE kind IN ('async_questions_requested', 'async_questions_answered');
+    CREATE INDEX events_provider_commands ON events(thread_id, seq)
+      WHERE kind = 'provider_commands_updated';
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

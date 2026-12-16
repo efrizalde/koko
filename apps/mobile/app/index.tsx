@@ -18,14 +18,15 @@ import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, use
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
-import { byRecentLive, type LiveProgressOf } from "../../../packages/koko-client/src/liveProgress";
+import type { LiveProgressOf } from "../../../packages/koko-client/src/liveProgress";
 import { useMachineTarget, recordMachineUse } from "../src/state/machineTarget";
 import { useProviders } from "../src/state/machineProviders";
 import { queueNewChat } from "../src/state/outbox";
 import { newThreadId } from "../src/state/ids";
 import { groupCreateFields, supportsWorktree } from "../src/state/groups";
 import { currentSpaceId, loadSpacesThroughNetwork, useInSpace, useSpaceProjects, useSpaces } from "../src/state/spaces";
-import { activityLine, bucketWord, BUCKET_RANK, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
+import { activityLine, bucketWord, BUCKET_RANK, byRecentRestoredLive, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
+import { reconcileRestoredPlaces, restoredSortTime } from "../src/state/restoredPlace";
 import { attentionSignals, useListState } from "../src/state/listState";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
@@ -63,6 +64,7 @@ const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] 
 /** The project's most recent top-level threads (no subagents, delegated children or archived). */
 function continueThreads(threads: readonly Thread[], projectId: string | undefined, progressOf?: LiveProgressOf) {
   if (!projectId) return [];
+  reconcileRestoredPlaces(threads);
   return threads
     .filter(
       (t) =>
@@ -72,7 +74,7 @@ function continueThreads(threads: readonly Thread[], projectId: string | undefin
         !t.delegation &&
         t.status !== "archived",
     )
-    .sort(byRecentLive(progressOf))
+    .sort(byRecentRestoredLive(progressOf))
     .slice(0, PICKUP_ROWS);
 }
 
@@ -214,7 +216,7 @@ function HomeScreen() {
       recent.filter((t) => t.id !== overview.newestNeedsYou?.id).sort(
         (a, b) =>
           BUCKET_RANK[threadBucket(a, signals, isWorking)] - BUCKET_RANK[threadBucket(b, signals, isWorking)] ||
-          byRecentLive(progressOf)(a, b),
+          byRecentRestoredLive(progressOf)(a, b),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [recent, overview.newestNeedsYou, listState, isWorking, progressVersion],
@@ -270,6 +272,7 @@ function HomeScreen() {
       ...(draft.effort ? { effort: draft.effort } : {}),
       // A group names a base branch per repository instead.
       ...(draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
+      fresh_base: true,
       ...groupCreateFields(chosen, draft, worktree),
       ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
     };
@@ -496,9 +499,9 @@ function HomeScreen() {
                       title={thread.title || "Untitled thread"}
                       meta={
                         bucketWord(threadBucket(thread, signals, isWorking)) ??
-                        (working ? "Working" : relativeTime(thread.updated_at))
+                        (working ? "Working" : relativeTime(restoredSortTime(thread)))
                       }
-                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(thread.updated_at))}`}
+                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
                       separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
                     />

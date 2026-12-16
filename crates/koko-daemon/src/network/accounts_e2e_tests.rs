@@ -1006,6 +1006,7 @@ async fn a_following_machine_updates_despite_a_stuck_queue_and_auto_update_off()
             base_branches: None,
             quoted_from: None,
             comparison_group_id: None,
+            fresh_base: false,
         })
         .await
         .unwrap();

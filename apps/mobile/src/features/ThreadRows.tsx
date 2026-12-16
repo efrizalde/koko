@@ -18,6 +18,7 @@ import { rowPreview } from "../state/rowPreview";
 import { markThreadTap } from "../state/devTiming";
 import type { StatusPhase } from "../state/status";
 import { relativeTime, type ThreadRow } from "../state/threadList";
+import { restoredSortTime } from "../state/restoredPlace";
 import { ContextMenu } from "../ui/ActionMenu";
 import { DisclosureRow, ListRow, rowInset, type SwipeAction } from "../ui/List";
 import type { MenuItem } from "../ui/menuModel";
@@ -388,7 +389,7 @@ function ThreadListRowView({
             tone: "neutral",
             full: true,
             onPress: () => {
-              void archiveThread(thread.id, thread.updated_at).catch(fail);
+              void archiveThread(thread.id, restoredSortTime(thread)).catch(fail);
             },
           },
         ],
@@ -406,7 +407,7 @@ function ThreadListRowView({
           tags={child ? undefined : thread.tags}
           mark={mark}
           unread={unread}
-          meta={child ? undefined : relativeTime(thread.updated_at)}
+          meta={child ? undefined : relativeTime(restoredSortTime(thread))}
           badge={badge}
           selected={ctx.activeId === thread.id}
           dimmed={home?.offline}
@@ -430,7 +431,7 @@ function ThreadListRowView({
         preview={preview.text ?? undefined}
         chips={child ? undefined : <TagChips tags={thread.tags} />}
         leading={leading}
-        meta={child ? undefined : relativeTime(thread.updated_at)}
+        meta={child ? undefined : relativeTime(restoredSortTime(thread))}
         trailing={badge ? <AttentionBadge text={badge} /> : undefined}
         dimmed={home?.offline}
         selected={ctx.activeId === thread.id}

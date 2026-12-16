@@ -297,13 +297,31 @@ impl AgentDriver for ClaudeDriver {
         let version = self.cli_version(&bin).await;
         let supports_ultracode = version.as_deref().is_some_and(|v| at_least(v, ULTRACODE_MIN_VERSION));
         let mut ultracode = false;
+        let mut settings = serde_json::Map::new();
         if let Some(selector) = &config.model {
             let model = claude_selector(selector, version.as_deref())?;
             ultracode = model != selector;
             cmd.args(["--model", model]);
             if supports_ultracode {
-                cmd.arg("--settings").arg(json!({ "ultracode": ultracode }).to_string());
+                settings.insert("ultracode".into(), json!(ultracode));
             }
+        }
+        // With "Compact in the background" on, Koko prepares the summary on a copy,
+        // so Claude Code is told not to write its own as well: each one is paid for.
+        // A user who turned Claude Code's background summaries off gets neither.
+        let background_opted_out = config.compaction.background && {
+            let context = ProbeContext {
+                binary: config.binary.clone(),
+                cwd: Some(config.cwd.clone()),
+                env: config.env.clone().into_iter().collect(),
+            };
+            crate::claude_config::precompute_compaction(&context) == Some(false)
+        };
+        if config.compaction.background && !background_opted_out {
+            settings.insert("precomputeCompactionEnabled".into(), json!(false));
+        }
+        if !settings.is_empty() {
+            cmd.arg("--settings").arg(Value::Object(settings).to_string());
         }
         if let Some(effort) = &config.effort {
             cmd.args(["--effort", effort]);
@@ -377,6 +395,7 @@ impl AgentDriver for ClaudeDriver {
             session_id: Mutex::new(session_id.clone()),
             catalog,
             decline_resume_prompt: config.compaction.decline_resume_prompt,
+            background_opted_out,
             _native_mcp_config: native_mcp_config,
         });
 
@@ -1404,6 +1423,7 @@ mod child_message_tests {
             session_id: Mutex::new("native-session".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -1456,6 +1476,7 @@ mod child_message_tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         };
         session.child_inbox.lock().await.active.insert("child".into());
@@ -1503,6 +1524,9 @@ struct ClaudeSession {
     catalog: Option<(Arc<ModelCatalog>, CatalogKey)>,
     /// Answer the resume offer with "Don't ask again" ("Compact idle threads: Never").
     decline_resume_prompt: bool,
+    /// "Compact in the background" is on, but the user's Claude Code settings turn
+    /// background summaries off (`precomputeCompactionEnabled: false`).
+    background_opted_out: bool,
     _native_mcp_config: Option<NativeMcpConfig>,
 }
 
@@ -2595,6 +2619,9 @@ fn claude_block(part: &ContentPart) -> Option<Value> {
 
 #[async_trait]
 impl AgentSession for SessionHandle {
+    fn background_compaction(&self) -> crate::BackgroundCompaction {
+        if self.0.background_opted_out { crate::BackgroundCompaction::OptedOut } else { crate::BackgroundCompaction::Koko }
+    }
     async fn mcp_app_tools(&self, server: &str) -> Result<Vec<Value>> {
         let servers = self.0.mcp_servers().await?;
         let rules = self.0.permission_rules().await.ok();
@@ -2919,6 +2946,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -2955,6 +2983,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -3043,6 +3072,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         for line in include_str!("../tests/fixtures/claude-hook-no-verdict.ndjson").lines() {
@@ -3114,6 +3144,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         for line in include_str!("../tests/fixtures/claude-subagent-frames.ndjson").lines() {
@@ -3177,6 +3208,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         let frame = |parent: Option<&str>, event: Value| json!({"type":"stream_event", "parent_tool_use_id":parent, "event":event});
@@ -3220,6 +3252,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(session.child.clone()));
@@ -3546,6 +3579,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         };
         let command = "for d in a; do rm -f $P/$d/*-[0-9].png; done";
@@ -3671,6 +3705,68 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"ultracode":true}"#]));
     }
 
+    /// Start the driver with "Compact in the background" on, and the project's
+    /// `.claude/settings.json` holding `project_settings`; return its arguments and mode.
+    async fn launch_compacting_in_the_background(project_settings: Option<&str>) -> (Vec<String>, crate::BackgroundCompaction) {
+        use crate::{AgentDriver, SessionConfig};
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(crate::test_process::binary(), &binary).unwrap();
+        std::fs::write(binary.with_extension("version"), "2.1.284").unwrap();
+        let config_dir = root.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        if let Some(project_settings) = project_settings {
+            std::fs::create_dir_all(root.path().join(".claude")).unwrap();
+            std::fs::write(root.path().join(".claude/settings.json"), project_settings).unwrap();
+        }
+        let spawned = super::ClaudeDriver::default()
+            .spawn(SessionConfig {
+                cwd: root.path().into(),
+                model: None,
+                effort: None,
+                permission_mode: koko_protocol::PermissionMode::FullAccess,
+                native_tool_bridge: None,
+                resume_session_id: None,
+                resume_lacks_instructions: false,
+                fork: false,
+                rewind: None,
+                binary: Some(binary),
+                env: [("CLAUDE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().to_string())].into_iter().collect(),
+                compaction: crate::CompactionLaunch { background: true, ..Default::default() },
+            })
+            .await
+            .unwrap();
+        let argv = root.path().join("argv.json");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !argv.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let args: Vec<String> = serde_json::from_slice(&std::fs::read(argv).unwrap()).unwrap();
+        let mode = spawned.session.background_compaction();
+        spawned.session.close().await.unwrap();
+        (args, mode)
+    }
+
+    #[tokio::test]
+    async fn compacting_in_the_background_turns_claude_codes_own_summary_off() {
+        let (args, mode) = launch_compacting_in_the_background(None).await;
+        assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"precomputeCompactionEnabled":false}"#]), "{args:?}");
+        assert_eq!(mode, crate::BackgroundCompaction::Koko);
+        let (args, mode) = launch_compacting_in_the_background(Some(r#"{"precomputeCompactionEnabled":true}"#)).await;
+        assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"precomputeCompactionEnabled":false}"#]), "{args:?}");
+        assert_eq!(mode, crate::BackgroundCompaction::Koko);
+    }
+
+    #[tokio::test]
+    async fn a_user_who_turned_claude_codes_background_summaries_off_gets_none_from_koko_either() {
+        let (args, mode) = launch_compacting_in_the_background(Some(r#"{"precomputeCompactionEnabled":false}"#)).await;
+        assert!(!args.iter().any(|arg| arg.contains("precomputeCompactionEnabled")), "the user's own setting stands: {args:?}");
+        assert_eq!(mode, crate::BackgroundCompaction::OptedOut);
+    }
+
     fn plugin_dir(args: &[String]) -> Option<&String> {
         args.iter().position(|arg| arg == "--plugin-dir").map(|index| &args[index + 1])
     }
@@ -3753,6 +3849,7 @@ mod tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         let launch = |id: &str, role: Option<&str>| {
@@ -3927,6 +4024,7 @@ mod compaction_tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         (session, child, rx)
@@ -4066,7 +4164,7 @@ mod compaction_tests {
                     rewind: None,
                     binary: Some(crate::test_process::binary().to_path_buf()),
                     env: account.map(|value| (AUTO_COMPACT_WINDOW_ENV.to_string(), value.to_string())).into_iter().collect(),
-                    compaction: CompactionLaunch { auto_compact_tokens: threshold, decline_resume_prompt: false },
+                    compaction: CompactionLaunch { auto_compact_tokens: threshold, ..CompactionLaunch::default() },
                 })
                 .await
                 .unwrap();
@@ -4101,6 +4199,7 @@ pub(crate) mod harness_gap_tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         (session, rx)
@@ -4591,6 +4690,7 @@ mod live_target_tests {
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
+            background_opted_out: false,
             _native_mcp_config: None,
         });
         tokio::spawn(answer_like_claude(session.clone(), child.clone(), "ultra"));

@@ -110,13 +110,15 @@ function RequestStack({ threadId }: { threadId: string }) {
   const [tidy, setTidy] = useTidyOffer(projectId)
   const showTidy = !!projectId && !!tidy?.offer && !request && !held
   // Questions a restart cut off, in transcript order; saved typed answers get one restore notice.
+  const drafts = useQuestionDrafts()
+  const hasDraft = useMemo(() => Object.values(drafts).some(d => d.threadId === threadId), [drafts, threadId])
   const selectApprovals = useMemo(() => {
     let seenBlocks: readonly Block[] | undefined
     let seenSig = ''
     let seenValue: { expiredKeys: string[]; clearIds: string[] } = { expiredKeys: [], clearIds: [] }
     return (s: { open: { blocks: Block[] } }) => {
       const blocks = s.open.blocks
-      if (blocks === seenBlocks) return seenValue
+      if (!hasDraft || blocks === seenBlocks) return seenValue
       seenBlocks = blocks
       const expiredKeys: string[] = []
       const clearIds: string[] = []
@@ -131,9 +133,8 @@ function RequestStack({ threadId }: { threadId: string }) {
       seenValue = { expiredKeys, clearIds }
       return seenValue
     }
-  }, [])
+  }, [hasDraft])
   const { expiredKeys, clearIds } = useApp(selectApprovals)
-  const drafts = useQuestionDrafts()
   // A question resolved any other way (answered elsewhere, auto-answered, turn ended) leaves no restore behind.
   useEffect(() => {
     for (const id of clearIds) {

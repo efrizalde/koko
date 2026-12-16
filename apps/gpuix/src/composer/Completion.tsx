@@ -582,7 +582,8 @@ export function useCompletion({
   const items = useMemo<Item[]>(() => (mention ? [...listed.filter((item) => attachedIds.has(item.id)), ...listed.filter((item) => !attachedIds.has(item.id))] : listed), [listed, attachedIds, mention !== null])
   const attachedCount = mention ? attachedIds.size : 0
   const open = !composing && !!menuKey && dismissed !== menuKey
-  const signature = `${menuKey}:${mention ? filter : ''}:${items.map((item) => item.id).join('|')}`
+  const itemIds = useMemo(() => items.map(item => item.id).join('|'), [items])
+  const signature = `${menuKey}:${mention ? filter : ''}:${itemIds}`
   const index = sel.sig === signature ? sel.index : Math.max(0, items.findIndex((item) => item === listed[0]))
 
   const replace = (start: number, token: string, added?: TokenReference) => {

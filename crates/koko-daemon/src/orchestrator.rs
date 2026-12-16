@@ -31,6 +31,7 @@ mod archive_cascade;
 mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
+mod base_branch;
 mod browser_open;
 mod change_report;
 mod child_questions;
@@ -2843,7 +2844,14 @@ impl Orchestrator {
             }
         }
         let now = Utc::now();
-        let base_branch = params.base_branch.clone().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+        // A composer create remembers the picked base branch and starts a
+        // worktree from its newest commit; every other create (agents,
+        // schedules, handoffs) chooses its starting commit as before.
+        let fresh = params.fresh_base && !free_chat;
+        let fetch_base = settings.fetch_base_branch;
+        let picked = params.base_branch.clone().map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+        // Explicit picks to remember once the chat exists: (member, branch).
+        let mut remember: Vec<(Option<String>, String)> = Vec::new();
         let mut members = Vec::new();
         let worktree = if group {
             // `base_branch` is the primary's when the map does not name it.
@@ -2855,12 +2863,27 @@ impl Orchestrator {
                 .map(|(path, branch)| (path, branch.trim().to_string()))
                 .filter(|(_, branch)| !branch.is_empty())
                 .collect();
-            if let (Some(branch), Some(primary)) = (base_branch.clone(), project.members.first()) {
+            if let (Some(branch), Some(primary)) = (picked.clone(), project.members.first()) {
                 bases.entry(primary.path.clone()).or_insert(branch);
+            }
+            if fresh {
+                remember = bases.iter().map(|(path, branch)| (Some(path.clone()), branch.clone())).collect();
+                if use_worktree {
+                    // Members with no pick open on their remembered branch.
+                    for member in &project.members {
+                        if !bases.contains_key(&member.path) {
+                            let dir = group_git::member_dir(Path::new(&project.path), &member.path);
+                            if let Some(branch) = self.remembered_base(&project, Some(&member.path), &dir).await {
+                                bases.insert(member.path.clone(), branch);
+                            }
+                        }
+                    }
+                }
             }
             if use_worktree {
                 let selected = group_git::select_members(&project, params.members.as_deref())?;
-                let (worktree, snapshot) = self.create_group_workspace(&project, id, selected, &bases, None).await?;
+                let (worktree, snapshot) =
+                    self.create_group_workspace(&project, id, selected, &bases, None, fresh.then_some(fetch_base)).await?;
                 members = snapshot;
                 Some(worktree)
             } else {
@@ -2868,8 +2891,26 @@ impl Orchestrator {
                 None
             }
         } else if use_worktree {
-            Some(self.create_worktree(&project, id, base_branch.as_deref()).await?)
+            let base_branch = match (&picked, fresh) {
+                (Some(branch), _) => Some(branch.clone()),
+                (None, true) => self.remembered_base(&project, None, Path::new(&project.path)).await,
+                (None, false) => None,
+            };
+            if fresh && let Some(branch) = &picked {
+                remember.push((None, branch.clone()));
+            }
+            Some(self.create_worktree(&project, id, base_branch.as_deref(), fresh.then_some(fetch_base)).await?)
         } else {
+            // A local chat opens on the remembered branch too, switching the
+            // checkout as an explicit pick would; no fetch moves it.
+            let base_branch = match (&picked, fresh) {
+                (Some(branch), _) => Some(branch.clone()),
+                (None, true) => self.remembered_base(&project, None, Path::new(&project.path)).await,
+                (None, false) => None,
+            };
+            if fresh && let Some(branch) = &picked {
+                remember.push((None, branch.clone()));
+            }
             if let Some(branch) = base_branch.as_deref() {
                 let repo = Repo::new(&project.path);
                 if repo.current_branch().await.as_deref() != Some(branch) {
@@ -2880,6 +2921,9 @@ impl Orchestrator {
             }
             None
         };
+        for (member, branch) in &remember {
+            self.remember_base(&project, member.as_deref(), branch);
+        }
         // A free chat gets its own folder under the shared root, so its
         // files are invisible to every other free chat.
         let cwd = if free_chat {
@@ -3003,15 +3047,29 @@ impl Orchestrator {
             && path.parent().and_then(Path::parent) == Some(self.inner.paths.worktrees.as_path())
     }
 
-    async fn create_worktree(&self, project: &Project, thread_id: ThreadId, base: Option<&str>) -> Result<WorktreeInfo> {
+    /// `fresh` is the fetch setting for a composer create: the base branch
+    /// is fetched (bounded, outside any repository lock, never failing
+    /// creation) and the worktree forks from its newest commit. `None`
+    /// forks from `base` exactly as given, as agents and forks choose.
+    async fn create_worktree(
+        &self,
+        project: &Project,
+        thread_id: ThreadId,
+        base: Option<&str>,
+        fresh: Option<bool>,
+    ) -> Result<WorktreeInfo> {
         let unique = thread_id.to_string();
         let branch = format!("koko/{unique}");
         let dir = self.worktree_dir(project, &unique);
         std::fs::create_dir_all(dir.parent().unwrap())?;
         self.send_workspace_progress(thread_id, 0, 1, None);
         let repo = Repo::new(&project.path);
+        let start = match fresh {
+            Some(fetch) => base_branch::fresh_start(Path::new(&project.path), base, fetch).await,
+            None => base.map(str::to_string),
+        };
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
-        let added = repo.worktree_add(&dir, &branch, base).await;
+        let added = repo.worktree_add(&dir, &branch, start.as_deref()).await;
         if added.is_ok() {
             self.seed_worktree(
                 project,
@@ -6046,10 +6104,11 @@ impl Orchestrator {
                     Some(name) => name.clone(),
                     None => repo.default_branch().await.unwrap_or_else(|| "main".to_string()),
                 };
-                let base_ref = match repo.rev_parse(&format!("origin/{base_name}")).await {
-                    Ok(sha) => sha,
-                    Err(_) => repo.rev_parse(&base_name).await.map_err(|_| anyhow!("base branch {base_name} not found"))?,
-                };
+                // Compare against the remote counterpart while the local
+                // base is only behind it, so commits that merely arrived on
+                // the base are not this branch's work; a local base with
+                // unpushed or diverged commits stays the comparison.
+                let base_ref = repo.comparison_base(&base_name).await.ok_or_else(|| anyhow!("base branch {base_name} not found"))?;
                 let head = repo.head().await.ok_or_else(|| anyhow!("branch has no commits yet"))?;
                 let from = repo.merge_base(&base_ref, &head).await?;
                 (from, repo.snapshot("koko diff (branch)").await?, Some(base_name))
@@ -9522,6 +9581,7 @@ mod tests {
                 base_branches: None,
                 quoted_from: None,
                 comparison_group_id: None,
+                fresh_base: false,
             })
             .await
             .unwrap();
@@ -9554,6 +9614,7 @@ mod tests {
                 base_branches: None,
                 quoted_from: None,
                 comparison_group_id: None,
+                fresh_base: false,
             })
             .await
             .unwrap();
@@ -9598,6 +9659,7 @@ mod tests {
                 base_branches: None,
                 quoted_from: None,
                 comparison_group_id: None,
+                fresh_base: false,
             })
             .await;
         assert!(rejected.is_err());
@@ -9627,6 +9689,7 @@ mod tests {
             base_branches: None,
             quoted_from: None,
             comparison_group_id: None,
+            fresh_base: false,
         }
     }
 

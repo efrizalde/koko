@@ -2211,14 +2211,11 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             state.orchestrator.refresh_project_git(project.id).await.map_err(internal)?;
-            if project.kind == ProjectKind::Group {
-                return ok(state
-                    .orchestrator
-                    .group_branches(&project, p.repo.as_deref(), p.fetch, p.include_remote)
-                    .await
-                    .map_err(RpcError::invalid_params)?);
-            }
-            ok(crate::github::branches(std::path::Path::new(&project.path), p.fetch, p.include_remote).await.map_err(internal)?)
+            ok(state.orchestrator.branches_with_remembered(&project, p.repo.as_deref(), p.fetch, p.include_remote).await.map_err(
+                |error| {
+                    if project.kind == ProjectKind::Group { RpcError::invalid_params(error) } else { internal(error) }
+                },
+            )?)
         }
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;

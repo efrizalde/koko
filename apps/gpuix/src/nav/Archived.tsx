@@ -21,6 +21,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { unarchiveThread } from './actions.ts'
 import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
 import { openThread } from './history.ts'
+import { searchJumpTarget } from '../find/model.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
 
@@ -74,10 +75,11 @@ function ArchivedList({ projectId }: { projectId: string }) {
   const rows = foldArchivedHits(hits)
   const threads = rows.map((row) => row.hit.thread)
   const active = Math.min(highlight, Math.max(0, threads.length - 1))
-  const open = (thread: Thread | undefined) => {
-    if (!thread) return
+  const open = (hit: ThreadSearchHit | undefined) => {
+    if (!hit) return
     close()
-    openThread(thread.id)
+    // A message hit opens at the matched message; a title hit opens plainly.
+    openThread(hit.thread.id, undefined, searchJumpTarget(hit, filters.query))
   }
   const loadMore = () => {
     if (load.state !== 'ready' || !load.nextCursor || load.searching) return
@@ -144,7 +146,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
           if (key === 'escape') close()
           else if (key === 'down') move(1)
           else if (key === 'up') move(-1)
-          else if (key === 'enter') open(threads[latest.current])
+          else if (key === 'enter') open(rows[latest.current]?.hit)
         }}
         style={{ display: 'flex', flexDirection: 'column', maxHeight: 420, overflowY: 'scroll', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 12 }}
       >
@@ -167,7 +169,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
             >
               <div
                 testId={`archived-thread-${thread.id}`}
-                onClick={() => open(thread)}
+                onClick={() => open(hit)}
                 style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 40, paddingTop: 4, paddingBottom: 4, paddingLeft: 12, paddingRight: 112, cursor: 'pointer' }}
               >
                 <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>

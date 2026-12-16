@@ -70,6 +70,9 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     disabled_providers => PerMachine,
     default_permission_mode => Shared,
     worktrees_default => Shared,
+    // A worktree preference, like `worktrees_default`; a machine whose
+    // remote needs credentials it lacks just starts from the last fetch.
+    fetch_base_branch => Shared,
     automatic_worktree_cleanup => Shared,
     generate_titles => Shared,
     title_provider => Shared,
@@ -607,6 +610,7 @@ mod tests {
             "default_provider",
             "default_permission_mode",
             "worktrees_default",
+            "fetch_base_branch",
             "automatic_worktree_cleanup",
             "generate_titles",
             "title_provider",

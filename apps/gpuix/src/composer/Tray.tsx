@@ -225,13 +225,14 @@ export function BranchTrayChip({
   baseBranch: string | null | undefined
   useWorktree: boolean
   onOpen: () => void
-  /** The chosen branch, or null for the current one. */
+  /** The chosen branch. Picking the current one is a pick too: it is remembered. */
   onBranch: (name: string | null) => void
   onWorktree: (useWorktree: boolean) => void
 }) {
   const t = useTheme()
   const [query, setQuery] = useState('')
-  const shown = baseBranch ?? branches?.current ?? 'Current branch'
+  // No pick yet: the branch remembered for this project, then the checked-out one.
+  const shown = baseBranch ?? branches?.remembered ?? branches?.current ?? 'Current branch'
   const [page, setPage] = useState(0)
   const searchable = !!query.trim()
   const index = useMemo(() => searchable ? branches?.branches.map(branch => ({
@@ -277,7 +278,7 @@ export function BranchTrayChip({
       {branches !== null && branches.branches.length > 0 && (
         <div style={{ display: 'flex', paddingLeft: 4, paddingRight: 4, paddingBottom: 4 }}>
           <SearchField testId="tray-branch-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={value => { setPage(0); setQuery(value) }}
-            onSubmit={() => { const first = matches[start]; if (first) onBranch(first.name === branches.current ? null : first.name) }} />
+            onSubmit={() => { const first = matches[start]; if (first) onBranch(first.name) }} />
         </div>
       )}
       {branches === null ? (
@@ -296,7 +297,7 @@ export function BranchTrayChip({
         // Only the current page registers menu items, regardless of repository size.
         <div key={start} style={{ display: 'flex', flexDirection: 'column', maxHeight: LIST_HEIGHT, overflowY: 'scroll' }}>
           {matches.slice(start, start + PAGE_SIZE).map((b) => (
-            <PickerItem key={b.name} testId={`tray-branch-item-${b.name}`} id={`branch:${b.name}`} onSelect={() => onBranch(b.name === branches.current ? null : b.name)}>
+            <PickerItem key={b.name} testId={`tray-branch-item-${b.name}`} id={`branch:${b.name}`} onSelect={() => onBranch(b.name)}>
               <Icon source={G.branch} size={14} color={t.text} />
               <HighlightedLabel text={b.name} ranges={searchable ? searchTextMatch(b.name, query)?.ranges : undefined} color={t.text} style={{ flexGrow: 1 }} />
               {(b.is_current || b.remote) && (
@@ -304,7 +305,7 @@ export function BranchTrayChip({
                   {b.is_current ? 'current' : 'remote'}
                 </Label>
               )}
-              <CheckMark color={t.text} visible={(baseBranch ?? branches.current) === b.name} />
+              <CheckMark color={t.text} visible={(baseBranch ?? branches.remembered ?? branches.current) === b.name} />
             </PickerItem>
           ))}
         </div>

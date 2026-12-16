@@ -60,6 +60,7 @@ import { collapseVideoTagLines, extractHtmlVideo, HTML_VIDEO_TAG, localImageLink
 import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.ts'
 import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
+import { createBoundedMemo } from './streamPerf.ts'
 
 /** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -71,7 +72,13 @@ const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*
 // One own-line image token: inline `![alt](dest)`, full/collapsed reference `![alt][label]` / `![alt][]`, or shortcut `![label]`.
 const IMAGE_TOKEN = new RegExp(`${IMAGE.source}|!\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]|!\\[([^\\]\\n]*)\\]`, 'g')
 const IMAGE_LINE = new RegExp(`^ {0,3}(?:(?:${IMAGE_TOKEN.source})[ \\t]*)+$`)
-
+/** Whether any line can be a standalone image or video link: the line splitters' entry conditions. */
+const MAY_BE_OWN_LINE = /^ {0,3}!\[/m
+const MAY_BE_LINK_LINE = /^ {0,3}\[/m
+/** Tables and inline math run per prose piece on every streaming tick; unchanged settled pieces reuse the result. */
+const repairTablesMemo = createBoundedMemo(repairTables, { limit: 256, maxWeight: 2_000_000, weigh: (key) => String(key).length })
+const startMarginMemo = createBoundedMemo((text: string) => edgeMargin({ kind: 'prose', text, key: '' }, 'start'), { limit: 256, maxWeight: 2_000_000, weigh: (key) => String(key).length })
+const endMarginMemo = createBoundedMemo((text: string) => edgeMargin({ kind: 'prose', text, key: '' }, 'end'), { limit: 256, maxWeight: 2_000_000, weigh: (key) => String(key).length })
 /** A Markdown link reference definition (`[label]: <destination> "title"`), as collected from a whole document. */
 export type ReferenceDefinition = { label: string; destination: string; title?: string }
 
@@ -263,6 +270,8 @@ const VIDEO_EXT_HINT = /\.(?:mp4|webm|mov|m4v)\b/i
  *  from `text` itself when not given); one whose label has no definition stays literal text, as Markdown renders it. */
 export function splitImages(text: string, definitions?: Map<string, ReferenceDefinition>): TextSegment[] {
   if (!text.includes('![') && !/<video\b/i.test(text) && !VIDEO_EXT_HINT.test(text)) return [{ kind: 'text', text }]
+  // Inline images and media mentions in prose never split: only a line that starts an image or a video link can.
+  if (!/<video\b/i.test(text) && !MAY_BE_OWN_LINE.test(text) && !(VIDEO_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
   const defs = definitions ?? collectReferenceDefinitions(text)
   const out: TextSegment[] = []
   let lines: string[] = [], fence = ''
@@ -788,7 +797,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
   // One transform for prose and alert bodies: table repair, wiki links, ref chips, file links, refused-file
   // unlinking, then inline math last (#75), so a formula's TeX is never chipified or linkified.
   const transform = useCallback((segment: string) => {
-    const repaired = repairTables(segment)
+    const repaired = repairTablesMemo(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
     const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
     const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
@@ -1070,7 +1079,7 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
     if (e.value) void openMarkdownHref(e.value, { threadId, browser: browserClick(e) })
   }, [threadId])
   const hostProps = props.onLinkClick ? props : { ...props, onLinkClick: defaultLinkClick }
-  const source = useMemo(() => (skipRepair ? (props.source ?? '') : linkifyBareUrls(repairTables(props.source ?? ''))), [props.source, skipRepair])
+  const source = useMemo(() => (skipRepair ? (props.source ?? '') : linkifyBareUrls(repairTablesMemo(props.source ?? ''))), [props.source, skipRepair])
   const mathOn = useMathEnabled()
   const blocks = useMemo((): FencedBlock[] | null => {
     const special = splitSpecialBlocks(source)
@@ -1176,7 +1185,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   const fileCandidates = useMemo(() => showLinkedVideos && !stream ? fileRefCandidates(text) : [], [showLinkedVideos, stream, text])
   const fileOf = useFileRefs(threadId, fileCandidates)
   const transform = useCallback((segment: string) => {
-    const repaired = repairTables(segment)
+    const repaired = repairTablesMemo(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
     const linked = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
     return linkifyBareUrls(linked)
@@ -1187,7 +1196,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
       part.kind === 'alert' ? [{ kind: 'alert', alert: part.alert, body: transform(part.body) }] : textChunks(part.text).map(chunk => ({ kind: 'text', text: transform(chunk) })))), [text, definitions, transform])
   const gaps = useMemo(() => pieces.map((piece, i) => {
     const before = pieces[i - 1]
-    return !before ? 0 : before.kind === 'text' && piece.kind === 'text' ? chunkGap(before.text, piece.text) : BLOCK_MARGIN
+    return !before ? 0 : before.kind === 'text' && piece.kind === 'text' ? Math.max(endMarginMemo(before.text), startMarginMemo(piece.text)) : BLOCK_MARGIN
   }), [pieces])
   const theme = cachedMarkdownTheme(t, tone)
   // One style object per colour: a new object every streamed render would update every piece's node.
@@ -1291,4 +1300,4 @@ function MeasuredPiece({ index, piece, gap, flex, onMeasure, children }: { index
 }
 
 /** The collapsed margin between two neighbouring prose pieces, as between parts (`partGap`). */
-export const chunkGap = (before: string, after: string) => partGap({ kind: 'prose', text: before, key: '' }, { kind: 'prose', text: after, key: '' })
+export const chunkGap = (before: string, after: string) => Math.max(endMarginMemo(before), startMarginMemo(after))

@@ -644,6 +644,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
             base_branches: None,
             quoted_from: None,
             comparison_group_id: None,
+            fresh_base: false,
         })
         .await
         .unwrap();

@@ -123,6 +123,7 @@ export const SHARED_SETTINGS = [
   "default_provider",
   "default_permission_mode",
   "worktrees_default",
+  "fetch_base_branch",
   "automatic_worktree_cleanup",
   "generate_titles",
   "title_provider",

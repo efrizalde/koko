@@ -23,6 +23,7 @@ import { clearAllPrefs, clearPrefs } from "./prefs";
 import { clearAllReadingPositions, clearReadingPositions, renameReadingScope } from "./readingPosition";
 import { latestReplyText, linkedPrNumbers } from "./rowPreview";
 import { hasListCacheStorage, listCache, setListCacheStorage } from "./listCache";
+import { forgetAllProviders, forgetProviders } from "./providerCatalog";
 import { setNetworkRouting } from "./federated";
 import { fileStorage } from "./listCacheFile";
 import {
@@ -250,6 +251,7 @@ export async function wipeAllLocalCaches() {
   if (!hasListCacheStorage()) setListCacheStorage(fileStorage());
   listCache().clear();
   listCache().flush();
+  forgetAllProviders();
   await changeTranscriptDisk(() => wipeTranscriptStorage());
   await machineHub().clearCaches();
   cacheFile?.flush();
@@ -1145,6 +1147,7 @@ export async function removeMachine(id: string) {
   if (environments.length) {
     listCache().wipeMachine(id);
     listCache().flush();
+    forgetProviders(id);
   } else {
     await wipeAllLocalCaches();
   }

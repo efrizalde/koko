@@ -2386,6 +2386,7 @@ pub async fn run() -> Result<()> {
                     base_branches: None,
                     quoted_from: None,
                     comparison_group_id: None,
+                    fresh_base: true,
                 })
                 .await?;
             eprintln!("thread {}", thread.id);
