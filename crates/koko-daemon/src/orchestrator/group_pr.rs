@@ -224,17 +224,6 @@ impl Orchestrator {
         Ok(top)
     }
 
-    /// `git.branches` of one member of a group project (the primary by default).
-    pub async fn group_branches(
-        &self,
-        project: &Project,
-        repo: Option<&str>,
-        fetch: bool,
-        include_remote: bool,
-    ) -> Result<methods::GitBranchesResult> {
-        self.branches_with_remembered(project, repo, fetch, include_remote).await
-    }
-
     /// Whether any member of a group thread has something to commit.
     pub async fn group_has_changes(&self, thread: &Thread) -> bool {
         for target in group_git::targets(thread) {
