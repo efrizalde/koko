@@ -854,7 +854,9 @@ export function useCompletion({
     ]
   }, [mentionRefs, threadRefs, pullRefs, mentioned, picked, deletedNoteIds])
   const tokens = useMemo(() => references.length ? references.filter(r => text.includes(r.token)) : NO_TOKENS, [references, text])
-  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertFolderChips, tokens, open: open && items.length > 0 }
+  // `open` needs rows (the stray-typing and held-card guards); `menuOpen` is the
+  // list on screen even empty, which Escape still dismisses first (#735).
+  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertFolderChips, tokens, open: open && items.length > 0, menuOpen: open }
 }
 
 const EMPTY_THREADS: Thread[] = []
