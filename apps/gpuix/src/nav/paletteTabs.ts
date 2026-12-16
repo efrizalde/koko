@@ -47,6 +47,9 @@ export function activePaletteThreads<T extends Pick<Thread, 'status'>>(threads: 
 export interface ArchivedPaletteThread {
   thread: Thread
   machineId?: string
+  /** The matched message's identity when a message matched (#734); absent for title/browse hits. */
+  matched_seq?: number | null
+  matched_item_id?: string | null
 }
 
 /**
