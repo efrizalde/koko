@@ -876,3 +876,25 @@ async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
     assert!(stopped_on_windows(second).await, "removing the server left it running");
     gateway.shutdown().await;
 }
+
+#[tokio::test]
+async fn rotating_a_secret_outside_settings_restarts_the_server_on_next_use() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, secrets, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    gateway.save_server(fake(dir.path(), &python, "fake", McpGatewayScope::default(), Some("first")), None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    let secret = gateway.call(&thread, &session, "c1", "fake__secret", json!({})).await.unwrap();
+    assert_eq!(secret[crate::computer::CONTENT_KEY][0]["text"], "first");
+    // Rotation in the secret store, with no Settings edit: the next call runs a
+    // restarted server holding the new value, and the status says why.
+    secrets.0.lock().unwrap().insert("mcp-gateway.fake.env.TOKEN".into(), "second".into());
+    let secret = gateway.call(&thread, &session, "c2", "fake__secret", json!({})).await.unwrap();
+    assert_eq!(secret[crate::computer::CONTENT_KEY][0]["text"], "second");
+    let status = &gateway.view().servers[0].status;
+    assert_eq!(status.state, McpGatewayServerState::Connected);
+    assert_eq!(status.problem.as_deref(), Some("Restarted after a credential change."));
+    gateway.shutdown().await;
+}
