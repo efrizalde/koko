@@ -76,7 +76,7 @@ function timeOf(timing: ScheduleTiming): string {
 }
 
 /** The timing a When choice starts with, carrying the time of day over. */
-function timingFor(preset: Preset, from: ScheduleTiming): ScheduleTiming {
+export function timingFor(preset: Preset, from: ScheduleTiming): ScheduleTiming {
   const time = timeOf(from)
   switch (preset) {
     case 'once': {
@@ -650,7 +650,7 @@ function Summary({ parts, prominent, tone }: { parts: { headline: string; detail
 }
 
 /** The current time, moved on once a minute, for countdowns. */
-function useMinute(): Date {
+export function useMinute(): Date {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const handle = setInterval(() => setNow(new Date()), 30_000)
@@ -728,7 +728,7 @@ const segmentOf = (preset: Preset): Segment => (preset === 'every_hours' || pres
  * When it runs, as something to look at: the kind of repeat, the time of day as the largest thing on the page, the days as pills
  * to tap, and the next runs as calendar tiles. A cron line (More options) takes the card's place with its field.
  */
-function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming }: { preset: Preset; timing: ScheduleTiming; preview: { times: string[]; error?: string | null } | null; timingError: string | null; onPreset: (preset: Preset) => void; onTiming: (timing: ScheduleTiming) => void }) {
+export function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming, compact }: { compact?: boolean; preset: Preset; timing: ScheduleTiming; preview: { times: string[]; error?: string | null } | null; timingError: string | null; onPreset: (preset: Preset) => void; onTiming: (timing: ScheduleTiming) => void }) {
   const t = useTheme()
   const passed = !!preview && preview.times.length === 0 && !timingError
   return (
@@ -746,13 +746,13 @@ function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming }: 
           <TimingControls timing={timing} onChange={onTiming} onPreset={onPreset} />
         </>
       )}
-      <div style={{ height: 1, marginLeft: -14, marginRight: -14, backgroundColor: t.cardEdge }} />
+      {!compact && <div style={{ height: 1, marginLeft: -14, marginRight: -14, backgroundColor: t.cardEdge }} />}
       {timingError ? (
         <div testId="schedule-preview"><Label color={t.red} size={12} lineHeight={16}>{timingError}</Label></div>
       ) : passed ? (
         <div testId="schedule-preview"><Label color={t.red} size={12} lineHeight={16}>That time has passed. Pick one in the future.</Label></div>
       ) : (
-        <NextRuns times={preview?.times ?? []} />
+        !compact && <NextRuns times={preview?.times ?? []} />
       )}
     </div>
   )

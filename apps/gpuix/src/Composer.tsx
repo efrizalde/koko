@@ -81,7 +81,8 @@ import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
-import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
+import { scheduleHoldId } from './requests/scheduleProposal.ts'
+import { isCardHeld, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
   draftReferences,
@@ -1377,7 +1378,11 @@ export function ComposerView(input: ComposerViewProps) {
     // An open `@ $ /` menu takes Esc first: it closes the menu, not the composer.
     if (completionRef.current.open || pane.frozen || secretCatchRef.current || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
     const approval = pane.get().open.pendingApprovals[0]
-    return !!approval && approval.thread_id === props.currentThreadId && openHeldCard(approval)
+    if (approval) return approval.thread_id === props.currentThreadId && openHeldCard(approval)
+    const id = scheduleHoldId(pane.id, props.currentThreadId ?? '')
+    if (!isCardHeld(id)) return false
+    releaseCard(id)
+    return true
   }), [renderer, pane.frozen, props.currentThreadId])
 
   /** The attachment half of a paste: files and images attach; false when the clipboard holds text (or nothing) instead. */

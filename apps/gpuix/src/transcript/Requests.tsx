@@ -34,7 +34,10 @@ import { PromptRequestPanel } from '../requests/Prompt.tsx'
 import { PermissionRequestPanel } from '../requests/Permission.tsx'
 import { actOnRequest, useRequestProgress } from '../requests/progress.ts'
 import { forgetCardHold, holdTitle, useCardHold } from '../requests/typingGuard.ts'
-import { TypingHint } from '../requests/TypingHint.tsx'
+import { useSchedules, useProposalFeed } from '../schedules/store.ts'
+import { waitingSchedule, scheduleHoldId, scheduleTitle } from '../requests/scheduleProposal.ts'
+import { ScheduleCard } from '../requests/ScheduleCard.tsx'
+import { HeldHint, TypingHint } from '../requests/TypingHint.tsx'
 import { collapseRequest, expandRequest, forgetCollapsedRequest, useCollapsedRequest } from '../requests/collapse.ts'
 import { CollapsedRequestBar, HideRequestControl } from '../requests/CollapsedBar.tsx'
 import { focusCard } from '../requests/ui.ts'
@@ -71,10 +74,13 @@ const ownForm = (a: ApprovalRequest, phase?: string) =>
 /** The open thread's pending approval or question, or nothing. */
 export function ThreadRequests() {
   const threadId = useApp((s) => s.selectedId)
-  return threadId ? <RequestStack key={threadId} threadId={threadId} /> : null
+  const pane = usePaneAccess()
+  const holder = useApp(s => s.status === 'open' && s.selectedId ? s.selectedMachineId ?? '' : null)
+  const ready = useProposalFeed(pane.frozen ? null : holder)
+  return threadId ? <RequestStack key={threadId} threadId={threadId} holder={ready ? holder : null} /> : null
 }
 
-function RequestStack({ threadId }: { threadId: string }) {
+function RequestStack({ threadId, holder }: { threadId: string; holder: string | null }) {
   const pane = usePaneAccess()
   const pending = useApp((s) => s.open.pendingApprovals ?? EMPTY)
   const questions = useApp((s) => s.open.pendingQuestions ?? EMPTY)
@@ -96,7 +102,14 @@ function RequestStack({ threadId }: { threadId: string }) {
   const held = useCardHold(takes ? arrived.id : null)
   const approval = held ? null : arrived
   // The reader may fold the waiting card to a bar to read the transcript; the card stays mounted, so a partial answer survives.
-  const currentId = approval?.id ?? questions[0]?.id ?? null
+  const writable = useApp(({ open: { thread }, status }) => status === 'open' && thread?.id === threadId &&
+    thread.status !== 'archived' && !thread.read_only && !thread.moved && !thread.inbound && !thread.subagent)
+  const proposal = useSchedules(s => writable && holder !== null && !first && !questions.length
+    ? waitingSchedule(s.schedules, threadId, holder) : null)
+  const scheduleId = proposal ? scheduleHoldId(pane.id, threadId) : null
+  const waiting = useCardHold(scheduleId)
+  useEffect(() => () => { if (scheduleId) forgetCardHold(scheduleId) }, [scheduleId])
+  const currentId = approval?.id ?? questions[0]?.id ?? scheduleId
   const collapsed = useCollapsedRequest(currentId)
   useEffect(() => () => { if (currentId) forgetCollapsedRequest(currentId) }, [currentId])
   useCardHoldEffects(arrived, held || collapsed)
@@ -104,11 +117,11 @@ function RequestStack({ threadId }: { threadId: string }) {
   // Subagents, background tasks, helpers and queued follow-ups share one tray (`ComposerTray`) in this surface.
   const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued }
   const showTray = trayVisible(tray)
-  const request = !!(approval || questions[0])
+  const request = !!(approval || questions[0] || (proposal && !waiting))
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.
   const projectId = useApp((s) => s.open.thread?.id === threadId ? s.open.thread.coordinator_project_id : null)
   const [tidy, setTidy] = useTidyOffer(projectId)
-  const showTidy = !!projectId && !!tidy?.offer && !request && !held
+  const showTidy = !!projectId && !!tidy?.offer && !request && !held && !waiting
   // Questions a restart cut off, in transcript order; saved typed answers get one restore notice.
   const drafts = useQuestionDrafts()
   const hasDraft = useMemo(() => Object.values(drafts).some(d => d.threadId === threadId), [drafts, threadId])
@@ -142,11 +155,11 @@ function RequestStack({ threadId }: { threadId: string }) {
     }
   }, [clearIds, drafts, threadId])
   const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId)
-  const visible = !!(request || held || activity.visible || showTray || showTidy || showExpired)
+  const visible = !!(request || held || waiting || activity.visible || showTray || showTidy || showExpired)
   const closed = !!approval && takesComposer(approval, phase) && !collapsed
   // A waiting visual already folds to its stub; everything else can be hidden while reading.
   const collapsible = request && !(approval && isVisualAnswerCard(approval))
-  const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : 'A question is waiting'
+  const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : proposal ? scheduleTitle : 'A question is waiting'
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
   return (
     <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
@@ -155,13 +168,14 @@ function RequestStack({ threadId }: { threadId: string }) {
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request} /></PanelEnter></PanelPresence>
       <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
       <PanelPresence show={showExpired}><PanelEnter><ExpiredAnswersNotice threadId={threadId} expiredKeys={expiredKeys} /></PanelEnter></PanelPresence>
+      {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
-      {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : questions.length} onExpand={expand} /></PanelEnter>}
+      {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : proposal ? 1 : questions.length} onExpand={expand} /></PanelEnter>}
       {collapsible && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
       {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving.
           Folded away, the card stays mounted but unseen, so a half-typed answer is still there when it returns. */}
-      {request && <div style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', width: '100%' }}><PanelEnter key={approval ? approval.id : questions[0]!.id} always={!!approval && !!promptRequestInput(approval)}>
-        {approval ? (
+      {request && <div style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', width: '100%' }}><PanelEnter key={currentId} always={!!approval && !!promptRequestInput(approval)}>
+        {proposal && scheduleId ? <ScheduleCard key={proposal.id} schedule={proposal} onHide={() => collapseRequest(scheduleId)} collapsed={collapsed} /> : approval ? (
           <ApprovalRequestCard threadId={threadId} approval={approval} count={pending.length} />
         ) : (
           <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} />
