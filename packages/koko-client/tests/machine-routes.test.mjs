@@ -149,9 +149,14 @@ test("the well-known check passes only for the expected machine, key, time and p
   const swapped = await checkWellKnown(signedAnswer(clock, { signing_key: "key-evil" }), context(clock));
   assert.deepEqual([swapped.ok, swapped.reason, swapped.fatal], [false, "different_machine", true]);
 
-  // The right key, but a proof made for another nonce (a replay).
+  // The right key, but a proof made for another nonce (a replay). Unproven is not disproven:
+  // nothing is blocked permanently, so a later healthy answer can still connect.
   const replay = await checkWellKnown(signedAnswer(clock, {}, "old-nonce"), context(clock));
-  assert.deepEqual([replay.ok, replay.reason, replay.fatal], [false, "bad_proof", true]);
+  assert.deepEqual([replay.ok, replay.reason, replay.fatal], [false, "bad_proof", false]);
+
+  // A different machine whose proof does not verify has not proved it is a different machine.
+  const unprovenOther = await checkWellKnown(signedAnswer(clock, { machine_id: "c" }, "old-nonce"), context(clock));
+  assert.deepEqual([unprovenOther.ok, unprovenOther.reason, unprovenOther.fatal], [false, "bad_proof", false]);
 
   // A proof made for another host.
   const elsewhere = await checkWellKnown(signedAnswer(clock, {}, "n1", "other:1"), context(clock));
@@ -166,7 +171,8 @@ test("the well-known check passes only for the expected machine, key, time and p
   for (const junk of [null, {}, "x", { machine_id: "b" }]) {
     const result = await checkWellKnown(junk, context(clock));
     assert.equal(result.ok, false);
-    assert.equal(result.fatal, true);
+    assert.equal(result.reason, "malformed");
+    assert.equal(result.fatal, false, "a malformed answer never permanently blocks a route");
   }
 });
 

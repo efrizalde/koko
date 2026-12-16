@@ -408,6 +408,8 @@ function machineProblem(code: string, detail: string): Problem | null {
     case "unpinned":
     case "insecure_route":
       return { kind: "permission", subject: "machine", detail, retryable: false }
+    case "identity_unproven":
+      return { kind: "permission", subject: "machine", detail, retryable: true }
     case "unpaired":
       return { kind: "signed_out", subject: "machine", detail, retryable: true }
     case "clock":
