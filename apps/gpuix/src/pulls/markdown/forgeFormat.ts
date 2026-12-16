@@ -187,7 +187,10 @@ function transformInlineProse(segment: string, info: ForgeInfo): string {
         return `${lead}[@${handle}](${info.origin}/${handle})`
       })
     }
-    out = out.replace(/(^|[^0-9A-Za-z_/.-])([0-9a-f]{7,40})(?=$|[^0-9A-Za-z_])/g, (full, lead: string, sha: string) => {
+    // A hex sequence links only standing alone as a commit reference: not inside a UUID, a
+    // filename, a path, a tag, a range, or an email address, where what follows (or precedes)
+    // it is part of a larger token. Sentence punctuation after it still links.
+    out = out.replace(/(^|[^0-9A-Za-z_/\\.@-])([0-9a-f]{7,40})(?![0-9A-Za-z_/\\@-])(?!\.[0-9A-Za-z_])(?!\.\.)/g, (full, lead: string, sha: string) => {
       if (!/\d/.test(sha) || !/[a-f]/.test(sha)) return full
       const href = commitLink(info, sha)
       return href ? `${lead}[\`${sha.slice(0, 7)}\`](${href})` : full
