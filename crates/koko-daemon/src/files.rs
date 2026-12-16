@@ -265,9 +265,11 @@ fn deliverable_entries(
 /// connection and panel cancels the previous one; other panels and other
 /// connections are independent. The registry is bounded and a guard removes
 /// its own entry when the search ends, never a newer search's.
+type LivePanelSearches = HashMap<(uuid::Uuid, String), (u64, Instant, tokio_util::sync::CancellationToken)>;
+
 #[derive(Clone, Default)]
 pub struct PanelSearches {
-    live: Arc<std::sync::Mutex<HashMap<(uuid::Uuid, String), (u64, Instant, tokio_util::sync::CancellationToken)>>>,
+    live: Arc<std::sync::Mutex<LivePanelSearches>>,
     next: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -411,6 +413,7 @@ fn search_key(text: &str) -> String {
 /// cap: exact file name, then file-name prefix, then file-name contains, then
 /// a subsequence match on the whole path. Shorter paths win ties, so an exact
 /// match is never crowded out by weaker matches beyond the cap.
+#[cfg(test)]
 pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
     rank_refs(files, query).into_iter().take(limit).map(str::to_string).collect()
 }
@@ -450,6 +453,7 @@ fn rank_refs<'a>(files: &'a [String], query: &str) -> Vec<&'a str> {
 /// files: the searchable half of folder mentions. Empty folders have no
 /// indexed file, so the composer's directory picker (which lists one
 /// directory at a time) is how those are reached.
+#[cfg(test)]
 pub fn rank_folders(files: &[String], query: &str, limit: usize) -> Vec<String> {
     rank(&folder_candidates(files), query, limit)
 }
