@@ -4,6 +4,9 @@ import { toastProblem } from '../problems/toast.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { actionPhrase } from '../problems/action.ts'
 import { DeferredReads } from '../shell/deferredReads.ts'
+import { onFrame } from '../native/frame.ts'
+import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
+import { ToolOutputHydrator } from './hydrateToolOutput.ts'
 import { startupMark } from '../perf/startup.ts'
 import { memoryStep } from '../perf/memoryLog.ts'
 import { createStreamTopology } from './streamBlocks.ts'
@@ -49,6 +52,16 @@ const rowState = new Map<string, unknown>()
 let rowDefault: ((key: string) => unknown) | null = null
 export function setRowStateDefault(value: ((key: string) => unknown) | null) {
   rowDefault = value
+}
+
+/** Read saved disclosures without mounting each row, for initial height estimates. */
+export function useSavedDisclosure() {
+  const pane = usePaneId()
+  const scope = useContext(TranscriptRowStateScope)
+  return (name: string) => {
+    const key = pane + ':' + name
+    return !!(scope?.has(key) ? scope.get(key) : rowState.has(key) ? rowState.get(key) : rowDefault?.(key))
+  }
 }
 
 /** Disclosure state keyed by row identity: a row scrolled out of the virtual
@@ -129,48 +142,42 @@ export function reportError(action: string, error: unknown) {
 
 // ---- saved tool output (`hydrateToolOutput`) ----
 
-const hydrating = new Set<string>()
+const toolOutput = new ToolOutputHydrator({
+  open: getThreadOpen,
+  session: getThreadSession,
+  environment: activeEnvironment,
+  setOpen: (threadId, open) => setThreadOpen(threadId, open),
+  fetch: (threadId, block, throughSeq, includeStream) => rpc(threadId).call('threads.tool_output', {
+    thread_id: threadId,
+    tool_call_id: block.call.id,
+    start_seq: block.seq,
+    through_seq: throughSeq,
+    include_tool_stream: includeStream,
+  }),
+  report: error => reportError('Unable to load tool result', error),
+  scheduleFrame: run => {
+    // Hidden windows receive no display frames; flush their completed reads
+    // right away instead of leaving the batch parked until the window returns.
+    let cancelled = false
+    let cancel: (() => void) | undefined
+    const fire = () => {
+      if (cancelled) return
+      cancelled = true
+      cancel?.()
+      run()
+    }
+    if (!isWindowVisible()) { queueMicrotask(fire); return () => { cancelled = true } }
+    const stopFrame = onFrame(fire)
+    const stopVisibility = onWindowVisibility(fire)
+    cancel = () => { stopFrame(); stopVisibility() }
+    if (cancelled) cancel()
+    return () => { cancelled = true; cancel?.() }
+  },
+})
 
 /** Fetch an omitted result or stream once and fold it into the open transcript. */
-export async function hydrateToolOutput(threadId: ThreadId, block: ToolBlock) {
-  if (!block.outputOmitted && !block.streamOmitted) return
-  const key = `${threadId}:${block.call.id}:${block.seq}`
-  if (hydrating.has(key) || !getThreadOpen(threadId)) return
-  hydrating.add(key)
-  const session = getThreadSession(threadId)
-  const owner = activeEnvironment()
-  try {
-    const result = await rpc(threadId).call('threads.tool_output', {
-      thread_id: threadId,
-      tool_call_id: block.call.id,
-      start_seq: block.seq,
-      through_seq: getThreadOpen(threadId)!.lastSeq,
-      include_tool_stream: !!block.streamOmitted,
-    })
-    if (owner !== activeEnvironment()) return
-    const open = getThreadOpen(threadId)
-    if (owner !== activeEnvironment() || getThreadSession(threadId) !== session || !open) return
-    const index = open.blocks.findIndex(
-      (b) => b.kind === 'tool' && b.call.id === block.call.id && b.seq === block.seq && (b.outputOmitted || b.streamOmitted),
-    )
-    const current = open.blocks[index]
-    if (!current || current.kind !== 'tool') return
-    const blocks = open.blocks.slice()
-    blocks[index] = {
-      ...current,
-      output: current.outputOmitted ? result.output : current.output,
-      stream: current.streamOmitted ? (result.stream ?? '') : current.stream,
-      isError: result.is_error,
-      outputOmitted: false,
-      streamOmitted: false,
-    }
-    setThreadOpen(threadId, { ...open, blocks })
-  } catch (error) {
-    if (owner !== activeEnvironment()) return
-    reportError('Unable to load tool result', error)
-  } finally {
-    if (owner === activeEnvironment()) hydrating.delete(key)
-  }
+export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock): Promise<void> {
+  return toolOutput.hydrate(threadId, block)
 }
 
 // ---- turn diffs (`loadDiff`, `loadFileDiff`) ----

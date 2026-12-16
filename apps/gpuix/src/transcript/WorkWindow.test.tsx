@@ -1,0 +1,94 @@
+import { expect, test } from 'bun:test'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import path from 'node:path'
+import { useLayoutEffect } from 'react'
+import { PaneProvider } from '../state.ts'
+import { closeFind, getFind, openFind, selectFind } from '../find/store.ts'
+import { WorkWindow, WorkViewport } from './WorkWindow.tsx'
+import { createBoundedMemo, streamWordCount } from './streamPerf.ts'
+import { searchModelsCached } from '../composer/modelSearch.ts'
+import { searchModels } from '../../../../packages/koko-client/src/models.ts'
+
+const entry = createRequire(import.meta.url).resolve('@gpuix/react')
+const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
+
+test('a long run mounts a bounded slice, reaches the final partial page and disposes its observers', () => {
+  const observers = new Map<number, (error: null, event: unknown) => void>()
+  const mounted = new Set<number>()
+  function Row({ index }: { index: number }) {
+    useLayoutEffect(() => {
+      mounted.add(index)
+      return () => { mounted.delete(index) }
+    }, [index])
+    return null
+  }
+  const root = createRoot({
+    applyBatch() { return [] }, setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    addLayoutObserver(id: number, callback: (error: null, event: unknown) => void) {
+      observers.set(id, callback)
+      return id
+    },
+    removeLayoutObserver(id: number) { observers.delete(id) },
+  })
+  try {
+    flushSync(() => root.render(<PaneProvider id="window-test"><WorkViewport.Provider value={{ top: 60, bottom: 880 }}>
+      <WorkWindow count={1003} pageSize={10} rowKey={String} matches={(i, seq) => i === seq} estimate={() => 26}>
+        {index => <Row key={index} index={index} />}
+      </WorkWindow>
+    </WorkViewport.Provider></PaneProvider>))
+    expect(mounted.size).toBe(20)
+    expect(observers.size).toBe(101)
+    flushSync(() => {
+      openFind('window-test', 'thread')
+      const session = getFind('window-test')!
+      session.query = session.searched = 'saved'
+      session.hits = [{ seq: 554, part: 'tool_output', item_id: 'test', offset: 0, length: 5, snippet: 'saved' }]
+      selectFind('window-test', 0)
+    })
+    expect(mounted.has(554)).toBe(true)
+    expect(mounted.size).toBe(30)
+    flushSync(() => closeFind('window-test'))
+    expect(mounted.has(554)).toBe(false)
+    const scroll = (offset: number) => flushSync(() => {
+      let y = 60 - offset
+      for (const callback of observers.values()) {
+        callback(null, { rect: { y, height: 260 }, clippedRect: null })
+        y += 260
+      }
+    })
+    scroll(26000)
+    expect(mounted.has(1002)).toBe(true)
+    expect(mounted.has(0)).toBe(false)
+    scroll(0)
+    expect(mounted.has(0)).toBe(true)
+    expect(mounted.has(1002)).toBe(false)
+  } finally { root.unmount(); closeFind('window-test') }
+  expect(observers.size).toBe(0)
+})
+
+test('word fades track split words, Unicode whitespace, replacement and shrink', () => {
+  let previous: { text: string; count: number } | null = null
+  for (const text of ['', 'one', 'one', 'oneTwo', 'oneTwo\u00a0', 'oneTwo\u00a0three\nfour', 'a b', 'a c d', '']) {
+    const count = streamWordCount(text, previous)
+    expect(count).toBe(text.match(/\S+/g)?.length ?? 0)
+    previous = { text, count }
+  }
+})
+
+test('stream cache limits retained text and recomputes changed chunks', () => {
+  let calls = 0
+  const memo = createBoundedMemo((text: string) => (++calls, text.toUpperCase()), { limit: 2, maxWeight: 5, weigh: key => String(key).length })
+  for (const text of ['ab', 'ab', 'abc', 'abcd', 'ab', '123456', '123456']) expect(memo(text)).toBe(text.toUpperCase())
+  expect(calls).toBe(6)
+  expect(memo.size).toBe(1)
+})
+
+test('model search matches client ranking after a provider catalog update', () => {
+  const models = [{ id: 'a', display_name: 'Écho-4' }, { id: 'echo', display_name: 'Echo 5' }]
+  for (const query of ['echo', 'Écho', '4', '  ', 'echo 5']) {
+    expect(searchModelsCached(models, query)).toEqual(searchModels(models, query))
+  }
+  models[0]!.display_name = 'Beta'
+  expect(searchModelsCached(models, 'beta')).toEqual([models[0]!])
+})

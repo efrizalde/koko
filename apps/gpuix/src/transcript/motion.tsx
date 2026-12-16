@@ -1,6 +1,7 @@
 import { useLoopRunning, useLoopVisibility } from '../native/loop-visibility.ts'
 import { useTranscriptEntranceLease, useTranscriptFirstMount } from './Window.tsx'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
+import { streamWordCount } from './streamPerf.ts'
 import { revealBoundary } from './reveal.ts'
 // The existing port's live-state brightness pulse follows native display time.
 // Simple native glyph tint avoids React and layout work on every pulse frame.
@@ -110,7 +111,6 @@ export function useSmoothText(target: string, live: boolean, complete: boolean):
 
 // ---- the live answer: caret and fading words ----
 
-const countWords = (text: string) => { let n = 0; for (const _ of text.matchAll(/\S+/g)) n++; return n }
 /** `KOKO_STREAM_EFFECTS=0` turns caret and fade off and `caret` keeps only the caret, for measuring their cost. */
 const STREAM_EFFECTS = process.env.KOKO_STREAM_EFFECTS !== '0'
 const STREAM_FADE = STREAM_EFFECTS && process.env.KOKO_STREAM_EFFECTS !== 'caret'
@@ -123,7 +123,7 @@ const STREAM_FADE = STREAM_EFFECTS && process.env.KOKO_STREAM_EFFECTS !== 'caret
  */
 export function useStreamEffects(text: string, live: boolean, visible = true): MarkdownStream | undefined {
   const t = useTheme()
-  const seen = useRef<{ count: number; born: number[] } | null>(null)
+  const seen = useRef<{ text: string; count: number; born: number[] } | null>(null)
   const [phase, setPhase] = useState(true)
   useEffect(() => {
     if (!live || !visible || REDUCED_MOTION || !STREAM_EFFECTS || MARKDOWN_STREAM) { setPhase(true); return }
@@ -138,13 +138,14 @@ export function useStreamEffects(text: string, live: boolean, visible = true): M
     return () => { stop(); clearInterval(timer) }
   }, [live, visible])
   if (!live || !STREAM_EFFECTS) { seen.current = null; return undefined }
-  const count = countWords(text)
+  const count = REDUCED_MOTION || !STREAM_FADE ? 0 : streamWordCount(text, seen.current)
   // A row that mounts mid-stream starts at what has arrived: nothing fades in for it.
-  const state = (seen.current ??= { count, born: [] })
+  const state = (seen.current ??= { text, count, born: [] })
+  state.text = text
   if (count < state.count) { state.count = count; state.born.length = 0 }
   else if (count > state.count) {
     const now = Date.now()
-    for (let i = state.count; i < count; i++) state.born.push(now)
+    for (let i = Math.max(state.count, count - 24); i < count; i++) state.born.push(now)
     state.count = count
     if (state.born.length > 24) state.born.splice(0, state.born.length - 24)
   }
