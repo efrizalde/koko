@@ -10,6 +10,7 @@ import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
 import { reconcileRestoredPlaces, restoredSortTime } from "./restoredPlace.ts";
+import { effectiveUpdatedAt, type LiveProgressOf } from "../../../../packages/koko-client/src/liveProgress.ts";
 import {
   isFreeChatProject,
   providerDisplayName,
@@ -42,9 +43,20 @@ export const DEFAULT_FILTER: ThreadFilter = { scope: "all", archived: false, age
 export const isFiltering = (filter: ThreadFilter) =>
   filter.scope !== "all" || filter.archived || filter.agent !== null || filter.tag !== null || filter.query.trim() !== "";
 
-// A thread restored by the archive Undo sorts by its pre-archive place (#710).
-const byPinnedThenRecent = (a: Thread, b: Thread) =>
-  Number(b.pinned) - Number(a.pinned) || restoredSortTime(b).localeCompare(restoredSortTime(a));
+// Recent order reads the live progress time while a thread runs (#658), and
+// a thread restored by the archive Undo sorts by its pre-archive place (#710):
+// the effective time is the restored place, raised to live progress if running.
+const effectiveSortAt = (thread: Thread, progressOf?: LiveProgressOf) =>
+  effectiveUpdatedAt({ ...thread, updated_at: restoredSortTime(thread) }, progressOf);
+export const byRecentRestoredLive =
+  (progressOf?: LiveProgressOf) =>
+  (a: Thread, b: Thread) =>
+    effectiveSortAt(b, progressOf) - effectiveSortAt(a, progressOf) ||
+    restoredSortTime(b).localeCompare(restoredSortTime(a));
+const byPinnedThenRecent = (progressOf?: LiveProgressOf) => {
+  const recent = byRecentRestoredLive(progressOf);
+  return (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || recent(a, b);
+};
 
 /** Top-level threads that pass the filter, pinned first then most recent. */
 export function filterThreads({
@@ -53,12 +65,15 @@ export function filterThreads({
   spaceId,
   filter,
   isWorking,
+  progressOf,
 }: {
   threads: readonly Thread[];
   projects: readonly Project[];
   spaceId: SpaceId | null;
   filter: ThreadFilter;
   isWorking: (thread: Thread) => boolean;
+  /** Live progress times (#658); absent, ordering is the persisted times. */
+  progressOf?: LiveProgressOf;
 }): Thread[] {
   reconcileRestoredPlaces(threads);
   const query = prepareSearchQuery(filter.query);
@@ -84,7 +99,7 @@ export function filterThreads({
     })
     // Exact-accent matches first; within a tier the pinned/recent order is
     // unchanged, so plain ASCII searches keep their previous order.
-    .sort((a, b) => Number(exactById.get(b.id) ?? true) - Number(exactById.get(a.id) ?? true) || byPinnedThenRecent(a, b));
+    .sort((a, b) => Number(exactById.get(b.id) ?? true) - Number(exactById.get(a.id) ?? true) || byPinnedThenRecent(progressOf)(a, b));
 }
 
 export type ThreadRow = {
@@ -176,6 +191,7 @@ export function groupByProject(
   threads: readonly Thread[],
   projects: readonly Project[],
   order: readonly string[],
+  progressOf?: LiveProgressOf,
 ): ProjectGroup[] {
   const byProject = new Map<string, Thread[]>();
   const recent: Record<string, string> = {};
@@ -183,7 +199,8 @@ export function groupByProject(
     const list = byProject.get(t.project_id) ?? [];
     list.push(t);
     byProject.set(t.project_id, list);
-    const at = restoredSortTime(t);
+    // A project is as recent as its threads' effective sort times (#658, #710).
+    const at = new Date(effectiveSortAt(t, progressOf)).toISOString();
     if ((recent[t.project_id] ?? "") < at) recent[t.project_id] = at;
   }
   const known = projects.filter((p) => byProject.has(p.id) && !isFreeChatProject(p.id));
@@ -327,9 +344,10 @@ export function threadShelves(
   threads: readonly Thread[],
   signals: AttentionSignals,
   isWorking: (thread: Thread) => boolean,
+  progressOf?: LiveProgressOf,
 ): ThreadShelves {
   reconcileRestoredPlaces(threads);
-  const byRecent = (a: Thread, b: Thread) => restoredSortTime(b).localeCompare(restoredSortTime(a));
+  const byRecent = byRecentRestoredLive(progressOf);
   const pinned: Thread[] = [];
   const running: Thread[] = [];
   const needs: { thread: Thread; bucket: ThreadBucket }[] = [];

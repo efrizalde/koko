@@ -63,6 +63,7 @@ import { contextOf, prProblemModel, problemModel, sentenceOf, type PhoneContext,
 import { markListShown } from "./devTiming";
 import { applyIndexEvent } from "./indexProjection";
 import { applyRemoteListEvent, subscriptionDiff } from "./remoteLive";
+import { clearLiveMachine, clearPrimaryLive, noteLiveEvent, notePrimaryLiveEvent, setPrimaryMachineId } from "./liveProgress";
 import { ThreadCache } from "./threadCache";
 import { attachNotes, loadNotes, resetNotes } from "./notes";
 import { attachTasks, loadTasks, resetTasks } from "./tasks";
@@ -1171,6 +1172,9 @@ export function connect(id: string | null) {
   offFailoverWatch?.();
   offFailoverWatch = undefined;
   resetRemoteEvents();
+  // The previous primary disconnects: its live ordering values clear (#658).
+  clearPrimaryLive();
+  setPrimaryMachineId(id ?? undefined);
   lastNetworkClient = null;
   client?.close();
   client = null;
@@ -1250,8 +1254,18 @@ export function connect(id: string | null) {
     watchNetworkClient();
     tryOtherAddresses(thisGeneration, env, next);
     // The daemon answered: the computer joins the machine set under its machine id.
-    if (status === "open") void hub?.primaryOpened(next).catch(() => {});
+    if (status === "open")
+      void hub
+        ?.primaryOpened(next)
+        .then(() => {
+          // The daemon may have replaced a stand-in id; lists know it by this one.
+          if (generation === thisGeneration) setPrimaryMachineId(hub?.primaryMachineId ?? env.id);
+        })
+        .catch(() => {});
     if (status !== "open") {
+      // Disconnecting clears live ordering values (#658); replay restores the
+      // original progress times from the events themselves.
+      clearPrimaryLive();
       subscriptionReady = false;
       // Only a completed replay may validate a snapshot after a disconnect.
       snapshots.beginReplay();
@@ -1261,6 +1275,7 @@ export function connect(id: string | null) {
     {},
     (event) => {
       if (generation !== thisGeneration) return;
+      notePrimaryLiveEvent(event);
       hydrating.get(event.thread_id)?.push(event);
       historyLoads.get(event.thread_id)?.events.push(event);
       const snapshot = snapshots.get(event.thread_id);
@@ -1552,7 +1567,10 @@ const remoteEvents = new Map<MachineId, { unsubscribe(): void }>();
 const remoteRefreshTimers = new Map<MachineId, ReturnType<typeof setTimeout>>();
 const REMOTE_REFRESH_DEBOUNCE_MS = 600;
 function resetRemoteEvents() {
-  remoteEvents.forEach((subscription) => subscription.unsubscribe());
+  remoteEvents.forEach((subscription, machineId) => {
+    subscription.unsubscribe();
+    clearLiveMachine(machineId);
+  });
   remoteEvents.clear();
   remoteRefreshTimers.forEach((timer) => clearTimeout(timer));
   remoteRefreshTimers.clear();
@@ -1590,6 +1608,7 @@ function syncRemoteEvents() {
   for (const id of unsubscribe) {
     remoteEvents.get(id)?.unsubscribe();
     remoteEvents.delete(id);
+    clearLiveMachine(id);
     const timer = remoteRefreshTimers.get(id);
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -1691,6 +1710,7 @@ function ensureRemoteEvents(machineId: MachineId) {
       {},
       (event) => {
         if (generation !== thisGeneration) return;
+        noteLiveEvent(machineId, event);
         remoteEventHooks.forEach((tap) => tap(event));
         hydrating.get(event.thread_id)?.push(event);
         historyLoads.get(event.thread_id)?.events.push(event);

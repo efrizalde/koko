@@ -17,6 +17,7 @@ import { logicalSpace, prepareSpacePlacements } from '../../../../packages/koko-
 import { isChildThread, isInboundThread, isRemoteChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { scopedKey, type LogicalProject, type MachineThread, type MergedThread } from '../../../../packages/koko-client/src/machineMerge.ts'
 import type { MergedView } from '../../../../packages/koko-client/src/machines.ts'
+import { byPinnedThenNewestLive } from '../liveProgress.ts'
 import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type MachineId, type Project, type Thread } from '../../../../packages/koko-client/src/types.ts'
 
 /** A thread as the app lists it. The machine the user is at has none of the extra fields. */
@@ -156,8 +157,8 @@ export class ListMerger {
   }
 }
 
-/** Pinned first, then newest: the order the sidebar lists threads in. */
-export const byPinnedThenNewest = (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
+/** Pinned first, then newest (live progress while running, #658): the order the sidebar lists threads in. */
+export const byPinnedThenNewest = byPinnedThenNewestLive
 
 /** A thread's project on the machine that owns it. */
 export const ownProjectOf = (thread: Pick<StateThread, 'project_id' | 'ownProjectId'>) => thread.ownProjectId ?? thread.project_id
