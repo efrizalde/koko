@@ -14,6 +14,7 @@ import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
 import { showArchivedToast, snoozeThread, togglePinThread, wakeThread } from "../src/features/threadActions";
+import { restoredSortTime } from "../src/state/restoredPlace";
 import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
 import {
@@ -228,7 +229,7 @@ export default function Workspace() {
                           onConfirm: () =>
                             void run(async () => {
                               const result = await rpc("threads.archive", { thread_id: thread.id });
-                              showArchivedToast(thread.id, thread.updated_at, result?.archived_child_thread_ids?.length ?? 0);
+                              showArchivedToast(thread.id, restoredSortTime(thread), result?.archived_child_thread_ids?.length ?? 0);
                               router.dismissTo("/library");
                             }),
                         });

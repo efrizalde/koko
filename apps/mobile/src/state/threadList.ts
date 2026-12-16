@@ -9,6 +9,7 @@ import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
+import { reconcileRestoredPlaces, restoredSortTime } from "./restoredPlace.ts";
 import {
   isFreeChatProject,
   providerDisplayName,
@@ -41,8 +42,9 @@ export const DEFAULT_FILTER: ThreadFilter = { scope: "all", archived: false, age
 export const isFiltering = (filter: ThreadFilter) =>
   filter.scope !== "all" || filter.archived || filter.agent !== null || filter.tag !== null || filter.query.trim() !== "";
 
+// A thread restored by the archive Undo sorts by its pre-archive place (#710).
 const byPinnedThenRecent = (a: Thread, b: Thread) =>
-  Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at);
+  Number(b.pinned) - Number(a.pinned) || restoredSortTime(b).localeCompare(restoredSortTime(a));
 
 /** Top-level threads that pass the filter, pinned first then most recent. */
 export function filterThreads({
@@ -58,6 +60,7 @@ export function filterThreads({
   filter: ThreadFilter;
   isWorking: (thread: Thread) => boolean;
 }): Thread[] {
+  reconcileRestoredPlaces(threads);
   const query = prepareSearchQuery(filter.query);
   const exactById = new Map<string, boolean>();
   return threads
@@ -180,7 +183,8 @@ export function groupByProject(
     const list = byProject.get(t.project_id) ?? [];
     list.push(t);
     byProject.set(t.project_id, list);
-    if ((recent[t.project_id] ?? "") < t.updated_at) recent[t.project_id] = t.updated_at;
+    const at = restoredSortTime(t);
+    if ((recent[t.project_id] ?? "") < at) recent[t.project_id] = at;
   }
   const known = projects.filter((p) => byProject.has(p.id) && !isFreeChatProject(p.id));
   const groups: ProjectGroup[] = orderProjects(known, order, recent).map((p) => ({
@@ -324,7 +328,8 @@ export function threadShelves(
   signals: AttentionSignals,
   isWorking: (thread: Thread) => boolean,
 ): ThreadShelves {
-  const byRecent = (a: Thread, b: Thread) => b.updated_at.localeCompare(a.updated_at);
+  reconcileRestoredPlaces(threads);
+  const byRecent = (a: Thread, b: Thread) => restoredSortTime(b).localeCompare(restoredSortTime(a));
   const pinned: Thread[] = [];
   const running: Thread[] = [];
   const needs: { thread: Thread; bucket: ThreadBucket }[] = [];
