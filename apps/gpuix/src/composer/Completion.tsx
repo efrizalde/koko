@@ -209,6 +209,9 @@ export function useCompletion({
   const [dismissed, setDismissed] = useState<string | null>(null)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
   const [files, setFiles] = useState<{ query: string; files: string[]; folders: string[] }>({ query: '', files: [], folders: [] })
+  // This panel's mention searches supersede each other on the daemon: a new
+  // query cancels the previous in-flight search for this panel only.
+  const searchPanel = useRef(crypto.randomUUID())
   const [found, setFound] = useState<{ query: string; threads: { thread: Thread; snippet?: string | null }[] }>({ query: '', threads: [] })
   const [catalog, setCatalog] = useState<{ key: string; skills: SkillInfo[] }>({ key: '', skills: [] })
   // Bumped when a "Copy here" lands: the catalog is read again (its cache on the target was cleared).
@@ -351,7 +354,7 @@ export function useCompletion({
       if (projectId)
         void client
           // A thread searches its own workspace (its worktree), as the file explorer lists it.
-          .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
+          .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12, panel: searchPanel.current, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
           .then((r) => live && setFiles({ query: term, files: r.files, folders: r.folders ?? [] }))
           .catch(() => live && setFiles({ query: term, files: [], folders: [] }))
       if (!term) { setFound({ query: '', threads: [] }); setNoteHits({ query: '', hits: NO_HITS }); return }

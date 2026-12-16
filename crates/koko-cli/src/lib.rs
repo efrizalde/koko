@@ -2935,8 +2935,9 @@ pub async fn run() -> Result<()> {
         Cmd::Files { cmd: Some(cmd), .. } => utilities::run_files(&client, cmd, json).await?,
         Cmd::Files { cmd: None, project, query } => {
             let project = project.ok_or_else(|| anyhow!("Name a project: koko files <project> [query], or koko files send --help"))?;
-            let r =
-                client.call::<FilesSearch>(FilesSearchParams { project_id: project.parse()?, query, limit: 30, thread_id: None }).await?;
+            let r = client
+                .call::<FilesSearch>(FilesSearchParams { project_id: project.parse()?, query, limit: 30, thread_id: None, panel: None })
+                .await?;
             for f in &r.files {
                 println!("{f}");
             }

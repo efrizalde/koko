@@ -11,7 +11,18 @@ use anyhow::Result;
 
 pub(crate) const MAX_FILES: usize = 20_000;
 const MAX_INDEX_SLOTS: usize = 8;
+/// How long a file index or a directory listing may be reused. This is the
+/// staleness bound: a new file appears at the latest on the first query after
+/// its directory entry (or the workspace index) expires, three seconds after
+/// it was read. Delivery is re-checked against the live filesystem, so a
+/// cached result never outlives a revoked permission, a refusal, a type
+/// change, or a deletion.
 const INDEX_CACHE_TTL: Duration = Duration::from_secs(3);
+const MAX_DIR_SLOTS: usize = 64;
+/// Listings larger than this are served fresh and not retained, so one huge
+/// directory cannot set the cache's memory floor.
+const MAX_CACHED_DIR_ENTRIES: usize = 2_048;
+const MAX_PANEL_SEARCHES: usize = 256;
 pub(crate) const SKIP_DIRS: &[&str] =
     &[".git", "node_modules", "target", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".cache"];
 
@@ -94,6 +105,213 @@ impl FileIndexCache {
     }
 }
 
+struct CachedListing {
+    loaded_at: Instant,
+    entries: Arc<Vec<koko_protocol::methods::FileEntry>>,
+}
+
+type ListingSlot = Arc<tokio::sync::Mutex<Option<CachedListing>>>;
+
+struct ListingSlotEntry {
+    last_used: Instant,
+    slot: ListingSlot,
+}
+
+/// Short-lived directory listings for the composer directory picker and the
+/// file explorer, keyed by workspace root and directory. Bounded across all
+/// workspaces (least recently used evicted first; eviction only causes a
+/// re-read), each entry expires at read time after [`INDEX_CACHE_TTL`], and
+/// concurrent reads of one directory share a single load through its slot.
+/// A cached listing is never delivered as stored: path, type, and ancestor
+/// listing permission are re-checked first (see `deliverable_entries`).
+#[derive(Clone, Default)]
+pub struct DirListingCache {
+    slots: Arc<tokio::sync::Mutex<HashMap<(PathBuf, String), ListingSlotEntry>>>,
+}
+
+impl DirListingCache {
+    async fn slot(&self, root: &Path, rel: &str) -> ListingSlot {
+        let now = Instant::now();
+        let mut slots = self.slots.lock().await;
+        slots.retain(|_, entry| now.duration_since(entry.last_used) < INDEX_CACHE_TTL || Arc::strong_count(&entry.slot) > 1);
+        let key = (root.to_path_buf(), rel.to_string());
+        if let Some(entry) = slots.get_mut(&key) {
+            entry.last_used = now;
+            return Arc::clone(&entry.slot);
+        }
+        if slots.len() >= MAX_DIR_SLOTS
+            && let Some(oldest) = slots.iter().min_by_key(|(_, entry)| entry.last_used).map(|(key, _)| key.clone())
+        {
+            slots.remove(&oldest);
+        }
+        let slot = Arc::new(tokio::sync::Mutex::new(None));
+        slots.insert(key, ListingSlotEntry { last_used: now, slot: Arc::clone(&slot) });
+        slot
+    }
+
+    /// One directory of `root`, from cache while fresh, re-checked on delivery.
+    pub async fn list(&self, root: &Path, rel: &str) -> Result<Vec<koko_protocol::methods::FileEntry>> {
+        let rel = rel.trim_matches('/');
+        let slot = self.slot(root, rel).await;
+        // Holding the slot across the load shares one in-flight read between
+        // concurrent callers of the same directory; later callers then hit
+        // the fresh entry instead of re-reading.
+        let mut cached = slot.lock().await;
+        let entries = match cached.as_ref() {
+            Some(listing) if listing.loaded_at.elapsed() < INDEX_CACHE_TTL => Arc::clone(&listing.entries),
+            _ => {
+                let loaded = Arc::new(list_dir(root, rel).await?);
+                if loaded.len() <= MAX_CACHED_DIR_ENTRIES {
+                    let loaded_at = Instant::now();
+                    *cached = Some(CachedListing { loaded_at, entries: Arc::clone(&loaded) });
+                    let expiring = Arc::downgrade(&slot);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(INDEX_CACHE_TTL).await;
+                        if let Some(slot) = expiring.upgrade() {
+                            let mut cached = slot.lock().await;
+                            if cached.as_ref().is_some_and(|listing| listing.loaded_at == loaded_at) {
+                                *cached = None;
+                            }
+                        }
+                    });
+                } else {
+                    *cached = None;
+                }
+                loaded
+            }
+        };
+        drop(cached);
+        let (root, rel) = (root.to_path_buf(), rel.to_string());
+        tokio::task::spawn_blocking(move || deliverable_entries(&root, &rel, &entries)).await?
+    }
+}
+
+/// Whether `dir` may still be listed: read plus execute, judged now rather
+/// than when a cached listing was taken.
+fn listing_allowed(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c_path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+        // SAFETY: `c_path` is a valid NUL-terminated string for the call.
+        unsafe { libc::access(c_path.as_ptr(), libc::R_OK | libc::X_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        // Opening the directory for listing is the permission probe; the
+        // entries themselves come from the cache.
+        std::fs::read_dir(dir).is_ok()
+    }
+}
+
+/// The entries of a (possibly cached) listing that may be delivered now: the
+/// directory still resolves inside the workspace, passes refusal, and may be
+/// listed, and every entry still has its path, type, and permission. A
+/// directory whose listing permission was revoked fails here even while its
+/// cached listing exists.
+fn deliverable_entries(
+    root: &Path,
+    rel: &str,
+    entries: &[koko_protocol::methods::FileEntry],
+) -> Result<Vec<koko_protocol::methods::FileEntry>> {
+    use koko_protocol::methods::FileEntryKind;
+    let canon_root = std::fs::canonicalize(root)?;
+    let dir = resolve(root, rel)?;
+    let canon_dir = std::fs::canonicalize(&dir)?;
+    verify_path_refusal(Some(&canon_root), &canon_dir, true)?;
+    anyhow::ensure!(canon_dir.is_dir(), "not a directory");
+    // Ancestor listing permission, from the workspace root down to the
+    // directory itself.
+    let mut ancestor = canon_root.clone();
+    anyhow::ensure!(listing_allowed(&ancestor), "This folder can no longer be listed. Check its permissions and try again.");
+    if let Ok(below) = canon_dir.strip_prefix(&canon_root) {
+        for part in below.components() {
+            ancestor.push(part.as_os_str());
+            anyhow::ensure!(listing_allowed(&ancestor), "This folder can no longer be listed. Check its permissions and try again.");
+        }
+    }
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let parts: Vec<&str> = entry.path.split('/').collect();
+        if refusal(&parts).is_some()
+            || (entry.name.starts_with('.') && !HIDDEN_ALLOWED.contains(&entry.name.as_str()))
+            || (entry.kind == FileEntryKind::Directory && SKIP_DIRS.contains(&entry.name.as_str()))
+        {
+            continue;
+        }
+        let path = root.join(&entry.path);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let (is_dir, size) = if meta.file_type().is_symlink() {
+            let Ok(canon) = std::fs::canonicalize(&path) else { continue };
+            if verify_path_refusal(Some(&canon_root), &canon, true).is_err() {
+                continue;
+            }
+            let Ok(target) = std::fs::metadata(&canon) else { continue };
+            (target.is_dir(), target.len())
+        } else {
+            (meta.is_dir(), meta.len())
+        };
+        if is_dir != (entry.kind == FileEntryKind::Directory) || (!is_dir && !meta.is_file() && !meta.file_type().is_symlink()) {
+            continue;
+        }
+        let mut entry = entry.clone();
+        entry.size = if is_dir { None } else { Some(size) };
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+/// One live mention search per composer panel. A new search for the same
+/// connection and panel cancels the previous one; other panels and other
+/// connections are independent. The registry is bounded and a guard removes
+/// its own entry when the search ends, never a newer search's.
+#[derive(Clone, Default)]
+pub struct PanelSearches {
+    live: Arc<std::sync::Mutex<HashMap<(uuid::Uuid, String), (u64, Instant, tokio_util::sync::CancellationToken)>>>,
+    next: Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub struct PanelSearch {
+    searches: PanelSearches,
+    key: (uuid::Uuid, String),
+    generation: u64,
+    token: tokio_util::sync::CancellationToken,
+}
+
+impl PanelSearches {
+    pub fn begin(&self, connection: uuid::Uuid, panel: &str) -> PanelSearch {
+        let generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = tokio_util::sync::CancellationToken::new();
+        let key = (connection, panel.to_string());
+        let mut live = self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, _, previous)) = live.insert(key.clone(), (generation, Instant::now(), token.clone())) {
+            previous.cancel();
+        } else if live.len() > MAX_PANEL_SEARCHES
+            && let Some(oldest) = live.iter().min_by_key(|(_, (_, started, _))| *started).map(|(key, _)| key.clone())
+            && oldest != key
+            && let Some((_, _, evicted)) = live.remove(&oldest)
+        {
+            evicted.cancel();
+        }
+        PanelSearch { searches: self.clone(), key, generation, token }
+    }
+}
+
+impl PanelSearch {
+    pub fn token(&self) -> &tokio_util::sync::CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for PanelSearch {
+    fn drop(&mut self) {
+        let mut live = self.searches.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if live.get(&self.key).is_some_and(|(generation, _, _)| *generation == self.generation) {
+            live.remove(&self.key);
+        }
+    }
+}
+
 async fn list_uncached(root: &Path) -> Result<Vec<String>> {
     if let Some(mut files) = git_files(root).await {
         // A repository folder that holds other repositories (a group folder that
@@ -128,6 +346,8 @@ async fn git_files(dir: &Path) -> Option<Vec<String>> {
         .args(["-C"])
         .arg(dir)
         .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+        // A superseded mention search drops this future; its subprocess goes too.
+        .kill_on_drop(true)
         .output()
         .await
         .ok()?;
@@ -192,6 +412,12 @@ fn search_key(text: &str) -> String {
 /// a subsequence match on the whole path. Shorter paths win ties, so an exact
 /// match is never crowded out by weaker matches beyond the cap.
 pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    rank_refs(files, query).into_iter().take(limit).map(str::to_string).collect()
+}
+
+/// Every match, best first, borrowed: delivery checks walk this until the
+/// limit is filled with paths that may still be shown.
+fn rank_refs<'a>(files: &'a [String], query: &str) -> Vec<&'a str> {
     let query = search_key(query.trim());
     let mut scored: Vec<(u32, usize, &str)> = files
         .iter()
@@ -217,7 +443,7 @@ pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
-    scored.into_iter().take(limit).map(|(_, _, path)| path.to_string()).collect()
+    scored.into_iter().map(|(_, _, path)| path).collect()
 }
 
 /// Every folder the indexed files sit in, each ancestor once, ranked like
@@ -225,6 +451,11 @@ pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
 /// indexed file, so the composer's directory picker (which lists one
 /// directory at a time) is how those are reached.
 pub fn rank_folders(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    rank(&folder_candidates(files), query, limit)
+}
+
+/// Every folder the indexed files sit in, each ancestor once.
+fn folder_candidates(files: &[String]) -> Vec<String> {
     let mut folders: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for file in files {
@@ -239,7 +470,69 @@ pub fn rank_folders(files: &[String], query: &str, limit: usize) -> Vec<String> 
             dir = parent;
         }
     }
-    rank(&folders, query, limit)
+    folders
+}
+
+/// Whether one searched path may be delivered now: its path passes refusal,
+/// it still exists with the searched type inside the workspace (a symlink
+/// target included), and every ancestor directory may still be listed. The
+/// index behind a search is cached for up to [`INDEX_CACHE_TTL`]; this check
+/// is what keeps that cache from widening access.
+async fn deliverable_path(canon_root: &Path, rel: &str, want_dir: bool) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.iter().any(|part| part.is_empty() || *part == ".." || *part == ".") || refusal(&parts).is_some() {
+        return false;
+    }
+    let mut ancestor = canon_root.to_path_buf();
+    if !listing_allowed(&ancestor) {
+        return false;
+    }
+    for part in &parts[..parts.len() - 1] {
+        ancestor.push(part);
+        if !listing_allowed(&ancestor) {
+            return false;
+        }
+    }
+    let path = canon_root.join(rel);
+    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else { return false };
+    if meta.file_type().is_symlink() {
+        let Ok(canon) = tokio::fs::canonicalize(&path).await else { return false };
+        if verify_path_refusal(Some(canon_root), &canon, true).is_err() {
+            return false;
+        }
+        return tokio::fs::metadata(&canon).await.is_ok_and(|target| target.is_dir() == want_dir && (want_dir || target.is_file()));
+    }
+    meta.is_dir() == want_dir && (want_dir || meta.is_file())
+}
+
+/// Mention search over the cached workspace index, with every delivered file
+/// and folder re-checked against the live filesystem. Matches that no longer
+/// pass are skipped and the next matches fill the limit, so a revoked or
+/// deleted top match neither appears nor crowds out the rest.
+pub async fn search(indexes: &FileIndexCache, root: &Path, query: &str, limit: usize) -> Result<(Vec<String>, Vec<String>, u32)> {
+    let files = indexes.list(root).await?;
+    let total = files.len() as u32;
+    let canon_root = tokio::fs::canonicalize(root).await?;
+    let mut found_files = Vec::new();
+    for path in rank_refs(&files, query) {
+        if found_files.len() >= limit {
+            break;
+        }
+        if deliverable_path(&canon_root, path, false).await {
+            found_files.push(path.to_string());
+        }
+    }
+    let folders = folder_candidates(&files);
+    let mut found_folders = Vec::new();
+    for path in rank_refs(&folders, query) {
+        if found_folders.len() >= limit {
+            break;
+        }
+        if deliverable_path(&canon_root, path, true).await {
+            found_folders.push(path.to_string());
+        }
+    }
+    Ok((found_files, found_folders, total))
 }
 
 pub(crate) fn relative_wire_path(path: &Path) -> String {
@@ -1231,8 +1524,8 @@ mod tests {
     use crate::files_outside::OutsideAccess;
 
     use super::{
-        CachedIndex, FileIndexCache, MAX_INDEX_SLOTS, WriteConflict, list_dir, listing_root, rank, rank_folders, read_file,
-        read_thread_file, resolve_thread_files, split_location, write_file, write_thread_file,
+        CachedIndex, DirListingCache, FileIndexCache, MAX_DIR_SLOTS, MAX_INDEX_SLOTS, PanelSearches, WriteConflict, list_dir, listing_root,
+        rank, rank_folders, read_file, read_thread_file, resolve_thread_files, search, split_location, write_file, write_thread_file,
     };
 
     #[tokio::test]
@@ -1688,6 +1981,109 @@ mod tests {
         *slot.lock().await = Some(CachedIndex { loaded_at: newer_at, files: Arc::new(vec!["new/file.txt".into()]) });
         FileIndexCache::expire(&slot, first_at).await;
         assert_eq!(slot.lock().await.as_ref().unwrap().files[0], "new/file.txt");
+    }
+
+    #[tokio::test]
+    async fn directory_listings_are_cached_briefly_and_rechecked_on_delivery() {
+        let root = std::env::temp_dir().join(format!("koko-dir-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/keep.txt"), "x").unwrap();
+        std::fs::write(root.join("sub/gone.txt"), "x").unwrap();
+        let cache = DirListingCache::default();
+        let names = |entries: Vec<koko_protocol::methods::FileEntry>| entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>();
+        assert_eq!(names(cache.list(&root, "sub").await.unwrap()), ["gone.txt", "keep.txt"]);
+        // Within the bound a new file is not listed yet (the stated staleness),
+        // but a deleted one stops appearing at once: delivery is re-checked.
+        std::fs::write(root.join("sub/new.txt"), "x").unwrap();
+        std::fs::remove_file(root.join("sub/gone.txt")).unwrap();
+        assert_eq!(names(cache.list(&root, "sub").await.unwrap()), ["keep.txt"]);
+        // After the entry expires the directory is re-read and the new file appears.
+        {
+            let slot = cache.slot(&root, "sub").await;
+            slot.lock().await.as_mut().unwrap().loaded_at = std::time::Instant::now() - super::INDEX_CACHE_TTL;
+        }
+        assert_eq!(names(cache.list(&root, "sub").await.unwrap()), ["keep.txt", "new.txt"]);
+        // A type change is re-checked too: the file became a directory.
+        std::fs::remove_file(root.join("sub/keep.txt")).unwrap();
+        std::fs::create_dir(root.join("sub/keep.txt")).unwrap();
+        assert_eq!(names(cache.list(&root, "sub").await.unwrap()), ["new.txt"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_revoked_directory_stops_listing_even_while_cached() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root lists regardless of mode bits, so the revocation cannot be shown.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("koko-dir-revoked-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/secret-name.txt"), "x").unwrap();
+        let cache = DirListingCache::default();
+        assert_eq!(cache.list(&root, "sub").await.unwrap().len(), 1);
+        std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = cache.list(&root, "sub").await;
+        std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(refused.is_err(), "a cached listing must not outlive its listing permission");
+        // Search delivery applies the same rule to the cached index.
+        let indexes = FileIndexCache::default();
+        let (files, _, _) = search(&indexes, &root, "secret-name", 12).await.unwrap();
+        assert_eq!(files, ["sub/secret-name.txt"]);
+        std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (files, folders, _) = search(&indexes, &root, "secret-name", 12).await.unwrap();
+        std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(files.is_empty() && folders.is_empty(), "revoked ancestors hide searched paths too");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_delivery_drops_deleted_and_refused_paths_and_fills_the_limit() {
+        let root = std::env::temp_dir().join(format!("koko-search-delivery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["main.rs", "main2.rs", ".env"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let indexes = FileIndexCache::default();
+        // The exact match leads; the refused env file never appears.
+        let (files, _, _) = search(&indexes, &root, "main", 1).await.unwrap();
+        assert_eq!(files, ["main.rs"]);
+        let (files, _, _) = search(&indexes, &root, "env", 12).await.unwrap();
+        assert!(files.is_empty(), "{files:?}");
+        // Deleted after indexing: dropped, and the next match fills the limit.
+        std::fs::remove_file(root.join("main.rs")).unwrap();
+        let (files, _, _) = search(&indexes, &root, "main", 1).await.unwrap();
+        assert_eq!(files, ["main2.rs"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn directory_listing_cache_is_bounded_across_workspaces() {
+        let cache = DirListingCache::default();
+        for index in 0..MAX_DIR_SLOTS + 5 {
+            cache.slot(std::path::Path::new(&format!("/workspace-{index}")), "sub").await;
+        }
+        assert_eq!(cache.slots.lock().await.len(), MAX_DIR_SLOTS);
+    }
+
+    #[test]
+    fn a_new_panel_search_cancels_only_its_own_previous_search() {
+        let searches = PanelSearches::default();
+        let (one, two) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let first = searches.begin(one, "panel-a");
+        let other_panel = searches.begin(one, "panel-b");
+        let other_connection = searches.begin(two, "panel-a");
+        let second = searches.begin(one, "panel-a");
+        assert!(first.token().is_cancelled(), "the superseded search is cancelled");
+        assert!(!second.token().is_cancelled());
+        assert!(!other_panel.token().is_cancelled(), "other panels stay independent");
+        assert!(!other_connection.token().is_cancelled(), "other connections stay independent");
+        // The superseded guard ending must not unregister the live search.
+        drop(first);
+        let third = searches.begin(one, "panel-a");
+        assert!(second.token().is_cancelled());
+        assert!(!third.token().is_cancelled());
     }
 
     #[tokio::test]

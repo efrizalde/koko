@@ -1877,16 +1877,27 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         FilesSearch::NAME => {
             let p: FilesSearchParams = parse(params)?;
             let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
-            let files = state.file_indexes.list(&root).await.map_err(internal)?;
-            let total = files.len() as u32;
-            let folders = crate::files::rank_folders(&files, &p.query, p.limit as usize);
-            let files = crate::files::rank(&files, &p.query, p.limit as usize);
+            // A panel's new query cancels its previous in-flight search; the
+            // superseded search answers empty and its client has moved on.
+            let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
+            let search = panel.map(|panel| state.panel_searches.begin(ctx.id, panel));
+            let work = async { crate::files::search(&state.file_indexes, &root, &p.query, p.limit as usize).await.map_err(internal) };
+            let (files, folders, total) = match &search {
+                Some(search) => {
+                    tokio::select! {
+                        biased;
+                        _ = search.token().cancelled() => (Vec::new(), Vec::new(), 0),
+                        result = work => result?,
+                    }
+                }
+                None => work.await?,
+            };
             ok(FilesSearchResult { files, folders, total })
         }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;
             let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
-            let entries = crate::files::list_dir(&root, &p.path).await.map_err(bad)?;
+            let entries = state.dir_listings.list(&root, &p.path).await.map_err(bad)?;
             ok(FilesListResult { entries })
         }
         FilesRead::NAME => {
