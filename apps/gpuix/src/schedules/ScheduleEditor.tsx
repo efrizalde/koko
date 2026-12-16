@@ -687,7 +687,7 @@ function MoreOptions({ open: forced, children }: { open?: boolean; children: Rea
 
 /** A chip that opens a menu of choices, each with an optional line explaining it. */
 /** `shown` replaces the chip's text when the choice reads on into the control after it ("Every [4] hours"). */
-export function MenuChip({ value, options, onChange, label, testId, shown }: { value: string; options: readonly { value: string; label: string; detail?: string }[]; onChange: (value: string) => void; label: string; testId?: string; shown?: string }) {
+export function MenuChip({ value, options, onChange, label, testId, shown, icon }: { icon?: string; value: string; options: readonly { value: string; label: string; detail?: string }[]; onChange: (value: string) => void; label: string; testId?: string; shown?: string }) {
   const t = useTheme()
   const current = options.find((option) => option.value === value)
   const detailed = options.some((option) => option.detail)
@@ -700,7 +700,7 @@ export function MenuChip({ value, options, onChange, label, testId, shown }: { v
       minWidth={200}
       padding={6}
       gap={2}
-      trigger={(open) => <PickerChip open={open} label={label}>{shown ?? current?.label ?? value}</PickerChip>}
+      trigger={(open) => <PickerChip open={open} label={label} icon={icon} bare={!!icon} truncate={!!icon}>{shown ?? current?.label ?? value}</PickerChip>}
     >
       {options.map((option) => (
         <PickerItem key={option.value} id={option.value} testId={testId && `${testId}-${option.value}`} onSelect={() => onChange(option.value)} style={detailed ? { minHeight: 40, paddingTop: 4, paddingBottom: 4, paddingLeft: 10, paddingRight: 10 } : { minHeight: 30, paddingLeft: 10, paddingRight: 10 }}>

@@ -38,6 +38,9 @@ test('approve only the reviewed hash, including after an inline save', () => {
 
 test('digits, arrows, Return and Escape follow the visible actions', () => {
   expect(choices).toEqual(['Approve', 'Edit', 'Ask for changes', 'Reject'])
+  expect(scheduleKey('down', 0, 4, true)).toEqual({ move: 2 })
+  expect(scheduleKey('up', 3, 4, true)).toEqual({ move: 1 })
+  expect(scheduleKey('right', 2, 4, true)).toEqual({ move: 3 })
   for (const count of [2, 4]) {
     for (let i = 0; i < count; i++) {
       expect(scheduleKey(String(i + 1), 0, count)).toEqual({ choose: i })
@@ -92,6 +95,6 @@ test('execution facts flag every elevated mode', () => {
     expect(info.elevated).toBe(permission_mode !== 'supervised')
     expect(info.where).toBe('This computer')
     expect(info.agent).toBe('claude-haiku-5-5 · low effort')
-    expect(info.policy).toBe('New thread each run')
+    expect(info.policy).toBe('New thread per run')
   }
 })

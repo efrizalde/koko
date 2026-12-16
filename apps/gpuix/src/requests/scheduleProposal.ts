@@ -70,13 +70,14 @@ export function facts(s: ScheduleDraft, next: string | undefined, now: Date, hom
 }
 
 export const threadPolicies = {
-  new_each: 'New thread each run',
+  new_each: 'New thread per run',
   continue: 'Continue the same thread',
   fresh_session: 'Fresh session in the same thread',
 }
 
 export const choices = ['Approve', 'Edit', 'Ask for changes', 'Reject']
-export function scheduleKey(key: string, index: number, count: number) {
+export function scheduleKey(key: string, index: number, count: number, grid = false) {
+  if (grid && (key === 'up' || key === 'down')) return { move: (index + 2) % count }
   if (key === 'up' || key === 'left') return { move: (index + count - 1) % count }
   if (key === 'down' || key === 'right') return { move: (index + 1) % count }
   if (key === 'enter') return { choose: index }

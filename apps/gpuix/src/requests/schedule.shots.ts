@@ -39,6 +39,14 @@ for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) fo
     }
     await app.clock.fastForward(300)
     await app.screenshot({ path: out + '/' + mode + '-' + theme + '.png' })
+    if (mode === 'narrow') {
+      // Move from Approve to Reject and then up to Edit in the two-column layout.
+      const card = app.getByTestId('schedule-card')
+      await card.press('left')
+      await card.press('up')
+      await card.press('enter')
+      await app.getByTestId('schedule-thread').waitFor({ timeoutMs: 4000 })
+    }
     console.log('Captured', mode, theme)
   } finally {
     await fixture.close()
