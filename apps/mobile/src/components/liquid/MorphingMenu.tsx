@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon } from "../../ui/primitives";
 import type { IconName } from "../../ui/icons";
 import { useTheme } from "../../ui/theme";
+import { useMaterial } from "../../ui/useMaterial";
 
 export type MenuOrigin = {
   x: number;
@@ -121,6 +122,7 @@ export function MorphingMenu({
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { colors, dark } = useTheme();
+  const material = useMaterial();
   const reduced = useReducedMotion();
   const [contentHeight, setContentHeight] = useState(0);
   const [shown, setShown] = useState(false);
@@ -424,7 +426,7 @@ export function MorphingMenu({
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, materialStyle]}
       >
-        {Platform.OS === "ios" && (
+        {Platform.OS === "ios" && !material.solid && (
           <BlurView
             intensity={70}
             tint={
@@ -439,8 +441,10 @@ export function MorphingMenu({
             {
               // Android menus use our solid themed surface. Translucent tint
               // without a sampled backdrop lets transcript text bleed through.
+              // Reduce Transparency or Increase Contrast makes the iOS menu
+              // opaque too, so its text never sits over moving transcript.
               backgroundColor:
-                Platform.OS === "ios"
+                Platform.OS === "ios" && !material.solid
                   ? dark
                     ? "#202020B8"
                     : "#FFFFFFB8"
@@ -559,8 +563,9 @@ export function MorphingMenu({
                   top: 0,
                   left: 0,
                   boxShadow: "0 8px 36px #00000025",
-                  borderWidth: 0.5,
-                  borderColor: colors.line,
+                  // A solid material carries a defined edge, not the hairline.
+                  borderWidth: material.edge ? 1 : 0.5,
+                  borderColor: material.edge ? colors.muted : colors.line,
                 },
                 shape,
               ]}

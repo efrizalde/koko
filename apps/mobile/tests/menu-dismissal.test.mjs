@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(source, {
   },
 }).outputText;
 
-function mountMenu(platform, reduced, closingMotion) {
+function mountMenu(platform, reduced, closingMotion, material = { solid: false, edge: false }) {
   const slots = [], effects = [], animations = [], rn = [];
   let cursor = 0, open = true, launches = 0;
   const slot = (create) => {
@@ -77,6 +77,7 @@ function mountMenu(platform, reduced, closingMotion) {
     "../../ui/primitives": { Icon: "Icon" },
     "../../ui/measure": { useOverlayOffset: () => 0 },
     "../../ui/theme": { useTheme: () => ({ colors: {}, dark: true }) },
+    "../../ui/useMaterial": { useMaterial: () => material },
     "./motion": {
       MENU_MASS: { stiffness: 1, damping: 1 }, MENU_SIZE: { stiffness: 1, damping: 1 },
       MENU_CORNER_MS: 330, MENU_DROPLET_MS: 120, MENU_LEAD: 2.4, DURATION: { scrim: 140 },
@@ -117,6 +118,7 @@ function mountMenu(platform, reduced, closingMotion) {
     },
     get modal() { return modal; },
     get launches() { return launches; },
+    find: (type) => find(modal, type),
   };
 }
 
@@ -143,3 +145,10 @@ for (const reduced of [false, true]) {
     assert.equal(menu.launches, 1);
   });
 }
+
+test("a solid material menu drops the blur so it stays opaque", () => {
+  const blurred = mountMenu("ios", false, "spring");
+  assert.ok(blurred.find("BlurView"), "default material keeps the blur");
+  const solid = mountMenu("ios", false, "spring", { solid: true, edge: true });
+  assert.equal(solid.find("BlurView"), undefined);
+});

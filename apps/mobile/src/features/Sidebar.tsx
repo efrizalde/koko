@@ -30,7 +30,8 @@ import {
 } from "../state/threadList";
 import { MenuButton } from "../ui/ActionMenu";
 import { Brand } from "../ui/Brand";
-import { useReduceTransparency, useWindowControlsInset } from "../ui/ChromeBar";
+import { useWindowControlsInset } from "../ui/ChromeBar";
+import { useMaterial } from "../ui/useMaterial";
 import { ListSurface, SectionHeader } from "../ui/List";
 import type { MenuItem } from "../ui/menuModel";
 import { Empty, Icon, IconButton, T, Tap } from "../ui/primitives";
@@ -70,13 +71,28 @@ function ShowMoreLink({ hidden, onPress }: { hidden: number; onPress: () => void
 /** Rows sit 8 pt in from the sidebar edges so a selection reads as a rounded pill. */
 const ROW_INSET = space.sm;
 
-/** iPadOS sidebar material: system chrome blur on iOS (opaque with Reduce Transparency), an opaque tint elsewhere. */
+/**
+ * iPadOS sidebar material: system chrome blur on iOS, an opaque tint
+ * elsewhere. Reduce Transparency or Increase Contrast (see `useMaterial`)
+ * forces the opaque fill on iOS too, with a defined edge where the sidebar
+ * meets the content beside it.
+ */
 function SidebarMaterial() {
   const { colors, dark } = useTheme();
-  const reduced = useReduceTransparency();
-  if (Platform.OS === "ios" && !reduced)
+  const material = useMaterial();
+  if (Platform.OS === "ios" && !material.solid)
     return <BlurView tint="systemChromeMaterial" intensity={100} style={StyleSheet.absoluteFill} />;
-  return <View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? colors.surface : colors.grouped }]} />;
+  return (
+    <>
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? colors.surface : colors.grouped }]} />
+      {material.edge && (
+        <View
+          pointerEvents="none"
+          style={{ position: "absolute", end: 0, top: 0, bottom: 0, width: 1, backgroundColor: colors.muted }}
+        />
+      )}
+    </>
+  );
 }
 
 /**
