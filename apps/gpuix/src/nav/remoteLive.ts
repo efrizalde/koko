@@ -59,7 +59,7 @@ export interface RemoteLiveDeps {
   setUnread: (unread: NavState['unread']) => void
   /** The remote activity changed: `live.ts` publishes it with the local one. */
   publish: () => void
-  /** A live-progress timestamp advanced or cleared (#658): `live.ts` re-sorts the lists. */
+  /** A run anchor moved or cleared (#745): `live.ts` re-sorts the lists. */
   onProgress?: () => void
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
@@ -114,7 +114,7 @@ export class RemoteLive {
   private onEvent(machineId: MachineId, event: ThreadEvent) {
     notePendingAgentUpdateWait(event)
     if (this.idleCompactions.silent(event)) return
-    // Live progress ordering (#658), keyed by the owning machine.
+    // Live progress ordering (#658, #745), keyed by the owning machine.
     if (liveProgress.note(machineId, event)) this.deps.onProgress?.()
     const { set } = this.deps.hub
     switch (event.kind) {
@@ -201,7 +201,7 @@ export class RemoteLive {
     }
     for (const id of [...this.seen.keys()]) if (!live.has(id)) {
       this.seen.delete(id); changed = true
-      // Disconnecting clears the machine's live values (#658).
+      // Disconnecting clears the machine's run anchors (#658, #745).
       if (liveProgress.clearMachine(id)) this.deps.onProgress?.()
     }
     if (!changed) return

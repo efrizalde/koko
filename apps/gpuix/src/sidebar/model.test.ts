@@ -3,6 +3,7 @@ import { FREE_CHAT_PROJECT_ID, type Project, type Thread } from '../../../../pac
 import { DEFAULT_FILTER } from '../nav/store.ts'
 import { rememberedActivitySections } from './activity.ts'
 import { buildRows, dismissedChildren, type Row } from './model.ts'
+import { byPinnedThenNewestLive, liveProgress } from '../liveProgress.ts'
 
 const delegated = (id: string, status: 'running' | 'completed'): Thread => ({
   id, title: id, status: status === 'running' ? 'running' : 'idle', parent_thread_id: 'parent',
@@ -264,6 +265,47 @@ describe('a copy of a project whose folder is gone on another machine', () => {
   test('is hidden with the project collapsed', () => {
     expect(rows({ p: true }).some((row) => row.kind === 'gone-copy')).toBe(false)
   })
+})
+
+test('grouped, collapsed, activity, and Recents rows keep running order through steady ticks (#745)', () => {
+  const project = { id: 'p', name: 'p', path: '/p', is_git: false, brief_in_all_threads: false, space_id: null } as unknown as Project
+  const running = (id: string, project_id = 'p') => ({ id, title: id, project_id, status: 'running', pinned: false, updated_at: '2026-10-20T00:00:00Z', last_seq: 1, provider: { kind: 'claude-code', instance: 'default' } }) as unknown as Thread
+  const threads = [running('a'), running('b'), running('c', FREE_CHAT_PROJECT_ID), running('d', FREE_CHAT_PROJECT_ID)]
+  const nav = { children: {}, activity: {}, unread: {}, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: [] as string[], composerDrafts: {}, attentionDismissals: {} }
+  let seq = 0
+  const tick = (thread_id: string, at: string) => liveProgress.note(null, {
+    kind: 'assistant_text_delta', seq: ++seq, thread_id, at, message_id: 'm', origin: { kind: 'root' }, delta: 'x'.repeat(64),
+  } as never)
+  const orders = () => {
+    const sorted = [...threads].sort(byPinnedThenNewestLive)
+    const base = { projects: [project], threads: sorted, selectedId: null, draft: null, showAll: {}, expanded: {}, nav, now: Date.parse('2026-10-21T00:00:00Z') }
+    const grouped = buildRows({ ...base, collapsed: {} })
+    const collapsed = buildRows({ ...base, collapsed: { p: true, [FREE_CHAT_PROJECT_ID]: true } })
+    const activity = buildRows({ ...base, collapsed: {}, nav: { ...nav, sidebarView: 'activity' as const } })
+    return {
+      grouped: grouped.filter(row => row.kind === 'thread').map(row => row.key),
+      collapsedThreads: collapsed.find(row => row.kind === 'project')?.kind === 'project'
+        ? collapsed.find(row => row.kind === 'project')!.collapsedThreads?.map(thread => thread.id) : undefined,
+      activity: activity.filter(row => row.kind === 'thread').map(row => row.key),
+    }
+  }
+  liveProgress.clearAll()
+  try {
+    // b and d anchor after a and c, so they lead their lists.
+    expect(tick('a', '2026-10-21T00:00:00Z')).toBe(true)
+    expect(tick('b', '2026-10-21T00:00:01Z')).toBe(true)
+    expect(tick('c', '2026-10-21T00:00:00Z')).toBe(true)
+    expect(tick('d', '2026-10-21T00:00:01Z')).toBe(true)
+    const before = orders()
+    expect(before).toEqual({ grouped: ['b', 'a', 'd', 'c'], collapsedThreads: ['b', 'a'], activity: ['b', 'd', 'a', 'c'] })
+    // Alternating steady ticks from every running thread move nothing, in
+    // any view: they all read the one run anchor.
+    for (const [id, at] of [['a', '2026-10-21T00:05:00Z'], ['c', '2026-10-21T00:06:00Z'], ['b', '2026-10-21T00:07:00Z'], ['d', '2026-10-21T00:08:00Z']] as const)
+      expect(tick(id, at)).toBe(false)
+    expect(orders()).toEqual(before)
+  } finally {
+    liveProgress.clearAll()
+  }
 })
 
 describe('hide empty projects (#744)', () => {

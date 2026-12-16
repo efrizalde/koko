@@ -17,6 +17,7 @@ import {
   threadRows,
   threadShelves,
 } from "../src/state/threadList.ts";
+import { LiveProgress } from "../../../packages/koko-client/src/liveProgress.ts";
 
 const at = (minutesAgo) => new Date(Date.parse("2026-10-24T12:00:00Z") - minutesAgo * 60000).toISOString();
 const thread = (id, extra = {}) => ({
@@ -276,4 +277,33 @@ test("live progress raises a running thread in filter and shelves order (#658)",
     threads, projects, spaceId: "s1", filter: DEFAULT_FILTER, isWorking: working,
   });
   assert.deepEqual(plain.map((t) => t.id), ["newer-idle", "other-running", "old-running"]);
+});
+
+test("shelves and grouped sections keep running order through steady ticks (#745)", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("a", { status: "running", project_id: "p1", updated_at: at(60 * 24) }),
+    thread("b", { status: "running", project_id: "p2", updated_at: at(60 * 24) }),
+  ];
+  const progress = new LiveProgress();
+  const progressOf = (t) => progress.get(null, t.id);
+  let seq = 0;
+  const tick = (thread_id, atMs) => progress.note(null, {
+    kind: "assistant_text_delta", seq: ++seq, thread_id, at: new Date(atMs).toISOString(),
+    message_id: "m", origin: { kind: "root" }, delta: "x".repeat(64),
+  });
+  // b anchors after a, so b leads the running shelf and its project group.
+  assert.equal(tick("a", now - 120_000), true);
+  assert.equal(tick("b", now - 60_000), true);
+  const orders = () => ({
+    shelf: threadShelves(threads, { now }, working, progressOf).running.map((t) => t.id),
+    groups: groupByProject(threads, projects, [], progressOf).map((g) => g.projectId),
+    list: filterThreads({ threads, projects, spaceId: null, filter: DEFAULT_FILTER, isWorking: working, progressOf }).map((t) => t.id),
+  });
+  assert.deepEqual(orders(), { shelf: ["b", "a"], groups: ["p2", "p1"], list: ["b", "a"] });
+  // Steady ticks from both threads refresh in place in every view.
+  assert.equal(tick("a", now - 30_000), false);
+  assert.equal(tick("b", now - 10_000), false);
+  assert.equal(tick("a", now), false);
+  assert.deepEqual(orders(), { shelf: ["b", "a"], groups: ["p2", "p1"], list: ["b", "a"] });
 });

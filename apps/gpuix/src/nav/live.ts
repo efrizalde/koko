@@ -15,7 +15,8 @@ import { environmentKey } from '../shell/environment.ts'
 // - the other machines' threads follow their own event streams (`remoteLive.ts`), only while another machine is connected.
 //
 // Text deltas cost one switch here and nothing else: no state changes, no render,
-// beyond the live-progress fold (#658), which re-sorts only on a throttled advance.
+// beyond the live-progress fold (#658, #745), which re-sorts only when a run
+// anchors, re-anchors on a real event, or clears; steady ticks never move rows.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -60,7 +61,7 @@ const ACTIVITY_DEBOUNCE_MS = 600
 
 const byRecent = byPinnedThenNewest
 
-/** Re-sort the listed threads after a live-progress advance or clear (#658); a no-op when the order stands. */
+/** Re-sort the listed threads after a run anchor moves or clears (#745); a no-op when the order stands. */
 function resortThreads() {
   const threads = getState().threads
   const sorted = [...threads].sort(byPinnedThenNewest)
@@ -181,8 +182,9 @@ function onEvent(event: ThreadEvent) {
   notePendingAgentUpdateWait(event)
   for (const tap of eventTaps) tap(event)
   if (idleCompactions.silent(event)) return
-  // Live progress ordering (#658): substantive activity raises a running thread;
-  // stopping clears it back to its persisted position.
+  // Live progress ordering (#658, #745): a run's first activity raises the
+  // thread once and steady ticks keep its place; stopping clears the anchor
+  // back to its persisted position.
   if (liveProgress.note(null, event)) resortThreads()
   switch (event.kind) {
     case 'thread_created':
@@ -546,8 +548,8 @@ export function startLive() {
   }
   stops.push(client.onStatus((status) => {
     if (status === 'open' && getClient() === client) onOpen()
-    // Disconnecting clears the live values (#658); replay after reconnect
-    // restores the original progress times from the events themselves.
+    // Disconnecting clears the run anchors (#658, #745); replay after
+    // reconnect restores the original run times from the events themselves.
     else if (getClient() === client && liveProgress.clearMachine(null)) resortThreads()
   }))
   if (client.status === 'open') onOpen()

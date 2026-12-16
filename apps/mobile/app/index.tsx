@@ -124,7 +124,7 @@ function FooterChip({
 function HomeScreen() {
   const app = useApp();
   const lists = useLists();
-  // Live progress ordering (#658): re-sort as running threads make progress.
+  // Live progress ordering (#658, #745): re-sort when a run anchors or clears.
   const progressVersion = useLiveProgressVersion();
   const progressOf = progressOfLists(lists);
   const draft = useDraft();
