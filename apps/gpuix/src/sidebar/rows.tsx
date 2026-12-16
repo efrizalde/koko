@@ -24,6 +24,7 @@ import { RepoBadge } from '../groups/RepoBadge.tsx'
 import { ProblemRow } from '../kit/Problem.tsx'
 import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
+import { nameIsTruncated } from './projectNameTooltip.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
 // `lib/kit/sidebarRowStyles.ts`). Rows are 28px with an 8px radius, 14px text,
@@ -505,11 +506,24 @@ export const ProjectHeader = memo(function ProjectHeader({
   const g = useGlass()
   const renaming = useRenamingProject(project.id)
   useSidebarRowLease(renaming)
+  // A cut-off project name shows in full on hover or keyboard focus; a name that fits shows no
+  // tooltip. Measured against a hidden full-width copy when the heading is hovered or focused,
+  // before the tooltip delay elapses. The row's aria-label always carries the full name.
+  const nameBoxRef = useRef<PublicInstance | null>(null)
+  const nameFullRef = useRef<PublicInstance | null>(null)
+  const [nameTruncated, setNameTruncated] = useState(false)
+  const [namePressed, setNamePressed] = useState(false)
   const rowFocus = useRowFocus(kb, project.id, {
     active: !renaming,
     rename: () => startProjectRename(project.id),
     menu: () => { const b = headerRef.current ? renderer?.getElementBounds?.(headerRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
+  useEffect(() => {
+    if (!hover && !rowFocus.focused) return
+    const box = nameBoxRef.current ? renderer?.getElementBounds?.(nameBoxRef.current.id)?.width : undefined
+    const full = nameFullRef.current ? renderer?.getElementBounds?.(nameFullRef.current.id)?.width : undefined
+    setNameTruncated(nameIsTruncated(box, full))
+  }, [hover, rowFocus.focused, project.name, renderer])
   const group = isGroupProject(project)
   const fill = ink(t, active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
   const [name, setName] = useState(project.name)
@@ -587,9 +601,29 @@ export const ProjectHeader = memo(function ProjectHeader({
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
               />
             ) : (
-              <Label color={t.text} weight={600} truncate>
-                {project.name}
-              </Label>
+              <Tip
+                label={project.name}
+                side="right"
+                sideOffset={6}
+                disabled={!nameTruncated || namePressed}
+                open={rowFocus.focused && nameTruncated && !namePressed ? true : undefined}
+                rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+              >
+                <div
+                  ref={nameBoxRef}
+                  onMouseDown={() => setNamePressed(true)}
+                  onMouseUp={() => setNamePressed(false)}
+                  onMouseLeave={() => setNamePressed(false)}
+                  style={{ position: 'relative', flexGrow: 1, minWidth: 0, overflow: 'hidden' }}
+                >
+                  <Label color={t.text} weight={600} truncate>
+                    {project.name}
+                  </Label>
+                  <div ref={nameFullRef} aria-hidden style={{ position: 'absolute', left: 0, top: 0, opacity: 0, pointerEvents: 'none' }}>
+                    <Label color={t.text} weight={600}>{project.name}</Label>
+                  </div>
+                </div>
+              </Tip>
             )}
             {group && !renaming && <RepoBadge project={project} emphasized={active || hover} />}
             {hasDraft && !renaming && <DraftMarker />}
