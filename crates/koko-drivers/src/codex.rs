@@ -2544,6 +2544,22 @@ impl CodexSession {
     }
 }
 
+fn background_command_label(command: &str) -> &str {
+    let mut lines = command.lines();
+    let first = lines.next().unwrap_or_default();
+    let delimiter = match first.trim() {
+        "@'" => "'@",
+        "@\"" => "\"@",
+        _ => return first,
+    };
+    lines
+        .find_map(|line| line.strip_prefix(delimiter))
+        .and_then(|tail| tail.trim_start().strip_prefix('|'))
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("PowerShell here-string")
+}
+
 fn codex_background_process(process_id: &str, value: &Value, stats: RuntimeTaskStats) -> DriverRuntimeTask {
     let command = value
         .get("command")
@@ -2559,7 +2575,7 @@ fn codex_background_process(process_id: &str, value: &Value, stats: RuntimeTaskS
         id: format!("process:{process_id}"),
         kind: RuntimeTaskKind::Process,
         status: RuntimeTaskStatus::Running,
-        title: command.lines().next().unwrap_or(&command).chars().take(120).collect(),
+        title: background_command_label(&command).chars().take(120).collect(),
         detail: value.get("cwd").and_then(Value::as_str).map(str::to_string),
         provider_type: Some("background_terminal".into()),
         parent_id: None,
@@ -3346,6 +3362,20 @@ fi
         assert!(task.backgrounded);
         assert!(task.capabilities.stop);
         assert_eq!(task.stats.rss_kb, Some(4096));
+    }
+
+    #[test]
+    fn background_process_labels_powershell_here_strings() {
+        for (command, expected) in [
+            ("@'\nprint(42)\n'@ | python -", "python -"),
+            ("@\"\r\npayload\r\n\"@|Set-Content file.txt", "Set-Content file.txt"),
+            ("@'\nprivate data\n'@", "PowerShell here-string"),
+            ("@'\nprivate data", "PowerShell here-string"),
+            ("echo hello\necho world", "echo hello"),
+        ] {
+            let task = codex_background_process("42", &json!({ "command": command }), RuntimeTaskStats::default());
+            assert_eq!(task.title, expected);
+        }
     }
 
     #[test]
