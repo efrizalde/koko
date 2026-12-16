@@ -195,6 +195,8 @@ export type PermissionMode =
  * behavior. Persisted per thread; a send may override it for one turn.
  */
 export type InteractionMode = "default" | "plan" | "debug";
+/** Why the daemon itself changed a thread's interaction mode; only the daemon issues it. */
+export type InteractionModeChangeReason = "plan_approved";
 
 /** One effort an agent definitively refused. An absent `effort` means the
  * model takes no effort at all; an absent `model` means every model. */
@@ -1703,6 +1705,7 @@ export type EventPayload =
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
   | { kind: "thread_message_resolved"; message_id: MessageId; resolution: HeldResolution }
   | { kind: "turn_started"; message_id: MessageId; message: UserMessage; interaction_mode?: InteractionMode }
+  | { kind: "interaction_mode_changed"; mode: InteractionMode; reason: InteractionModeChangeReason }
   | { kind: "turn_resumed" }
   | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string; handoff_summary?: string | null; handoff_source?: HandoffSource | null; carried_facts?: string | null }
   /** `/clear` (`threads.session.clear`): the next turn starts a fresh provider session. Daemons with `session.clear.v1`. */

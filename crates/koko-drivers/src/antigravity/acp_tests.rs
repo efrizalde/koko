@@ -60,6 +60,20 @@ fn every_mode_runs_in_default_but_auto_runs_agys_own_review_when_offered() {
 }
 
 #[test]
+fn native_plan_is_selected_only_when_the_session_advertises_it() {
+    let with_plan: SessionModeState = serde_json::from_value(json!({
+        "currentModeId": "default",
+        "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]
+    }))
+    .unwrap();
+    let without: SessionModeState =
+        serde_json::from_value(json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]})).unwrap();
+    assert_eq!(native_plan_mode(Some(&with_plan)), Some("plan"));
+    assert_eq!(native_plan_mode(Some(&without)), None);
+    assert_eq!(native_plan_mode(None), None);
+}
+
+#[test]
 fn agys_tool_names_and_prompt_usage_survive_acps_types() {
     let hidden = std::sync::Mutex::new(HashSet::new());
     let refused = AtomicBool::new(false);
@@ -68,6 +82,15 @@ fn agys_tool_names_and_prompt_usage_survive_acps_types() {
         "status": "in_progress", "kind": "execute", "title": "ls", "rawInput": {"CommandLine": "ls"}}}});
     rewrite(&mut call, &hidden, &refused);
     assert_eq!(call.pointer("/params/update/_meta/koko~1agyTool"), Some(&json!("run_command")));
+    // An initial located file call keeps the title agy sent, and one sent
+    // without a title is named from its location so it validates.
+    for (title, expected) in [(json!("Reading the parser"), "Reading the parser"), (Value::Null, "/w/src/parser.rs")] {
+        let mut read = json!({"method": "session/update", "params": {"sessionId": "s", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "c9", "name": "view_file", "kind": "read", "title": title,
+            "locations": [{"path": "/w/src/parser.rs"}], "rawInput": {"AbsolutePath": "/w/src/parser.rs"}}}});
+        rewrite(&mut read, &hidden, &refused);
+        assert_eq!(read.pointer("/params/update/title"), Some(&json!(expected)));
+    }
     // agy reading its own MCP schema cache disappears, start and end.
     for kind in ["tool_call", "tool_call_update"] {
         let mut read = json!({"method": "session/update", "params": {"sessionId": "s", "update": {

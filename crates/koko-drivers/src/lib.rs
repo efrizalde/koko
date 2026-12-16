@@ -669,6 +669,14 @@ pub trait AgentSession: Send + Sync {
     }
     async fn interrupt(&self) -> Result<()>;
     async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()>;
+    /// Run the next turn in this interaction mode where the harness has a
+    /// native one (its plan mode for `Plan`). The daemon calls it before
+    /// each turn and after an approved plan leaves Plan. Harnesses without
+    /// a native mode keep Koko's instruction and gate and ignore it; a
+    /// native plan the person selected independently is preserved.
+    async fn set_interaction_mode(&self, _mode: InteractionMode) -> Result<()> {
+        Ok(())
+    }
     async fn set_model(&self, model: &str) -> Result<()>;
     async fn set_effort(&self, effort: &str) -> Result<()>;
     async fn respond_permission(&self, request_id: &str, decision: &ApprovalDecision) -> Result<()>;

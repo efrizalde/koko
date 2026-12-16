@@ -63,7 +63,7 @@ use crate::binary::resolve;
 use crate::{AgentSession, DriverError, DriverEvent, NativeToolBridge, Result, SessionConfig, SpawnedSession};
 
 pub(crate) use content::{blocks_with_guide, command_update, mcp_servers, merge_text_blocks, option_list, prompt_blocks, tool_name};
-pub(crate) use permission::{Ask, auto_response, cancelled, card_summary, permission_response, selected};
+pub(crate) use permission::{Ask, PlanExitAsk, auto_response, cancelled, card_summary, permission_response, selected};
 pub(crate) use startup::{Startup, fail_startup, rejects_arguments, remember_stderr, stderr_text};
 pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_TIMEOUT, SessionCommand};
 #[cfg(test)]
@@ -132,8 +132,6 @@ pub(crate) struct ConfigSelection {
 
 /// An extension request (`x.ai/…`, `cursor/…`) the flavor handles.
 pub(crate) enum Extension {
-    /// Answered at once, without a card.
-    Answer(Value),
     /// Shown to the user as a card; the agent gets the answer.
     Ask(Box<dyn ExtensionAsk>),
 }
@@ -145,6 +143,18 @@ pub(crate) trait ExtensionAsk: Send + Sync + 'static {
     fn card(&self, request_id: String) -> DriverEvent;
     /// The agent's response to the user's decision (`None`: the turn ended unanswered).
     fn response(&self, decision: Option<ApprovalDecision>) -> Value;
+}
+
+impl ExtensionAsk for PlanExitAsk {
+    fn kind(&self) -> Ask {
+        Ask::Question
+    }
+    fn card(&self, request_id: String) -> DriverEvent {
+        PlanExitAsk::card(self, request_id)
+    }
+    fn response(&self, decision: Option<ApprovalDecision>) -> Value {
+        PlanExitAsk::response(self, decision)
+    }
 }
 
 /// What differs between ACP agents. Everything but the process, its startup errors and the name has
@@ -325,6 +335,12 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     }
     /// The ACP session mode a permission mode starts in (and switches to), if the agent takes one.
     fn session_mode(&self, _mode: PermissionMode) -> Option<&'static str> {
+        None
+    }
+    /// The agent's native plan session mode, when the session advertises
+    /// it: a Plan turn selects it, and leaving Plan restores the
+    /// permission mode's session mode. `None` keeps Koko's own gate.
+    fn native_plan_mode(&self, _modes: Option<&SessionModeState>) -> Option<&'static str> {
         None
     }
     /// The session is bound: what `initialize` and `session/new` (or `session/load`) reported (in V1's
@@ -515,6 +531,10 @@ struct Shared {
     pending: Mutex<HashMap<String, (Ask, oneshot::Sender<ApprovalDecision>)>>,
     /// The mode Koko's own permission answers follow.
     mode: std::sync::Mutex<PermissionMode>,
+    /// Koko selected the agent's native plan mode for a Plan turn, so
+    /// leaving Plan restores the permission mode. A native plan selected
+    /// any other way is not Koko's to undo.
+    native_plan_by_koko: std::sync::Mutex<bool>,
     cwd: PathBuf,
     config: std::sync::Mutex<Config>,
     activity: std::sync::Mutex<turn::Activity>,
@@ -532,6 +552,7 @@ impl Shared {
             events,
             pending: Mutex::new(HashMap::new()),
             mode: std::sync::Mutex::new(mode),
+            native_plan_by_koko: std::sync::Mutex::new(false),
             cwd,
             config: std::sync::Mutex::new(Config::default()),
             activity: std::sync::Mutex::new(turn::Activity::new()),
@@ -1172,7 +1193,9 @@ impl<F: AcpFlavor> Connection<F> {
                 if F::BACKGROUND_REPLIES && shared.open_background_turn() {
                     shared.events.emit(DriverEvent::ResponseStarted);
                 }
-                if let Some(ask) = flavor.permission_question(&req) {
+                let ask =
+                    flavor.permission_question(&req).or_else(|| PlanExitAsk::parse(&req).map(|ask| Box::new(ask) as Box<dyn ExtensionAsk>));
+                if let Some(ask) = ask {
                     let rx = shared.ask(ask.kind(), |request_id| ask.card(request_id)).await;
                     let shared = shared.clone();
                     return cx.spawn(async move {
@@ -1220,7 +1243,6 @@ impl<F: AcpFlavor> Connection<F> {
                     return Ok(Handled::No { message: (req, responder), retry: false });
                 };
                 match extension {
-                    Extension::Answer(answer) => responder.respond(answer)?,
                     Extension::Ask(ask) => {
                         let rx = shared.ask(ask.kind(), |request_id| ask.card(request_id)).await;
                         let shared = shared.clone();
@@ -1658,6 +1680,27 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
         let modes = self.shared.lock_config().modes.clone();
         let id = self.flavor.session_mode_in(mode, modes.as_ref()).ok_or_else(|| DriverError::Unsupported(F::NO_MODE_SWITCH.into()))?;
         self.request(|reply| SessionCommand::SetMode { mode, id, reply }).await
+    }
+
+    async fn set_interaction_mode(&self, mode: InteractionMode) -> Result<()> {
+        let modes = self.shared.lock_config().modes.clone();
+        let Some(plan_id) = self.flavor.native_plan_mode(modes.as_ref()) else { return Ok(()) };
+        let permission = *self.shared.mode.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let by_koko = *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if mode == InteractionMode::Plan {
+            if by_koko {
+                return Ok(());
+            }
+            self.request(|reply| SessionCommand::SetMode { mode: permission, id: plan_id, reply }).await?;
+            *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+            return Ok(());
+        }
+        if !by_koko {
+            return Ok(());
+        }
+        *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        let Some(id) = self.flavor.session_mode_in(permission, modes.as_ref()) else { return Ok(()) };
+        self.request(|reply| SessionCommand::SetMode { mode: permission, id, reply }).await
     }
 
     async fn set_model(&self, model: &str) -> Result<()> {

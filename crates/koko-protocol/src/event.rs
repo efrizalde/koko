@@ -112,6 +112,14 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
         interaction_mode: InteractionMode,
     },
+    /// The daemon changed the thread's interaction mode itself, for a
+    /// reason only it can issue (see [`InteractionModeChangeReason`]).
+    /// Clients move a Plan composer to `mode` only for this event; an
+    /// ordinary mode toggle arrives as `thread_updated` instead.
+    InteractionModeChanged {
+        mode: InteractionMode,
+        reason: InteractionModeChangeReason,
+    },
     /// Native provider output resumed a settled turn without a new user message.
     /// Its next completion replaces the summary with cumulative accounting.
     TurnResumed,
@@ -558,6 +566,7 @@ impl EventPayload {
             Self::ThreadMessageResolved { .. } => "thread_message_resolved",
             Self::ThreadMessageUpdated { .. } => "thread_message_updated",
             Self::TurnStarted { .. } => "turn_started",
+            Self::InteractionModeChanged { .. } => "interaction_mode_changed",
             Self::TurnResumed => "turn_resumed",
             Self::ProviderSessionBound { .. } => "provider_session_bound",
             Self::ProviderSessionReleased { .. } => "provider_session_released",

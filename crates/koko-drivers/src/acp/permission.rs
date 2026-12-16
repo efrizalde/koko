@@ -8,7 +8,7 @@ use agent_client_protocol::schema::v1::{
     ToolCallUpdateFields, ToolKind,
 };
 use koko_protocol::{ApprovalDecision, PermissionMode};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// What a card Koko raised for the agent waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,3 +611,104 @@ fn truncate_graphemes(text: &str, limit: usize) -> String {
 #[cfg(test)]
 #[path = "permission_tests.rs"]
 mod tests;
+
+/// A structured exit-plan request: the agent asks, through a permission
+/// request of kind `switch_mode`, whether to leave its native plan mode
+/// and implement. Shown as a user question in the exact form presented
+/// (the provider's title and option labels), marked `koko_plan_exit` so
+/// the daemon can tell an approval of this form from any other answer.
+/// A malformed form (duplicate option ids or labels, no single approval
+/// option, fewer than two options) is never guessed at: it is shown
+/// unmarked and answered cancelled, so the agent keeps planning.
+pub(crate) struct PlanExitAsk {
+    tool_call_id: String,
+    question: String,
+    options: Vec<(String, String)>,
+    approve_id: Option<String>,
+}
+
+impl PlanExitAsk {
+    pub(crate) fn parse(request: &agent_client_protocol::schema::v1::RequestPermissionRequest) -> Option<Self> {
+        if request.tool_call.fields.kind != Some(ToolKind::SwitchMode) {
+            return None;
+        }
+        let question = request
+            .tool_call
+            .fields
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or("Start implementing this plan?")
+            .to_string();
+        let options: Vec<(String, String)> = request
+            .options
+            .iter()
+            .map(|option| {
+                let label = if option.name.trim().is_empty() { option.option_id.to_string() } else { option.name.trim().to_string() };
+                (option.option_id.to_string(), label)
+            })
+            .collect();
+        let mut ids = std::collections::HashSet::new();
+        let mut labels = std::collections::HashSet::new();
+        let well_formed = options.len() >= 2 && options.iter().all(|(id, label)| ids.insert(id.as_str()) && labels.insert(label.as_str()));
+        // The approval option is the one the provider named for proceeding,
+        // else its single allow-once option. Anything else is a guess.
+        let named: Vec<&str> = options.iter().map(|(id, _)| id.as_str()).filter(|id| *id == "proceed").collect();
+        let allows: Vec<&str> = request
+            .options
+            .iter()
+            .filter(|option| option.kind == PermissionOptionKind::AllowOnce)
+            .map(|option| option.option_id.0.as_ref())
+            .collect();
+        let approve_id = if !well_formed {
+            None
+        } else if let [only] = named.as_slice() {
+            Some((*only).to_string())
+        } else if named.is_empty() {
+            match allows.as_slice() {
+                [only] => Some((*only).to_string()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Some(Self { tool_call_id: request.tool_call.tool_call_id.to_string(), question, options, approve_id })
+    }
+
+    pub(crate) fn card(&self, request_id: String) -> crate::DriverEvent {
+        let options: Vec<Value> = self.options.iter().map(|(_, label)| json!({ "label": label })).collect();
+        let mut input = json!({ "questions": [{ "question": self.question, "options": options, "multiSelect": false }] });
+        if let Some(approve_id) = &self.approve_id {
+            input["koko_plan_exit"] = json!({
+                "approve_option_id": approve_id,
+                "options": self.options.iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
+            });
+        }
+        crate::DriverEvent::PermissionRequest {
+            request_id,
+            tool_call_id: Some(self.tool_call_id.clone()),
+            tool_name: "AskUserQuestion".into(),
+            input,
+            summary: self.question.clone(),
+            suggestions: vec![],
+        }
+    }
+
+    pub(crate) fn response(&self, decision: Option<ApprovalDecision>) -> Value {
+        let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+        if self.approve_id.is_none() {
+            return cancelled;
+        }
+        let Some(ApprovalDecision::Submit { response }) = decision else { return cancelled };
+        let answer = match response.pointer("/answers").and_then(|answers| answers.get(&self.question)) {
+            Some(Value::String(answer)) => answer.trim().to_string(),
+            Some(Value::Array(answers)) if answers.len() == 1 => answers[0].as_str().unwrap_or_default().trim().to_string(),
+            _ => return cancelled,
+        };
+        match self.options.iter().find(|(id, label)| *label == answer || *id == answer) {
+            Some((id, _)) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+            None => cancelled,
+        }
+    }
+}

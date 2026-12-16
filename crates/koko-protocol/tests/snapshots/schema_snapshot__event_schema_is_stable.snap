@@ -397,6 +397,27 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "The daemon changed the thread's interaction mode itself, for a\nreason only it can issue (see [`InteractionModeChangeReason`]).\nClients move a Plan composer to `mode` only for this event; an\nordinary mode toggle arrives as `thread_updated` instead.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/InteractionMode"
+        },
+        "reason": {
+          "$ref": "#/$defs/InteractionModeChangeReason"
+        },
+        "kind": {
+          "type": "string",
+          "const": "interaction_mode_changed"
+        }
+      },
+      "required": [
+        "kind",
+        "mode",
+        "reason"
+      ]
+    },
+    {
       "description": "Native provider output resumed a settled turn without a new user message.\nIts next completion replaces the summary with cumulative accounting.",
       "type": "object",
       "properties": {
@@ -3962,6 +3983,16 @@ expression: schema_for!(ThreadEvent)
       "enum": [
         "delivered",
         "dismissed"
+      ]
+    },
+    "InteractionModeChangeReason": {
+      "description": "Why the daemon itself changed a thread's interaction mode. Only the\ndaemon issues these (on `interaction_mode_changed`); no client request\ncarries one, so a client cannot forge the change or its reason.",
+      "oneOf": [
+        {
+          "description": "The person approved the provider's own plan-approval prompt inside\nthe plan turn that asked it, so the turn implements the plan.",
+          "type": "string",
+          "const": "plan_approved"
+        }
       ]
     },
     "SessionReleaseReason": {

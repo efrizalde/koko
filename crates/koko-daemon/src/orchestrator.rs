@@ -759,6 +759,10 @@ struct Inner {
     drain: crate::drain::DrainGate,
 }
 
+struct PlanApprovalFlip {
+    thread_was_plan: bool,
+}
+
 struct LiveSession {
     /// Daemon-local identity for one spawned process. Native tool credentials bind to it.
     session_instance_id: Uuid,
@@ -4743,6 +4747,12 @@ impl Orchestrator {
                     }
                     // The idle bound in force as this turn is sent; a later change is the next turn's.
                     live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                    // A harness with a native plan mode runs a Plan turn in
+                    // it; other turns restore the mode Koko selected, and a
+                    // native plan selected independently is preserved.
+                    if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
+                        tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
+                    }
                     let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
                     if sent.is_ok() {
                         if let Some((revision, _)) = brief_update {
@@ -5322,17 +5332,92 @@ impl Orchestrator {
             self.inbound_retire_if_idle(approval.thread_id).await;
             return Ok(());
         }
-        let mut pending = live.pending.lock().await;
-        let request_id = pending.get(&approval_id).cloned().ok_or_else(|| anyhow!("approval no longer pending"))?;
+        // Claim the card first: the flip below reads the active turn, and
+        // holding `pending` across that would invert the event pump's lock
+        // order (turn, then pending). A failed delivery puts it back.
+        let request_id = live.pending.lock().await.remove(&approval_id).ok_or_else(|| anyhow!("approval no longer pending"))?;
         live.touch();
+        // Approving the provider's own plan prompt inside the plan turn
+        // that asked it leaves Plan before the answer is delivered, so the
+        // implementation that follows in the same turn is not refused by
+        // the Plan gate. A stale card, a refine or cancel, another form,
+        // or an agent answering for the person flips nothing.
+        let plan_flip = match self.begin_plan_approval_flip(&approval, &decision, answered_by.as_ref(), &live).await {
+            Ok(flip) => flip,
+            Err(error) => {
+                live.pending.lock().await.insert(approval_id, request_id);
+                return Err(error);
+            }
+        };
         let provider_decision = self.provider_decision(&approval, &decision, answered_by.as_ref());
-        live.session.respond_permission(&request_id, provider_decision.as_ref().unwrap_or(&decision)).await?;
-        pending.remove(&approval_id);
-        drop(pending);
+        if let Err(error) = live.session.respond_permission(&request_id, provider_decision.as_ref().unwrap_or(&decision)).await {
+            if let Some(flip) = &plan_flip {
+                self.rollback_plan_approval_flip(&approval, flip);
+            }
+            live.pending.lock().await.insert(approval_id, request_id);
+            return Err(error.into());
+        }
         self.inner.store.approval_resolve(approval_id, &decision)?;
         self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
+        if let Some(flip) = &plan_flip {
+            self.finish_plan_approval_flip(&approval, flip, &live).await?;
+        }
         self.restore_running_after_approval(approval.thread_id, &live).await?;
         self.inbound_retire_if_idle(approval.thread_id).await;
+        Ok(())
+    }
+
+    /// A plan approval in flight: what it changed, so a failed delivery
+    /// can put Plan back before anyone was told.
+    async fn begin_plan_approval_flip(
+        &self,
+        approval: &ApprovalRequest,
+        decision: &ApprovalDecision,
+        answered_by: Option<&RequestAnswerer>,
+        live: &LiveSession,
+    ) -> Result<Option<PlanApprovalFlip>> {
+        if answered_by.is_some() || !approval.is_plan_approval(decision) {
+            return Ok(None);
+        }
+        let active = live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == approval.turn_id && !turn.completed);
+        if !active {
+            return Ok(None);
+        }
+        let thread = self.inner.store.thread_get(approval.thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
+        if self.turn_interaction_mode(approval.turn_id, &thread) != InteractionMode::Plan {
+            return Ok(None);
+        }
+        let thread_was_plan = thread.interaction_mode == InteractionMode::Plan;
+        self.inner.store.meta_set(&format!("turn_interaction:{}", approval.turn_id), InteractionMode::Default.as_str())?;
+        if thread_was_plan {
+            self.inner.store.thread_set_interaction_mode(approval.thread_id, InteractionMode::Default)?;
+        }
+        Ok(Some(PlanApprovalFlip { thread_was_plan }))
+    }
+
+    fn rollback_plan_approval_flip(&self, approval: &ApprovalRequest, flip: &PlanApprovalFlip) {
+        let _ = self.inner.store.meta_set(&format!("turn_interaction:{}", approval.turn_id), InteractionMode::Plan.as_str());
+        if flip.thread_was_plan {
+            let _ = self.inner.store.thread_set_interaction_mode(approval.thread_id, InteractionMode::Plan);
+        }
+    }
+
+    /// Tell clients the daemon left Plan, with the reason only it issues,
+    /// and publish the thread row when its own mode moved. The provider
+    /// session follows to Default best-effort: it already left its native
+    /// plan mode on the approval, and the daemon gate no longer refuses.
+    async fn finish_plan_approval_flip(&self, approval: &ApprovalRequest, flip: &PlanApprovalFlip, live: &LiveSession) -> Result<()> {
+        self.emit(
+            approval.thread_id,
+            Some(approval.turn_id),
+            EventPayload::InteractionModeChanged { mode: InteractionMode::Default, reason: InteractionModeChangeReason::PlanApproved },
+        )?;
+        if flip.thread_was_plan {
+            self.publish_thread_quietly(approval.thread_id)?;
+        }
+        if let Err(error) = live.session.set_interaction_mode(InteractionMode::Default).await {
+            tracing::warn!(thread_id = %approval.thread_id, %error, "could not move the provider session out of its native plan mode");
+        }
         Ok(())
     }
 
