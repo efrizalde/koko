@@ -33,7 +33,7 @@ fn validate_number(number: u64) -> Result<()> {
 /// One query for everything `gh pr view --json` lacks: which checks the rules require, what the
 /// signed-in account may do, the repository's merge methods and the counts. Check contexts page
 /// through `$after`.
-const DETAIL_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number:$number){isDraft isInMergeQueue isMergeQueueEnabled mergeQueueEntry{position state estimatedTimeToMerge enqueuer{login}} viewerDidAuthor viewerLatestReview{state commit{oid}} latestReviews(first:100){totalCount} viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge headRepositoryOwner{login} comments{totalCount} reviewThreads{totalCount} tlComments:timelineItems(itemTypes:[ISSUE_COMMENT]){filteredCount} tlReviews:timelineItems(itemTypes:[PULL_REQUEST_REVIEW]){filteredCount} tlCommits:timelineItems(itemTypes:[PULL_REQUEST_COMMIT]){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}";
+const DETAIL_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number:$number){isDraft isInMergeQueue isMergeQueueEnabled mergeQueueEntry{position state estimatedTimeToMerge enqueuer{login}} viewerDidAuthor viewerLatestReview{state commit{oid}} latestReviews(first:100){totalCount} viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge headRepositoryOwner{login} comments{totalCount} reviewThreads{totalCount} tlComments:timelineItems(itemTypes:[ISSUE_COMMENT]){filteredCount} tlReviews:timelineItems(itemTypes:[PULL_REQUEST_REVIEW]){filteredCount} tlCommits:timelineItems(itemTypes:[PULL_REQUEST_COMMIT]){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId event workflow{databaseId name}}}} ... on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}";
 
 /// Hundreds of checks is a monorepo; stop paging there.
 const MAX_CHECK_PAGES: usize = 5;
@@ -282,7 +282,7 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
                 // GraphQL reads every context with its requiredness; the summary follows it.
                 pull_request.checks_summary = Some(crate::github::summarize_checks(&page.nodes));
                 pull_request.merge_queue = page.merge_queue;
-                let checks = page.nodes.iter().map(parse_check).collect::<Vec<_>>();
+                let checks = crate::github::without_superseded_cancelled(&page.nodes).into_iter().map(parse_check).collect::<Vec<_>>();
                 (
                     checks,
                     truncated,
@@ -906,7 +906,7 @@ mod tests {
                     "nodes":[
                         {"__typename":"CheckRun","name":"Tests (1/4)","status":"COMPLETED","conclusion":"CANCELLED","detailsUrl":"https://github.com/o/r/actions/runs/1/job/2",
                          "startedAt":"2026-10-28T02:12:01Z","completedAt":"2026-10-28T02:14:50Z","isRequired":true,
-                         "checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}},
+                         "checkSuite":{"workflowRun":{"databaseId":100,"event":"pull_request","workflow":{"databaseId":10,"name":"CI"}}}},
                         {"__typename":"CheckRun","name":"lint","status":"IN_PROGRESS","conclusion":null,"detailsUrl":"https://github.com/o/r/actions/runs/1/job/3",
                          "startedAt":"2026-10-28T02:12:04Z","completedAt":null,"isRequired":false,"checkSuite":{"workflowRun":null}},
                         {"__typename":"StatusContext","context":"deploy/preview","state":"PENDING","targetUrl":"https://example.test/p","createdAt":"2026-10-28T02:13:00Z","isRequired":false}
