@@ -178,8 +178,7 @@ impl Store {
                 // The identity only travels with a snippet that is the matched
                 // message; a title hit's snippet is the latest message, and
                 // opening it must not jump there.
-                let (matched_seq, matched_item_id) =
-                    if message_match { (found.seq, found.item_id) } else { (None, None) };
+                let (matched_seq, matched_item_id) = if message_match { (found.seq, found.item_id) } else { (None, None) };
                 hits.push(ThreadSearchHit {
                     thread: row.thread,
                     snippet: found.snippet,
