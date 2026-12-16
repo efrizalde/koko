@@ -918,12 +918,15 @@ impl Orchestrator {
         // Reject unsupported child harness modes before creating a child thread; never silently widen.
         self.validate_mode(&provider, None, permission_mode)?;
 
-        // Workspace.
-        let child_id = Uuid::now_v7();
-        let task_id = Uuid::now_v7();
-        let (cwd, worktree, base_commit, branch, members) = match workspace {
+        // Workspace. The child and task ids derive from the operation, so a
+        // retry after a cancellation mid-creation reuses the same identity
+        // (and reclaims the same worktree) instead of starting a second
+        // agent beside an orphan (#597).
+        let child_id = derived_operation_id(operation_id, 0x7b);
+        let task_id = derived_operation_id(operation_id, 0x7c);
+        let (cwd, worktree, base_commit, branch, members, mut worktree_guard) = match workspace {
             // A shared child works in the parent's folder, with the parent's repositories.
-            DelegationWorkspace::Shared => (parent.cwd.clone(), parent.worktree.clone(), None, None, parent.members.clone()),
+            DelegationWorkspace::Shared => (parent.cwd.clone(), parent.worktree.clone(), None, None, parent.members.clone(), None),
             DelegationWorkspace::Worktree if super::group_git::is_group(parent) => {
                 let template = super::group_git::child_members(parent);
                 // Per member, as for one repository: a clean checkout branches from HEAD,
@@ -943,7 +946,8 @@ impl Orchestrator {
                 }
                 let (worktree, members) = self.create_group_workspace(&project, child_id, template, &starts, None, None).await?;
                 let base = members.iter().filter(|m| m.included).find_map(|m| m.base_commit.clone());
-                (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch), members)
+                let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members);
+                (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch), members, Some(guard))
             }
             DelegationWorkspace::Worktree => {
                 ensure!(
@@ -967,9 +971,16 @@ impl Orchestrator {
                 if let Some(parent_dir) = dir.parent() {
                     std::fs::create_dir_all(parent_dir)?;
                 }
+                self.reclaim_unreferenced_worktree(child_id, Path::new(&parent.cwd), &dir, &branch).await;
+                let guard = super::worktree_create::WorktreeCreateGuard::arm(
+                    self,
+                    child_id,
+                    vec![(std::path::PathBuf::from(&parent.cwd), Some(dir.clone()), Some(branch.clone()))],
+                    None,
+                );
                 repo.worktree_add(&dir, &branch, Some(&base)).await?;
                 let path = dir.to_string_lossy().into_owned();
-                (path.clone(), Some(WorktreeInfo { path, branch: branch.clone() }), Some(base), Some(branch), Vec::new())
+                (path.clone(), Some(WorktreeInfo { path, branch: branch.clone() }), Some(base), Some(branch), Vec::new(), Some(guard))
             }
         };
 
@@ -1053,15 +1064,21 @@ impl Orchestrator {
         };
         let Some(thread) = created else {
             self.discard_unstarted_worktree(&parent.cwd, &thread).await;
+            if let Some(guard) = &mut worktree_guard {
+                guard.disarm();
+            }
             bail!("native tool caller turn ended before the agent was created");
         };
+        if let Some(guard) = &mut worktree_guard {
+            guard.disarm();
+        }
         if let Some(account) = &pinned {
             self.pin_account(thread.id, account)?;
         }
 
         // First turn: the brief, recorded as a delivered task message from the parent.
         let brief = delegation_brief(role, &parent.title, workspace, &owns, branch.as_deref(), &task);
-        let message_id = Uuid::now_v7();
+        let message_id = derived_operation_id(operation_id, 0x7d);
         let record = ThreadMessageRecord {
             id: message_id,
             operation_id: derived_operation_id(operation_id, 0x7a),
