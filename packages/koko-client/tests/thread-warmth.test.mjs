@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { backgroundThreads, createLinger, createPrefetchQueue } from "../src/threadWarmth.ts";
+import { backgroundThreads, createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS } from "../src/threadWarmth.ts";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -65,4 +65,85 @@ test("background subscriptions keep the eight most recently viewed running threa
   const recent = Array.from({ length: 12 }, (_, n) => `t${n}`);
   const running = new Set(["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]);
   assert.deepEqual(backgroundThreads(recent, running), ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]);
+});
+
+test("likely threads order needs-you, running, then last opened, capped at four", () => {
+  assert.equal(LIKELY_THREADS, 4);
+  const threads = ["r1", "n1", "idle", "n2", "r2", "r3", "last"].map((id) => ({ id, status: "idle" }));
+  assert.deepEqual(
+    likelyThreads({
+      threads,
+      needsYou: new Set(["n1", "n2", "r1"]),
+      running: new Set(["r1", "r2", "r3"]),
+      lastOpened: "last",
+      saved: ["idle"],
+    }),
+    ["r1", "n1", "n2", "r2"],
+    "list order holds inside a tier, a thread in both counts as needs-you, and the cap cuts the rest",
+  );
+  assert.deepEqual(
+    likelyThreads({ threads, needsYou: new Set(["n1"]), running: new Set(["r1"]), lastOpened: "last", saved: ["idle", "r2"] }),
+    ["n1", "r1", "last"],
+    "saved copies stand in only when no last-opened thread could be added",
+  );
+});
+
+test("likely threads fall back to the most recently used saved copies", () => {
+  const threads = ["a", "b", "c", "d", "e"].map((id) => ({ id, status: "idle" }));
+  assert.deepEqual(likelyThreads({ threads, saved: ["c", "a", "e", "b", "d"] }), ["c", "a", "e", "b"]);
+  assert.deepEqual(
+    likelyThreads({ threads, current: ["c"], lastOpened: "c", saved: ["c", "a", "e"] }),
+    ["a", "e"],
+    "the open thread is skipped, so saved copies fill in for it",
+  );
+  assert.deepEqual(
+    likelyThreads({ threads, needsYou: new Set(["a"]), lastOpened: "a", saved: ["b", "c"] }),
+    ["a", "b", "c"],
+    "a last-opened thread already counted adds nothing, so saved copies fill in",
+  );
+  assert.deepEqual(likelyThreads({ threads, lastOpened: "gone", saved: ["gone", "b"] }), ["b"], "unlisted threads never qualify");
+});
+
+test("likely threads skip archived, child, current, and away-machine threads", () => {
+  const threads = [
+    { id: "archived", status: "archived" },
+    { id: "child", status: "running", parent_thread_id: "parent" },
+    { id: "sub", status: "running", subagent: {} },
+    { id: "delegated", status: "running", delegation: {} },
+    { id: "away", status: "awaiting-approval" },
+    { id: "open", status: "awaiting-approval" },
+    { id: "waiting", status: "awaiting-approval" },
+    { id: "working", status: "running" },
+  ];
+  assert.deepEqual(
+    likelyThreads({
+      threads,
+      needsYou: new Set(["archived", "away", "open", "waiting"]),
+      running: new Set(["child", "sub", "delegated", "working"]),
+      current: new Set(["open"]),
+      away: new Set(["away"]),
+      lastOpened: "archived",
+      saved: ["child", "away", "working"],
+    }),
+    ["waiting", "working"],
+  );
+});
+
+test("a scroll pressing row after row stays inside the queue bounds", async () => {
+  const started = [];
+  const finish = new Map();
+  const queue = createPrefetchQueue({
+    run: (id) => {
+      started.push(id);
+      return new Promise((resolve) => finish.set(id, resolve));
+    },
+    limit: 10,
+  });
+  for (let n = 0; n < 30; n++) queue.bump(`t${n}`);
+  assert.deepEqual(started, ["t0", "t1"], "two at a time however many rows the finger touches");
+  // The wish list keeps only its bound: the last rows pressed, newest first.
+  for (const resolve of [...finish.values()]) resolve();
+  await tick();
+  assert.deepEqual(started.slice(2), ["t29", "t28"]);
+  queue.dispose();
 });
