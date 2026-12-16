@@ -4,11 +4,11 @@
 // action (pause, resume, run now, create, edit, delete, move, approve) goes to the keeping machine, which checks the
 // phone's access as it does the desktop's.
 import { useSyncExternalStore } from "react";
-import type { MachineId, Schedule, ScheduleDraft, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
+import type { MachineId, Schedule, ScheduleDraft, SchedulesChangedNotification, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
 import { listCache } from "./listCache";
 import { problemModel, type ProblemModel } from "./problems";
 import { activeEnvironment, machineHub, onEnvironmentReset, rpc } from "./runtime";
-import { mergeLists, type ListedSchedule } from "./schedulesModel";
+import { applyScheduleChange, mergeLists, rollbackEnabled, type ListedSchedule } from "./schedulesModel";
 
 const METHOD_NOT_FOUND = -32601;
 
@@ -46,6 +46,8 @@ export function useScheduleList() {
 
 onEnvironmentReset(() => {
   generation++;
+  for (const watch of watches.values()) watch.off();
+  watches.clear();
   lists = {};
   state = { schedules: [], loaded: false, errors: {} };
   listeners.forEach((fn) => fn());
@@ -94,6 +96,52 @@ export async function loadSchedules(machines = scheduleMachines()) {
   if (token === generation) publish({ loaded: true, errors });
 }
 
+/**
+ * Live changes from each keeping machine (`schedules.changed`, the feed the desktop list uses):
+ * a schedule created, paused, or run elsewhere updates its row in place. One subscription per
+ * machine and client, reference-counted, so reconnects and repeated screens never multiply it;
+ * an away machine keeps its last known list, marked as such.
+ */
+const watches = new Map<MachineId, { client: object; off: () => void; refs: number }>();
+export function watchSchedules(machines = scheduleMachines()): () => void {
+  const held: MachineId[] = [];
+  for (const machine of machines) {
+    if (machine.offline) continue;
+    let client: ReturnType<ReturnType<typeof machineHub>["clientFor"]>;
+    try {
+      client = machineHub().clientFor(machine.machineId);
+    } catch {
+      continue;
+    }
+    const existing = watches.get(machine.machineId);
+    if (existing && existing.client === client) {
+      existing.refs++;
+    } else {
+      existing?.off();
+      const holder = machine.machineId;
+      const off = client.onNotification("schedules.changed", (params) => {
+        if (!params || typeof params !== "object") return;
+        lists = applyScheduleChange(lists, holder, params as SchedulesChangedNotification);
+        const list = lists[holder];
+        if (list) listCache().put(holder, "schedules", list.schedules);
+        publish();
+      });
+      watches.set(holder, { client, off, refs: 1 });
+    }
+    held.push(machine.machineId);
+  }
+  return () => {
+    for (const holder of held) {
+      const watch = watches.get(holder);
+      if (!watch) continue;
+      if (--watch.refs <= 0) {
+        watch.off();
+        watches.delete(holder);
+      }
+    }
+  };
+}
+
 function put(schedule: Schedule, holder: MachineId) {
   const list = lists[holder] ?? { schedules: [], offline: false };
   lists[holder] = { ...list, schedules: [...list.schedules.filter((s) => s.id !== schedule.id), schedule] };
@@ -101,9 +149,22 @@ function put(schedule: Schedule, holder: MachineId) {
   publish();
 }
 
-/** Pause or resume, on the machine that keeps it. Throws what the machine said. */
+/**
+ * Pause or resume, on the machine that keeps it. The row flips at once; a refusal restores the
+ * enabled flag (only that field, so a live change meanwhile stands) and throws what the machine said.
+ */
 export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean): Promise<void> {
-  put(await rpc("schedules.set_enabled", { id: schedule.id, enabled }, schedule.holder), schedule.holder);
+  const { holder, unavailable: _unavailable, ...saved } = schedule;
+  put({ ...saved, enabled }, holder);
+  try {
+    put(await rpc("schedules.set_enabled", { id: schedule.id, enabled }, holder), holder);
+  } catch (error) {
+    lists = rollbackEnabled(lists, holder, schedule.id, enabled, schedule.enabled);
+    const list = lists[holder];
+    if (list) listCache().put(holder, "schedules", list.schedules);
+    publish();
+    throw error;
+  }
 }
 
 /** One run outside its timing, on the machine that keeps it; the next due time stays. Throws what the machine said. */

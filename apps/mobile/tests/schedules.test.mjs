@@ -212,3 +212,40 @@ test("#732: the editor is registered, reachable, and saves only from a dirty bot
   for (const method of ["schedules.create", "schedules.update", "schedules.delete", "schedules.move", "schedules.approve", "schedules.preview", "schedules.get"])
     assert.match(state, new RegExp(method.replace(".", "\\.")), method);
 });
+
+const { applyScheduleChange, failedReason, rollbackEnabled } = await import("../src/state/schedulesModel.ts");
+
+test("a live change upserts and deletes in the keeper's list only", () => {
+  const lists = {
+    "m-fedora": { schedules: [schedule()], offline: true },
+    "m-mac": { schedules: [schedule({ id: "s2" })], offline: false },
+  };
+  const paused = applyScheduleChange(lists, "m-fedora", { schedule: schedule({ enabled: false }) });
+  assert.equal(paused["m-fedora"].schedules[0].enabled, false);
+  assert.equal(paused["m-fedora"].offline, false, "a machine sending changes is back");
+  assert.equal(paused["m-mac"].schedules[0].enabled, true, "the other machine is untouched");
+  const created = applyScheduleChange(paused, "m-fedora", { schedule: schedule({ id: "s3", name: "New" }) });
+  assert.deepEqual(created["m-fedora"].schedules.map((s) => s.id), ["s1", "s3"]);
+  const deleted = applyScheduleChange(created, "m-fedora", { deleted_id: "s1" });
+  assert.deepEqual(deleted["m-fedora"].schedules.map((s) => s.id), ["s3"]);
+  assert.equal(lists["m-fedora"].schedules[0].enabled, true, "the input lists are not mutated");
+});
+
+test("an optimistic pause rolls back only the enabled flag", () => {
+  const lists = { "m-fedora": { schedules: [schedule({ enabled: false, name: "Renamed meanwhile" })], offline: false } };
+  const back = rollbackEnabled(lists, "m-fedora", "s1", false, true);
+  assert.equal(back["m-fedora"].schedules[0].enabled, true);
+  assert.equal(back["m-fedora"].schedules[0].name, "Renamed meanwhile", "a live change meanwhile stands");
+  const already = { "m-fedora": { schedules: [schedule({ enabled: true })], offline: false } };
+  assert.equal(rollbackEnabled(already, "m-fedora", "s1", false, true)["m-fedora"].schedules[0].enabled, true, "a row no longer optimistic is left alone");
+});
+
+test("a failed row names the recorded reason and badges unseen failures", () => {
+  const run = { id: "r", schedule_id: "s1", occurrences: 1, trigger: "timer", started_at: "2026-12-15T02:00:00Z", machine_name: "", outcome: "failed", thread_id: null, reason: "The project folder is gone.\nCheck the path." };
+  const row = scheduleRow(schedule({ last_run: run, unseen_failed_runs: 2 }), "fedora", "Asia/Jakarta");
+  assert.equal(row.line.text, "Last run didn’t start: The project folder is gone. Check the path.");
+  assert.equal(row.line.tone, "danger");
+  assert.equal(row.unseenFailed, 2);
+  assert.equal(failedReason(schedule({ last_run: { ...run, outcome: "started" } })), "");
+  assert.equal(scheduleRow(schedule(), "fedora", "Asia/Jakarta").unseenFailed, 0);
+});
