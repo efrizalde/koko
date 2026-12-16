@@ -150,3 +150,59 @@ test("a new thread still matches after the daemon resolves image uploads to inli
     false,
   );
 });
+
+test("a first message syncing its images one at a time keeps every image in selection order until confirmed", () => {
+  const image = (asset_id, media_type) => ({
+    type: "attachment",
+    asset_id,
+    media_type,
+    name: `${asset_id}.png`,
+    size: 12,
+  });
+  const sent = {
+    parts: [
+      image("one", "image/png"),
+      image("two", "image/jpeg"),
+      image("three", "image/png"),
+      { type: "text", text: "all three" },
+    ],
+  };
+  const synced = (count) => ({
+    parts: [
+      ...sent.parts
+        .slice(0, count)
+        .map((part) => ({ type: "image", media_type: part.media_type, data: "base64" })),
+      { type: "text", text: "all three" },
+    ],
+  });
+  const project = createOutgoingProjection();
+  const pending = { ...outgoing, message: sent };
+  // One image synced, then two: one row, still the pending copy with all
+  // three images in selection order, and delivery is not confirmed even
+  // with a receipt naming the row.
+  for (const count of [1, 2]) {
+    const partial = project([row("first", 11, synced(count))], pending);
+    assert.equal(partial.rows.length, 1);
+    assert.deepEqual(partial.rows[0].block.message, sent);
+    assert.equal(partial.received, false);
+    const receipted = project([row("first", 11, synced(count))], {
+      ...pending,
+      receipt: { threadId: "a", messageId: "first" },
+    });
+    assert.equal(receipted.rows.length, 1);
+    assert.deepEqual(receipted.rows[0].block.message, sent);
+    assert.equal(receipted.received, false, "pending images stay protected until the host row is whole");
+  }
+  // Whole row plus receipt confirms; deleting the pending copy after
+  // confirmation leaves the host row standing under the same key.
+  const whole = row("first", 11, synced(3));
+  const confirmed = project([whole], {
+    ...pending,
+    receipt: { threadId: "a", messageId: "first" },
+  });
+  assert.equal(confirmed.received, true);
+  const settled = project([whole], null);
+  assert.equal(settled.rows.length, 1);
+  assert.equal(settled.rows[0].key, outgoing.key);
+  assert.equal(settled.rows[0].block, whole.block);
+});

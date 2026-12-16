@@ -1,7 +1,7 @@
-// Schedules (#200): every machine's schedules, grouped by the machine that keeps them, with a project filter. Read-only
-// first: a row offers Pause or Resume, Run now and its last run's thread; creating, editing, deleting and approving stay on
-// the computer. Each action goes to the machine that keeps the schedule, which checks the phone's access as it does the
-// desktop's. A machine that is away shows its last known list, and its rows say why they can't be changed.
+// Schedules: every machine's schedules, grouped by the machine that keeps them, with a project filter. A tap opens the
+// editor (create, edit, approve, move, delete); a row also offers Pause or Resume, Run now and its last run's thread.
+// Each action goes to the machine that keeps the schedule, which checks the phone's access as it does the desktop's. A
+// machine that is away shows its last known list, and its editor is read-only until it is back.
 import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Alert, FlatList, RefreshControl, View } from "react-native";
@@ -11,7 +11,7 @@ import { groupByMachine, scheduleRow, type ListedSchedule, type ScheduleRowModel
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { ListRow, SectionHeader, type SwipeAction } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
-import { Empty, ErrorBanner, Icon } from "../src/ui/primitives";
+import { Button, Empty, ErrorBanner, Icon } from "../src/ui/primitives";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
 import { showToast } from "../src/ui/Toast";
 import { space, useTheme } from "../src/ui/theme";
@@ -57,8 +57,13 @@ function runNow(schedule: ListedSchedule) {
 }
 
 /** The actions a row offers, or the one line that says why it can't be changed now. */
+const openEditor = (schedule: ListedSchedule) =>
+  router.push({ pathname: "/schedule-edit", params: { id: schedule.id, holder: schedule.holder } });
+
 function actions(schedule: ListedSchedule, row: ScheduleRowModel): MenuItem[] {
-  const items: MenuItem[] = [];
+  const items: MenuItem[] = [
+    { title: schedule.unavailable ? "View" : "Edit", icon: "pencil", onPress: () => openEditor(schedule) },
+  ];
   if (row.blocked) items.push({ title: "Can’t change it now", subtitle: row.blocked, icon: "exclamationmark.circle", disabled: true });
   if (row.canRun) items.push({ title: "Run now", icon: "play.circle", onPress: () => runNow(schedule) });
   if (row.canPause) items.push({ title: "Pause", icon: "pause.circle", onPress: () => pause(schedule, false) });
@@ -92,11 +97,7 @@ function ScheduleRow({ schedule, keeper, project, last }: { schedule: ListedSche
       }
       dimmed={schedule.unavailable}
       label={[schedule.name, subtitle, row.detail].filter(Boolean).join(", ")}
-      // A tap asks what to do: the long-press menu's first two actions (Android's alerts hold three buttons).
-      onPress={() => {
-        const buttons = menu.filter((item) => !item.disabled && item.onPress).slice(0, 2).map((item) => ({ text: item.title, onPress: item.onPress }));
-        Alert.alert(schedule.name, row.blocked ?? (row.detail || row.line.text), [...buttons, { text: buttons.length ? "Cancel" : "OK", style: "cancel" }]);
-      }}
+      onPress={() => openEditor(schedule)}
       menu={menu}
       menuTitle={schedule.name}
       swipe={swipe.length ? { trailing: swipe } : undefined}
@@ -167,18 +168,31 @@ export default function SchedulesScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <Stack.Screen options={{ title: chosen?.name ?? "Schedules", headerLargeTitleEnabled: true }} />
-      {filterChoices.length > 1 && (
-        <HeaderActions
-          menu={{
-            label: "Filter by project",
-            title: "Show schedules from",
-            items: [
-              { title: "All projects", checked: !projectKey, onPress: () => setProjectKey(null) },
-              ...filterChoices.map((p) => ({ title: p.name, checked: projectKey === p.key, onPress: () => setProjectKey(p.key) })),
-            ],
-          }}
-        />
-      )}
+      <HeaderActions
+        buttons={[
+          {
+            icon: "plus",
+            label: "New schedule",
+            onPress: () => router.push("/schedule-edit"),
+          },
+        ]}
+        menu={
+          filterChoices.length > 1
+            ? {
+                label: "Filter by project",
+                title: "Show schedules from",
+                items: [
+                  { title: "All projects", checked: !projectKey, onPress: () => setProjectKey(null) },
+                  ...filterChoices.map((p) => ({
+                    title: p.name,
+                    checked: projectKey === p.key,
+                    onPress: () => setProjectKey(p.key),
+                  })),
+                ],
+              }
+            : undefined
+        }
+      />
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={{ flex: 1, backgroundColor: colors.background }}
@@ -211,7 +225,8 @@ export default function SchedulesScreen() {
             <Empty
               icon="calendar"
               title="No schedules"
-              detail="Schedules you make on your computer show here, with what runs when and on which computer."
+              detail="Make one here or on your computer; what runs when, and on which computer, shows in one list."
+              action={<Button onPress={() => router.push("/schedule-edit")}>New schedule</Button>}
             />
           )
         }

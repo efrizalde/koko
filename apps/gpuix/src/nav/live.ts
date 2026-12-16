@@ -358,6 +358,7 @@ interface Prefs {
   snoozedOpen?: NavState['snoozedOpen']
   snoozeWokeSeen?: NavState['snoozeWokeSeen']
   sidebarView?: NavState['sidebarView']
+  hideEmptyProjects?: boolean
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
   spaceId?: string
@@ -391,6 +392,7 @@ function persistPrefs() {
     snoozedOpen: getNav().snoozedOpen,
     snoozeWokeSeen: getNav().snoozeWokeSeen,
     sidebarView: getNav().sidebarView,
+    hideEmptyProjects: getNav().hideEmptyProjects,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
     spaceId: getNav().spaceId ?? undefined,
@@ -444,6 +446,7 @@ export function startLive() {
     projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
     automaticUnread: prefs.unread ?? {}, manualUnread: [], mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, snoozedOpen: prefs.snoozedOpen ?? {}, snoozeWokeSeen: prefs.snoozeWokeSeen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
+    hideEmptyProjects: prefs.hideEmptyProjects === true,
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })

@@ -163,7 +163,7 @@ function ScriptPrompt({ dialog, scripts, commit, close, thread, machineId, runna
         <TextField label="Name" testId="environment-script-name" autoFocus value={name} onChange={setName} />
         <Label color={t.textSecondary} size={12}>Command</Label>
         <TextArea label="Command" testId="environment-script-command" style={{ fontFamily: FONT_MONO }} minRows={2} maxRows={6} value={command} onChange={setCommand} />
-      </> : <div style={{ maxHeight: 176, overflowY: 'auto' }}><Label color={t.text} font={FONT_MONO} size={13} lineHeight={19}>{command}</Label></div>}
+      </> : <div style={{ maxHeight: 176, overflowY: 'scroll' }}><Label color={t.text} font={FONT_MONO} size={13} lineHeight={19}>{command}</Label></div>}
       {kind !== 'delete' && issue && !!name && !!command && <Label color={t.red} size={12}>{issue}</Label>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
         <Button variant="ghost" onClick={close}>Cancel</Button>

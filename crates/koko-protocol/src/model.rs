@@ -1491,6 +1491,11 @@ pub enum ContentPart {
         /// without a link to the schedule.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schedule_id: Option<Uuid>,
+        /// Provider-only context for this row (a late schedule run's timing note): the daemon puts
+        /// it in the provider's copy in place of the row, and clients never draw it. Absent when
+        /// the provider gets nothing for the row, as on an on-time run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
 }
 
@@ -5491,7 +5496,12 @@ mod orchestration_tests {
 
     #[test]
     fn a_system_row_flattens_to_its_text_and_parses_back() {
-        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None };
+        let row = ContentPart::SystemRow {
+            kind: SystemRowKind::CoordinatorSetup,
+            text: "Setup started".into(),
+            schedule_id: None,
+            context: None,
+        };
         assert_eq!(
             serde_json::to_value(&row).unwrap(),
             serde_json::json!({ "type": "system_row", "kind": "coordinator_setup", "text": "Setup started" })

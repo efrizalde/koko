@@ -16,7 +16,7 @@
 //! buffer for its task to start and is otherwise dropped.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -113,7 +113,8 @@ struct Child {
     terminal_message: Option<MessageId>,
     terminal_text: Option<String>,
     keys: Vec<String>,
-    calls: HashSet<String>,
+    /// Tool calls started in this child's log with no result yet, in start order.
+    calls: Vec<String>,
 }
 
 fn thread_status(status: RuntimeTaskStatus) -> ThreadStatus {
@@ -372,7 +373,7 @@ impl Orchestrator {
                     terminal_message: None,
                     terminal_text: None,
                     keys: keys.clone(),
-                    calls: HashSet::new(),
+                    calls: Vec::new(),
                 });
                 true
             }
@@ -505,6 +506,42 @@ impl Orchestrator {
     fn subagent_finish_turn(&self, child_id: ThreadId, child: &mut Child, task: &RuntimeTask) -> Result<()> {
         child.turn_open = false;
         child.active_message = None;
+        // A child that settles with tool calls still open closes them here, in
+        // the same session, before its turn ends. The wording names why: a
+        // restart is unknown, an exit is a failure, a stop is a stop.
+        let wording = match task.status {
+            RuntimeTaskStatus::Completed => "The subagent finished before this tool call reported a result.",
+            RuntimeTaskStatus::Failed => super::open_work::AGENT_EXITED_TOOL,
+            RuntimeTaskStatus::Stopped => "Stopped before this tool call finished.",
+            RuntimeTaskStatus::Interrupted if task.detail.as_deref().is_some_and(|detail| detail.contains("daemon restarted")) => {
+                super::open_work::RESTART_TOOL_UNKNOWN
+            }
+            RuntimeTaskStatus::Interrupted
+                if task.detail.as_deref().is_some_and(|detail| detail.contains("did not finish interrupting")) =>
+            {
+                "Stopped before this tool call finished."
+            }
+            _ => "The agent ended before finishing this tool call.",
+        };
+        // Restart reconcile may already have closed these in the log before
+        // settling the task; only calls still open there close here.
+        let mut still_open: Vec<String> =
+            self.inner.store.open_work(child_id).map(|open| open.tool_calls.into_iter().map(|call| call.id).collect()).unwrap_or_default();
+        for tool_call_id in std::mem::take(&mut child.calls) {
+            let Some(index) = still_open.iter().position(|call| call == &tool_call_id) else { continue };
+            still_open.remove(index);
+            self.emit(
+                child_id,
+                Some(child.turn_id),
+                EventPayload::ToolCallCompleted {
+                    tool_call_id,
+                    output: serde_json::Value::String(wording.to_string()),
+                    output_omitted: false,
+                    stream_recoverable: false,
+                    is_error: true,
+                },
+            )?;
+        }
         let duration_ms = task.stats.duration_ms.unwrap_or_else(|| child.started.elapsed().as_millis() as u64);
         if task.status == RuntimeTaskStatus::Failed {
             let error = task.detail.clone().filter(|detail| !detail.trim().is_empty()).unwrap_or_else(|| "The subagent failed.".into());
@@ -643,7 +680,7 @@ impl Orchestrator {
                 call.parent_id = None;
                 // A response boundary: later prose belongs to a new message.
                 child.active_message = None;
-                child.calls.insert(call.id.clone());
+                child.calls.push(call.id.clone());
                 let root = child.root;
                 router.calls.insert((root, call.id.clone()), child_id);
                 self.emit(child_id, turn, EventPayload::ToolCallStarted { call, origin: EventOrigin::Root })?;
@@ -652,6 +689,13 @@ impl Orchestrator {
                 self.emit(child_id, turn, EventPayload::ToolCallOutputDelta { tool_call_id, delta })?;
             }
             DriverEvent::ToolCompleted { tool_call_id, output, is_error } => {
+                if let Some(index) = child.calls.iter().rposition(|call| call == &tool_call_id) {
+                    child.calls.remove(index);
+                }
+                if !child.calls.contains(&tool_call_id) {
+                    let root = child.root;
+                    router.calls.remove(&(root, tool_call_id.clone()));
+                }
                 self.emit(
                     child_id,
                     turn,
@@ -690,6 +734,27 @@ impl Orchestrator {
             let mut router = self.inner.subagents.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(state) = router.children.remove(&child.id) {
                 if state.turn_open && state.turn_started {
+                    let mut still_open: Vec<String> = self
+                        .inner
+                        .store
+                        .open_work(child.id)
+                        .map(|open| open.tool_calls.into_iter().map(|call| call.id).collect())
+                        .unwrap_or_default();
+                    for tool_call_id in &state.calls {
+                        let Some(index) = still_open.iter().position(|call| call == tool_call_id) else { continue };
+                        still_open.remove(index);
+                        self.emit(
+                            child.id,
+                            Some(state.turn_id),
+                            EventPayload::ToolCallCompleted {
+                                tool_call_id: tool_call_id.clone(),
+                                output: serde_json::Value::String("Stopped before this tool call finished.".into()),
+                                output_omitted: false,
+                                stream_recoverable: false,
+                                is_error: true,
+                            },
+                        )?;
+                    }
                     self.emit(
                         child.id,
                         Some(state.turn_id),

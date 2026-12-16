@@ -108,8 +108,10 @@ pub async fn set_enabled_guarded(state: &AppState, enabled: bool, only_if_unconf
     }
     state.network.set_enabled(enabled);
     // Either way the worker starts over: dials in flight are given up and every wait after failed attempts ends, so
-    // turning the network off and on again is a way out of anything stuck.
-    state.network.peers.after_resume();
+    // turning the network off and on again is a way out of anything stuck. This explicit
+    // reset is the one place dials are given up; a wake or a stall reuses them (#600).
+    state.network.peers.after_resume(std::time::Instant::now());
+    state.network.peers.give_up_attempts();
     crate::exposure::apply_network(state, enabled).await;
     if !enabled {
         state.network.peers.close_all();

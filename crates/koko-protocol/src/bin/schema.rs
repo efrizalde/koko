@@ -267,6 +267,7 @@ fn main() {
     method::<TerminalsSubscribe>(&mut methods);
     method::<TerminalsUnsubscribe>(&mut methods);
     method::<TerminalsVisibility>(&mut methods);
+    method::<TerminalsActivitySet>(&mut methods);
     method::<SettingsGet>(&mut methods);
     method::<SettingsUpdate>(&mut methods);
     method::<ComputerStatusGet>(&mut methods);

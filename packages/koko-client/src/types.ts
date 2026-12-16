@@ -886,6 +886,8 @@ export interface SystemRowPart {
   text: string;
   /** The schedule that started this run (`kind: "schedule"`), when the run recorded it. Absent on older rows. */
   schedule_id?: string;
+  /** Provider-only context for the row; clients never draw it. */
+  context?: string | null;
 }
 
 export interface UserMessage {
@@ -3258,6 +3260,10 @@ export interface ScheduleRun {
   /** A steer-or-start prompt waiting in the thread's queue: outcome stays `"starting"` until delivery. */
   queued?: boolean;
   reason?: string | null;
+  /** Due time and delay, worded for a person, when the run was meaningfully late. */
+  late_note?: string | null;
+  /** The lateness followed sleep, on sleep evidence rather than a clock gap alone. */
+  after_sleep?: boolean;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
   /** The pre-run check's bounded output, when one ran. */
@@ -3653,6 +3659,13 @@ export interface TerminalsVisibilityResult {
   /** Polling is paused because every open connection voted hidden. */
   paused: boolean;
 }
+
+/** `terminals.activity.set` (#655): whether this connection wants `terminal.activity` reports. Daemons with `terminals.activity.v1`. */
+export interface TerminalsActivitySetParams {
+  enabled: boolean;
+}
+
+export const TERMINALS_ACTIVITY_FEATURE = "terminals.activity.v1";
 
 export interface TerminalOutputNotification {
   terminal_id: TerminalId;
@@ -5330,6 +5343,8 @@ export interface FilesSearchParams {
   limit?: number;
   /** Search this thread's workspace (its worktree) instead of the project root; needs `FILES_THREAD_ROOT_FEATURE`. */
   thread_id?: ThreadId;
+  /** Opaque composer panel id: a newer search from the same connection and panel cancels the previous one (empty result). */
+  panel?: string;
 }
 
 export interface FilesSearchResult {
@@ -5626,6 +5641,18 @@ export interface QueuedMessage {
   message: UserMessage;
   /** Held because its model cannot see images; attached by the client from `queue.list`'s `blocked`, never stored. */
   blocked_reason?: string;
+}
+
+/** A steer into a thread's running turn. With `expected_turn_id` set, the daemon refuses it
+ * before recording it (conflict problem, subject `steer_turn_ended`) when that turn is no
+ * longer running, instead of letting it become a follow-up ahead of the client's queued
+ * order; the client then queues it behind its follow-ups. Absent behaves as always. An
+ * older daemon ignores the unknown field; on `queue.add` it is likewise ignored. */
+export interface ThreadsSteerParams {
+  id: MessageId;
+  thread_id: ThreadId;
+  message: UserMessage;
+  expected_turn_id?: TurnId;
 }
 
 /** One queued message the daemon is holding, and why. */
@@ -6780,7 +6807,7 @@ export interface Methods {
   "subagents.send": [QueuedMessage, SubagentMessage];
   "subagents.messages": [ThreadsInterruptParams, SubagentMessage[]];
   "subagents.send_to_parent": [SubagentMessageActionParams, SubagentMessage];
-  "threads.steer": [QueuedMessage, ThreadsSendResult];
+  "threads.steer": [ThreadsSteerParams, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
@@ -7046,6 +7073,7 @@ export interface Methods {
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
   /** Vote this connection visible or hidden. Daemons with `terminal.visibility.v1`. */
   "terminals.visibility": [TerminalsVisibilityParams, TerminalsVisibilityResult];
+  "terminals.activity.set": [TerminalsActivitySetParams, Empty];
   "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
   "terminals.history.clear": [Empty, TerminalsHistoryClearResult];
   "approvals.respond": [ApprovalsRespondParams, Empty];

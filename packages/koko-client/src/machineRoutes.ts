@@ -207,10 +207,12 @@ export function wellKnownProofMessage(parts: { nonce: string; machineId: string;
 }
 
 export type WellKnownFailure =
-  /** The address answered as another machine, or with another key. Fatal for the route. */
+  /** The address proved it is another machine, or proved another key. Fatal for the route. */
   | "different_machine"
-  /** The proof does not verify against the key. Fatal for the route. */
+  /** The proof does not verify: identity is unproven, not disproven. Never fatal; retry later. */
   | "bad_proof"
+  /** The answer is not shaped like an identity document. Never fatal; retry later. */
+  | "malformed"
   /** `at` is not within 60 s of this clock. Not an identity failure; retry later. */
   | "stale";
 
@@ -242,10 +244,7 @@ export async function checkWellKnown(answer: unknown, ctx: WellKnownContext): Pr
     typeof a.proof !== "string" ||
     typeof a.at !== "string"
   )
-    return { ok: false, reason: "different_machine", fatal: true };
-  if (a.machine_id !== ctx.expected.machineId) return { ok: false, reason: "different_machine", fatal: true };
-  if (ctx.expected.signingKey && a.signing_key !== ctx.expected.signingKey)
-    return { ok: false, reason: "different_machine", fatal: true };
+    return { ok: false, reason: "malformed", fatal: false };
   const at = Date.parse(a.at);
   if (!Number.isFinite(at) || Math.abs(at - ctx.now) > (ctx.maxSkewMs ?? WELL_KNOWN_MAX_SKEW_MS))
     return { ok: false, reason: "stale", fatal: false };
@@ -263,7 +262,13 @@ export async function checkWellKnown(answer: unknown, ctx: WellKnownContext): Pr
   } catch {
     verified = false;
   }
-  if (!verified) return { ok: false, reason: "bad_proof", fatal: true };
+  // An invalid proof proves nothing either way: a corrupt answer, a broken worker or a stranger
+  // must not permanently block a healthy machine's route. Only a proof that verifies for a
+  // different machine or key is a confirmed mismatch, and only that blocks the route.
+  if (!verified) return { ok: false, reason: "bad_proof", fatal: false };
+  if (a.machine_id !== ctx.expected.machineId) return { ok: false, reason: "different_machine", fatal: true };
+  if (ctx.expected.signingKey && a.signing_key !== ctx.expected.signingKey)
+    return { ok: false, reason: "different_machine", fatal: true };
   return { ok: true, signingKey: a.signing_key, answer: a as WellKnownAnswer };
 }
 

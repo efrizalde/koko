@@ -1208,7 +1208,8 @@ async fn a_dial_that_never_answers_does_not_stop_the_worker_and_a_wake_or_the_sw
     a.state.network.peers.close(&b.id());
     eventually("b back while c hangs", WAIT, || linked(&a, &b)).await;
 
-    // A wake gives up a dial in flight at once (its deadline is 3 s away) and ends the wait after failures.
+    // A wake reuses a dial in flight (#600): it finishes with the awake budget it had left
+    // (its 3 s deadline, half a second in), not given up at the wake and not restarted.
     a.state.network.peers.reset_pair(&c.id());
     let pass = {
         let state = a.state.clone();
@@ -1218,9 +1219,9 @@ async fn a_dial_that_never_answers_does_not_stop_the_worker_and_a_wake_or_the_sw
     assert!(!pass.is_finished(), "the dial to c hangs");
     let woke = tokio::time::Instant::now();
     a.state.network.after_resume();
-    tokio::time::timeout(Duration::from_secs(2), pass).await.expect("the wake gave the hung dial up").unwrap();
-    assert!(woke.elapsed() < Duration::from_millis(1500), "{:?}", woke.elapsed());
-    assert_eq!(a.state.network.peers.status(&c.id()).failures, 0, "a dial given up for a wake is no failure of c");
+    tokio::time::timeout(Duration::from_secs(5), pass).await.expect("the reused dial ends within its remaining budget").unwrap();
+    assert!(woke.elapsed() > Duration::from_millis(1500), "not given up at the wake: {:?}", woke.elapsed());
+    assert!(woke.elapsed() < Duration::from_secs(4), "and not restarted with a fresh budget: {:?}", woke.elapsed());
 
     // c answers again (its daemon's worker opens its real listener): the switch, off and on, finds it at once.
     front.abort();
