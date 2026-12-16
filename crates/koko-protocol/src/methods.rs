@@ -2880,7 +2880,7 @@ method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMerge
 pub struct QueueEditLockParams {
     pub thread_id: ThreadId,
     pub id: MessageId,
-    pub session_id: Uuid,
+    pub session_id: uuid::Uuid,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueEditLockResult {
@@ -2894,7 +2894,7 @@ pub struct QueueEditLockResult {
 pub struct QueueEditUnlockParams {
     pub thread_id: ThreadId,
     pub id: MessageId,
-    pub session_id: Uuid,
+    pub session_id: uuid::Uuid,
     pub queue_version: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
