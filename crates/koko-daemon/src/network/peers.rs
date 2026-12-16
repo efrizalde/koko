@@ -26,7 +26,7 @@ use futures::{SinkExt, StreamExt};
 use koko_protocol::methods::*;
 use koko_protocol::*;
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -335,6 +335,13 @@ impl PeerLink {
         self.last_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).elapsed()
     }
 
+    /// Give the heartbeat clock back a gap this machine slept or stalled through (#600), so a
+    /// link is not declared dead for silence it could not have heard through.
+    fn absorb_gap(&self, gap: Duration) {
+        let mut last = self.last_frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *last += gap;
+    }
+
     pub fn close(&self) {
         self.closed.cancel();
         self.relays.close_all();
@@ -403,15 +410,32 @@ struct PeersInner {
     awaited: HashMap<String, (Instant, u32)>,
     /// When this machine last nudged a member that dials it.
     nudged_out: HashMap<String, Instant>,
-    /// Cancelled to give up every dial in flight: they started on a network that changed since.
+    /// Cancelled to give up every dial in flight: the pass limit, or the user switching the
+    /// network off and on. A wake, a stall and a tailnet change reuse dials instead (#600).
     attempts: CancellationToken,
     /// When the worker's pass that runs now started.
     pass_started: Option<Instant>,
+    /// Sleep and stall time absorbed so far (#600): in-flight deadlines extend by however
+    /// much of it landed while they ran, so they consume awake time only.
+    absorbed: Duration,
+    /// Last-known found state is retained until this awake-time deadline after a wake, while
+    /// the network is still coming back (#600). Authoritative removals ignore it.
+    resume_grace_until: Option<Instant>,
+    /// A server retry hint holds this member's next attempt back until then, across wakes
+    /// and backoff resets (#600).
+    retry_not_before: HashMap<String, Instant>,
 }
 
-#[derive(Default)]
 pub struct Peers {
     inner: Mutex<PeersInner>,
+    /// Wakes in-flight deadlines when a gap is absorbed, so they extend at once.
+    absorbed_notify: Arc<Notify>,
+}
+
+impl Default for Peers {
+    fn default() -> Self {
+        Peers { inner: Mutex::default(), absorbed_notify: Arc::new(Notify::new()) }
+    }
 }
 
 impl Peers {
@@ -549,8 +573,18 @@ impl Peers {
         let status = inner.status.entry(machine_id.to_string()).or_default();
         status.failures = status.failures.saturating_add(1);
         status.last_error = Some(error);
-        let wait = backoff(timing, status.failures);
+        let wait = backoff(timing, status.failures).max(hint_wait(&mut inner, machine_id));
         inner.next_attempt.insert(machine_id.to_string(), Instant::now() + wait);
+    }
+
+    /// A server asked for a pause before the next attempt (a retry hint, #600): hold the
+    /// member back that long, capped so a hint can never park it for good. The hold survives
+    /// wakes and backoff resets; `due` honors it directly.
+    pub(super) fn note_retry_hint(&self, machine_id: &str, hint: Duration) {
+        let until = Instant::now() + hint.min(MAX_RETRY_HINT);
+        let mut inner = self.lock();
+        let entry = inner.retry_not_before.entry(machine_id.to_string()).or_insert(until);
+        *entry = (*entry).max(until);
     }
 
     /// A failed attempt at a member Tailscale lists offline: the usual backoff, but never sooner than
@@ -560,15 +594,19 @@ impl Peers {
         let status = inner.status.entry(machine_id.to_string()).or_default();
         status.failures = status.failures.saturating_add(1);
         status.last_error = Some(error);
-        let wait = backoff(timing, status.failures).max(timing.offline_retry);
+        let wait = backoff(timing, status.failures).max(timing.offline_retry).max(hint_wait(&mut inner, machine_id));
         inner.next_attempt.insert(machine_id.to_string(), Instant::now() + wait);
     }
 
     /// How long until a member that failed is dialed again, and how many attempts failed: `None` when it is due.
     fn waiting(&self, machine_id: &str) -> Option<(Duration, u32)> {
         let inner = self.lock();
-        let at = inner.next_attempt.get(machine_id)?;
-        let left = at.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let left = [inner.next_attempt.get(machine_id), inner.retry_not_before.get(machine_id)]
+            .into_iter()
+            .flatten()
+            .map(|at| at.saturating_duration_since(now))
+            .max()?;
         (!left.is_zero()).then(|| (left, inner.status.get(machine_id).map_or(0, |status| status.failures)))
     }
 
@@ -595,13 +633,60 @@ impl Peers {
     }
 
     fn due(&self, machine_id: &str) -> bool {
-        self.lock().next_attempt.get(machine_id).is_none_or(|at| Instant::now() >= *at)
+        let inner = self.lock();
+        let now = Instant::now();
+        inner.next_attempt.get(machine_id).is_none_or(|at| now >= *at) && inner.retry_not_before.get(machine_id).is_none_or(|at| now >= *at)
     }
 
     /// When the soonest scheduled attempt is due.
     fn soonest_retry(&self) -> Option<Duration> {
         let now = Instant::now();
-        self.lock().next_attempt.values().filter(|at| **at > now).map(|at| *at - now).min()
+        let inner = self.lock();
+        inner.next_attempt.values().chain(inner.retry_not_before.values()).filter(|at| **at > now).map(|at| *at - now).min()
+    }
+
+    /// Absorb a sleep or stall gap (#600): retention clocks and heartbeat silence move
+    /// forward by the gap and in-flight deadlines extend by it, so budgets consume awake
+    /// time only. Backoff waits and retry hints are schedules, not budgets, and stay put;
+    /// credential and grant expiries are authoritative and are never extended here.
+    pub(super) fn absorb_gap(&self, gap: Duration) {
+        if gap.is_zero() {
+            return;
+        }
+        let links: Vec<Arc<PeerLink>> = {
+            let mut inner = self.lock();
+            inner.absorbed = inner.absorbed.saturating_add(gap);
+            for at in inner.probed.values_mut() {
+                *at += gap;
+            }
+            for entry in inner.found.values_mut() {
+                entry.probed_at += gap;
+            }
+            for at in inner.nudges.values_mut() {
+                *at += gap;
+            }
+            for (at, _) in inner.awaited.values_mut() {
+                *at += gap;
+            }
+            for at in inner.nudged_out.values_mut() {
+                *at += gap;
+            }
+            if let Some(at) = &mut inner.pass_started {
+                *at += gap;
+            }
+            if let Some(at) = &mut inner.resume_grace_until {
+                *at += gap;
+            }
+            inner.links.values().cloned().collect()
+        };
+        for link in links {
+            link.absorb_gap(gap);
+        }
+        self.absorbed_notify.notify_waiters();
+    }
+
+    fn absorbed_total(&self) -> Duration {
+        self.lock().absorbed
     }
 
     /// Keep a fresh answer for a node, or forget the node when it no longer answers: the next pass
@@ -715,17 +800,24 @@ impl Peers {
         }
     }
 
-    /// This machine woke from sleep: every wait its failed attempts earned while it slept is over,
-    /// the members that dial it are told it is back at once, and the tailnet is looked at afresh.
-    pub(super) fn after_resume(&self) {
+    /// This machine woke from sleep: every wait its failed attempts earned while it slept is
+    /// over, the members that dial it are told it is back at once, and the tailnet is looked
+    /// at afresh. Dials in flight are reused with their remaining awake budget (#600), a
+    /// server retry hint still holds its member back, and last-known found state is retained
+    /// until `grace_until` while the network comes back.
+    pub(super) fn after_resume(&self, grace_until: Instant) {
         self.reset_backoff();
         let mut inner = self.lock();
         inner.nudged_out.clear();
         inner.probed.clear();
         inner.awaited.clear();
-        // A dial that began before the sleep runs on a network that is gone; a timer does not run while the machine
-        // sleeps, so it would otherwise hold the pass for its whole deadline after the wake.
-        std::mem::take(&mut inner.attempts).cancel();
+        inner.resume_grace_until = Some(inner.resume_grace_until.map_or(grace_until, |at| at.max(grace_until)));
+    }
+
+    /// Whether the post-wake grace is still retaining last-known found state.
+    #[cfg(test)]
+    fn in_resume_grace(&self) -> bool {
+        self.lock().resume_grace_until.is_some_and(|at| Instant::now() < at)
     }
 
     /// Whether `signature` (of a fresh Tailscale status) differs from the one the last pass saw.
@@ -739,6 +831,15 @@ impl Peers {
         let inner = self.lock();
         members.iter().any(|id| inner.links.get(id).is_none_or(|link| link.is_closed()))
     }
+}
+
+/// The longest a server retry hint may hold a member back (#600).
+const MAX_RETRY_HINT: Duration = Duration::from_secs(600);
+
+/// How much of a member's retry hint is still to run, consuming it: a failure's wait is at
+/// least this long, however short the backoff schedule would be.
+fn hint_wait(inner: &mut PeersInner, machine_id: &str) -> Duration {
+    inner.retry_not_before.remove(machine_id).map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
 }
 
 /// `backoff_min * 2^(failures - 1)`, capped: 2, 4, 8 … 300 s with the defaults.
@@ -1368,11 +1469,39 @@ enum Attempt {
     GivenUp,
 }
 
-/// Run one dial within the timing's deadline, giving it up when `attempts` is cancelled.
-async fn bounded(attempts: &CancellationToken, deadline: Duration, dial: impl std::future::Future<Output = Result<(), String>>) -> Attempt {
+/// Run `future` within `limit` of awake time (#600): sleep or stall time absorbed while it
+/// runs extends the limit by that much, so the budget it had left is the budget it finishes
+/// with. `None` when the awake budget ran out.
+async fn absorb_timeout<T>(peers: &Peers, limit: Duration, future: impl std::future::Future<Output = T>) -> Option<T> {
+    let baseline = peers.absorbed_total();
+    let notify = peers.absorbed_notify.clone();
+    let started = tokio::time::Instant::now();
+    tokio::pin!(future);
+    loop {
+        let absorbed = peers.absorbed_total().saturating_sub(baseline);
+        let deadline = started + limit + absorbed;
+        tokio::select! {
+            result = &mut future => return Some(result),
+            _ = tokio::time::sleep_until(deadline) => {
+                // An absorb that landed after the deadline was computed extends it; only a
+                // deadline still in the past after recounting is a real timeout.
+                if tokio::time::Instant::now() >= started + limit + peers.absorbed_total().saturating_sub(baseline) {
+                    return None;
+                }
+            }
+            _ = notify.notified() => {}
+        }
+    }
+}
+
+/// Run one dial within the timing's deadline of awake time, giving it up only when the
+/// attempts token is cancelled (the pass limit, or the network switched off and on). A wake,
+/// a stall and a tailnet change reuse the dial instead of giving it up (#600).
+async fn bounded(peers: &Peers, deadline: Duration, dial: impl std::future::Future<Output = Result<(), String>>) -> Attempt {
+    let attempts = peers.attempts();
     tokio::select! {
-        result = tokio::time::timeout(deadline, dial) => Attempt::Done(
-            result.unwrap_or_else(|_| Err(format!("no answer within {} s; the attempt was given up", deadline.as_secs_f32())))
+        result = absorb_timeout(peers, deadline, dial) => Attempt::Done(
+            result.unwrap_or_else(|| Err(format!("no answer within {} s; the attempt was given up", deadline.as_secs_f32())))
         ),
         _ = attempts.cancelled() => Attempt::GivenUp,
     }
@@ -1592,9 +1721,9 @@ pub async fn run(state: AppState) {
     tokio::spawn(super::wake_watch::run(state.clone()));
     loop {
         network.peers.set_pass_started(Some(Instant::now()));
-        let retry = match tokio::time::timeout(PASS_LIMIT, pass(&state)).await {
-            Ok(retry) => retry,
-            Err(_) => {
+        let retry = match absorb_timeout(&network.peers, PASS_LIMIT, pass(&state)).await {
+            Some(retry) => retry,
+            None => {
                 tracing::warn!(target: SESSION_TARGET, limit_s = PASS_LIMIT.as_secs(), "a pass of the machine network ran past its limit; giving it up and starting over");
                 network.peers.give_up_attempts();
                 Some(network.timing.backoff_min)
@@ -1618,7 +1747,7 @@ pub async fn run(state: AppState) {
             }
             super::group_sync::reconcile(&state).await;
         };
-        if tokio::time::timeout(SPACES_LIMIT, spaces).await.is_err() {
+        if absorb_timeout(&network.peers, SPACES_LIMIT, spaces).await.is_none() {
             tracing::warn!(target: SESSION_TARGET, "syncing spaces with the other machines ran past its limit; going on");
         }
         let tick = if network.is_watching() { network.timing.tick_watching } else { network.timing.tick_idle };
@@ -1726,29 +1855,21 @@ pub async fn pass(state: &AppState) -> Option<Duration> {
         }
         // Every dial is bounded by the deadline, and all of them are given up when the network changes meanwhile, so one
         // that never answers cannot hold the worker (and every other member with it).
-        let attempts = network.peers.attempts();
         let deadline = network.timing.dial_deadline;
         let results = futures::stream::iter(dials)
-            .map(|(id, node, url)| {
-                let attempts = attempts.clone();
-                async move {
-                    let dialing = async {
-                        if node.online { dial(state, &id, &node).await } else { dial_listed_offline(state, &id, &node, url).await }
-                    };
-                    let result = bounded(&attempts, deadline, dialing).await;
-                    (id, !node.online, result)
-                }
+            .map(|(id, node, url)| async move {
+                let dialing =
+                    async { if node.online { dial(state, &id, &node).await } else { dial_listed_offline(state, &id, &node, url).await } };
+                let result = bounded(&network.peers, deadline, dialing).await;
+                (id, !node.online, result)
             })
             .buffer_unordered(MAX_CONCURRENT_PROBES)
             .collect::<Vec<_>>()
             .await;
         let url_results = futures::stream::iter(url_dials)
-            .map(|(id, url)| {
-                let attempts = attempts.clone();
-                async move {
-                    let result = bounded(&attempts, deadline, super::dial_out::dial(state, &id, &url)).await;
-                    (id, false, result)
-                }
+            .map(|(id, url)| async move {
+                let result = bounded(&network.peers, deadline, super::dial_out::dial(state, &id, &url)).await;
+                (id, false, result)
             })
             .buffer_unordered(MAX_CONCURRENT_PROBES)
             .collect::<Vec<_>>()
@@ -1757,7 +1878,7 @@ pub async fn pass(state: &AppState) -> Option<Duration> {
             let result = match attempt {
                 Attempt::Done(result) => result,
                 Attempt::GivenUp => {
-                    tracing::info!(target: SESSION_TARGET, machine = %id, "gave up a dial: the network changed while it ran; dialing again now");
+                    tracing::info!(target: SESSION_TARGET, machine = %id, "gave up a dial: the pass was restarted while it ran; dialing again now");
                     network.wake();
                     continue;
                 }
@@ -1845,7 +1966,12 @@ async fn discover(state: &AppState, status: &TsStatus) {
         // Members are never "found"; nodes that left the tailnet are dropped. A node whose machine
         // was removed is found again (a rejoined machine has a new key); only a click adds it (§2.6).
         let known: Vec<String> = projection.members().filter_map(|(_, entry)| entry.descriptor.ts_node_id.clone()).collect();
-        inner.found.retain(|node_id, _| !known.contains(node_id) && status.peer(node_id).is_some_and(|peer| peer.online));
+        // Last-known found state survives a wake plus a brief network outage (#600): during
+        // the post-wake grace a node the tailnet cannot list yet is retained, not discarded
+        // as stale. A node that became a member is still dropped here, and one whose machine
+        // was removed is dropped just below: authoritative state ignores the grace.
+        let in_grace = inner.resume_grace_until.is_some_and(|at| Instant::now() < at);
+        inner.found.retain(|node_id, _| !known.contains(node_id) && (in_grace || status.peer(node_id).is_some_and(|peer| peer.online)));
         // What answered as a machine that was removed is stale: that node may have rejoined with a new
         // identity (§2.6), so it is looked at again now.
         let stale: Vec<String> = inner
@@ -2023,24 +2149,82 @@ mod tests {
     }
 
     #[test]
-    fn a_dial_is_bounded_by_its_deadline_and_given_up_when_the_network_changes() {
+    fn a_dial_is_bounded_by_its_awake_deadline_and_a_wake_reuses_it() {
         tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
-            let attempts = CancellationToken::new();
+            let peers = Peers::default();
             let hung = std::future::pending::<Result<(), String>>();
             let started = Instant::now();
-            let Attempt::Done(Err(error)) = bounded(&attempts, Duration::from_millis(100), hung).await else { panic!("a failure") };
+            let Attempt::Done(Err(error)) = bounded(&peers, Duration::from_millis(100), hung).await else { panic!("a failure") };
             assert!(error.contains("no answer"), "{error}");
             assert!(started.elapsed() < Duration::from_secs(2));
 
-            let peers = Peers::default();
-            let attempts = peers.attempts();
-            let waiting = tokio::spawn(async move { bounded(&attempts, Duration::from_secs(60), std::future::pending()).await });
+            // A pre-check started before a gap completes after it with only its remaining
+            // awake budget: the gap is absorbed, so work that needs 300 ms of awake time
+            // inside a 200 ms budget plus a 500 ms absorbed gap still completes.
+            let peers = Arc::new(Peers::default());
+            let dial = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Ok(())
+            };
+            let waiting = {
+                let peers = peers.clone();
+                tokio::spawn(async move { bounded(&peers, Duration::from_millis(200), dial).await })
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            peers.after_resume(Instant::now() + Duration::from_secs(60));
+            assert!(!waiting.is_finished(), "a wake reuses the dial in flight, it does not give it up");
+            peers.absorb_gap(Duration::from_millis(500));
+            let done = tokio::time::timeout(Duration::from_secs(2), waiting).await.expect("completes").unwrap();
+            assert!(matches!(done, Attempt::Done(Ok(()))), "the remaining awake budget was enough");
+
+            // Only the explicit restart gives a dial up, and it is not a failure.
+            let peers = Arc::new(Peers::default());
+            let waiting = {
+                let peers = peers.clone();
+                tokio::spawn(async move { bounded(&peers, Duration::from_secs(60), std::future::pending()).await })
+            };
             tokio::task::yield_now().await;
-            peers.after_resume();
+            peers.give_up_attempts();
             let given_up = tokio::time::timeout(Duration::from_secs(2), waiting).await.expect("given up at once").unwrap();
-            assert!(matches!(given_up, Attempt::GivenUp), "a wake is not a failure of the member");
+            assert!(matches!(given_up, Attempt::GivenUp));
             assert!(!peers.attempts().is_cancelled(), "the next pass dials with a fresh token");
         });
+    }
+
+    #[test]
+    fn a_server_retry_hint_holds_across_a_wake_and_is_capped() {
+        let timing = Timing::default();
+        let peers = Peers::default();
+        peers.note_retry_hint("m", Duration::from_secs(120));
+        peers.fail("m", &timing, "refused".into());
+        assert!(!peers.due("m"));
+        assert!(peers.soonest_retry().unwrap() > Duration::from_secs(100), "the hint, not the 2 s backoff");
+        // A wake resets backoff waits, never a server retry hint.
+        peers.after_resume(Instant::now() + Duration::from_secs(60));
+        assert!(!peers.due("m"), "the hint survives the wake");
+        // An absurd hint is capped.
+        peers.note_retry_hint("n", Duration::from_secs(86_400));
+        let wait = peers.waiting("n").unwrap().0;
+        assert!(wait <= MAX_RETRY_HINT && wait > Duration::from_secs(500), "{wait:?}");
+    }
+
+    #[test]
+    fn absorbing_a_gap_moves_retention_clocks_but_not_schedules() {
+        let timing = Timing::default();
+        let peers = Peers::default();
+        peers.fail("m", &timing, "refused".into());
+        let retry_before = peers.soonest_retry().unwrap();
+        {
+            let mut inner = peers.lock();
+            inner.probed.insert("node".into(), Instant::now() - Duration::from_secs(500));
+            inner.pass_started = Some(Instant::now() - Duration::from_secs(500));
+        }
+        peers.absorb_gap(Duration::from_secs(400));
+        let inner = peers.lock();
+        assert!(inner.probed["node"].elapsed() < Duration::from_secs(150), "the probe answer is 100 s old in awake time");
+        assert!(inner.pass_started.unwrap().elapsed() < Duration::from_secs(150));
+        drop(inner);
+        assert!(peers.soonest_retry().unwrap() <= retry_before, "a backoff schedule is not pushed out by a gap");
     }
 
     #[test]
@@ -2242,8 +2426,8 @@ mod tests {
         assert!(peers.soonest_retry().unwrap() > Duration::from_secs(25));
         assert!(peers.nudge_out_due("d", Duration::from_secs(30)));
         assert!(!peers.nudge_out_due("d", Duration::from_secs(30)));
-        peers.after_resume();
-        assert!(peers.due("m") && peers.due("n") && peers.status("m").failures == 0);
+        peers.after_resume(Instant::now() + Duration::from_secs(60));
+        assert!(peers.due("m") && peers.in_resume_grace() && peers.due("n") && peers.status("m").failures == 0);
         assert!(peers.nudge_out_due("d", Duration::from_secs(30)), "the member that dials this one hears at once");
     }
 
