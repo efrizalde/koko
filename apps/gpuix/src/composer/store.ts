@@ -10,6 +10,7 @@ import { queuedCreate, type MachineChoice } from '../../../../packages/koko-clie
 import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../../../packages/koko-client/src/queueMove.ts'
 import { previousQueuedId } from '../../../../packages/koko-client/src/queueMerge.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
+import { isSteerTurnEnded, runningTurnId } from '../../../../packages/koko-client/src/steering.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
@@ -446,7 +447,7 @@ export async function loadQueue(threadId: ThreadId) {
  * a rejection stays on that block as "Not sent" with Retry (`pending.ts`). A queued follow-up joins the queue list at
  * once and rejects (the composer gets the text back) when `queue.add` fails. */
 /** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`). */
-export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer'): Promise<string> {
+export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer', fromQueue = false): Promise<string> {
   // A new chat the daemon has not made yet has no queue to join: a follow-up typed while it starts
   // (or while its failure shows) goes as a pending send behind the first prompt (`deliverPending`),
   // so it can neither overtake it nor replace it, and a failed create keeps it as a bubble.
@@ -481,7 +482,15 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
     if (threadClient(threadId) === client) await loadQueue(threadId)
     return item.id
   }
-  const send: PendingSend = { id: crypto.randomUUID(), threadId, message, at: new Date().toISOString(), delivery, state: 'sending' }
+  // A composer steer names the running turn it means to join, from the open
+  // transcript's tail: if that turn ended in flight, the daemon refuses it
+  // before recording anything and it queues behind the follow-ups instead of
+  // starting a turn ahead of them. A follow-up steered out of the queue
+  // (`fromQueue`) stays unnamed: it already held its place in line, and the
+  // follow-up fallback is what keeps that place if the turn just ended.
+  const open = getState().open
+  const expectedTurnId = delivery === 'steer' && !fromQueue && open.thread?.id === threadId ? runningTurnId(open.blocks, open.thread.status) : undefined
+  const send: PendingSend = { id: crypto.randomUUID(), threadId, message, at: new Date().toISOString(), delivery, state: 'sending', ...(expectedTurnId ? { expectedTurnId } : {}) }
   addPending(send)
   const before = inflight.get(threadId)
   if (delivery === 'steer') { void (before ?? Promise.resolve()).then(() => deliverPending(send)); return send.id }
@@ -539,9 +548,14 @@ async function deliverPending(send: PendingSend) {
         if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
       }
     } else if (send.delivery === 'send') await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
-    else await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message })
+    else await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message, ...(send.expectedTurnId ? { expected_turn_id: send.expectedTurnId } : {}) })
     updatePending(send.threadId, send.id, { state: 'accepted' })
   } catch (e) {
+    // A named steer whose turn ended was refused before anything was
+    // recorded: queue it behind the follow-ups already waiting, in the
+    // order it was sent, instead of leaving a failed bubble to retry ahead
+    // of them.
+    if (send.delivery === 'steer' && isSteerTurnEnded(e)) return requeueRefusedSteer(send)
     // The thread's machine is away: the message (a send or a steer alike) waits in the outbox and
     // goes when the machine returns, shown waiting only after the local queue write lands.
     const machine = e instanceof OfflineError ? machineOfThreadId(send.threadId) : undefined
@@ -562,15 +576,34 @@ async function deliverPending(send: PendingSend) {
   }
 }
 
+/** Queue a refused named steer behind the waiting follow-ups under its own id. A failure
+ * stays a failed bubble whose Retry queues it again, never a send ahead of the line. */
+async function requeueRefusedSteer(send: PendingSend) {
+  try {
+    await rpc(send.threadId).call('queue.add', { id: send.id, thread_id: send.threadId, message: send.message })
+  } catch (e) {
+    updatePending(send.threadId, send.id, { state: 'failed', error: sendFailure(e) })
+    return
+  }
+  patch((d) => {
+    const queued = d.queued[send.threadId] ?? []
+    return queued.some((m) => m.id === send.id) ? {} : { queued: { ...d.queued, [send.threadId]: [...queued, { id: send.id, thread_id: send.threadId, message: send.message }] } }
+  })
+  removePending(send.threadId, send.id)
+  await loadQueue(send.threadId)
+}
+
 /** Retry a failed send with its own id: a daemon that did accept it answers with the same turn (`turn_started_receipt`). A
- * steer whose turn has ended goes as a normal send. */
+ * steer whose turn has ended goes as a normal send, unless it named its turn: then it queues in line. */
 export function retryPending(threadId: ThreadId, id: string) {
   const send = pendingFor(threadId).find((p) => p.id === id && p.state === 'failed')
   if (!send) return
   const thread = getState().threads.find((t) => t.id === threadId) ?? getState().open.thread
   const live = thread?.status === 'running' || thread?.status === 'awaiting-approval'
-  const next: PendingSend = { ...send, delivery: send.delivery === 'steer' && !live ? 'send' : send.delivery, state: 'sending', error: undefined, dismissed: false }
+  const next: PendingSend = { ...send, delivery: send.delivery === 'steer' && !live && !send.expectedTurnId ? 'send' : send.delivery, state: 'sending', error: undefined, dismissed: false }
   addPending(next)
+  // A named steer retries as a steer: the daemon answers its receipt if it
+  // did record it, and refuses it for requeueing if its turn has ended.
   if (next.delivery === 'send') track(threadId, deliverPending(next))
   else void deliverPending(next)
 }
@@ -876,7 +909,7 @@ export function requestEditFromHere(threadId: ThreadId, draft: EditFromHereDraft
  *  then goes as a normal send (`deliverPending`). */
 export async function steerQueued(threadId: ThreadId, item: QueuedMessage) {
   await removeQueued(threadId, item.id)
-  await sendToThread(threadId, item.message, 'steer')
+  await sendToThread(threadId, item.message, 'steer', true)
 }
 
 export async function interruptThread(threadId: ThreadId) {

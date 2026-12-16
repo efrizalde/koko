@@ -2445,10 +2445,11 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Steer { thread, prompt } => {
             let result = client
-                .call::<ThreadsSteer>(QueuedMessage {
+                .call::<ThreadsSteer>(ThreadsSteerParams {
                     thread_id: thread.parse()?,
                     id: uuid::Uuid::now_v7(),
                     message: UserMessage::text(join_prompt(prompt)?),
+                    expected_turn_id: None,
                 })
                 .await?;
             println!("{}", serde_json::to_string_pretty(&result)?);

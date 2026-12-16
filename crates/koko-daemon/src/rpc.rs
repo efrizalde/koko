@@ -808,10 +808,10 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.send_subagent_message_to_parent(p).await.map_err(bad)?)
         }
         ThreadsSteer::NAME => {
-            let p: QueuedMessage = parse(params)?;
+            let p: ThreadsSteerParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
-            ok(state.orchestrator.steer(p).await.map_err(bad)?)
+            ok(state.orchestrator.steer_named(p).await.map_err(bad)?)
         }
         ThreadNotesGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;

@@ -1190,6 +1190,30 @@ impl std::fmt::Display for QueueMergeRefused {
 
 impl std::error::Error for QueueMergeRefused {}
 
+/// `Problem.subject` of a steer that named its turn (`expected_turn_id`) and
+/// was refused because that turn is no longer the running one
+/// (`packages/koko-client/src/problems.ts`). The client tells it apart from a
+/// transport failure and queues the message behind its follow-ups instead of
+/// letting it start a turn ahead of them.
+pub(crate) const STEER_TURN_ENDED_SUBJECT: &str = "steer_turn_ended";
+
+/// A named steer whose turn ended, or whose provider would not take it into
+/// that turn. Typed so the RPC layer answers with a conflict `Problem` the
+/// client resolves by requeueing in its own order. The message is never
+/// recorded before this refusal, so the same id can queue right after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SteerTurnEnded {
+    pub expected_turn_id: TurnId,
+}
+
+impl std::fmt::Display for SteerTurnEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("That turn has ended, so your message was not steered into it. Queue it to keep it in line.")
+    }
+}
+
+impl std::error::Error for SteerTurnEnded {}
+
 /// Whether a queued message is the user's own follow-up, the only kind a
 /// merge may fold: a relayed thread message, a delegated-results batch, or
 /// a Koko-added row carries delivery semantics of its own.
@@ -3880,12 +3904,43 @@ impl Orchestrator {
 
     /// Deliver new user input within the current native turn. The turn gate also
     /// serializes retries, so a lost RPC reply does not send the prompt twice.
+    /// Test shorthand for an unnamed client steer; the RPC path is `steer_named`.
+    #[cfg(test)]
     pub async fn steer(&self, params: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
+        self.steer_named(methods::ThreadsSteerParams {
+            id: params.id,
+            thread_id: params.thread_id,
+            message: params.message,
+            expected_turn_id: None,
+        })
+        .await
+    }
+
+    /// `steer` for a client call, which may name the turn it intends to join
+    /// (`expected_turn_id`): a named steer is refused before it is recorded
+    /// when that turn is no longer running, so the client can queue the
+    /// message in its own order instead of it jumping ahead as a follow-up.
+    pub async fn steer_named(&self, params: methods::ThreadsSteerParams) -> Result<methods::ThreadsSendResult> {
         // A steer is new input: during a drain it is refused retryably while
         // the turn it would steer finishes (#305).
         self.inner.drain.refuse_if_closed()?;
         self.ensure_attachments_here(&params.message)?;
-        self.steer_from(params, SteerSource::Client).await
+        let expected_turn_id = params.expected_turn_id;
+        self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
+    }
+
+    /// The refusal a named steer gets when `expected` is not the turn running
+    /// now, checked against the live session's turn. `None` when it is.
+    async fn named_turn_refusal(&self, thread_id: ThreadId, expected: TurnId) -> Option<SteerTurnEnded> {
+        let refused = Some(SteerTurnEnded { expected_turn_id: expected });
+        let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else {
+            return refused;
+        };
+        let turn = live.turn.lock().await;
+        match turn.as_ref().filter(|turn| !turn.completed && turn.internal.is_none()) {
+            Some(active) if active.id == expected => None,
+            _ => refused,
+        }
     }
 
     /// When a running session declines a live steer (`DriverError::SteerFallback`),
@@ -3903,7 +3958,12 @@ impl Orchestrator {
         }
     }
 
-    pub(super) async fn steer_from(&self, mut params: methods::QueuedMessage, source: SteerSource) -> Result<methods::ThreadsSendResult> {
+    pub(super) async fn steer_from(
+        &self,
+        mut params: methods::QueuedMessage,
+        source: SteerSource,
+        expected_turn_id: Option<TurnId>,
+    ) -> Result<methods::ThreadsSendResult> {
         self.ensure_not_subagent(params.thread_id)?;
         self.ensure_not_inbound(params.thread_id)?;
         anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
@@ -3939,14 +3999,29 @@ impl Orchestrator {
         if let Some(result) = receipt()? {
             return Ok(result);
         }
+        // A named steer is checked before anything is recorded for it, so a
+        // refusal leaves the message free to queue under the same id. The
+        // delivery checks under the steer gate below re-check it, since the
+        // turn can end while this call waits.
+        if let Some(expected) = expected_turn_id
+            && let Some(refusal) = self.named_turn_refusal(params.thread_id, expected).await
+        {
+            return Err(refusal.into());
+        }
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         let target = {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
             let saved = self.inner.store.meta_get(&format!("steer_request:{}", params.id))?;
             if let Some(saved) = saved {
-                let original: methods::QueuedMessage = serde_json::from_str(&saved)?;
+                let original: methods::ThreadsSteerParams = serde_json::from_str(&saved)?;
+                let request = methods::ThreadsSteerParams {
+                    id: params.id,
+                    thread_id: params.thread_id,
+                    message: params.message.clone(),
+                    expected_turn_id,
+                };
                 anyhow::ensure!(
-                    serde_json::to_value(&original)? == serde_json::to_value(&params)?,
+                    serde_json::to_value(&original)? == serde_json::to_value(&request)?,
                     "Message id already belongs to another steering request."
                 );
                 serde_json::from_str(
@@ -3959,6 +4034,12 @@ impl Orchestrator {
             } else {
                 let target = self.thread_target(thread.id)?.target;
                 if self.target_differs(&thread, &target)? {
+                    // A named steer joins the turn it named or not at all:
+                    // restarting that turn on the new target is not joining
+                    // it, so it is refused and the client queues it in order.
+                    if let Some(expected) = expected_turn_id {
+                        return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                    }
                     // Restarting the turn on the new target is the user's call;
                     // Koko's own deliveries wait for that turn in the queue.
                     anyhow::ensure!(
@@ -3971,7 +4052,15 @@ impl Orchestrator {
                     receiving.provider = target.provider.clone();
                     self.validate_permission_recorded(&thread, &receiving, mode)?;
                     self.inner.store.meta_set_many(&[
-                        (&format!("steer_request:{}", params.id), &serde_json::to_string(&params)?),
+                        (
+                            &format!("steer_request:{}", params.id),
+                            &serde_json::to_string(&methods::ThreadsSteerParams {
+                                id: params.id,
+                                thread_id: params.thread_id,
+                                message: params.message.clone(),
+                                expected_turn_id,
+                            })?,
+                        ),
                         (&format!("steer_target:{}", params.id), &serde_json::to_string(&target)?),
                         (&format!("steer_permission:{}", params.id), &serde_json::to_string(&mode)?),
                     ])?;
@@ -4019,16 +4108,20 @@ impl Orchestrator {
                 .await;
         }
         if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            if let Some(expected) = expected_turn_id {
+                return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+            }
             return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
         }
-        let live = self
-            .inner
-            .sessions
-            .lock()
-            .await
-            .get(&params.thread_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("The agent is still starting. Try steering again in a moment, or queue this message."))?;
+        let live = match self.inner.sessions.lock().await.get(&params.thread_id).cloned() {
+            Some(live) => live,
+            None => {
+                if let Some(expected) = expected_turn_id {
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                }
+                return Err(anyhow!("The agent is still starting. Try steering again in a moment, or queue this message."));
+            }
+        };
         let _steer_gate = live.steers.gate.lock().await;
         if !live.session.steer_may_pend() {
             let mut turn = live.turn.lock().await;
@@ -4037,10 +4130,13 @@ impl Orchestrator {
             }
             // A handoff turn is Koko's own, and a refresh that began meanwhile
             // (checked again under the turn lock) refuses steering.
-            let active = turn
-                .as_ref()
-                .filter(|turn| !turn.completed && turn.internal.is_none())
-                .ok_or_else(|| anyhow!("This turn has ended. Send your message to start the next turn."))?;
+            let active = turn.as_ref().filter(|turn| !turn.completed && turn.internal.is_none());
+            let Some(active) = active.filter(|active| expected_turn_id.is_none_or(|expected| active.id == expected)) else {
+                if let Some(expected) = expected_turn_id {
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                }
+                return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
+            };
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
             live.touch();
             let active_id = active.id;
@@ -4067,6 +4163,12 @@ impl Orchestrator {
                 }
                 Err(koko_drivers::DriverError::SteerFallback) if source == SteerSource::Client => {
                     drop(turn);
+                    // A named steer the provider will not take into its turn
+                    // is refused, never delivered as a follow-up ahead of
+                    // the client's queued order.
+                    if let Some(expected) = expected_turn_id {
+                        return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                    }
                     return self.fallback_steer_to_followup(params).await;
                 }
                 Err(error) => return Err(error.into()),
@@ -4082,15 +4184,26 @@ impl Orchestrator {
             let turn = live.turn.lock().await;
             // A handoff turn is Koko's own, and a refresh that began meanwhile
             // (checked again under the turn lock) refuses steering.
-            let active = turn
-                .as_ref()
-                .filter(|turn| !turn.completed && turn.internal.is_none())
-                .ok_or_else(|| anyhow!("This turn has ended. Send your message to start the next turn."))?;
+            let active = turn.as_ref().filter(|turn| !turn.completed && turn.internal.is_none());
+            let Some(active) = active.filter(|active| expected_turn_id.is_none_or(|expected| active.id == expected)) else {
+                if let Some(expected) = expected_turn_id {
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                }
+                return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
+            };
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
             live.touch();
             active.id
         };
         let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+        // Delivery re-checks a named steer before handing it to the provider:
+        // the turn may have ended (and another begun) while the provider
+        // message was being built, and nothing is recorded yet.
+        if let Some(expected) = expected_turn_id
+            && let Some(refusal) = self.named_turn_refusal(params.thread_id, expected).await
+        {
+            return Err(refusal.into());
+        }
         let steer_id = params.id.to_string();
         let seq = live.steers.next_seq.fetch_add(1, Ordering::Relaxed);
         live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner()).insert(
@@ -4175,6 +4288,15 @@ impl Orchestrator {
                     && let Some(result) = receipt()?
                 {
                     return Ok(result);
+                }
+                // As above: a named steer is refused for the client to
+                // requeue in order, unless a settlement already recorded it
+                // (a revert appends it behind the queue, which is in order).
+                if let Some(expected) = expected_turn_id {
+                    if let Some(result) = receipt()? {
+                        return Ok(result);
+                    }
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
                 }
                 self.fallback_steer_to_followup(params).await
             }
@@ -12098,6 +12220,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_steer_joins_its_turn_and_refuses_another_before_recording() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+        let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("initial request")).await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A follow-up already waiting in line, sent before the steer below.
+        let queued = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued first") };
+        fixture.orchestrator.enqueue(queued.clone()).unwrap();
+
+        let named = |id: MessageId, text: &str, expected_turn_id: TurnId| methods::ThreadsSteerParams {
+            id,
+            thread_id: thread.id,
+            message: UserMessage::text(text),
+            expected_turn_id: Some(expected_turn_id),
+        };
+        let accepted = fixture.orchestrator.steer_named(named(Uuid::now_v7(), "Steer this turn", turn_id)).await.unwrap();
+        assert_eq!(accepted.turn_id, turn_id);
+        assert!(!accepted.queued);
+
+        // Naming a turn that is not the running one refuses before recording:
+        // no steered event, no queue row, no follow-up turn ahead of the line.
+        let refused_id = Uuid::now_v7();
+        let error = fixture.orchestrator.steer_named(named(refused_id, "too late", Uuid::now_v7())).await.unwrap_err();
+        assert!(error.downcast_ref::<super::SteerTurnEnded>().is_some(), "{error:#}");
+        let events = fixture.store.events_for_thread(thread.id).unwrap();
+        assert!(
+            !events.iter().any(|ev| matches!(&ev.payload, EventPayload::MessageSteered { message_id, .. } if *message_id == refused_id)),
+            "a refused named steer is not recorded"
+        );
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(), vec![queued.id]);
+
+        // The client queues the same id behind the waiting follow-up, in order.
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: refused_id, thread_id: thread.id, message: UserMessage::text("too late") })
+            .unwrap();
+        assert_eq!(
+            fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![queued.id, refused_id]
+        );
+    }
+
+    #[tokio::test]
+    async fn named_steer_refuses_after_its_turn_ended_and_provider_decline() {
+        // The named turn already ended.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, _) = fixture.park_recording(&thread, Instant::now()).await;
+        let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("initial request")).await.unwrap();
+        live.turn_ready.notified().await;
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+        let late_id = Uuid::now_v7();
+        let error = fixture
+            .orchestrator
+            .steer_named(methods::ThreadsSteerParams {
+                id: late_id,
+                thread_id: thread.id,
+                message: UserMessage::text("too late"),
+                expected_turn_id: Some(turn_id),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<super::SteerTurnEnded>().is_some(), "{error:#}");
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "nothing is recorded for a refused steer");
+        // The same id can queue right after, as the client does on refusal.
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: late_id, thread_id: thread.id, message: UserMessage::text("too late") })
+            .unwrap();
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
+
+        // The provider declines a named steer into its running turn: a
+        // validation refusal, not a follow-up delivered ahead of the queue.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let live = fixture
+            .active_session(
+                &thread,
+                TestSession { messages: messages.clone(), steer_fallback: true, steer_may_pend: true, ..Default::default() },
+            )
+            .await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let declined_id = Uuid::now_v7();
+        let error = fixture
+            .orchestrator
+            .steer_named(methods::ThreadsSteerParams {
+                id: declined_id,
+                thread_id: thread.id,
+                message: UserMessage::text("join this turn"),
+                expected_turn_id: Some(turn_id),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<super::SteerTurnEnded>().is_some(), "{error:#}");
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty());
+        assert!(messages.lock().await.is_empty(), "the declined steer never reached the provider as a message");
+    }
+
+    #[tokio::test]
     async fn steer_fallback_queues_followup_and_delivers_on_next_turn() {
         assert!(super::delegation::harness_supports_steer(ProviderKind::Cursor));
         // agy acp takes a message inside a running turn; its -p fallback answers with this same queued path.
@@ -12165,6 +12395,7 @@ mod tests {
                 .steer_from(
                     methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("internal") },
                     super::SteerSource::Koko,
+                    None,
                 )
                 .await
                 .is_err()
@@ -12788,7 +13019,7 @@ mod tests {
         };
         fixture.store.thread_message_insert(&record).unwrap();
         let queued = methods::QueuedMessage { id: record.id, thread_id: thread.id, message: UserMessage::text("Also check the docs") };
-        let sent = fixture.orchestrator.steer_from(queued.clone(), super::SteerSource::Koko).await.unwrap();
+        let sent = fixture.orchestrator.steer_from(queued.clone(), super::SteerSource::Koko, None).await.unwrap();
         assert!(!sent.queued);
         // What `deliver_thread_message` records for a steer that returned as taken.
         fixture.orchestrator.message_transition(record.id, &[ThreadMessageState::Held], ThreadMessageState::Steered).unwrap();

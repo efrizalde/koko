@@ -5624,6 +5624,18 @@ export interface QueuedMessage {
   blocked_reason?: string;
 }
 
+/** A steer into a thread's running turn. With `expected_turn_id` set, the daemon refuses it
+ * before recording it (conflict problem, subject `steer_turn_ended`) when that turn is no
+ * longer running, instead of letting it become a follow-up ahead of the client's queued
+ * order; the client then queues it behind its follow-ups. Absent behaves as always. An
+ * older daemon ignores the unknown field; on `queue.add` it is likewise ignored. */
+export interface ThreadsSteerParams {
+  id: MessageId;
+  thread_id: ThreadId;
+  message: UserMessage;
+  expected_turn_id?: TurnId;
+}
+
 /** One queued message the daemon is holding, and why. */
 export interface QueueBlocked {
   message_id: MessageId;
@@ -6776,7 +6788,7 @@ export interface Methods {
   "subagents.send": [QueuedMessage, SubagentMessage];
   "subagents.messages": [ThreadsInterruptParams, SubagentMessage[]];
   "subagents.send_to_parent": [SubagentMessageActionParams, SubagentMessage];
-  "threads.steer": [QueuedMessage, ThreadsSendResult];
+  "threads.steer": [ThreadsSteerParams, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];

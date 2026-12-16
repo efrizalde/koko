@@ -2568,7 +2568,30 @@ pub struct ThreadRecapState {
 }
 method!(ThreadRecapGet, "threads.recap.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadRecapState);
 method!(ThreadRecapGenerate, "threads.recap.generate", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadRecapState);
-method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), QueuedMessage, ThreadsSendResult);
+/// A steer into a thread's running turn: a [`QueuedMessage`] plus the turn it
+/// means to join. With `expected_turn_id` set, the daemon refuses the steer
+/// before recording it (a conflict problem, subject `steer_turn_ended`) when
+/// that turn is no longer running or a different turn is, instead of letting
+/// the message become a follow-up ahead of the client's queued order; the
+/// client then queues it behind its follow-ups. Absent, the steer behaves as
+/// it always has. An older daemon ignores the unknown field and answers as
+/// today; on `queue.add` the field is likewise ignored, never an error.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsSteerParams {
+    pub id: MessageId,
+    pub thread_id: ThreadId,
+    pub message: UserMessage,
+    /// The running turn this steer intends to join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_turn_id: Option<TurnId>,
+}
+impl ThreadsSteerParams {
+    /// The message alone, as the queue and the transcript record it.
+    pub fn queued_message(&self) -> QueuedMessage {
+        QueuedMessage { id: self.id, thread_id: self.thread_id, message: self.message.clone() }
+    }
+}
+method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), ThreadsSteerParams, ThreadsSendResult);
 method!(SubagentsSend, "subagents.send", Some(Scope::OrchestrationOperate), QueuedMessage, SubagentMessage);
 method!(SubagentsMessages, "subagents.messages", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Vec<SubagentMessage>);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -2138,7 +2138,7 @@ impl Orchestrator {
                 && self.inner.store.queue_list(Some(thread_id))?.is_empty();
             if safe {
                 let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone() };
-                match self.steer_from(queued_message, super::SteerSource::Koko).await {
+                match self.steer_from(queued_message, super::SteerSource::Koko, None).await {
                     Ok(sent) if !sent.queued => {
                         return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
                     }
