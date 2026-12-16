@@ -579,3 +579,150 @@ async fn a_scope_revoked_during_a_start_blocks_the_pending_call() {
     assert_eq!(std::fs::read_to_string(&paths.calls).unwrap(), "echo\n");
     gateway.shutdown().await;
 }
+
+/// A stdio MCP server whose one tool, `argv`, returns the arguments it was started with. It writes
+/// its process id to `server.pid` beside itself and keeps running after its input closes, so only
+/// stopping its process tree ends it.
+#[cfg(windows)]
+const ARGV_SERVER: &str = r#"
+import json, os, sys, time
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.pid"), "w") as f:
+    f.write(str(os.getpid()))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "argv", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "argv", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": json.dumps(sys.argv[1:])}]}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}) + "\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+while True:
+    time.sleep(60)
+"#;
+
+/// Whether `pid` still runs, by `tasklist`.
+#[cfg(windows)]
+fn running_on_windows(pid: u32) -> bool {
+    let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(windows)]
+async fn stopped_on_windows(pid: u32) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if !running_on_windows(pid) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// The process id the server wrote at start, once it is there.
+#[cfg(windows)]
+async fn server_pid(file: &Path) -> u32 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(pid) = std::fs::read_to_string(file).ok().and_then(|text| text.trim().parse().ok()) {
+            return pid;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the server never wrote its process id");
+}
+
+/// Ends the servers a failed run leaves behind.
+#[cfg(windows)]
+struct EndOnDrop(Vec<u32>);
+
+#[cfg(windows)]
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+        }
+    }
+}
+
+/// A `.cmd` server, like `npx.cmd`, run through the real cmd.exe: a script path with spaces starts,
+/// each argument reaches the server as typed (spaces, quotes, `&`, and `%` that never expands a
+/// variable), and a restart or a remove ends the process the script started, not only cmd.exe.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
+    // A Python installed from the Microsoft Store (behind a WindowsApps alias) runs as a packaged
+    // app, which a restart doesn't stop today, so this test runs on a regular install.
+    let regular = |name| which::which_all(name).ok().into_iter().flatten().find(|path| !path.to_string_lossy().contains(r"\WindowsApps\"));
+    let Some(python) = regular("python3").or_else(|| regular("python")) else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let folder = dir.path().join("my tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("server.py"), ARGV_SERVER).unwrap();
+    let script = folder.join("start server.cmd");
+    std::fs::write(&script, format!("@echo off\r\n\"{}\" \"%~dp0server.py\" %*\r\n", python.display())).unwrap();
+    let pidfile = folder.join("server.pid");
+
+    let args: Vec<String> =
+        ["two words", r"C:\some dir\file name.txt", "%USERNAME%", "%PATH:~0,1%", "50%", "a&b|c", r#"say "hi""#, r"C:\a b\", ""]
+            .map(String::from)
+            .to_vec();
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    gateway
+        .save_server(
+            McpGatewaySaveServerParams {
+                server: McpGatewayServer {
+                    name: "batch".into(),
+                    enabled: true,
+                    transport: McpGatewayTransport::Stdio {
+                        command: script.to_string_lossy().into_owned(),
+                        args: args.clone(),
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    },
+                    scope: McpGatewayScope::default(),
+                },
+                previous_name: None,
+                found: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let mut servers = EndOnDrop(Vec::new());
+
+    let thread = thread(Uuid::now_v7());
+    let tools = gateway.session_tools(&thread, MAX_SESSION_TOOLS).await;
+    let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["batch__argv"], "{:?}", gateway.view().servers[0].status);
+    let session = Uuid::now_v7().to_string();
+    let reply = gateway.call(&thread, &session, "c1", "batch__argv", json!({})).await.unwrap();
+    let received: Vec<String> = serde_json::from_str(reply[crate::computer::CONTENT_KEY][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(received, args, "the server got its arguments changed");
+
+    let first = server_pid(&pidfile).await;
+    servers.0.push(first);
+    assert!(running_on_windows(first));
+    // A restart ends the old server before starting a new one.
+    std::fs::remove_file(&pidfile).unwrap();
+    let view = gateway.check("batch").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Connected, "{:?}", view.status.problem);
+    let second = server_pid(&pidfile).await;
+    servers.0.push(second);
+    assert_ne!(first, second);
+    assert!(stopped_on_windows(first).await, "a restart left the old server running");
+    assert!(running_on_windows(second));
+    gateway.remove_server("batch").await.unwrap();
+    assert!(stopped_on_windows(second).await, "removing the server left it running");
+    gateway.shutdown().await;
+}
