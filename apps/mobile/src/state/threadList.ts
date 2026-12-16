@@ -43,9 +43,10 @@ export const DEFAULT_FILTER: ThreadFilter = { scope: "all", archived: false, age
 export const isFiltering = (filter: ThreadFilter) =>
   filter.scope !== "all" || filter.archived || filter.agent !== null || filter.tag !== null || filter.query.trim() !== "";
 
-// Recent order reads the live progress time while a thread runs (#658), and
-// a thread restored by the archive Undo sorts by its pre-archive place (#710):
-// the effective time is the restored place, raised to live progress if running.
+// Recent order reads the run's first-activity anchor while a thread runs
+// (#658, #745), and a thread restored by the archive Undo sorts by its
+// pre-archive place (#710): the effective time is the restored place, raised
+// to the run anchor if running.
 const effectiveSortAt = (thread: Thread, progressOf?: LiveProgressOf) =>
   effectiveUpdatedAt({ ...thread, updated_at: restoredSortTime(thread) }, progressOf);
 export const byRecentRestoredLive =
@@ -72,7 +73,7 @@ export function filterThreads({
   spaceId: SpaceId | null;
   filter: ThreadFilter;
   isWorking: (thread: Thread) => boolean;
-  /** Live progress times (#658); absent, ordering is the persisted times. */
+  /** Run anchor times (#658, #745); absent, ordering is the persisted times. */
   progressOf?: LiveProgressOf;
 }): Thread[] {
   reconcileRestoredPlaces(threads);
