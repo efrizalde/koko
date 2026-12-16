@@ -178,14 +178,16 @@ function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact
   const height = thumbnail ? 64 : box.height
   // Painted from a file at most twice the slot wide; the viewer opens the original (`imageFiles.ts`).
   const files = useImageFiles(src, width * 2, size?.width ?? null)
-  // A thumbnail tile fetches the original when the viewer opens, then swaps it in.
-  const [fullSrc, setFullSrc] = useState<string | null>(null)
+  // A thumbnail tile fetches the original when the viewer opens, then swaps it in. It is kept for the tile it was fetched
+  // for: a tile repainted with a new version of the file (`ThreadImage.tsx`) fetches its original again.
+  const [fetched, setFetched] = useState<{ for: string; src: string } | null>(null)
+  const fullSrc = fetched?.for === source ? fetched.src : null
   useEffect(() => {
     if (!viewer.open || !loadFull || fullSrc) return
     let alive = true
-    void loadFull().then((full) => { if (alive && full) setFullSrc(full) })
+    void loadFull().then((full) => { if (alive && full) setFetched({ for: source, src: full }) })
     return () => { alive = false }
-  }, [viewer.open, loadFull, fullSrc])
+  }, [viewer.open, loadFull, fullSrc, source])
   return (
     <>
     <Rise kind="image" play={fresh} hold={!decoded} style={{ flexShrink: 0 }}>

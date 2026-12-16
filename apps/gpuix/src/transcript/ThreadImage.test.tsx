@@ -1,11 +1,25 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 
 // Review 2026-10-21: a missing image made three requests (the load, its one automatic retry, then one more).
 let requests = 0
-const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() { requests++; return new Response('missing', { status: 404 }) } })
+// `shots/shot.png` is a file an agent saves again: its bytes and `ETag` are `shot`, and the conditional requests are kept.
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+let shot = { tag: 'W/"1-p"', bytes: new Uint8Array([...PNG, 1]) }
+const conditional: (string | null)[] = []
+const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+  if (new URL(request.url).searchParams.get('path') === 'shots/shot.png') {
+    const known = request.headers.get('if-none-match')
+    if (known) conditional.push(known)
+    if (known === shot.tag) return new Response(null, { status: 304, headers: { etag: shot.tag } })
+    return new Response(shot.bytes, { headers: { 'content-type': 'image/png', etag: shot.tag } })
+  }
+  requests++
+  return new Response('missing', { status: 404 })
+} })
+afterAll(() => server.stop(true))
 const real = await import('../state.ts')
 const { KokoClient } = await import('../../../../packages/koko-client/src/client.ts')
 const fake = new KokoClient({ url: `ws://127.0.0.1:${server.port}/ws`, token: 'test' })
@@ -29,7 +43,41 @@ test('a missing image is asked for twice: once, then one automatic retry', async
   expect(requests).toBe(2)
   expect(texts.some(t => t.includes('Image not found'))).toBe(true)
   root.unmount()
-  server.stop(true)
+})
+
+// 2026-12-16: an agent saved new screenshots over the same path; its reply's tile kept the first one from the session's
+// cache, and only the viewer a click opened showed the new file.
+test('a tile cached from an earlier version of the file shows the file as it is now', async () => {
+  const { useThreadImage } = await import('./ThreadImage.tsx')
+  const seen: Record<string, string | undefined> = {}
+  function Probe({ name }: { name: string }) {
+    seen[name] = useThreadImage('thread', 'shots/shot.png').image?.source
+    return null
+  }
+  const renderer = {
+    applyBatch() { return [] }, setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    addLayoutObserver: () => 1, removeLayoutObserver() {}, isLayoutObserverActive: () => true,
+  }
+  const until = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(10); expect(done()).toBe(true) }
+  const root = createRoot(renderer)
+  flushSync(() => root.render(<Probe name="earlier" />))
+  await until(() => !!seen.earlier)
+  const first = seen.earlier
+
+  // The same file, unchanged: a later reply's tile asks with the tag and is answered without the image.
+  await Bun.sleep(1100)
+  flushSync(() => root.render(<><Probe name="earlier" /><Probe name="later" /></>))
+  await until(() => conditional.length === 1)
+  expect(conditional[0]).toBe('W/"1-p"')
+  expect(seen.later).toBe(first)
+
+  // Saved again: the next tile to mount finds the new version, and the earlier tile repaints with it too.
+  shot = { tag: 'W/"2-p"', bytes: new Uint8Array([...PNG, 2]) }
+  await Bun.sleep(1100)
+  flushSync(() => root.render(<><Probe name="earlier" /><Probe name="later" /><Probe name="latest" /></>))
+  await until(() => !!seen.latest && seen.latest !== first && seen.earlier === seen.latest && seen.later === seen.latest)
+  expect(conditional).toEqual(['W/"1-p"', 'W/"1-p"'])
+  root.unmount()
 })
 
 // ADE-122: images are served from any folder, so no failure tells the reader the image is in the wrong place.
