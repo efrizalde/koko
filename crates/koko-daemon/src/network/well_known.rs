@@ -181,7 +181,9 @@ pub async fn serve(
     if let Some(peer) = peer
         && !state.network.limiter.allow(peer.ip())
     {
-        return (StatusCode::TOO_MANY_REQUESTS, "too many identity checks; wait a minute").into_response();
+        let mut response = (StatusCode::TOO_MANY_REQUESTS, "too many identity checks; wait a minute").into_response();
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
     }
     let Some(nonce) = query.get("nonce").filter(|nonce| nonce_is_valid(nonce)) else {
         return (StatusCode::BAD_REQUEST, "pass nonce=<32 bytes, base64url>").into_response();

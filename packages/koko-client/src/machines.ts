@@ -207,7 +207,9 @@ export async function probeAuth(
       redirect: "error",
     });
     if (response.ok) return "accepted";
-    if (response.status !== 401 && response.status !== 403) return "unknown";
+    // Only a 401 confirms the credential itself was refused. A 403 refuses the origin or
+    // the scope, which is not revocation and must not discard the token as removed.
+    if (response.status !== 401) return "unknown";
     if (relay && /relay/i.test(await response.text().catch(() => ""))) return "unknown";
     return "rejected";
   } catch {
@@ -259,8 +261,10 @@ export function kokoClientFactory(createSocket?: SocketFactory, base: ClientOpti
 export type MachineConnectionStatus = "online" | "relaying" | "reconnecting" | "offline" | "paused" | "needs-update" | "unpaired";
 
 export type MachineErrorCode =
-  /** An address answered as a different machine. The route is blocked until the user clears it. */
+  /** An address proved it is a different machine. The route is blocked until the user clears it. */
   | "identity_mismatch"
+  /** An address could not prove its identity (bad or malformed proof). Retried; nothing is blocked. */
+  | "identity_unproven"
   /** `pinPolicy: "require"` and this machine's key was never pinned. Nothing was sent. */
   | "unpinned"
   /** The identity proof was too old or too new: check the clock. */
@@ -469,6 +473,12 @@ interface Slot {
   droppedAt?: number;
   /** It cannot return on its own (revoked, a refused version): the problem shows at once, no grace. */
   final?: boolean;
+  /**
+   * A member confirmed this device was revoked (or its access came through a removed machine):
+   * background work makes no new automatic attempts for it until the user reconnects or
+   * reauthorizes it by hand. An ordinary refusal never sets this.
+   */
+  deauthorized?: boolean;
   lists?: { projects: Project[]; threads: MachineThread[]; activity?: ThreadActivitySummary[] };
   view?: MachineConnection;
   /** The set closes `inner` when it lets go of it. False for a connection the app owns. */
@@ -491,6 +501,18 @@ export const MINT_MIN_INTERVAL_MS = 60_000;
 export const MINT_MAX_INTERVAL_MS = 15 * 60_000;
 /** `token` found no saved token but minted one for this machine too recently; the attempt is retried later. */
 const MINT_LATER = Symbol("mint later");
+/** `token` was told by a member that this device's access is confirmed revoked: stop knocking. */
+const REVOKED = Symbol("revoked");
+
+/**
+ * Whether a mint refusal is a confirmed revocation, narrowly: the daemon's own words for a
+ * revoked device or access through a removed machine. Every other refusal (paused, offline,
+ * unknown machine, a worker failure) is ordinary and keeps the usual retry.
+ */
+export function isConfirmedRevocation(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /\bdevice was revoked\b/i.test(message) || /access came through a removed machine/i.test(message);
+}
 
 /** The `http(s)` base of a daemon address, for showing the route of a connection the app opened. */
 function httpUrlOf(url: string): string {
@@ -530,6 +552,8 @@ function errorMessage(code: MachineErrorCode, machine: string): string {
   switch (code) {
     case "identity_mismatch":
       return IDENTITY_MISMATCH_MESSAGE;
+    case "identity_unproven":
+      return `${machine} could not prove its identity. Koko will try again`;
     case "unpinned":
       return `${machine} has not been verified yet. Add it again from a machine that is in your network`;
     case "clock":
@@ -548,7 +572,8 @@ function errorMessage(code: MachineErrorCode, machine: string): string {
 }
 
 const ERROR_RANK: Record<MachineErrorCode, number> = {
-  identity_mismatch: 7,
+  identity_mismatch: 8,
+  identity_unproven: 7,
   unpinned: 6,
   clock: 5,
   insecure_route: 4,
@@ -691,7 +716,7 @@ export class MachineSet {
     await this.syncMembers();
     // A machine that had no token may be mintable now that a member is up. An often-offline one
     // is dialed without holding loading up, as in `connectAll`.
-    const unpaired = [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused);
+    const unpaired = [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused && !slot.deauthorized);
     for (const slot of unpaired) if (slot.record.oftenOffline) void this.connectSlot(slot);
     await mapLimit(
       unpaired.filter((slot) => !slot.record.oftenOffline),
@@ -714,14 +739,14 @@ export class MachineSet {
       Object.assign(existing.record, input, { routes: input.routes ?? existing.record.routes });
       this.persist();
       this.touch(existing, "records");
-      await this.connectSlot(existing);
+      await this.connectSlot(existing, true);
       return this.viewOf(existing);
     }
     if (this.slots.size >= (this.options.maxMachines ?? 32)) throw new Error("Remove a machine before adding another");
     const slot = this.createSlot({ routes: [], member: true, ...input });
     this.persist();
     this.touch(slot, "records");
-    await this.connectSlot(slot);
+    await this.connectSlot(slot, true);
     return this.viewOf(slot);
   }
 
@@ -746,6 +771,7 @@ export class MachineSet {
       slot = this.createSlot({ routes: [], member: false, ...input });
     }
     slot.record.paused = false;
+    slot.deauthorized = undefined;
     slot.gen++;
     slot.attempt = undefined;
     slot.external = true;
@@ -905,7 +931,7 @@ export class MachineSet {
       this.clearPhase(slot);
       slot.status = "offline";
       this.touch(slot, "status");
-    } else await this.connectSlot(slot);
+    } else await this.connectSlot(slot, true);
     this.touch(slot, "records");
   }
 
@@ -915,7 +941,7 @@ export class MachineSet {
     if (!slot) return;
     slot.record.blockedRoutes = route ? (slot.record.blockedRoutes ?? []).filter((id) => id !== routeId(route)) : [];
     this.persist();
-    await this.connectSlot(slot);
+    await this.connectSlot(slot, true);
   }
 
   /**
@@ -943,7 +969,9 @@ export class MachineSet {
       this.cancelRetry(slot);
     }
     await Promise.all(
-      [...this.slots.values()].map((slot) => (this.phaseOf(slot) === "live" ? this.probeBetter(slot) : this.connectSlot(slot))),
+      [...this.slots.values()]
+        .filter((slot) => !slot.deauthorized)
+        .map((slot) => (this.phaseOf(slot) === "live" ? this.probeBetter(slot) : this.connectSlot(slot))),
     );
   }
 
@@ -972,7 +1000,7 @@ export class MachineSet {
       // started before the machine came back. A machine that is up sooner ends the wait at once.
       for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused; round++) {
         slot.failures = 0;
-        await Promise.race([this.connectSlot(slot), waited]);
+        await Promise.race([this.connectSlot(slot, true), waited]);
       }
     } finally {
       this.clock.clearTimeout(timer);
@@ -1099,7 +1127,9 @@ export class MachineSet {
   }
 
   private async readOfflineLists(slot: Slot): Promise<void> {
-    if (slot.lists || LIVE.has(slot.status) || this.disposed) return;
+    // Locally disabling a machine, or a confirmed revocation, stops its mirror recovery and
+    // background refresh too, not only its own connection, until it is re-enabled by hand.
+    if (slot.lists || LIVE.has(slot.status) || this.disposed || slot.record.paused || slot.deauthorized) return;
     for (const source of this.slots.values()) {
       const inner = source.inner;
       if (!inner || !LIVE.has(source.status) || inner.status !== "open") continue;
@@ -1535,7 +1565,7 @@ export class MachineSet {
   // ---- connecting ----
 
   private async connectAll(): Promise<void> {
-    const todo = [...this.slots.values()].filter((slot) => !slot.record.paused && !LIVE.has(slot.status));
+    const todo = [...this.slots.values()].filter((slot) => !slot.record.paused && !slot.deauthorized && !LIVE.has(slot.status));
     // A machine learned often-offline is dialed in the background: loading does not wait for it.
     const awaited = todo.filter((slot) => !slot.record.oftenOffline);
     for (const slot of todo) if (slot.record.oftenOffline) void this.connectSlot(slot);
@@ -1551,8 +1581,14 @@ export class MachineSet {
     if (waiting.length) await mapLimit(waiting, 4, (slot) => this.connectSlot(slot));
   }
 
-  /** Find a route that verifies and opens, and move the machine onto it. Concurrent calls share one attempt. */
-  private connectSlot(slot: Slot): Promise<void> {
+  /**
+   * Find a route that verifies and opens, and move the machine onto it. Concurrent calls share
+   * one attempt. `manual` is the user asking (pairing again, re-enabling, opening something
+   * there): only that, never background work, clears a confirmed revocation.
+   */
+  private connectSlot(slot: Slot, manual = false): Promise<void> {
+    if (manual) slot.deauthorized = undefined;
+    else if (slot.deauthorized) return Promise.resolve();
     if (slot.record.paused) {
       this.goOffline(slot, "paused");
       return Promise.resolve();
@@ -1571,8 +1607,11 @@ export class MachineSet {
           return;
         }
         if (result.kind === "open") this.adopt(slot, result.opened);
-        // An often-offline machine being away is expected, not a failure: no error on its row.
-        else this.goOffline(slot, result.kind === "unpaired" ? "unpaired" : "offline", slot.record.oftenOffline ? undefined : result.error);
+        else {
+          if (result.kind === "revoked") slot.deauthorized = true;
+          // An often-offline machine being away is expected, not a failure: no error on its row.
+          this.goOffline(slot, result.kind === "unpaired" || result.kind === "revoked" ? "unpaired" : "offline", slot.record.oftenOffline ? undefined : result.error);
+        }
       } catch (error) {
         // Never offline without a reason: the row shows what went wrong, so a broken attempt is not a silent "Offline".
         // An often-offline machine is the exception: away is its normal state, and its row says so.
@@ -1623,10 +1662,11 @@ export class MachineSet {
     slot: Slot,
     gen: number,
     scope: { before?: string },
-  ): Promise<{ kind: "open"; opened: Opened } | { kind: "unpaired" | "none"; error?: MachineError }> {
+  ): Promise<{ kind: "open"; opened: Opened } | { kind: "unpaired" | "revoked" | "none"; error?: MachineError }> {
     const { record } = slot;
-    const first = await this.token(slot);
+    const first = await this.token(slot, gen);
     if (gen !== slot.gen) return { kind: "none" };
+    if (first === REVOKED) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
     if (first === MINT_LATER) return { kind: "none", error: mintLaterError(record.name) };
     if (!first)
       return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
@@ -1679,8 +1719,18 @@ export class MachineSet {
             token = stored;
             continue;
           }
+          // Re-read before discarding: a token saved since (a reauthorization) is newer than
+          // this refusal and must not be thrown away by the stale attempt.
+          const current = await credentials.get(record.machineId);
+          if (gen !== slot.gen) return { kind: "none" };
+          if (current && current !== token) {
+            token = current;
+            continue;
+          }
           await (credentials.discard ? credentials.discard(record.machineId) : credentials.delete(record.machineId));
-          const fresh = await this.token(slot);
+          const fresh = await this.token(slot, gen);
+          if (gen !== slot.gen) return { kind: "none" };
+          if (fresh === REVOKED) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
           if (fresh === MINT_LATER) return { kind: "none", error: mintLaterError(record.name) };
           if (!fresh) return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
           token = fresh;
@@ -1738,7 +1788,9 @@ export class MachineSet {
       }
       return { ok: false, code: "identity_mismatch" };
     }
-    return { ok: false, code: "clock" };
+    // Unproven identity (bad or malformed proof) blocks nothing and marks nothing removed:
+    // the route is retried with the usual backoff and a later healthy answer connects.
+    return { ok: false, code: check.reason === "stale" ? "clock" : "identity_unproven" };
   }
 
   private async open(
@@ -1892,7 +1944,7 @@ export class MachineSet {
     if (inWindow) this.armPhaseTimer(slot);
     if (status === "offline" && !inWindow) void this.readOfflineLists(slot);
     this.touch(slot, "status");
-    if (slot.record.paused || slot.external || this.disposed) return;
+    if (slot.record.paused || slot.deauthorized || slot.external || this.disposed) return;
     let delay = FAILURE_DELAYS_MS[Math.min(slot.failures++, FAILURE_DELAYS_MS.length - 1)]!;
     // The daemon the user is at reaches it: keep trying more often than for a machine nobody sees.
     if (slot.daemonSaw === "online") delay = Math.min(delay, ONLINE_RETRY_MAX_MS);
@@ -1997,7 +2049,7 @@ export class MachineSet {
    * This device's token for a machine: the saved one, else one minted through a member (§3.4), at most as often as
    * `MINT_MIN_INTERVAL_MS` and its backoff allow (`MINT_LATER` otherwise).
    */
-  private async token(slot: Slot): Promise<string | undefined | typeof MINT_LATER> {
+  private async token(slot: Slot, gen?: number): Promise<string | undefined | typeof MINT_LATER | typeof REVOKED> {
     const saved = await this.options.credentials.get(slot.record.machineId);
     if (saved) return saved;
     const member = this.bestMember(slot);
@@ -2015,13 +2067,18 @@ export class MachineSet {
         device_id: this.options.deviceId,
       })) as NetworkClientGrantResult;
       if (!grant?.token) return undefined;
+      // A late reply must not overwrite a newer grant saved while the mint was in flight
+      // (a reauthorization), nor revive a slot a newer attempt has superseded.
+      const savedNow = await this.options.credentials.get(slot.record.machineId);
+      if (savedNow && savedNow !== grant.token) return savedNow;
+      if (gen !== undefined && gen !== slot.gen) return grant.token;
       await this.options.credentials.set(slot.record.machineId, grant.token);
       if (grant.signing_key && !slot.record.signingKey) slot.record.signingKey = grant.signing_key;
       this.learn(slot, grant.routes);
       this.persist();
       return grant.token;
-    } catch {
-      return undefined;
+    } catch (error) {
+      return isConfirmedRevocation(error) ? REVOKED : undefined;
     }
   }
 
@@ -2190,7 +2247,7 @@ export class MachineSet {
 
 /** A machine the set dials itself that is not connected. One with an attempt under way joins it (`connectSlot`). */
 function wantsDial(slot: Slot): boolean {
-  return !slot.external && !slot.record.paused && !LIVE.has(slot.status) && slot.status !== "unpaired";
+  return !slot.external && !slot.record.paused && !slot.deauthorized && !LIVE.has(slot.status) && slot.status !== "unpaired";
 }
 
 /** A `network.changed` payload that is a whole `NetworkStatus` (older daemons send `{}`). */

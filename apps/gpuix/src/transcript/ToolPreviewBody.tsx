@@ -119,7 +119,7 @@ export function ToolPreviewBody({ preview, threadId, commandShown }: { preview: 
           )}
           {(!output || !commandShown) && <Text mono color={t.text}>{limit(`$ ${preview.command}`, 1000)}</Text>}
           {!!output && (
-            <div style={{ ...column, minWidth: 0, maxHeight: 320, overflow: 'auto' }}>
+            <div style={{ ...column, minWidth: 0, maxHeight: 320, overflowY: 'scroll' }}>
               <Text mono color={preview.exitCode ? t.red : undefined}>{output}</Text>
             </div>
           )}

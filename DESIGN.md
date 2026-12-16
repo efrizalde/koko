@@ -834,11 +834,17 @@ The mobile app is Expo / React Native with expo-router. Platform-native
 controls win where they are better; themed equivalents keep identical
 anatomy where stock controls would break the language.
 
-- **Navigation.** One stack, no tab bar. Large titles on library-style
-  screens; detail screens push; forms and pickers present as sheets
-  (native form sheets with grabber on iOS, custom sheets with the same
-  anatomy on Android). At 700pt and above, a split shell adds a
-  persistent sidebar and an optional inspector column.
+- **Navigation.** One stack. On the phone, the top-level section screens
+  carry a bottom bar: Home and Threads fixed, the reader's first enabled
+  sections beside them, and the rest in a More menu with Settings.
+  Settings › Bottom bar reorders and hides the customizable sections;
+  the choice is kept on the phone, sections added later append at the
+  end, and hiding every section still leaves Home, Threads and More.
+  Large titles on library-style screens; detail screens push; forms and
+  pickers present as sheets (native form sheets with grabber on iOS,
+  custom sheets with the same anatomy on Android). At 700pt and above, a
+  split shell adds a persistent sidebar and an optional inspector column
+  instead of the bar.
 - **Lists.** One row anatomy everywhere (see Components). Swipe
   actions are 74pt per action with a full-swipe commit; long-press
   opens native context menus on iOS and themed menus on Android.

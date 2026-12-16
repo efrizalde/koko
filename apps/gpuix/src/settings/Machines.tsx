@@ -34,6 +34,7 @@ import { readClipboardAuto, setClipboardAuto } from '../machines/clipboard.ts'
 import { MACHINE_WEIGHT_LABELS, MACHINE_WEIGHTS, type MachineWeight } from '../../../../packages/koko-client/src/machineBalance.ts'
 import { Segmented } from '../kit/Segmented.tsx'
 import { setBalancingEnabled, setMachineWeight, useBalancePrefs } from '../machines/balancePrefs.ts'
+import { setBackgroundSyncMode, useBackgroundSyncMode, type BackgroundSyncMode } from '../machines/backgroundSync.ts'
 import { S } from './glyphs.ts'
 import { Row, Section } from './controls.tsx'
 import { buildCards, doctorRows, doctorSummary, outboxRows, reachableRow, unnamedMachines, type MachineCardModel } from './machinesModel.ts'
@@ -83,6 +84,7 @@ export function Machines() {
     {cards.length > 1 && <Section id="saved-machines" title="Saved machines">
       {cards.filter((card) => !card.row.isLocal).map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
     </Section>}
+    {cards.length > 1 && <BackgroundSync />}
     {net.error && <Section title="Something went wrong"><Row title="" description={<ErrorText>{net.error}</ErrorText>} /></Section>}
     {removing && <RemoveDialog card={removing} others={cards.filter((card) => card.machineId !== removing.machineId && card.member)} onClose={() => setRemoving(null)} />}
   </>
@@ -93,6 +95,7 @@ export function Machines() {
       {!net.unavailable && setup}
     </Section>
     {!net.unavailable && machines.length > 1 && <ClipboardAuto machineId={machines.find((machine) => machine.isLocal)?.machineId} />}
+    {machines.length > 1 && <BackgroundSync />}
     {machines.length > 1 && <Balancing cards={cards} />}
     {net.unavailable && <Section id="your-network" title="Your network"><Row title="Update this machine's daemon" description="It is older than your network features, so other machines can't be found from here yet. Update Koko, then come back." /></Section>}
     {!net.unavailable && !net.statusFailed && status?.tailscale?.running && found.length > 0 && <TailnetSection found={found} busy={net.busy} />}
@@ -154,6 +157,23 @@ function ClipboardAuto({ machineId }: { machineId: string | undefined }) {
   }
   return <Section id="this-machine" title="This machine">
     <Row title="Share clipboard automatically" description="Copies you make here appear on your other machines that also turned this on. Anything that looks like a password or a key is never shared."><Switch aria-label="Share clipboard automatically" testId="machines-clipboard-auto" checked={!!on} disabled={on === null || busy} onCheckedChange={change} /></Row>
+  </Section>
+}
+
+/** Background sync (#655): how much of the other computers this device keeps connected. Per device, Full by default;
+ * shown only with more than one computer, so one computer (and phone or browser) sees no setting and no change. */
+function BackgroundSync() {
+  const mode = useBackgroundSyncMode()
+  return <Section id="machines-background-sync" title="Background sync">
+    <Row title="Other computers" description="Full keeps every computer's projects, chats and terminal alerts connected. Light keeps projects, chats and attention, and connects a computer's terminals when you open it; terminal finish alerts from a computer you have not opened yet wait until you do, and open terminals are never cut off. Saved on this device.">
+      <Segmented
+        aria-label="Background sync for other computers"
+        testId="machines-background-sync-mode"
+        options={[{ value: 'full', label: 'Full' }, { value: 'light', label: 'Light' }]}
+        value={mode}
+        onChange={(value) => setBackgroundSyncMode(value as BackgroundSyncMode)}
+      />
+    </Row>
   </Section>
 }
 

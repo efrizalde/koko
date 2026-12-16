@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import type { PrListRepo, Project, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { PrListRepo, Project, PullRequest, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { N } from '../nav/glyphs.ts'
+import { Menu, MenuItem } from '../nav/overlay.tsx'
 import { prCall, PullMachine } from '../pulls/client.ts'
 import { IssueDetail } from '../pulls/issues/IssueDetail.tsx'
 import { IssueRow } from '../pulls/issues/IssueRow.tsx'
@@ -18,7 +19,7 @@ import { load, save } from '../shell/persist.ts'
 import { machineOfThreadId, ownProjectId, threadSyncKey, useApp, useMachineView, useThreadLive, type StateThread } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { column, row } from '../usage/controls.tsx'
-import { appendLinkedIssues, linkedItemKey, matchingLinkedItems, restoreLinkedView, type LinkedItem, type LinkedView } from './linkedItemsModel.ts'
+import { appendLinkedIssues, LINKED_SORTS, linkedItemKey, linkedSortOf, matchingLinkedItems, restoreLinkedView, sortLinkedPulls, type LinkedItem, type LinkedSort, type LinkedView } from './linkedItemsModel.ts'
 import { DockEmpty } from './parts.tsx'
 import { chooseTab, setDock } from './store.ts'
 
@@ -31,7 +32,8 @@ const targets = new Set<(key: string, view: LinkedView) => void>()
 
 export function openLinkedItem(threadId: string, machine: string | undefined, projectId: string, kind: LinkedView['kind'], detail: NonNullable<LinkedView['detail']>) {
   const key = viewKey(threadSyncKey(threadId, machine), projectId)
-  const view: LinkedView = { kind, detail, state: load<LinkedView | null>(key, null)?.state ?? 'open' }
+  const saved = load<LinkedView | null>(key, null)
+  const view: LinkedView = { kind, detail, state: saved?.state ?? 'open', sort: linkedSortOf(saved) }
   save(key, view)
   for (const target of targets) target(key, view)
   chooseTab(threadId, 'links')
@@ -77,6 +79,7 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
   const t = useTheme()
   const [view, setView] = useState(() => restoreLinkedView(project, load<LinkedView | null>(scope, null)))
   const { kind, state, detail } = view
+  const sort = linkedSortOf(view)
   const [query, setQuery] = useState('')
   const [focus, setFocus] = useState<string | null>(null)
   const [page, setPage] = useState<Page | null>(null)
@@ -118,7 +121,11 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
     })
     return () => { canceled = true }
   }, [project.id, machine, kind, state, offset])
-  const rows = useMemo(() => page ? matchingLinkedItems(project, page.items, query) : [], [page, project, query])
+  const rows = useMemo(() => {
+    if (!page) return []
+    const ordered = kind === 'pulls' ? sortLinkedPulls(page.items.filter((item): item is PullRequest => 'head' in item), sort) : page.items
+    return matchingLinkedItems(project, ordered, query)
+  }, [page, project, query, kind, sort])
   const open = ({ number, repo }: LinkedItem) => update({ ...view, detail: { number, repo } })
   const back = () => { update({ ...view, detail: null }); if (!page) refresh() }
   if (detail) {
@@ -141,6 +148,9 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
       </div>
       <div style={{ ...row, gap: 8 }}>
         <Segmented testId="dock-links-state" size="sm" tone="neutral" aria-label="State" options={STATES} value={state} onChange={value => { update({ ...view, state: value as LinkedView['state'] }); refresh() }} />
+        {kind === 'pulls' && <Menu testId="dock-links-sort" align="end" width={208} trigger={() => <Button testId="dock-links-sort-trigger" size="sm" chevron label={`Sort: ${LINKED_SORTS.find(s => s.value === sort)!.label}`}>Sort</Button>}>
+          {LINKED_SORTS.map(option => <MenuItem key={option.value} id={option.value} testId={`dock-links-sort-${option.value}`} label={option.label} checked={sort === option.value} onSelect={() => { update({ ...view, sort: option.value as LinkedSort }); setFocus(null) }} />)}
+        </Menu>}
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField testId="dock-links-search" size="sm" width="100%" label={`Search ${noun}`} placeholder={`Search ${noun}`} value={query} onChange={text => { setQuery(text); setFocus(null) }} onKeyDown={e => { if (e.key === 'down') move(-1, 'down'); if (e.key === 'escape') setQuery('') }} onSubmit={() => { if (rows[0]) open(rows[0]) }} /></div>
       </div>
     </div>

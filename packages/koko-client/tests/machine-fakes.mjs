@@ -171,6 +171,7 @@ export function fakeWorld(clock) {
         },
         // Answer with someone else's identity at this address.
         answerAs: options.answerAs,
+        badProof: options.badProof,
         rejectToken: options.rejectToken,
         staleBy: options.staleBy,
       };
@@ -200,7 +201,8 @@ export function fakeWorld(clock) {
         const key = host.answerAs?.key ?? host.key;
         const at = new Date(clock.now() - (host.staleBy ?? 0)).toISOString();
         const message = `koko-wk-v1\0${nonce}${machineId}${at}${parsed.host}`;
-        return { machine_id: machineId, name: machineId, os: "linux", signing_key: key, at, proof: `sig|${key}|${message}` };
+        const proof = host.badProof ? `sig|${key}|corrupt` : `sig|${key}|${message}`;
+        return { machine_id: machineId, name: machineId, os: "linux", signing_key: key, at, proof };
       },
       createClient({ record, route, token, relayToken, allowLanCleartext }) {
         const parsed = new URL(route.url);

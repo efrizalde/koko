@@ -134,7 +134,8 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
       onClick={() => { if (ctl.active === null) ctl.openNow(true) }}
       onKeyDown={event => {
         if (event.key === 'enter' || event.key === 'space') ctl.openNow(true)
-        else if (event.key === 'escape') ctl.hide()
+        // Hiding the popover claims the press (#735); with none open, Escape travels on.
+        else if (event.key === 'escape' && open) { event.preventDefault(); ctl.hide() }
       }}
       onBlur={() => ctl.hide()}
       style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, borderRadius: 14, cursor: 'pointer', backgroundColor: open ? t.hover : undefined, hover: { backgroundColor: t.hover } }}

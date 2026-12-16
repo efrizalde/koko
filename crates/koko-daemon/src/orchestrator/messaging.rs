@@ -362,7 +362,7 @@ impl Orchestrator {
                 && matches!(recipient.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
                 && harness_supports_steer(recipient.provider.kind)
             {
-                match self.steer_from(queued.clone(), super::SteerSource::Koko).await {
+                match self.steer_from(queued.clone(), super::SteerSource::Koko, None).await {
                     Ok(sent) if sent.queued => return Ok(ThreadMessageState::Queued),
                     Ok(sent) => {
                         if record.purpose == ThreadMessagePurpose::Question {
