@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use client::{ClientError, Connection, Endpoint, ServerTool};
+use client::{ClientError, Connection, Endpoint, ServerFailure, ServerTool};
 
 const FILE_NAME: &str = "mcp_gateway.json";
 /// How long a session start waits for one server (it is tried twice).
@@ -428,10 +428,14 @@ impl McpGateway {
             match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments)).await {
                 Ok(Ok(result)) => Ok(result),
                 Ok(Err(error)) => {
-                    if !running.connection.alive() {
+                    if running.connection.alive() {
+                        Err(error)
+                    } else {
+                        // The crash's error output stays on the server's problem card in
+                        // Settings (see `forget`); the agent and the journal get this instead.
                         self.forget(&server.name, &running, &error).await;
+                        Err(anyhow!("The {server_name} server stopped while answering. The details are in Settings, under Tools."))
                     }
-                    Err(error)
                 }
                 Err(_) => Err(anyhow!("The {server_name} server didn't answer within {} seconds.", CALL_TIMEOUT.as_secs())),
             }
@@ -523,14 +527,8 @@ impl McpGateway {
             let connection = Connection::open(endpoint, timeout).await?;
             match tokio::time::timeout(timeout, connection.list_tools()).await {
                 Ok(Ok(tools)) => Ok((connection, tools)),
-                Ok(Err(error)) => {
-                    connection.close().await;
-                    Err(error)
-                }
-                Err(_) => {
-                    connection.close().await;
-                    Err(anyhow!("The server didn't list its tools within {} seconds.", timeout.as_secs()))
-                }
+                Ok(Err(error)) => Err(connection.explain(error).await),
+                Err(_) => Err(connection.explain(anyhow!("The server didn't list its tools within {} seconds.", timeout.as_secs())).await),
             }
         }
         .await;
@@ -571,9 +569,9 @@ impl McpGateway {
                     } else {
                         McpGatewayServerState::Failed
                     };
-                    self.set_status(&server.name, failed(state, error.to_string()));
+                    self.set_status(&server.name, failed(state, problem_of(&error)));
                 }
-                Err(error)
+                Err(shared_error(&server.name, error))
             }
         }
     }
@@ -624,11 +622,18 @@ impl McpGateway {
             map.remove(name);
         }
         drop(map);
+        // What it wrote on its way out belongs to the problem card in Settings, nowhere else.
+        let said = running.connection.stderr_tail().await;
         running.connection.close().await;
         // Only the registration that was still current owns the status: a stop or a newer start
         // has already said what the server's state is.
         if was_current {
-            self.set_status(name, failed(McpGatewayServerState::Failed, format!("The server stopped: {error}")));
+            let problem = if said.is_empty() {
+                format!("The server stopped: {error}")
+            } else {
+                format!("The server stopped: {error} It said: {said}")
+            };
+            self.set_status(name, failed(McpGatewayServerState::Failed, problem));
         }
     }
 
@@ -671,6 +676,28 @@ impl McpGateway {
 
     fn set_status(&self, name: &str, status: McpGatewayServerStatus) {
         self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), status);
+    }
+}
+
+/// The problem as the server's card in Settings shows it, error output included. This is the one
+/// place a server's stderr may appear: the card is read on this machine, by the person who
+/// configured the server.
+fn problem_of(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<ServerFailure>() {
+        Some(failure) => format!("{error} It said: {}", failure.detail()),
+        None => error.to_string(),
+    }
+}
+
+/// The error as everyone else sees it: the agent a tool call failed for, and the journal. A
+/// failure that carries the server's error output becomes a generic sentence naming the server,
+/// because that output can hold tokens and the transcript and journal are shared and long-lived.
+/// A failure without it (a missing secret, a command that can't be found) keeps its wording.
+fn shared_error(name: &str, error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<ServerFailure>().is_some() {
+        anyhow!("The {name} server failed to start. The details are in Settings, under Tools.")
+    } else {
+        error
     }
 }
 

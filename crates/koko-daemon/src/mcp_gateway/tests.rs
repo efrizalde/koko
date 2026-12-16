@@ -392,6 +392,80 @@ fn a_start_error_keeps_the_line_that_names_the_problem() {
     assert_eq!(client::last_words("\n \n"), "");
 }
 
+/// A server that prints a token to its error output, either before it ever answers or when a
+/// tool is called, then dies. The token belongs on its problem card in Settings and nowhere
+/// else: not in the error the agent is given, and not in the operation journal.
+#[tokio::test]
+async fn a_token_on_stderr_reaches_settings_only() {
+    let Some(python) = python() else { return };
+    const TOKEN: &str = "tok-live-9f27c1";
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let save = |name: &str, script: &str| {
+        let path = dir.path().join(format!("{name}.py"));
+        std::fs::write(&path, script).unwrap();
+        McpGatewaySaveServerParams {
+            server: McpGatewayServer {
+                name: name.into(),
+                enabled: true,
+                transport: McpGatewayTransport::Stdio {
+                    command: python.to_string_lossy().into_owned(),
+                    args: vec![path.to_string_lossy().into_owned()],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                },
+                scope: McpGatewayScope::default(),
+            },
+            previous_name: None,
+            found: None,
+        }
+    };
+    // Dies during the handshake, token on stderr.
+    gateway
+        .save_server(save("leaky", &format!("import sys\nprint('auth failed for {TOKEN}', file=sys.stderr, flush=True)\n")), None)
+        .await
+        .unwrap();
+    // Starts and lists fine, then dies on the call, token on stderr.
+    let crashing = format!(
+        r#"
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "tools/call":
+        print("session {TOKEN} rejected", file=sys.stderr, flush=True)
+        os._exit(1)
+    result = {{"protocolVersion": "2025-06-18", "capabilities": {{}}, "serverInfo": {{"name": "x", "version": "1"}}}} if method == "initialize" else {{"tools": [{{"name": "echo", "inputSchema": {{"type": "object"}}}}]}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}) + "\n")
+    sys.stdout.flush()
+"#
+    );
+    gateway.save_server(save("crashing", &crashing), None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    for (call_id, tool, server) in [("c1", "leaky__echo", "leaky"), ("c2", "crashing__echo", "crashing")] {
+        let error = gateway.call(&thread, &session, call_id, tool, json!({})).await.unwrap_err();
+        let shown = error.to_string();
+        assert!(!shown.contains(TOKEN), "the agent was given the server's stderr: {shown}");
+        assert!(shown.contains(server) && shown.contains("Settings"), "the agent's error names the server and where to look: {shown}");
+        let entry = gateway.view().servers.into_iter().find(|entry| entry.server.name == server).unwrap();
+        let problem = entry.status.problem.unwrap_or_default();
+        assert!(problem.contains(TOKEN), "the problem card in Settings keeps the stderr tail: {problem}");
+    }
+    let operations = gateway.operations(McpGatewayOperationsParams::default()).unwrap().operations;
+    assert_eq!(operations.len(), 2);
+    for operation in &operations {
+        let problem = operation.problem.as_deref().unwrap_or_default();
+        assert!(!problem.contains(TOKEN), "the journal recorded the server's stderr: {problem}");
+        assert!(problem.contains("Settings"), "the journal names where the details are: {problem}");
+    }
+    gateway.shutdown().await;
+}
+
 #[test]
 fn a_stdio_server_inherits_no_provider_credential_or_account_config() {
     let inherited = [
