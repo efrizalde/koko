@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState } from "react";
-import { Linking, View } from "react-native";
+import { Keyboard, Linking, View } from "react-native";
 import {
   array,
   connectorApproval,
@@ -62,6 +62,12 @@ import {
   styles,
 } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+
+/** A card that asks the user something (not a tool approval or a summoned
+ *  sign-in/secret/pick card): these hoist into the question sheet (#599). */
+export function isQuestionApproval(approval: ApprovalRequest): boolean {
+  return isUserInput(approval) && !connectorApproval(approval);
+}
 
 export function AsyncQuestions({
   request,
@@ -134,13 +140,14 @@ export function AsyncQuestions({
               : { selected: [], custom: value },
           ]),
         )}
-        onChange={(id, answer) =>
+        onChange={(id, answer) => {
+          if (answer.selected.length) Keyboard.dismiss();
           setAnswers((prev) =>
             prev.map((v, i) =>
               String(i) === id ? answer.custom || answer.selected[0] || "" : v,
             ),
-          )
-        }
+          );
+        }}
         onSubmit={() => void send()}
       />
       <ErrorBanner error={error} />
@@ -434,6 +441,9 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
                 ]),
               )}
               onChange={(id, answer) => {
+                // Choosing an option drops the keyboard; typing a custom
+                // answer (selected unchanged) keeps it.
+                if (JSON.stringify(answer.selected) !== JSON.stringify(selected[id] ?? [])) Keyboard.dismiss();
                 touch();
                 setTouched((t) => (t[id] ? t : { ...t, [id]: true }));
                 setSelected((s) => ({ ...s, [id]: answer.selected }));
@@ -448,7 +458,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
               title="Choose an option"
               options={array(input.options).map((o) => ({ label: String(o) }))}
               selected={[value]}
-              onChange={(v) => setValue(v[0] ?? "")}
+              onChange={(v) => { Keyboard.dismiss(); setValue(v[0] ?? ""); }}
             />
           )}
           {(approval.tool_name === "ui_input" ||
@@ -486,9 +496,10 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
                     title={string(spec.title) || key}
                     options={opts.map((label) => ({ label }))}
                     selected={[v]}
-                    onChange={(values) =>
-                      setFields((f) => ({ ...f, [key]: values[0] ?? "" }))
-                    }
+                    onChange={(values) => {
+                      Keyboard.dismiss();
+                      setFields((f) => ({ ...f, [key]: values[0] ?? "" }));
+                    }}
                   />
                 );
               if (secret) {
