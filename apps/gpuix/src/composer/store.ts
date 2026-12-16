@@ -753,7 +753,7 @@ export function attachFileToComposer(draftKey: string, path: string): boolean {
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const attach = fileAttachers.get(keys.includes(focused) ? focused : keys[0] ?? '')
   if (!attach) {
-    waitingFiles.set(draftKey, [...(waitingFiles.get(draftKey) ?? []).slice(-3), path])
+    waitingFiles.set(draftKey, [...(waitingFiles.get(draftKey) ?? []).slice(-63), path])
     return false
   }
   attach(path)
