@@ -719,12 +719,42 @@ impl Drop for ConnectionSlot {
     }
 }
 
+/// This connection's terminal-visibility vote; withdrawn on drop so a hidden
+/// vote never outlives its client. Starts visible, so a client that never
+/// reports visibility never pauses polling for anyone.
+struct VisibilitySlot(AppState, Uuid);
+
+impl VisibilitySlot {
+    fn claim(state: &AppState, id: Uuid) -> Self {
+        state.terminals.connection_opened(id);
+        Self(state.clone(), id)
+    }
+}
+
+impl Drop for VisibilitySlot {
+    fn drop(&mut self) {
+        if self.0.terminals.connection_closed(self.1) {
+            // The last hidden client left and polling resumed: refresh git
+            // state now instead of waiting for the next sweep.
+            let state = self.0.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    if let Err(error) = state.orchestrator.refresh_projects_git().await {
+                        tracing::debug!(%error, "git refresh after visibility resume failed");
+                    }
+                });
+            }
+        }
+    }
+}
+
 async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let _slot = ConnectionSlot::claim(&state);
     let ClientSocket { mut sink, mut stream } = socket;
     let (out_tx, mut out_rx) = mpsc::channel::<QueuedFrame>(64);
     let closed = tokio_util::sync::CancellationToken::new();
     let id = Uuid::now_v7();
+    let _visibility = VisibilitySlot::claim(&state, id);
     let requests = ws_lanes::RequestBudget::new(id.to_string());
     // Terminal keystrokes are one ordered stream per connection: a task per request would let two writes pass each other
     // (and a burst would hit the concurrency limit), so they queue here and run one at a time.

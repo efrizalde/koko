@@ -166,6 +166,7 @@ expression: names
 - terminals.close
 - terminals.subscribe
 - terminals.unsubscribe
+- terminals.visibility
 - settings.get
 - settings.update
 - computer.status

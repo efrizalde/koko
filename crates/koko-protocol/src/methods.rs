@@ -3128,6 +3128,24 @@ fn default_true() -> bool {
 method!(TerminalsSubscribe, "terminals.subscribe", Some(Scope::TerminalOperate), TerminalsSubscribeParams, Empty);
 method!(TerminalsUnsubscribe, "terminals.unsubscribe", Some(Scope::TerminalOperate), TerminalsCloseParams, Empty);
 
+/// Params of `terminals.visibility`: this connection's vote on whether its
+/// client can see its terminals. A connection starts visible, and a client
+/// that never sends this counts as visible, so only a daemon whose every
+/// open connection has voted hidden pauses terminal polling. Read scope is
+/// enough: a view-only client's vote only counts together with everyone
+/// else's, and the vote dies with its connection.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsVisibilityParams {
+    pub visible: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsVisibilityResult {
+    /// Whether terminal polling is now paused because every open
+    /// connection has voted hidden.
+    pub paused: bool,
+}
+method!(TerminalsVisibility, "terminals.visibility", Some(Scope::OrchestrationRead), TerminalsVisibilityParams, TerminalsVisibilityResult);
+
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
 /// lists show when `secret_like` is set; `command` is the text as typed, for
@@ -8096,6 +8114,7 @@ registry!(
     TerminalsClose,
     TerminalsSubscribe,
     TerminalsUnsubscribe,
+    TerminalsVisibility,
     SettingsGet,
     SettingsUpdate,
     ComputerStatusGet,

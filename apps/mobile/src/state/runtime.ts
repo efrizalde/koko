@@ -56,7 +56,10 @@ import {
   type KeyValue,
 } from "../machines/storage";
 import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } from "./machineLists";
-import { SESSION_CLEAR_FEATURE } from "../../../../packages/koko-client/src/types";
+import {
+  SESSION_CLEAR_FEATURE,
+  TERMINAL_VISIBILITY_FEATURE,
+} from "../../../../packages/koko-client/src/types";
 import type { MachineId } from "./protocol";
 import { setDraft } from "./draft";
 import { contextOf, prProblemModel, problemModel, sentenceOf, type PhoneContext, type ProblemModel } from "./problems";
@@ -935,6 +938,18 @@ export function machineNameFor(params?: unknown, machineId?: MachineId) {
 export function clearError() {
   publish({ error: null });
 }
+/**
+ * Terminal visibility vote: the daemon pauses terminal polling only while
+ * every connected client is hidden, so the phone reports its foreground
+ * state and never freezes a desktop that is still watching. A fresh
+ * connection starts visible on the daemon, so this is also sent on open.
+ */
+function voteVisibility(visible = AppState.currentState === "active") {
+  if (!client?.info?.features?.includes(TERMINAL_VISIBILITY_FEATURE)) return;
+  void client
+    .call("terminals.visibility", { visible })
+    .catch(() => {});
+}
 let booted = false;
 export async function boot() {
   if (booted) return;
@@ -961,6 +976,7 @@ export async function boot() {
     });
   }
   AppState.addEventListener("change", (next) => {
+    voteVisibility(next === "active");
     if (next === "active") {
       void client?.checkConnection();
       void hub?.foreground().catch(() => {});
@@ -1249,7 +1265,10 @@ export function connect(id: string | null) {
         publish({ error: errorText(error, "clear cached conversations") }));
     }
     publish({ status, error: status === "open" ? null : (detail ?? null) });
-    if (status === "open") failover.downSince = undefined;
+    if (status === "open") {
+      failover.downSince = undefined;
+      if (client === next) voteVisibility();
+    }
     else failover.downSince ??= Date.now();
     watchNetworkClient();
     tryOtherAddresses(thisGeneration, env, next);

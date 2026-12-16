@@ -29,6 +29,12 @@ const SCROLLBACK_TOTAL_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// (a name resolved on PATH or a full path; arguments are not accepted).
 const SHELL_ENV: &str = "KOKO_TERMINAL_SHELL";
 
+/// Whether a set of visibility votes pauses polling: some connection is
+/// open and none of them is visible.
+fn paused(votes: &HashMap<Uuid, bool>) -> bool {
+    !votes.is_empty() && votes.values().all(|visible| !visible)
+}
+
 /// One terminal's retained output, trimmed at line boundaries so a replay
 /// always starts at the beginning of a line.
 #[derive(Default)]
@@ -776,6 +782,10 @@ pub struct TerminalManager {
     account_commands: Arc<Mutex<Option<crate::account_commands::SourceFn>>>,
     /// `terminal.activity` reports from every terminal this manager owns.
     activity: tokio::sync::broadcast::Sender<TerminalActivityNotification>,
+    /// Per-connection visibility votes (`terminals.visibility`), keyed by
+    /// connection id. A connection starts visible and its vote is removed
+    /// when it closes, so a stuck hidden vote can never outlive its client.
+    visibility: Arc<Mutex<HashMap<Uuid, bool>>>,
 }
 
 impl Default for TerminalManager {
@@ -794,6 +804,7 @@ impl TerminalManager {
             history: Arc::new(Mutex::new(None)),
             account_commands: Arc::new(Mutex::new(None)),
             activity: tokio::sync::broadcast::channel(1024).0,
+            visibility: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -801,6 +812,40 @@ impl TerminalManager {
     /// commands, and programs that exited on their own. No output text.
     pub fn subscribe_activity(&self) -> tokio::sync::broadcast::Receiver<TerminalActivityNotification> {
         self.activity.subscribe()
+    }
+
+    /// Register a freshly opened client connection. It starts visible: a
+    /// client that never reports visibility never causes a pause.
+    pub fn connection_opened(&self, connection: Uuid) {
+        self.visibility.lock().unwrap().insert(connection, true);
+    }
+
+    /// Withdraw a closing connection's vote. Returns whether polling was
+    /// paused and this close resumed it (the last hidden client leaving,
+    /// whether or not any connection remains).
+    pub fn connection_closed(&self, connection: Uuid) -> bool {
+        let mut votes = self.visibility.lock().unwrap();
+        let was_paused = paused(&votes);
+        votes.remove(&connection);
+        was_paused && !paused(&votes)
+    }
+
+    /// Record one connection's visibility vote. Returns `(paused, resumed)`:
+    /// whether polling is paused now, and whether this vote resumed it.
+    pub fn set_connection_visibility(&self, connection: Uuid, visible: bool) -> (bool, bool) {
+        let mut votes = self.visibility.lock().unwrap();
+        let was_paused = paused(&votes);
+        votes.insert(connection, visible);
+        let now_paused = paused(&votes);
+        (now_paused, was_paused && !now_paused)
+    }
+
+    /// Terminal polling pauses only while at least one connection is open
+    /// and every open connection has voted hidden. One visible client, a
+    /// client that never reported, or no clients at all keeps it running,
+    /// so a hidden phone can never freeze a desktop that is watching.
+    pub fn polling_paused(&self) -> bool {
+        paused(&self.visibility.lock().unwrap())
     }
 
     /// Bytes of terminal scrollback retained in memory, for storage stats.
@@ -1178,6 +1223,11 @@ impl TerminalManager {
     /// foreground (a dev server, an editor, a long build) is never touched.
     /// `None` disables the sweep.
     pub fn release_idle(&self, idle_after: Option<Duration>) -> Vec<TerminalRelease> {
+        // While every client is hidden, teardown is deferred with the rest
+        // of terminal polling: no terminal is closed for being hidden.
+        if self.polling_paused() {
+            return Vec::new();
+        }
         let Some(idle_after) = idle_after else { return Vec::new() };
         let now = Instant::now();
         let candidates: Vec<Arc<Terminal>> = self.terminals.lock().unwrap().values().cloned().collect();
@@ -1201,6 +1251,9 @@ impl TerminalManager {
 
     /// Drop records of terminals that exited more than `retain` ago.
     pub fn purge_exited(&self, retain: Duration) -> usize {
+        if self.polling_paused() {
+            return 0;
+        }
         let now = Instant::now();
         let mut map = self.terminals.lock().unwrap();
         let before = map.len();
@@ -2119,6 +2172,40 @@ mod tests {
         false
     }
 
+    #[test]
+    fn polling_pauses_only_when_every_open_connection_is_hidden() {
+        let manager = TerminalManager::default();
+        let desktop = Uuid::now_v7();
+        let phone = Uuid::now_v7();
+        let silent = Uuid::now_v7();
+
+        // No connections: polling runs, as it did before votes existed.
+        assert!(!manager.polling_paused());
+        // A connection that never reports counts as visible.
+        manager.connection_opened(silent);
+        manager.connection_opened(phone);
+        assert_eq!(manager.set_connection_visibility(phone, false), (false, false), "the silent client keeps polling running");
+        assert!(!manager.polling_paused());
+        // The silent client leaving leaves only the hidden phone: paused.
+        assert!(!manager.connection_closed(silent), "closing into a pause is not a resume");
+        assert!(manager.polling_paused());
+        // One visible client among hidden ones keeps polling running.
+        manager.connection_opened(desktop);
+        assert!(!manager.polling_paused(), "a fresh connection starts visible");
+        assert_eq!(manager.set_connection_visibility(desktop, false), (true, false));
+        assert_eq!(manager.set_connection_visibility(desktop, true), (false, true), "becoming visible resumes");
+        // All hidden again, then the last hidden client closes: resumed,
+        // and with nobody connected polling simply runs.
+        assert_eq!(manager.set_connection_visibility(desktop, false), (true, false));
+        assert!(!manager.connection_closed(desktop), "the phone is still hidden");
+        assert!(manager.polling_paused());
+        assert!(manager.connection_closed(phone), "closing the last hidden client resumes");
+        assert!(!manager.polling_paused());
+        // A reconnect starts visible even if the same client hid before.
+        manager.connection_opened(phone);
+        assert!(!manager.polling_paused());
+    }
+
     #[cfg(unix)]
     #[test]
     fn idle_shells_are_released_only_when_detached_and_at_a_prompt() {
@@ -2141,6 +2228,15 @@ mod tests {
         *terminal.last_activity.lock().unwrap() = Instant::now() - Duration::from_secs(3600);
         assert!(manager.release_idle(Some(Duration::from_secs(60))).is_empty());
         drop(subscriber);
+
+        // While every client is hidden, teardown is deferred with polling:
+        // no terminal is closed for being hidden. Visible again, it releases.
+        let hidden_client = Uuid::now_v7();
+        manager.connection_opened(hidden_client);
+        assert_eq!(manager.set_connection_visibility(hidden_client, false), (true, false));
+        assert!(manager.release_idle(Some(Duration::from_secs(60))).is_empty());
+        assert!(manager.get(terminal.info().id).is_some());
+        assert_eq!(manager.set_connection_visibility(hidden_client, true), (false, true));
 
         // Detached, idle, and at the prompt: released. Disabled sweeps never release.
         assert!(manager.release_idle(None).is_empty());

@@ -89,6 +89,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ANTIGRAVITY_ACCOUNTS_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
+                    features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
@@ -1576,6 +1577,19 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: TerminalsCloseParams = parse(params)?;
             ctx.unsubscribe_terminal(p.terminal_id).await;
             ok(Empty {})
+        }
+        TerminalsVisibility::NAME => {
+            let p: TerminalsVisibilityParams = parse(params)?;
+            let (paused, resumed) = state.terminals.set_connection_visibility(ctx.id, p.visible);
+            if resumed {
+                // Polling was paused while every client was hidden: refresh
+                // git state now so the client that came back sees fresh
+                // state, not the snapshot from before it hid.
+                if let Err(error) = state.orchestrator.refresh_projects_git().await {
+                    tracing::debug!(%error, "git refresh after visibility resume failed");
+                }
+            }
+            ok(TerminalsVisibilityResult { paused })
         }
         TerminalsHistoryList::NAME => {
             let p: TerminalsHistoryListParams = parse_or_default(params)?;

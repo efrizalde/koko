@@ -127,6 +127,7 @@ const CONTROL: &[&str] = &[
     "terminals.close",
     "terminals.subscribe",
     "terminals.unsubscribe",
+    "terminals.visibility",
     "previews.close",
     "ports.stop",
     "ports.keep",
