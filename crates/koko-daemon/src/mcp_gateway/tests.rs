@@ -391,3 +391,191 @@ fn a_start_error_keeps_the_line_that_names_the_problem() {
     assert!(said.ends_with("operable program or batch file."), "{said}");
     assert_eq!(client::last_words("\n \n"), "");
 }
+
+/// A stdio server whose start blocks until a release file appears, so a test can remove, disable
+/// or narrow it while its start is in flight. It records its pid in the marker file when the
+/// handshake begins and appends to the calls file for every tool call it is sent.
+const DELAYED_SERVER: &str = r#"
+import json, os, sys, time
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        with open(os.environ["MARKER"], "w") as f:
+            f.write(str(os.getpid()))
+        while not os.path.exists(os.environ["RELEASE"]):
+            time.sleep(0.01)
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "slow", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        with open(os.environ["CALLS"], "a") as f:
+            f.write(msg["params"]["name"] + "\n")
+        result = {"content": [{"type": "text", "text": "echo"}]}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+struct Delayed {
+    marker: std::path::PathBuf,
+    release: std::path::PathBuf,
+    calls: std::path::PathBuf,
+}
+
+fn delayed(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope) -> (McpGatewaySaveServerParams, Delayed) {
+    let script = dir.join("delayed_server.py");
+    std::fs::write(&script, DELAYED_SERVER).unwrap();
+    let paths = Delayed { marker: dir.join("started.pid"), release: dir.join("release"), calls: dir.join("calls") };
+    let env = BTreeMap::from([
+        ("MARKER".to_owned(), McpGatewayValue::plain(paths.marker.to_string_lossy())),
+        ("RELEASE".to_owned(), McpGatewayValue::plain(paths.release.to_string_lossy())),
+        ("CALLS".to_owned(), McpGatewayValue::plain(paths.calls.to_string_lossy())),
+    ]);
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env,
+            },
+            scope,
+        },
+        previous_name: None,
+        found: None,
+    };
+    (params, paths)
+}
+
+/// Wait until the delayed server's handshake has begun; returns its pid.
+async fn started(paths: &Delayed) -> u32 {
+    for _ in 0..500 {
+        if let Ok(pid) = std::fs::read_to_string(&paths.marker).and_then(|text| text.trim().parse().map_err(std::io::Error::other)) {
+            return pid;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the delayed server never began starting");
+}
+
+async fn assert_not_running(gateway: &McpGateway, name: &str, pid: u32) {
+    assert!(!gateway.inner.running.lock().await.contains_key(name), "a stopped server was registered as running");
+    #[cfg(unix)]
+    if std::path::Path::new("/proc/self/stat").exists() {
+        assert!(stopped(pid).await, "the server process was left running");
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+#[tokio::test]
+async fn removing_a_server_during_its_start_leaves_nothing_running() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params, None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let starting = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move { gateway.session_tools(&thread, MAX_SESSION_TOOLS).await })
+    };
+    let pid = started(&paths).await;
+    // Removing does not wait for the blocked start, and the finishing start must not undo it.
+    tokio::time::timeout(std::time::Duration::from_secs(5), gateway.remove_server("slow")).await.unwrap().unwrap();
+    std::fs::write(&paths.release, "").unwrap();
+    let tools = tokio::time::timeout(std::time::Duration::from_secs(10), starting).await.unwrap().unwrap();
+    assert!(tools.is_empty(), "a removed server's tools were listed");
+    assert!(gateway.view().servers.is_empty());
+    assert_not_running(&gateway, "slow", pid).await;
+}
+
+#[tokio::test]
+async fn disabling_the_gateway_during_a_start_leaves_nothing_running() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params, None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let starting = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move { gateway.session_tools(&thread, MAX_SESSION_TOOLS).await })
+    };
+    let pid = started(&paths).await;
+    let view = tokio::time::timeout(std::time::Duration::from_secs(5), gateway.set_enabled(false)).await.unwrap().unwrap();
+    assert_eq!(view.servers[0].status.state, McpGatewayServerState::Off);
+    std::fs::write(&paths.release, "").unwrap();
+    let tools = tokio::time::timeout(std::time::Duration::from_secs(10), starting).await.unwrap().unwrap();
+    assert!(tools.is_empty(), "a disabled gateway's tools were listed");
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::Off, "the finishing start overwrote the off status");
+    assert_not_running(&gateway, "slow", pid).await;
+}
+
+#[tokio::test]
+async fn shutdown_during_a_start_leaves_nothing_running() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params, None).await.unwrap();
+
+    let thread = thread(Uuid::now_v7());
+    let starting = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move { gateway.session_tools(&thread, MAX_SESSION_TOOLS).await })
+    };
+    let pid = started(&paths).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), gateway.shutdown()).await.unwrap();
+    std::fs::write(&paths.release, "").unwrap();
+    let tools = tokio::time::timeout(std::time::Duration::from_secs(10), starting).await.unwrap().unwrap();
+    assert!(tools.is_empty());
+    assert_not_running(&gateway, "slow", pid).await;
+}
+
+#[tokio::test]
+async fn a_scope_revoked_during_a_start_blocks_the_pending_call() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let (params, paths) = delayed(dir.path(), &python, "slow", McpGatewayScope::default());
+    gateway.save_server(params.clone(), None).await.unwrap();
+
+    let outside = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    let calling = {
+        let (gateway, thread, session) = (gateway.clone(), outside.clone(), session.clone());
+        tokio::spawn(async move { gateway.call(&thread, &session, "c1", "slow__echo", json!({})).await })
+    };
+    let pid = started(&paths).await;
+    // Narrow the scope to another project while the start the call is waiting on is in flight.
+    let inside_project = Uuid::now_v7();
+    let mut narrowed = params;
+    narrowed.server.scope = McpGatewayScope { projects: Some(vec![inside_project]), ..Default::default() };
+    tokio::time::timeout(std::time::Duration::from_secs(5), gateway.save_server(narrowed, None)).await.unwrap().unwrap();
+    std::fs::write(&paths.release, "").unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), calling).await.unwrap().unwrap();
+    assert!(outcome.is_err(), "a call whose scope was revoked during the start was sent: {outcome:?}");
+    assert!(!paths.calls.exists(), "the server was sent the revoked call");
+    assert_not_running(&gateway, "slow", pid).await;
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::NotRunning);
+
+    // The server itself is unharmed: a thread inside the new scope starts and calls it.
+    let inside = thread(inside_project);
+    let echoed = gateway.call(&inside, &session, "c2", "slow__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "echo");
+    assert_eq!(std::fs::read_to_string(&paths.calls).unwrap(), "echo\n");
+    gateway.shutdown().await;
+}

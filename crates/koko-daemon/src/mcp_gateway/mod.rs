@@ -8,7 +8,9 @@
 //! - **Scope** decides the tools a session lists, at its start. The thread's session identity
 //!   carries a digest of its in-scope servers, so a change applies from the next turn and never
 //!   reaches a turn already running. Each call is checked against the scope again.
-//! - **One process per stdio server**, shared by every thread that uses it.
+//! - **One process per stdio server**, shared by every thread that uses it. A start that finishes
+//!   after its server was removed, disabled or saved, or after shutdown began, is stopped without
+//!   being registered; a call rechecks its scope after any start, before it is sent.
 //! - **Operations** are journaled in the store before they are sent (`koko_store::mcp_gateway`).
 
 mod client;
@@ -19,6 +21,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -104,6 +107,11 @@ struct Inner {
     writes: tokio::sync::Mutex<()>,
     running: tokio::sync::Mutex<HashMap<String, Arc<Running>>>,
     starts: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Bumped whenever a server is meant to stop (removed, saved, disabled, checked, shut down).
+    /// A start captures its server's generation and may only register while it is unchanged, so a
+    /// stop that runs while a start is in flight is never undone by that start finishing.
+    generations: std::sync::Mutex<HashMap<String, u64>>,
+    shutting_down: AtomicBool,
     statuses: std::sync::Mutex<HashMap<String, McpGatewayServerStatus>>,
 }
 
@@ -137,6 +145,8 @@ impl McpGateway {
                 writes: tokio::sync::Mutex::new(()),
                 running: tokio::sync::Mutex::new(HashMap::new()),
                 starts: std::sync::Mutex::new(HashMap::new()),
+                generations: std::sync::Mutex::new(HashMap::new()),
+                shutting_down: AtomicBool::new(false),
                 statuses: std::sync::Mutex::new(HashMap::new()),
             }),
         }
@@ -367,9 +377,11 @@ impl McpGateway {
             }
         }))
         .await;
+        // A server removed, disabled or narrowed away while it was starting is not listed either.
+        let current: HashMap<String, String> = self.servers_for(thread).iter().map(|s| (s.name.clone(), fingerprint(s))).collect();
         let mut tools = Vec::new();
         for (server, running) in servers.iter().zip(started) {
-            let Some(running) = running else {
+            let Some(running) = running.filter(|running| current.get(&server.name) == Some(&running.fingerprint)) else {
                 tracing::info!(server = %server.name, thread_id = %thread.id, "an MCP gateway server did not start; the session starts without it");
                 continue;
             };
@@ -405,6 +417,14 @@ impl McpGateway {
         };
         let outcome = async {
             let running = self.ensure(&server, CHECK_TIMEOUT).await?;
+            // Authorization is read again after the start (and any secret fetch inside it): a scope
+            // revoked, a server removed or disabled, or a registration a stop already took away
+            // while the server was starting blocks the call instead of sending it.
+            let still_allowed = self.servers_for(thread).iter().any(|s| s.name == server_name && fingerprint(s) == running.fingerprint);
+            let still_registered = self.inner.running.lock().await.get(server_name).is_some_and(|current| Arc::ptr_eq(current, &running));
+            if !still_allowed || !still_registered {
+                bail!("The {server_name} server is no longer available to this thread.");
+            }
             match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments)).await {
                 Ok(Ok(result)) => Ok(result),
                 Ok(Err(error)) => {
@@ -442,25 +462,65 @@ impl McpGateway {
         self.inner.starts.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_owned()).or_default().clone()
     }
 
+    fn generation(&self, name: &str) -> u64 {
+        self.inner.generations.lock().unwrap_or_else(|e| e.into_inner()).get(name).copied().unwrap_or(0)
+    }
+
+    /// Record that `name` is meant to stop: a start already in flight for it may no longer register.
+    /// Bumped before the running map is touched, so a start either registers first (and the stop
+    /// then removes it) or sees the new generation and closes without registering.
+    fn bump_generation(&self, name: &str) {
+        *self.inner.generations.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_owned()).or_default() += 1;
+    }
+
+    /// Whether the slot a start captured is still the current one: the gateway is not shutting
+    /// down, no stop has been asked for since, the gateway and the server are still on, and the
+    /// configured transport is still the one being started.
+    fn slot_current(&self, name: &str, fingerprint: &str, generation: u64) -> bool {
+        if self.inner.shutting_down.load(Ordering::SeqCst) || self.generation(name) != generation {
+            return false;
+        }
+        let config = self.config();
+        config.enabled && config.servers.iter().any(|s| s.name == name && s.enabled && self::fingerprint(s) == fingerprint)
+    }
+
+    fn stale_start(name: &str) -> anyhow::Error {
+        anyhow!("The {name} server was turned off, removed or changed while it was starting.")
+    }
+
     async fn ensure(&self, server: &McpGatewayServer, timeout: Duration) -> Result<Arc<Running>> {
         let lock = self.start_lock(&server.name);
         let _starting = lock.lock().await;
         let fingerprint = fingerprint(server);
+        let generation = self.generation(&server.name);
+        // A snapshot taken before a remove, disable or save must not start the server at all.
+        if !self.slot_current(&server.name, &fingerprint, generation) {
+            return Err(Self::stale_start(&server.name));
+        }
         let existing = self.inner.running.lock().await.get(&server.name).cloned();
         if let Some(running) = existing {
             if running.fingerprint == fingerprint && running.connection.alive() {
                 return Ok(running);
             }
-            self.stop(&server.name).await;
+            // Replacing a dead or changed registration is this start's own work, not a stop
+            // asked for from outside, so it does not bump the generation.
+            self.stop_running(&server.name).await;
         }
         let missing = self.missing_secrets(server);
         if !missing.is_empty() {
             let problem = format!("Enter the secret value for {} and save the server again.", missing.join(", "));
-            self.set_status(&server.name, failed(McpGatewayServerState::Failed, problem.clone()));
+            if self.slot_current(&server.name, &fingerprint, generation) {
+                self.set_status(&server.name, failed(McpGatewayServerState::Failed, problem.clone()));
+            }
             bail!(problem);
         }
         let opened = async {
-            let connection = Connection::open(self.endpoint(server)?, timeout).await?;
+            let endpoint = self.endpoint(server)?;
+            // Secrets are resolved by now; if the server was stopped meanwhile, do not spawn it.
+            if !self.slot_current(&server.name, &fingerprint, generation) {
+                return Err(Self::stale_start(&server.name));
+            }
+            let connection = Connection::open(endpoint, timeout).await?;
             match tokio::time::timeout(timeout, connection.list_tools()).await {
                 Ok(Ok(tools)) => Ok((connection, tools)),
                 Ok(Err(error)) => {
@@ -477,27 +537,42 @@ impl McpGateway {
         match opened {
             Ok((connection, tools)) => {
                 let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
+                let running = Arc::new(Running { fingerprint: fingerprint.clone(), connection, tools });
+                // Currency and registration are one step under the running lock: a stop bumps the
+                // generation before taking that lock, so it either runs first (this start sees the
+                // bump and never registers) or after (it removes what was just registered). The
+                // status is written in the same step, so a stale start cannot overwrite the
+                // status a remove, disable or save left behind.
+                let mut map = self.inner.running.lock().await;
+                if !self.slot_current(&server.name, &fingerprint, generation) {
+                    drop(map);
+                    running.connection.close().await;
+                    return Err(Self::stale_start(&server.name));
+                }
+                map.insert(server.name.clone(), running.clone());
                 self.set_status(
                     &server.name,
                     McpGatewayServerStatus {
                         state: McpGatewayServerState::Connected,
-                        tools: tools.iter().map(|t| t.name.clone()).collect(),
+                        tools: running.tools.iter().map(|t| t.name.clone()).collect(),
                         omitted_tools: omitted,
                         checked_at: Some(Utc::now()),
                         ..Default::default()
                     },
                 );
-                let running = Arc::new(Running { fingerprint, connection, tools });
-                self.inner.running.lock().await.insert(server.name.clone(), running.clone());
+                drop(map);
                 Ok(running)
             }
             Err(error) => {
-                let state = if error.downcast_ref::<ClientError>().is_some() {
-                    McpGatewayServerState::NeedsSignIn
-                } else {
-                    McpGatewayServerState::Failed
-                };
-                self.set_status(&server.name, failed(state, error.to_string()));
+                // A start that failed after its server was stopped leaves the newer status alone.
+                if self.slot_current(&server.name, &fingerprint, generation) {
+                    let state = if error.downcast_ref::<ClientError>().is_some() {
+                        McpGatewayServerState::NeedsSignIn
+                    } else {
+                        McpGatewayServerState::Failed
+                    };
+                    self.set_status(&server.name, failed(state, error.to_string()));
+                }
                 Err(error)
             }
         }
@@ -544,15 +619,27 @@ impl McpGateway {
 
     async fn forget(&self, name: &str, running: &Arc<Running>, error: &anyhow::Error) {
         let mut map = self.inner.running.lock().await;
-        if map.get(name).is_some_and(|current| Arc::ptr_eq(current, running)) {
+        let was_current = map.get(name).is_some_and(|current| Arc::ptr_eq(current, running));
+        if was_current {
             map.remove(name);
         }
         drop(map);
         running.connection.close().await;
-        self.set_status(name, failed(McpGatewayServerState::Failed, format!("The server stopped: {error}")));
+        // Only the registration that was still current owns the status: a stop or a newer start
+        // has already said what the server's state is.
+        if was_current {
+            self.set_status(name, failed(McpGatewayServerState::Failed, format!("The server stopped: {error}")));
+        }
     }
 
+    /// Stop a server and keep a start already in flight for it from registering afterwards. The
+    /// start is not waited for: it closes its own process when it finishes and sees the bump.
     async fn stop(&self, name: &str) {
+        self.bump_generation(name);
+        self.stop_running(name).await;
+    }
+
+    async fn stop_running(&self, name: &str) {
         let running = self.inner.running.lock().await.remove(name);
         if let Some(running) = running {
             running.connection.close().await;
@@ -560,14 +647,25 @@ impl McpGateway {
     }
 
     async fn stop_all(&self) {
+        // Every name a start could be in flight for: configured, registered, or ever started.
+        let mut names: Vec<String> = self.config().servers.iter().map(|s| s.name.clone()).collect();
+        names.extend(self.inner.starts.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned());
+        names.extend(self.inner.running.lock().await.keys().cloned());
+        names.sort();
+        names.dedup();
+        for name in &names {
+            self.bump_generation(name);
+        }
         let all: Vec<_> = self.inner.running.lock().await.drain().map(|(_, running)| running).collect();
         for running in all {
             running.connection.close().await;
         }
     }
 
-    /// Stop every server process (daemon shutdown).
+    /// Stop every server process (daemon shutdown). A start still in flight closes its own
+    /// process instead of registering it, so shutdown never waits on a slow start.
     pub(crate) async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
         self.stop_all().await;
     }
 
