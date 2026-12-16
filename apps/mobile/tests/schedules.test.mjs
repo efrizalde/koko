@@ -77,6 +77,14 @@ test("#200: a live schedule offers pause and run now; a paused one offers resume
   assert.equal(failed.line.tone, "danger");
 });
 
+test("a late last run says when it was due and how late it ran", () => {
+  const note = "Ran after sleep: due 2026-12-15 09:00 Asia/Jakarta, started 2026-12-15 12:00 Asia/Jakarta, 3 hours late.";
+  const row = scheduleRow(schedule({ last_run: { id: "r", schedule_id: "s1", occurrences: 1, trigger: "catch_up", started_at: "2026-12-15T05:00:00Z", machine_name: "", outcome: "started", late_note: note, after_sleep: true } }), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
+  assert.ok(row.detail.endsWith(note), row.detail);
+  const onTime = scheduleRow(schedule(), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
+  assert.doesNotMatch(onTime.detail, /late/);
+});
+
 test("#200: an away machine's schedules are its last known copy and explain instead of failing", () => {
   const away = scheduleRow(schedule({ unavailable: true }), "fedora", "Asia/Jakarta");
   assert.equal(away.line.text, `fedora is offline · last known: Weekdays at ${at9}`);

@@ -408,6 +408,14 @@ pub struct ScheduleRun {
     pub queued: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// How late this run was, worded for a person with its due time and delay, when it started
+    /// meaningfully after its due time. Kept apart from `reason` so a failure keeps both. Sleep is
+    /// named only with sleep evidence; otherwise this is plain lateness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late_note: Option<String>,
+    /// The lateness followed sleep, on the home machine's sleep evidence (never a clock gap alone).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_sleep: bool,
     /// When its turn ended (completed, failed or stopped), here or as the machine that ran it reported. A run
     /// that ended takes no further report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -651,6 +659,14 @@ pub struct ScheduleLaunch {
     pub schedule_id: ScheduleId,
     pub schedule_name: String,
     pub prompt: String,
+    /// Neutral timing context for a meaningfully late run (due time, start time, delay, and sleep
+    /// only with evidence), for the model of this run only. The stored prompt stays as written;
+    /// absent on an on-time run. An older machine ignores it and runs the prompt as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late_context: Option<String>,
+    /// The short form of `late_context` for the run's row in its thread ("ran 2 hours late").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late_label: Option<String>,
     /// Sent only to a machine that lists `schedules.script.v1`; it runs the check in its checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_run_check: Option<String>,

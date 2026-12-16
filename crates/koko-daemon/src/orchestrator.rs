@@ -951,9 +951,22 @@ impl Orchestrator {
         live: &LiveSession,
         delivery: Option<audio_capability::AudioDelivery>,
     ) -> std::borrow::Cow<'a, UserMessage> {
-        // "From schedule …" is the person's row; the provider gets only the prompt.
+        // "From schedule …" is the person's row; the provider gets only the prompt, plus a late
+        // run's timing context where the row carries one. The stored message keeps both as written.
         if message.parts.iter().any(schedules::is_schedule_row) {
-            let prompt = UserMessage { parts: message.parts.iter().filter(|part| !schedules::is_schedule_row(part)).cloned().collect() };
+            let prompt = UserMessage {
+                parts: message
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        ContentPart::SystemRow { kind: SystemRowKind::Schedule, context: Some(context), .. } => {
+                            Some(ContentPart::Text { text: context.clone() })
+                        }
+                        part if schedules::is_schedule_row(part) => None,
+                        part => Some(part.clone()),
+                    })
+                    .collect(),
+            };
             return std::borrow::Cow::Owned(self.provider_message_with_audio(&prompt, live, delivery).into_owned());
         }
         // The tools are in this session but not set up on this machine: they reach another one.
@@ -2167,7 +2180,11 @@ impl Orchestrator {
                 self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
             }
             // A restart is not the agent's failure: end the turn as interrupted and
-            // leave the thread idle so its queue keeps draining.
+            // leave the thread idle so its queue keeps draining. A schedule run cut off this way
+            // settles host-stopped, not as a person's cancel.
+            if let Some(turn_id) = last_turn {
+                self.mark_schedule_host_stopped(turn_id);
+            }
             self.emit(
                 t.id,
                 last_turn,

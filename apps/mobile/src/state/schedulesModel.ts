@@ -131,7 +131,7 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
   const actionable = !blocked;
   const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, ...(blocked ? { blocked } : {}) };
   const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
-  const detail = [next, awake].filter(Boolean).join(" · ");
+  const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
     if (schedule.unavailable) return { text: `${keeper} is offline · last known: ${timing}`, tone: "muted" };
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };

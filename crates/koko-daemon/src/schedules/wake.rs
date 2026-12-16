@@ -46,15 +46,20 @@ pub enum WakeRelease {
 }
 
 impl WakeRelease {
-    /// The run-history note for a run that waited, naming the signal that released it.
-    pub fn waited_reason(self) -> &'static str {
-        match self {
-            WakeRelease::Unlock => "Waited for a confirmed wake after sleep; released when the screen was unlocked.",
-            WakeRelease::SustainedInput => "Waited for a confirmed wake after sleep; released by sustained input.",
-            WakeRelease::StableAwake => "Waited for a confirmed wake after sleep; released after the computer stayed awake.",
-            WakeRelease::LockedFallback => {
+    /// The run-history note for a run that waited, naming the signal that released it. Sleep is
+    /// named only with sleep evidence; a clock jump or a sampling gap alone stays plain.
+    pub fn waited_reason(self, after_sleep: bool) -> &'static str {
+        match (self, after_sleep) {
+            (WakeRelease::Unlock, true) => "Waited for a confirmed wake after sleep; released when the screen was unlocked.",
+            (WakeRelease::Unlock, false) => "Waited for a confirmed wake; released when the screen was unlocked.",
+            (WakeRelease::SustainedInput, true) => "Waited for a confirmed wake after sleep; released by sustained input.",
+            (WakeRelease::SustainedInput, false) => "Waited for a confirmed wake; released by sustained input.",
+            (WakeRelease::StableAwake, true) => "Waited for a confirmed wake after sleep; released after the computer stayed awake.",
+            (WakeRelease::StableAwake, false) => "Waited for a confirmed wake; released after the computer stayed awake.",
+            (WakeRelease::LockedFallback, true) => {
                 "Waited for a confirmed wake after sleep; released after the computer stayed awake while locked."
             }
+            (WakeRelease::LockedFallback, false) => "Waited for a confirmed wake; released after the computer stayed awake while locked.",
         }
     }
 
@@ -98,6 +103,11 @@ pub struct WakeGate {
     input_since: Option<Duration>,
     last_locked: Option<bool>,
     last_release: Option<WakeRelease>,
+    /// Sleep evidence for the pending episode: the screen was locked or the display asleep while
+    /// the wake was unconfirmed. A clock jump or a sampling gap alone is not evidence, and where
+    /// the platform exposes neither signal there is none, so lateness stays plain there.
+    pending_sleep_evidence: bool,
+    last_sleep_evidence: bool,
 }
 
 impl Default for WakeGate {
@@ -120,6 +130,8 @@ impl WakeGate {
             input_since: None,
             last_locked: None,
             last_release: None,
+            pending_sleep_evidence: false,
+            last_sleep_evidence: false,
         }
     }
 
@@ -132,6 +144,11 @@ impl WakeGate {
         self.last_release
     }
 
+    /// Whether the most recent confirmed wake carried sleep evidence.
+    pub fn last_sleep_evidence(&self) -> bool {
+        self.last_sleep_evidence
+    }
+
     /// Why a due run is waiting, worded for a person.
     pub fn waiting_reason(&self) -> &'static str {
         "Waiting for a confirmed wake after sleep; it runs once this computer is really awake."
@@ -142,6 +159,8 @@ impl WakeGate {
         self.stable_since = None;
         self.input_since = None;
         self.last_release = Some(release);
+        self.last_sleep_evidence = self.pending_sleep_evidence;
+        self.pending_sleep_evidence = false;
         Some(WakeEvent::Confirmed(release))
     }
 
@@ -162,6 +181,7 @@ impl WakeGate {
             if locked_or_asleep {
                 self.confirmed = false;
                 self.stable_since = Some(sample.mono);
+                self.pending_sleep_evidence = true;
                 return Some(WakeEvent::Pending);
             }
             return None;
@@ -176,9 +196,14 @@ impl WakeGate {
                 self.stable_since = Some(sample.mono);
                 self.input_since = None;
                 self.last_release = None;
+                self.last_sleep_evidence = false;
+                self.pending_sleep_evidence = locked_or_asleep;
                 return Some(WakeEvent::Pending);
             }
             return None;
+        }
+        if locked_or_asleep {
+            self.pending_sleep_evidence = true;
         }
         // Unlocking confirms at once, even when the sample that sees it follows a gap: a person is here.
         if self.last_locked == Some(true) && sample.locked == Some(false) && sample.display_asleep != Some(true) {
