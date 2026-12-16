@@ -175,6 +175,77 @@ test("CJK boundaries gain no space, explicit modes override the script guess", (
   assert.equal(needsSpaceBetween("।", "a", "unspaced"), true);
 });
 
+test("guillemets space by which side hugs a word, in either direction", () => {
+  // After a closing guillemet, hugging or set off by a no-break space.
+  const french = "«bonjour»";
+  assert.equal(insertTranscript(french, french.length, "ensuite").text, "«bonjour» ensuite");
+  const spaced = "«\u202fbonjour\u202f»";
+  assert.equal(
+    insertTranscript(spaced, spaced.length, "ensuite").text,
+    "«\u202fbonjour\u202f» ensuite",
+  );
+  const nbsp = "«\u00a0bonjour\u00a0»";
+  assert.equal(insertTranscript(nbsp, nbsp.length, "ensuite").text, "«\u00a0bonjour\u00a0» ensuite");
+  // The same glyphs point the other way in German.
+  const german = "»Wort«";
+  assert.equal(insertTranscript(german, german.length, "danach").text, "»Wort« danach");
+  // Before an opening guillemet, and the first word inside it.
+  assert.equal(insertTranscript(french, 0, "il dit").text, "il dit «bonjour»");
+  assert.equal(insertTranscript(spaced, 0, "il dit").text, "il dit «\u202fbonjour\u202f»");
+  assert.equal(insertTranscript(german, 0, "er sagte").text, "er sagte »Wort«");
+  assert.equal(insertTranscript("«", 1, "bonjour").text, "«bonjour");
+  assert.equal(insertTranscript("«»", 1, "bonjour").text, "«bonjour»");
+  assert.equal(insertTranscript("»«", 1, "Wort").text, "»Wort«");
+  assert.equal(insertTranscript(french, 1, "vraiment").text, "«vraiment bonjour»");
+  assert.equal(insertTranscript(german, 1, "wirklich").text, "»wirklich Wort«");
+  // The last word inside a closing guillemet gains no space before it.
+  assert.equal(insertTranscript(french, french.length - 1, "tout").text, "«bonjour tout»");
+  assert.equal(insertTranscript(german, german.length - 1, "alle").text, "»Wort alle«");
+  // A quoted transcript spaces on its outer sides, either way round.
+  assert.equal(insertTranscript("il dit", 6, "«bonjour»").text, "il dit «bonjour»");
+  assert.equal(insertTranscript("er sagte", 8, "»Wort«").text, "er sagte »Wort«");
+  // Spaced on both sides with regular spaces, the mark is left as
+  // dictated rather than guessed from its glyph.
+  assert.equal(insertTranscript("bonjour » ensuite", 9, "vraiment").text, "bonjour »vraiment ensuite");
+  assert.equal(insertTranscript("dit « bonjour", 5, "vraiment").text, "dit «vraiment bonjour");
+});
+
+test("the German low opening quote opens, its closing quote ends a word", () => {
+  assert.equal(insertTranscript("„", 1, "Wort").text, "„Wort");
+  const german = "„Wort“";
+  assert.equal(insertTranscript(german, german.length, "danach").text, "„Wort“ danach");
+  assert.equal(insertTranscript(german, 0, "er sagte").text, "er sagte „Wort“");
+  assert.equal(insertTranscript(german, german.length - 1, "alle").text, "„Wort alle“");
+  const single = "‚Wort‘";
+  assert.equal(insertTranscript(single, single.length, "danach").text, "‚Wort‘ danach");
+  // The same high quote still opens in English.
+  const english = "“hello”";
+  assert.equal(insertTranscript(english, 0, "she said").text, "she said “hello”");
+  assert.equal(insertTranscript(english, 1, "really").text, "“really hello”");
+  assert.equal(insertTranscript(english, english.length, "again").text, "“hello” again");
+});
+
+test("an ellipsis ends a word, CJK drafts still gain no spaces", () => {
+  assert.equal(insertTranscript("wait…", 5, "what").text, "wait… what");
+  assert.equal(insertTranscript("wait…", 5, "123").text, "wait… 123");
+  assert.equal(insertTranscript("…", 0, "wait").text, "wait…");
+  assert.equal(insertTranscript("你好…", 3, "世界").text, "你好…世界");
+  assert.equal(insertTranscript("你好", 2, "世界").text, "你好世界");
+  // Pairwise, with no context, guillemets take the French defaults and
+  // the low quote and ellipsis are unambiguous.
+  assert.equal(needsSpaceBetween("»", "e"), true);
+  assert.equal(needsSpaceBetween("«", "b"), false);
+  assert.equal(needsSpaceBetween("t", "«"), true);
+  assert.equal(needsSpaceBetween("„", "W"), false);
+  assert.equal(needsSpaceBetween("t", "„"), true);
+  assert.equal(needsSpaceBetween("…", "w"), true);
+  assert.equal(needsSpaceBetween("t", "…"), false);
+  assert.equal(needsSpaceBetween("…", "世"), false);
+  // Punctuation rules survive an explicit mode, as brackets already did.
+  assert.equal(needsSpaceBetween("«", "b", "spaced"), false);
+  assert.equal(needsSpaceBetween("a", "»", "spaced"), false);
+});
+
 test("session lifecycle: send finishes first, cancel discards idempotently", () => {
   let session = dictationTransition(IDLE_DICTATION, "start");
   assert.equal(session.phase, "preparing");

@@ -1,0 +1,110 @@
+// The pending-question sheet's detents (#599): a slim bar above the composer,
+// half the screen, or nearly full. Pure geometry and snap rules so the gesture
+// arbitration is testable without a device; `QuestionSheet` owns the rendering,
+// the pan gesture, and the keyboard.
+
+export type QuestionSheetDetent = "collapsed" | "half" | "full";
+
+export const QUESTION_DETENTS: readonly QuestionSheetDetent[] = ["collapsed", "half", "full"];
+
+/** The collapsed bar (and the sheet's always-visible header) height. */
+export const QUESTION_BAR_HEIGHT = 52;
+
+/** A drag past this many points commits to the next detent in that direction. */
+const COMMIT_DRAG = 56;
+/** A flick faster than this (pt/s) commits even when the drag was short. */
+const COMMIT_FLICK = 700;
+/** Release velocity is projected this far (seconds) when picking a detent. */
+const PROJECTION_SECONDS = 0.18;
+
+export interface QuestionSheetHeights {
+  collapsed: number;
+  half: number;
+  full: number;
+}
+
+/**
+ * Total sheet heights for each detent. Half caps at half the viewport and
+ * shrinks to the content when the cards are shorter; full leaves a sliver of
+ * transcript and the composer reachable. Heights never decrease across
+ * detents, so a short card simply has nowhere further to grow.
+ */
+export function questionSheetHeights({
+  viewportHeight,
+  contentHeight,
+  barHeight = QUESTION_BAR_HEIGHT,
+}: {
+  viewportHeight: number;
+  /** Header plus cards, measured; 0 before the first measure. */
+  contentHeight: number;
+  barHeight?: number;
+}): QuestionSheetHeights {
+  const viewport = Math.max(viewportHeight, barHeight);
+  const content = Math.max(contentHeight, barHeight);
+  const half = Math.min(content, Math.max(barHeight, viewport / 2));
+  const full = Math.min(content, Math.max(half, viewport - 120));
+  return { collapsed: barHeight, half, full };
+}
+
+/**
+ * Where a released drag lands. The release point is projected with its
+ * velocity and snapped to the nearest detent, with two guarantees the nearest
+ * rule alone misses: a committed drag or flick always moves at least one
+ * detent in its direction (a short pull up from the bar restores the sheet
+ * instead of snapping back), and a long pull can cross two detents (bar
+ * straight to full, full straight to the bar).
+ */
+export function snapQuestionDetent({
+  from,
+  translationY,
+  velocityY,
+  heights,
+}: {
+  from: QuestionSheetDetent;
+  /** Finger travel; negative is up (growing the sheet). */
+  translationY: number;
+  velocityY: number;
+  heights: QuestionSheetHeights;
+}): QuestionSheetDetent {
+  const fromIndex = QUESTION_DETENTS.indexOf(from);
+  const projected = heights[from] - translationY - velocityY * PROJECTION_SECONDS;
+  let best = fromIndex;
+  let bestDistance = Infinity;
+  QUESTION_DETENTS.forEach((detent, index) => {
+    const distance = Math.abs(heights[detent] - projected);
+    // Ties break toward the direction of travel.
+    if (distance < bestDistance || (distance === bestDistance && Math.sign(velocityY || translationY) === Math.sign(fromIndex - index))) {
+      best = index;
+      bestDistance = distance;
+    }
+  });
+  const growing = translationY < -COMMIT_DRAG || velocityY < -COMMIT_FLICK;
+  const shrinking = translationY > COMMIT_DRAG || velocityY > COMMIT_FLICK;
+  if (growing && best <= fromIndex) best = fromIndex + 1;
+  if (shrinking && best >= fromIndex) best = fromIndex - 1;
+  return QUESTION_DETENTS[Math.min(QUESTION_DETENTS.length - 1, Math.max(0, best))]!;
+}
+
+/** Tapping the header: bar to half, half to full, full back to half. When the
+ *  content already fits at half there is no full to grow into, so the tap
+ *  collapses instead of doing nothing. */
+export function tapQuestionDetent(current: QuestionSheetDetent, heights: QuestionSheetHeights): QuestionSheetDetent {
+  if (current === "collapsed") return "half";
+  if (current === "full") return "half";
+  return heights.full - heights.half < 24 ? "collapsed" : "full";
+}
+
+/**
+ * A newly arrived question (or a thread switch, which remounts the sheet)
+ * resets to half so it is seen; one question settling while others remain
+ * must not yank the sheet out from under the reader.
+ */
+export function resetQuestionDetent(previousIds: readonly string[], nextIds: readonly string[]): QuestionSheetDetent | null {
+  const previous = new Set(previousIds);
+  return nextIds.some((id) => !previous.has(id)) ? "half" : null;
+}
+
+/** Scrolling the transcript yields the screen to it: collapse, unless already there. */
+export function scrollCollapseDetent(current: QuestionSheetDetent): QuestionSheetDetent | null {
+  return current === "collapsed" ? null : "collapsed";
+}

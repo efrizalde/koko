@@ -22,6 +22,7 @@ import { pressTransform } from '../motion/press.ts'
 import { markdownTheme } from '../transcript/kit.tsx'
 import type { Theme } from '../theme.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { isRightToLeftText } from '../../../../packages/koko-client/src/textDirection.ts'
 
 const OVERFLOW = glyph(ArrowRightDoubleIcon)
 const X = glyph(Cancel01Icon)
@@ -287,8 +288,9 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   const glyphNode = item.iconNode ?? (item.mark ? <ProviderMark kind={item.mark} size={geometry.glyph} /> : item.icon ? <Icon source={item.icon} size={geometry.glyph} color={iconColor} /> : null)
   // A label longer than the tab's room fades out at its trailing edge instead of ending in "…" (the tooltip has the rest).
   // Its width is estimated from the character count, as `clip` does; the stock addon has no fade and keeps the ellipsis.
+  // A right-to-left label keeps the ellipsis: its trailing edge is the left one, and the fade only knows the right.
   const room = (item.pinned ? pinnedMax(item) : MAX) - geometry.pad - (glyphNode ? geometry.glyph + 6 : 0) - (closable ? 6 + CLOSE + geometry.pad - 3 : geometry.pad)
-  const fade = EDGE_FADE && !item.iconOnly && !item.detail && !item.extra && item.label.length * geometry.text * 0.53 > room
+  const fade = EDGE_FADE && !item.iconOnly && !item.detail && !item.extra && !isRightToLeftText(item.label) && item.label.length * geometry.text * 0.53 > room
   const label = item.iconOnly ? null : item.preview
     ? <ItalicLabel text={item.label} size={geometry.text} color={labelColor} fade={fade} />
     : <Label color={labelColor} size={geometry.text} weight={500} lineHeight={geometry.text + 3} truncate={!fade} style={fade ? { whiteSpace: 'nowrap', overflow: 'hidden', minWidth: 0, flexShrink: 1 } : undefined}>{item.label}</Label>

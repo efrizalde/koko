@@ -9,6 +9,7 @@ import { machineParity } from "../state/machineActions";
 import { machineHub, useMachineView } from "../state/runtime";
 import { offersMachineMoves, threadMachineModel } from "../state/threadMachineModel";
 import type { Thread } from "../state/protocol";
+import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
 import { errorText, mutate, rpc } from "../state/runtime";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
@@ -29,11 +30,16 @@ export function showArchivedToast(threadId: string, updatedAt?: string, archived
 
 /** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */
 export async function unarchiveThread(threadId: string, updatedAt?: string): Promise<boolean> {
+  // Undo keeps the thread's prior place on this phone too (#710), for a
+  // computer that restamps it anyway; an explicit unarchive goes to the top.
+  if (updatedAt) rememberRestoredPlace(threadId, updatedAt);
+  else forgetRestoredPlace(threadId);
   try {
     await mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) });
     return true;
   } catch (e) {
-    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId) });
+    forgetRestoredPlace(threadId);
+    failedToast(e, "unarchive the thread", { params: { thread_id: threadId }, retry: () => void unarchiveThread(threadId, updatedAt) });
     return false;
   }
 }
@@ -175,7 +181,7 @@ export function threadMenuItems(
   items.push(
     archived
       ? { title: "Unarchive thread", icon: "tray.and.arrow.up", onPress: () => void unarchiveThread(thread.id) }
-      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, thread.updated_at).catch(fail) },
+      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, restoredSortTime(thread)).catch(fail) },
   );
   return items;
 }

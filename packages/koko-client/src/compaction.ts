@@ -50,7 +50,7 @@ export const DEFAULT_BACKGROUND_START_PERCENT = 75
 export const BACKGROUND_COMPACTION_COPY = {
   label: "Compact in the background",
   description:
-    "Near the limit, Koko prepares a compacted copy while you keep working and switches to it before your next message, so you don't wait for a compaction. The copy costs extra tokens; if anything changed, Koko throws it away and the agent compacts as usual.",
+    "Near the limit, Koko prepares a compacted copy while you keep working and switches to it before your next message, so you don't wait for a compaction. The copy costs extra tokens; if anything changed, Koko throws it away and the agent compacts as usual. Codex and OpenCode 2.3.1 or later write the summary themselves instead; Codex through a custom provider or proxy needs remote compaction v2 there. Takes effect when the agent next starts.",
 } as const
 
 const DISCARD_LABELS: Record<BackgroundCompactionDiscard, string> = {

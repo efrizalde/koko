@@ -2,8 +2,13 @@
 //! provisioned public key before replacing binaries and restarting under the service manager.
 //! It runs on the maintenance cadence when `auto_update_daemon` is on, or on
 //! request from a client, and only while no turn, approval, background task or
-//! queued message is in flight. A daemon the desktop app started never replaces
-//! itself: that binary belongs to the installed app, which `app_update` updates instead.
+//! queued message is in flight. A check that finds a newer release also
+//! downloads and verifies its archive in the background and keeps it cached
+//! under `update-downloads`, so the install that is later asked for starts
+//! without downloading; a newer release replaces the cached archive and a
+//! failed or partial background download never blocks the manual path, which
+//! resumes or restarts the download and verifies again before swapping.
+//! A daemon the desktop app started never replaces itself: that binary belongs to the installed app, which `app_update` updates instead.
 //!
 //! Stable reads the latest GitHub Release. Dev also considers any legacy dev-feed and
 //! takes the newer SemVer. Nightly is not an update feed, and switching tracks never downgrades.
@@ -29,6 +34,11 @@ pub struct DaemonUpdates {
     network: std::sync::OnceLock<std::sync::Weak<crate::network::Network>>,
     requested: AtomicBool,
     worker: tokio::sync::Mutex<()>,
+    /// The version a background pre-download is fetching, so checks do not start a second one
+    /// and an install waits for it instead of downloading the same archive twice.
+    prefetching: Mutex<Option<String>>,
+    /// A newer release offered while a pre-download runs; fetched next, replacing the cache.
+    prefetch_next: Mutex<Option<Release>>,
     /// A test build is a development build, which never replaces itself; the machine-network tests
     /// set this to see a request get as far as being queued.
     #[cfg(test)]
@@ -58,6 +68,8 @@ impl DaemonUpdates {
             network: std::sync::OnceLock::new(),
             requested: AtomicBool::new(false),
             worker: tokio::sync::Mutex::new(()),
+            prefetching: Mutex::new(None),
+            prefetch_next: Mutex::new(None),
             #[cfg(test)]
             allow_development: AtomicBool::new(false),
             #[cfg(test)]
@@ -188,7 +200,7 @@ async fn read_json(client: &reqwest::Client, url: &str) -> Result<serde_json::Va
     client.get(url).send().await?.error_for_status()?.json().await.context("read the release manifest")
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Release {
     tag: String,
     version: String,
@@ -367,33 +379,49 @@ async fn verify_release_archive(key: &Path, signature: &Path, archive: &Path) ->
     Ok(())
 }
 
-/// Install the release. `Ok(false)` means the drain deferred: work started
-/// during the download, admission has resumed, and the caller waits and retries.
-async fn install(state: &AppState, client: &reqwest::Client, release: &Release) -> Result<bool> {
-    let version = &release.version;
-    let key = std::env::var_os("KOKO_RELEASE_PUBLIC_KEY")
+/// The independently provisioned release public key, when one is installed.
+fn release_key() -> Option<PathBuf> {
+    std::env::var_os("KOKO_RELEASE_PUBLIC_KEY")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().join(".config/koko/release-public.pem")))
         .filter(|path| path.is_file())
-        .context("Provision a trusted Koko release public key before updating the daemon.")?;
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let dir = exe.parent().context("binary has no parent directory")?.to_path_buf();
-    let probe = dir.join(".koko-update-probe");
-    std::fs::write(&probe, b"").with_context(|| format!("{} is not writable by this user", dir.display()))?;
-    let _ = std::fs::remove_file(&probe);
+}
 
+fn archive_file_name(version: &str, name: &str) -> String {
+    format!("daemon-{version}-{name}")
+}
+
+/// Drop cached daemon archives of every release but `keep`: a newer release replaces the cached one.
+fn prune_cached_archives(downloads: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(downloads) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("daemon-") && !name.starts_with(keep) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Fetch `release`'s archive into the download cache (resuming a partial, reusing a completed
+/// download) and return it with its detached signature. `report` records download progress on
+/// the update record, as an install does; a background pre-download stays silent.
+async fn fetch_archive(
+    state: &AppState,
+    client: &reqwest::Client,
+    release: &Release,
+    base: &str,
+    report: bool,
+) -> Result<(PathBuf, Vec<u8>)> {
+    let version = &release.version;
     let name = archive_name()?;
-    let repo = crate::github::configured_koko_repo()?;
-    let base = release.archive_base(&repo);
-    let signature = client.get(format!("{base}/{name}.koko.sig")).send().await?.error_for_status()?.bytes().await?;
-
+    let signature = client.get(format!("{base}/{name}.koko.sig")).send().await?.error_for_status()?.bytes().await?.to_vec();
     // The archive streams to a partial file under the data root and resumes
     // across interruptions and restarts; a completed download from an earlier
-    // attempt is reused. Either way the signature check below runs on the
-    // completed file exactly as before, and a file that fails it is discarded.
+    // attempt is reused. Either way the signature check runs on the
+    // completed file, and a file that fails it is discarded.
     let downloads = state.paths.root.join("update-downloads");
-    let file_name = format!("daemon-{version}-{name}");
+    let file_name = archive_file_name(version, &name);
     let archive_path = match crate::update_download::completed(&downloads, &file_name) {
         Some(done) => done,
         None => {
@@ -406,6 +434,9 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
                 &file_name,
                 &crate::update_download::DownloadPolicy::default(),
                 &mut |have, total| {
+                    if !report {
+                        return;
+                    }
                     let percent = total.filter(|total| *total > 0).map(|total| ((have * 100 / total).min(100)) as u8);
                     if percent != last_percent {
                         let mut record = state.daemon_updates.get();
@@ -419,6 +450,112 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
             .await?
         }
     };
+    Ok((archive_path, signature))
+}
+
+/// Download and verify `release` into the cache without installing it. A completed cache hit
+/// needs no network (the install verifies it again before swapping). An archive that fails
+/// verification is discarded, never kept.
+async fn prefetch_release(state: &AppState, release: &Release, base: &str, key: &Path) -> Result<PathBuf> {
+    let downloads = state.paths.root.join("update-downloads");
+    let file_name = archive_file_name(&release.version, &archive_name()?);
+    if let Some(done) = crate::update_download::completed(&downloads, &file_name) {
+        prune_cached_archives(&downloads, &file_name);
+        return Ok(done);
+    }
+    let (archive_path, signature) = fetch_archive(state, &http()?, release, base, false).await?;
+    let stage = std::env::temp_dir().join(format!("koko-update-prefetch-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&stage)?;
+    let verified = async {
+        let signature_path = stage.join("archive.sig");
+        std::fs::write(&signature_path, &signature)?;
+        verify_release_archive(key, &signature_path, &archive_path).await
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&stage);
+    if let Err(error) = verified {
+        let _ = std::fs::remove_file(&archive_path);
+        return Err(error);
+    }
+    prune_cached_archives(&downloads, &file_name);
+    Ok(archive_path)
+}
+
+/// Fetch and verify the offered release in the background, best effort: no key, an unsupported
+/// install, a download already running or one already installing all skip it, and a failure is
+/// only logged. Installing still waits for the explicit request.
+fn prefetch_in_background(state: AppState, release: Release) {
+    #[cfg(test)]
+    if state.daemon_updates.test_feeds.lock().unwrap().is_some() {
+        // Tests never reach for the network; `prefetch_release` is tested against a loopback feed.
+        return;
+    }
+    if unsupported(&state).is_some() || matches!(state.daemon_updates.get().status, Status::Updating | Status::Restarting) {
+        return;
+    }
+    {
+        let mut prefetching = state.daemon_updates.prefetching.lock().unwrap();
+        if let Some(running) = prefetching.as_ref() {
+            // A newer offer queues behind the running download instead of being dropped.
+            if *running != release.version {
+                *state.daemon_updates.prefetch_next.lock().unwrap() = Some(release);
+            }
+            return;
+        }
+        *prefetching = Some(release.version.clone());
+    }
+    // Clears the running mark even if the task panics, so an install never waits forever.
+    struct PrefetchGuard(AppState);
+    impl Drop for PrefetchGuard {
+        fn drop(&mut self) {
+            *self.0.daemon_updates.prefetching.lock().unwrap() = None;
+            *self.0.daemon_updates.prefetch_next.lock().unwrap() = None;
+        }
+    }
+    tokio::spawn(async move {
+        let _guard = PrefetchGuard(state.clone());
+        let mut release = release;
+        loop {
+            let result = async {
+                let key = release_key().context("no trusted Koko release public key is provisioned")?;
+                let repo = crate::github::configured_koko_repo()?;
+                prefetch_release(&state, &release, &release.archive_base(&repo), &key).await
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::debug!(version = %release.version, "daemon update pre-download did not finish: {error:#}");
+            }
+            let next = state.daemon_updates.prefetch_next.lock().unwrap().take();
+            match next {
+                Some(next) if next.version != release.version => {
+                    *state.daemon_updates.prefetching.lock().unwrap() = Some(next.version.clone());
+                    release = next;
+                }
+                _ => break,
+            }
+        }
+    });
+}
+
+/// Install the release. `Ok(false)` means the drain deferred: work started
+/// during the download, admission has resumed, and the caller waits and retries.
+async fn install(state: &AppState, client: &reqwest::Client, release: &Release) -> Result<bool> {
+    let version = &release.version;
+    let key = release_key().context("Provision a trusted Koko release public key before updating the daemon.")?;
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let dir = exe.parent().context("binary has no parent directory")?.to_path_buf();
+    let probe = dir.join(".koko-update-probe");
+    std::fs::write(&probe, b"").with_context(|| format!("{} is not writable by this user", dir.display()))?;
+    let _ = std::fs::remove_file(&probe);
+
+    let repo = crate::github::configured_koko_repo()?;
+    let base = release.archive_base(&repo);
+    // A background pre-download of this archive may still be running; wait for it and reuse
+    // its verified cache instead of downloading the same bytes twice.
+    while state.daemon_updates.prefetching.lock().unwrap().is_some() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let (archive_path, signature) = fetch_archive(state, client, release, &base, true).await?;
     // Drain before the swap (#305): admission closes, so work that started
     // during the download is named as a blocker instead of being interrupted
     // by the restart, and nothing new can start between the check and the
@@ -513,9 +650,16 @@ pub(crate) async fn busy(state: &AppState, automatic: bool) -> Result<bool> {
         || (automatic && activity.terminals > 0))
 }
 
-/// Ask the feed for the newest version and record whether it is newer.
+/// Ask the feed for the newest version and record whether it is newer. A newer release is
+/// downloaded and verified in the background, so a later install starts at once.
 pub async fn check(state: &AppState) -> DaemonUpdate {
-    check_release(state).await.0
+    let (record, release) = check_release(state).await;
+    if record.status == Status::Available
+        && let Some(release) = release
+    {
+        prefetch_in_background(state.clone(), release);
+    }
+    record
 }
 
 async fn check_release(state: &AppState) -> (DaemonUpdate, Option<Release>) {
@@ -605,6 +749,8 @@ pub async fn tick(state: AppState) {
             record.busy_thread =
                 state.store.threads_running().ok().and_then(|threads| threads.into_iter().next()).map(|thread| thread.title);
             state.daemon_updates.save(&state.store, record);
+            // Download and verify while the work finishes, so the restart decision is the only wait left.
+            prefetch_in_background(state.clone(), release.clone());
             if !manual {
                 state.daemon_updates.requested.store(true, Ordering::SeqCst);
             }
@@ -937,6 +1083,87 @@ mod tests {
         std::fs::remove_file(&signature).unwrap();
         assert!(verify_release_archive(&public, &signature, &archive).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_newer_release_replaces_the_cached_archive() {
+        let dir = std::env::temp_dir().join(format!("koko-update-cache-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["daemon-0.9.2-koko.tar.xz", "daemon-0.9.2-koko.tar.xz.part", "daemon-0.9.3-koko.tar.xz", "app-0.9.2-koko.tar.xz"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        prune_cached_archives(&dir, "daemon-0.9.3-koko.tar.xz");
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["app-0.9.2-koko.tar.xz", "daemon-0.9.3-koko.tar.xz"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prefetch_downloads_verifies_and_caches_without_installing() {
+        use axum::{Router, routing::get};
+        use std::ffi::OsStr;
+        let root = std::env::temp_dir().join(format!("koko-prefetch-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&root).unwrap();
+        let private = root.join("private.pem");
+        let public = root.join("public.pem");
+        let archive = root.join("archive.tar.xz");
+        let signature = root.join("archive.sig");
+        std::fs::write(&archive, b"signed release archive").unwrap();
+        let openssl = |args: &[&OsStr]| {
+            let output = std::process::Command::new("openssl").no_window().args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        openssl(&[OsStr::new("genrsa"), OsStr::new("-out"), private.as_os_str(), OsStr::new("2048")]);
+        openssl(&[
+            OsStr::new("rsa"),
+            OsStr::new("-in"),
+            private.as_os_str(),
+            OsStr::new("-pubout"),
+            OsStr::new("-out"),
+            public.as_os_str(),
+        ]);
+        openssl(&[
+            OsStr::new("dgst"),
+            OsStr::new("-sha256"),
+            OsStr::new("-sign"),
+            private.as_os_str(),
+            OsStr::new("-out"),
+            signature.as_os_str(),
+            archive.as_os_str(),
+        ]);
+        let name = archive_name().unwrap();
+        let archive_bytes = std::fs::read(&archive).unwrap();
+        let signature_bytes = std::fs::read(&signature).unwrap();
+        let bad_signature = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = bad_signature.clone();
+        let app = Router::new().route(&format!("/{name}"), get(move || async move { archive_bytes.clone() })).route(
+            &format!("/{name}.koko.sig"),
+            get(move || {
+                let flag = flag.clone();
+                let signature_bytes = signature_bytes.clone();
+                async move { if flag.load(Ordering::SeqCst) { b"not a signature".to_vec() } else { signature_bytes } }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let state = AppState::initialize(&crate::config::Paths::resolve(Some(root.join("data"))).unwrap()).unwrap();
+        let release = Release::stable("v9.9.9").unwrap();
+        let cached = prefetch_release(&state, &release, &base, &public).await.unwrap();
+        assert_eq!(std::fs::read(&cached).unwrap(), b"signed release archive");
+        // A second prefetch is a cache hit and needs no feed at all.
+        assert_eq!(prefetch_release(&state, &release, "http://127.0.0.1:1", &public).await.unwrap(), cached);
+        // A newer release whose signature does not verify is discarded, never kept as the cache.
+        bad_signature.store(true, Ordering::SeqCst);
+        let newer = Release::stable("v9.9.10").unwrap();
+        assert!(prefetch_release(&state, &newer, &base, &public).await.is_err());
+        let downloads = state.paths.root.join("update-downloads");
+        assert!(crate::update_download::completed(&downloads, &archive_file_name("9.9.10", &name)).is_none());
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -208,6 +208,7 @@ impl Orchestrator {
                     base_branches: None,
                     quoted_from: None,
                     comparison_group_id: None,
+                    fresh_base: false,
                 },
                 params.thread_id.unwrap_or_else(Uuid::now_v7),
             )

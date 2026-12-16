@@ -57,6 +57,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
+import { searchJumpTarget } from '../find/model.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
 import { setThreadSettled } from './actions.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -155,7 +156,7 @@ function PaletteDialog() {
     const timer = setTimeout(() => {
       let pending = archivedInFlight.current.get(q)
       if (!pending) {
-        const targets: { machineId?: string; call: () => Promise<{ threads: { thread: ArchivedPaletteThread['thread'] }[] }> }[] = []
+        const targets: { machineId?: string; call: () => Promise<{ threads: ArchivedPaletteThread[] }> }[] = []
         const local = getClient()
         if (local) targets.push({ call: () => local.call('threads.search', { all_projects: true, query: q || null, include_archived: true, archived_only: true, limit: PALETTE_ARCHIVED_LIMIT }) })
         for (const machineId of onlineKey ? onlineKey.split(',') : []) {
@@ -170,7 +171,7 @@ function PaletteDialog() {
           results.forEach((result, index) => {
             if (result.status !== 'fulfilled') return
             answered += 1
-            for (const hit of result.value.threads) entries.push({ thread: hit.thread, machineId: targets[index]!.machineId })
+            for (const hit of result.value.threads) entries.push({ thread: hit.thread, machineId: targets[index]!.machineId, matched_seq: hit.matched_seq, matched_item_id: hit.matched_item_id })
           })
           const merged = mergeArchivedPaletteThreads(entries)
           // Nobody answered: leave it uncached so the next switch or keystroke retries.
@@ -379,7 +380,7 @@ function PaletteDialog() {
     // thread views it where it lives and reports nothing missing.
     const archivedLoaded = archived?.query === query.trim()
     const archivedItems: Item[] = archivedLoaded
-      ? archived.entries.filter(({ thread }) => inSpace(thread.project_id, projects, spaceId)).map(({ thread, machineId }) => ({
+      ? archived.entries.filter(({ thread }) => inSpace(thread.project_id, projects, spaceId)).map((entry) => { const { thread, machineId } = entry; return ({
         id: machineId ? `thread:${machineId}:${thread.id}` : `thread:${thread.id}`,
         label: thread.title || 'Untitled',
         keywords: '',
@@ -404,8 +405,9 @@ function PaletteDialog() {
           </>
         ),
         // Viewing an archived thread never un-archives it; its page offers that.
-        run: () => openThread(thread.id, machineId),
-      }))
+        // A message hit opens at the matched message; a title hit opens plainly.
+        run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query)),
+      }) })
       : []
     // Accent-insensitive matching over label and keywords; exact-accent
     // matches rank above folded-only ones, stably within each tier, so plain

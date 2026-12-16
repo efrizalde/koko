@@ -173,8 +173,19 @@ impl Store {
             let mut hits = Vec::with_capacity(found.len());
             for row in found {
                 let title_matches = !query.is_empty() && super::search_fold::fold_search_text(&row.thread.title).contains(&query);
-                let (snippet, matched_at) = message_snippet(connection, row.thread.id, &query, !query.is_empty() && !title_matches)?;
-                hits.push(ThreadSearchHit { thread: row.thread, snippet, matched_at });
+                let message_match = !query.is_empty() && !title_matches;
+                let found = message_snippet(connection, row.thread.id, &query, message_match)?;
+                // The identity only travels with a snippet that is the matched
+                // message; a title hit's snippet is the latest message, and
+                // opening it must not jump there.
+                let (matched_seq, matched_item_id) = if message_match { (found.seq, found.item_id) } else { (None, None) };
+                hits.push(ThreadSearchHit {
+                    thread: row.thread,
+                    snippet: found.snippet,
+                    matched_at: found.at,
+                    matched_seq,
+                    matched_item_id,
+                });
             }
             let page = ThreadHistorySearchPage { threads: hits, next_cursor };
             ensure!(serde_json::to_vec(&page)?.len() <= 256 * 1024, "thread search result exceeds the 256 KiB limit");
@@ -359,32 +370,45 @@ fn user_text_sql(payload: &str, include_thread_id: bool) -> String {
     )
 }
 
-fn message_snippet(
-    connection: &Connection,
-    thread_id: ThreadId,
-    query: &str,
-    require_match: bool,
-) -> Result<(Option<String>, Option<DateTime<Utc>>)> {
+/// One message's snippet and identity, for a search hit.
+struct MessageSnippet {
+    snippet: Option<String>,
+    at: Option<DateTime<Utc>>,
+    seq: Option<EventSeq>,
+    item_id: Option<MessageId>,
+}
+
+fn message_snippet(connection: &Connection, thread_id: ThreadId, query: &str, require_match: bool) -> Result<MessageSnippet> {
     let user_text = user_text_sql("e.payload", false);
     let assistant_text = corrected_assistant_text_sql("e", "9223372036854775807");
     let sql = format!(
-        "WITH texts AS (SELECT e.at,e.seq,CASE WHEN e.kind='assistant_message_completed'
+        "WITH texts AS (SELECT e.at,e.seq,json_extract(e.payload,'$.message_id') AS message_id,
+           CASE WHEN e.kind='assistant_message_completed'
            THEN CASE WHEN :require_match THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {assistant_text} END ELSE {user_text} END AS text
          FROM events e WHERE e.thread_id=:thread_id AND e.kind IN ('turn_started','assistant_message_completed'))
-         SELECT CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB),length(CAST(text AS BLOB)),at
+         SELECT CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB),length(CAST(text AS BLOB)),at,seq,message_id
          FROM texts WHERE NOT :require_match OR instr(search_fold(text),:query)>0 ORDER BY seq DESC LIMIT 1"
     );
-    let row: Option<(Option<Vec<u8>>, i64, String)> = connection
+    let row = connection
         .query_row(
             &sql,
             named_params! { ":thread_id": thread_id.to_string(), ":bytes": MAX_SNIPPET_BYTES as i64 + 4, ":require_match": require_match, ":query": query },
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get::<_, Option<Vec<u8>>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, EventSeq>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            },
         )
         .optional()?;
     // `substr` of a zero-length blob is NULL: a thinking-only or media-only message has no text.
-    let Some((Some(bytes), total, at)) = row else { return Ok((None, None)) };
+    let empty = MessageSnippet { snippet: None, at: None, seq: None, item_id: None };
+    let Some((Some(bytes), total, at, seq, message_id)) = row else { return Ok(empty) };
     if total <= 0 || bytes.is_empty() {
-        return Ok((None, None));
+        return Ok(empty);
     }
     let mut snippet = valid_utf8_prefix(&bytes, MAX_SNIPPET_BYTES)?.to_owned();
     if snippet.len() < usize::try_from(total.max(0)).unwrap_or(usize::MAX) {
@@ -393,7 +417,12 @@ fn message_snippet(
         }
         snippet.push('…');
     }
-    Ok((Some(snippet), Some(parse_time(at).map_err(anyhow::Error::from)?)))
+    Ok(MessageSnippet {
+        snippet: Some(snippet),
+        at: Some(parse_time(at).map_err(anyhow::Error::from)?),
+        seq: Some(seq),
+        item_id: message_id.and_then(|id| parse_uuid(id).ok()),
+    })
 }
 
 /// Select the semantic final answer while keeping immutable event/cursor identity.
@@ -799,12 +828,13 @@ mod tests {
         let second = thread(project, "Duplicate", now - chrono::Duration::seconds(1));
         store.thread_upsert(&first).unwrap();
         store.thread_upsert(&second).unwrap();
-        store
+        let needle_message = uuid::Uuid::now_v7();
+        let needle_seq = store
             .event_append(
                 first.id,
                 Some(uuid::Uuid::now_v7()),
                 EventPayload::TurnStarted {
-                    message_id: uuid::Uuid::now_v7(),
+                    message_id: needle_message,
                     message: UserMessage::text("needle in an old turn"),
                     interaction_mode: Default::default(),
                 },
@@ -826,6 +856,12 @@ mod tests {
         let page = store.search_thread_history(Some(project), None, Some("needle"), &ThreadSearchFilters::default(), None, 1).unwrap();
         assert_eq!(page.threads[0].thread.id, first.id);
         assert!(page.threads[0].snippet.as_deref().unwrap().contains("needle"));
+        // A message hit identifies the matched message, so opening it can jump there.
+        assert_eq!(page.threads[0].matched_seq, Some(needle_seq.seq));
+        assert_eq!(page.threads[0].matched_item_id, Some(needle_message));
+        // A title-only hit carries no jump identity: its snippet is the latest message.
+        let page = store.search_thread_history(Some(project), None, Some("Duplicate"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert!(page.threads.iter().all(|hit| hit.matched_seq.is_none() && hit.matched_item_id.is_none()));
 
         let page = store.search_thread_history(Some(project), None, None, &ThreadSearchFilters::default(), None, 1).unwrap();
         let cursor = page.next_cursor.unwrap();

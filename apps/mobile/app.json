@@ -27,7 +27,8 @@
     "android": {
       "package": "dev.koko.mobile",
       "permissions": [
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon/icon-foreground.png",
@@ -65,9 +66,9 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Take photos to attach to messages and scan Koko pairing codes.",
-          "recordAudioAndroid": false,
-          "microphonePermission": false
+          "cameraPermission": "Take photos and record videos to attach to messages and scan Koko pairing codes.",
+          "recordAudioAndroid": true,
+          "microphonePermission": "Record sound with videos you attach to messages."
         }
       ],
       [
@@ -81,7 +82,7 @@
         {
           "photosPermission": "Choose photos to attach to your messages.",
           "cameraPermission": "Take photos to attach to messages and scan Koko pairing codes.",
-          "microphonePermission": false
+          "microphonePermission": "Record sound with videos you attach to messages."
         }
       ],
       "expo-sqlite"

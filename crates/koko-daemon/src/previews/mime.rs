@@ -33,12 +33,16 @@ pub fn content_type(path: &Path) -> &'static str {
         "m4a" => "audio/mp4",
         "wasm" => "application/wasm",
         "txt" | "md" => "text/plain; charset=utf-8",
-        // Subtitles and line-delimited transcripts are plain text; platforms
-        // report some of them under non-text types, so the name decides.
-        "srt" | "smi" | "sami" | "jsonl" | "ndjson" => "text/plain; charset=utf-8",
         "xml" => "application/xml; charset=utf-8",
         "pdf" => "application/pdf",
         "csv" => "text/csv; charset=utf-8",
+        // Well-known text files (subtitles, transcripts, NOTICE, a `.rake`
+        // file, and the rest of `text_attachments`) are plain text;
+        // platforms report some of them under non-text types, so the name
+        // decides. The arms above win first, so a preview site's `.mjs`
+        // module still serves as JavaScript, and nothing here ever serves
+        // as HTML or anything executable.
+        _ if path.to_str().is_some_and(crate::text_attachments::is_text_attachment_name) => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
@@ -73,5 +77,39 @@ mod tests {
         }
         assert_eq!(content_type(Path::new("subs.srt.bak")), "application/octet-stream");
         assert_eq!(content_type(Path::new("page.html")), "text/html; charset=utf-8", "html keeps its own type");
+    }
+
+    #[test]
+    fn well_known_text_files_are_served_as_inert_text() {
+        for name in [
+            "NOTICE",
+            "AUTHORS",
+            "CONTRIBUTORS",
+            "CHANGELOG",
+            ".mailmap",
+            ".python-version",
+            "BUILD.bazel",
+            "Fastfile",
+            "Podfile",
+            "tasks.rake",
+            "gem.gemspec",
+            "pod.podspec",
+            "main.tf",
+            "page.astro",
+            "index.php",
+            "run.sh",
+            "query.sql",
+            "paper.tex",
+            "dir/NOTICE",
+        ] {
+            assert_eq!(content_type(Path::new(name)), "text/plain; charset=utf-8", "{name}");
+        }
+        assert_eq!(content_type(Path::new("NOTICE.bak")), "application/octet-stream");
+        assert_eq!(content_type(Path::new("photo.png")), "image/png", "images keep their own type");
+        assert_eq!(
+            content_type(Path::new("app.mjs")),
+            "text/javascript; charset=utf-8",
+            "a preview site's module script keeps its JavaScript type"
+        );
     }
 }

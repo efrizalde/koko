@@ -14,7 +14,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform, View, useWindowDimensions } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, useSharedValue } from "react-native-reanimated";
-import { ApprovalPanel, AsyncQuestions } from "../../src/features/Approvals";
+import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
+import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
 import { Composer } from "../../src/features/Composer";
 import { ArchivedBar } from "../../src/features/ArchivedBar";
 import { InspectorColumn } from "../../src/features/Inspector";
@@ -281,6 +282,15 @@ function ThreadScreenBody() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const app = useApp();
   const snapshot = useThread(id);
+  // Pending questions hoist into one sheet above the composer (#599); other
+  // approvals stay inline in the transcript.
+  const [questionCollapseSignal, setQuestionCollapseSignal] = useState(0);
+  const questionApprovals = snapshot.pendingApprovals.filter(isQuestionApproval);
+  const questionIds = [
+    ...questionApprovals.map((a) => a.id),
+    ...(snapshot.pendingQuestions ?? []).map((q) => q.id),
+  ];
+  const hoistedQuestionIds = useMemo(() => new Set(questionApprovals.map((a) => a.id)), [snapshot.pendingApprovals]);
   const sendMotion = useSendTransition();
   const outgoing =
     sendMotion.outgoing?.threadId === id ? sendMotion.outgoing : null;
@@ -856,7 +866,7 @@ function ThreadScreenBody() {
   );
   const running = thread?.status === "running" || thread?.status === "awaiting-approval";
   return (
-    <ChatFileContext value={fileContext}><KeyboardAvoidingView
+    <ChatFileContext value={fileContext}><HoistedQuestionsContext value={hoistedQuestionIds}><KeyboardAvoidingView
       behavior="padding"
       style={{ flex: 1, flexDirection: "row", backgroundColor: colors.background }}
     >
@@ -915,6 +925,9 @@ function ThreadScreenBody() {
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={listContentStyle}
             onScrollBeginDrag={() => {
+              // Reading the transcript yields the screen to it: the question
+              // sheet collapses to its bar and the keyboard drops (#599).
+              if (questionIds.length) setQuestionCollapseSignal((n) => n + 1);
               userScrolled.current = true;
               setFollowing(false);
               prefetchEarlier();
@@ -995,6 +1008,7 @@ function ThreadScreenBody() {
                 {snapshot.pendingApprovals
                   .filter(
                     (a) =>
+                      !isQuestionApproval(a) &&
                       !snapshot.blocks.some(
                         (b) =>
                           b.kind === "approval" && b.approval.id === a.id,
@@ -1004,9 +1018,6 @@ function ThreadScreenBody() {
                     <ApprovalPanel key={a.id} approval={a} />
                   ))}
                 <ThreadPanels thread={thread} />
-                {snapshot.pendingQuestions?.map((q) => (
-                  <AsyncQuestions key={q.id} request={q} threadId={id} />
-                ))}
                 <HeldBubbles held={held} senderName={senderName} onResolved={heldResolved} />
                 {running && !subagent && (
                   <View style={{ paddingVertical: 15 }}>
@@ -1059,6 +1070,16 @@ function ThreadScreenBody() {
             }}
           >
             <View style={{ paddingHorizontal: side, gap: space.sm }}>
+              {questionIds.length > 0 && (
+                <QuestionSheet key={id} questionIds={questionIds} collapseSignal={questionCollapseSignal}>
+                  {questionApprovals.map((a) => (
+                    <ApprovalPanel key={a.id} approval={a} />
+                  ))}
+                  {snapshot.pendingQuestions?.map((q) => (
+                    <AsyncQuestions key={q.id} request={q} threadId={id} />
+                  ))}
+                </QuestionSheet>
+              )}
               <ChildThreadBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
@@ -1119,6 +1140,6 @@ function ThreadScreenBody() {
         </ChromeBar>
       </View>
       <InspectorColumn threadId={id} />
-    </KeyboardAvoidingView></ChatFileContext>
+    </KeyboardAvoidingView></HoistedQuestionsContext></ChatFileContext>
   );
 }

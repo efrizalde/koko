@@ -478,6 +478,87 @@ impl Repo {
         self.git_env(&["fetch", "--all", "--prune", "--quiet"], &[("GIT_TERMINAL_PROMPT", "0")]).await.map(|_| ())
     }
 
+    /// The remote counterpart of a base branch: `(remote, branch on that
+    /// remote, remote-tracking ref)`. A local branch's configured tracking branch wins, then
+    /// the remote it would push to with the same branch name. A base that is
+    /// itself a remote-tracking name (`origin/feature`) names its own remote.
+    /// `None` when no remote could hold it.
+    async fn base_counterpart(&self, base: &str) -> Option<(String, String, String)> {
+        let local = self.rev_parse(&format!("refs/heads/{base}")).await.is_ok();
+        if local {
+            if let Some(remote) = self.config_get(&format!("branch.{base}.remote")).await
+                && remote != "."
+                && let Some(merge) = self.config_get(&format!("branch.{base}.merge")).await
+                && let Some(branch) = merge.strip_prefix("refs/heads/")
+            {
+                return Some((remote.clone(), branch.to_string(), format!("refs/remotes/{remote}/{branch}")));
+            }
+            let remote = self.push_remote(base).await?;
+            return Some((remote.clone(), base.to_string(), format!("refs/remotes/{remote}/{base}")));
+        }
+        let (remote, branch) = base.split_once('/')?;
+        if branch.is_empty() || self.git(&["remote"]).await.ok()?.lines().all(|name| name != remote) {
+            return None;
+        }
+        Some((remote.to_string(), branch.to_string(), format!("refs/remotes/{base}")))
+    }
+
+    /// Which commit a base branch means right now, without fetching: the
+    /// remote-tracking tip when the local branch is only behind it (so work
+    /// forked from the fresh tip is not compared against commits that merely
+    /// arrived on the base), the local tip when it has unpushed or diverged
+    /// commits, and whichever exists alone. `None` when neither exists.
+    pub async fn comparison_base(&self, base: &str) -> Option<String> {
+        let local = self.rev_parse(&format!("refs/heads/{base}")).await.ok();
+        let remote = match self.base_counterpart(base).await {
+            Some((_, _, tracking)) => self.rev_parse(&tracking).await.ok(),
+            None => None,
+        };
+        match (local, remote) {
+            (Some(local), Some(remote)) if local != remote => {
+                if self.is_ancestor(&local, &remote).await.unwrap_or(false) {
+                    Some(remote)
+                } else {
+                    Some(local)
+                }
+            }
+            (Some(local), _) => Some(local),
+            (None, remote) => remote,
+        }
+    }
+
+    /// The start commit for a new worktree forked from `base`: fetch the base
+    /// branch first (bounded by `bound`, never prompting, every failure
+    /// silent) when `fetch` is on, then answer as `comparison_base` does, so
+    /// a local base that is only behind starts at the newest remote commit
+    /// without the local branch moving, and an unreachable or slow remote
+    /// starts from the last fetched tip. With `fetch` off no fetch happens
+    /// and the local branch is the start as it stands (a remote-tracking
+    /// base still starts from its last fetched tip). A base that exists
+    /// nowhere comes back unchanged, so creation fails exactly as before.
+    pub async fn fresh_base_start(&self, base: &str, fetch: bool, bound: std::time::Duration) -> String {
+        if fetch && let Some((remote, branch, tracking)) = self.base_counterpart(base).await {
+            let refspec = format!("+refs/heads/{branch}:{tracking}");
+            let mut cmd = Command::new("git").no_window();
+            cmd.arg("-C")
+                .arg(&self.workdir)
+                .args(["fetch", "--quiet", "--no-tags", &remote, &refspec])
+                .envs(self.env.iter().map(|(k, v)| (k, v)))
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            // The bound is the whole point: a slow remote delays creation by
+            // at most this long, then the last fetched tip is used.
+            let _ = tokio::time::timeout(bound, cmd.output()).await;
+        }
+        if !fetch && self.rev_parse(&format!("refs/heads/{base}")).await.is_ok() {
+            return base.to_string();
+        }
+        self.comparison_base(base).await.unwrap_or_else(|| base.to_string())
+    }
+
     /// Check out a branch in this working tree. A remote-tracking branch
     /// (`origin/feature`) without a local one gets a local branch tracking it.
     pub async fn switch(&self, branch: &str) -> Result<()> {
@@ -2121,6 +2202,79 @@ mod tests {
         clone.switch("origin/feature/new").await.unwrap();
         assert_eq!(clone.current_branch().await.as_deref(), Some("feature/new"));
         assert_eq!(clone.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).await.unwrap(), "origin/feature/new");
+    }
+
+    /// A clone whose local `main` can fall behind, run ahead, or diverge
+    /// from the origin it was cloned from. Returns the origin, the clone,
+    /// and the commit both started at.
+    async fn clone_with_origin() -> (tempfile::TempDir, Repo, tempfile::TempDir, Repo, String) {
+        let (origin_dir, origin) = init_repo().await;
+        origin.git(&["symbolic-ref", "HEAD", "refs/heads/main"]).await.unwrap();
+        std::fs::write(origin_dir.path().join("a.txt"), "one\n").unwrap();
+        origin.git(&["add", "."]).await.unwrap();
+        origin.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let start = origin.rev_parse("HEAD").await.unwrap();
+        let clone_dir = tempfile::tempdir().unwrap();
+        let clone_path = clone_dir.path().join("clone");
+        origin.git(&["clone", "-q", &origin_dir.path().to_string_lossy(), &clone_path.to_string_lossy()]).await.unwrap();
+        let clone = Repo::new(&clone_path);
+        clone.git(&["config", "user.email", "t@t"]).await.unwrap();
+        clone.git(&["config", "user.name", "t"]).await.unwrap();
+        (origin_dir, origin, clone_dir, clone, start)
+    }
+
+    async fn commit_named_file(repo: &Repo, dir: &Path, name: &str, text: &str, message: &str) -> String {
+        std::fs::write(dir.join(name), text).unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", message]).await.unwrap();
+        repo.rev_parse("HEAD").await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_base_only_behind_starts_at_the_fetched_remote_tip_without_moving_local() {
+        let (origin_dir, origin, _clone_dir, clone, start) = clone_with_origin().await;
+        let fresh = commit_named_file(&origin, origin_dir.path(), "b.txt", "two\n", "second").await;
+        let bound = std::time::Duration::from_secs(10);
+        // With the fetch on, the start is the newest remote commit and the
+        // local branch stays where it was.
+        assert_eq!(clone.fresh_base_start("main", true, bound).await, fresh);
+        assert_eq!(clone.rev_parse("refs/heads/main").await.unwrap(), start);
+        // Comparisons use the same remote tip while the local base is behind.
+        assert_eq!(clone.comparison_base("main").await.as_deref(), Some(fresh.as_str()));
+        // With the fetch off, no fetch happens and the local branch stands.
+        let newer = commit_named_file(&origin, origin_dir.path(), "c.txt", "three\n", "third").await;
+        assert_eq!(clone.fresh_base_start("main", false, bound).await, "main");
+        assert_eq!(clone.rev_parse("refs/remotes/origin/main").await.unwrap(), fresh, "the remote-tracking ref did not move");
+        assert_ne!(fresh, newer);
+    }
+
+    #[tokio::test]
+    async fn a_base_ahead_or_diverged_starts_from_the_local_commit() {
+        let (origin_dir, origin, clone_dir, clone, _start) = clone_with_origin().await;
+        let bound = std::time::Duration::from_secs(10);
+        // Unpushed local commits: the local tip wins even after a fetch.
+        let local = commit_named_file(&clone, &clone_dir.path().join("clone"), "local.txt", "mine\n", "local").await;
+        assert_eq!(clone.fresh_base_start("main", true, bound).await, local);
+        // Diverged: the remote moved too, and the local tip still wins, for
+        // the start and for comparisons.
+        commit_named_file(&origin, origin_dir.path(), "theirs.txt", "theirs\n", "theirs").await;
+        assert_eq!(clone.fresh_base_start("main", true, bound).await, local);
+        assert_eq!(clone.comparison_base("main").await.as_deref(), Some(local.as_str()));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_remote_still_starts_from_the_last_fetched_tip() {
+        let (origin_dir, origin, _clone_dir, clone, _start) = clone_with_origin().await;
+        let fresh = commit_named_file(&origin, origin_dir.path(), "b.txt", "two\n", "second").await;
+        let bound = std::time::Duration::from_secs(10);
+        assert_eq!(clone.fresh_base_start("main", true, bound).await, fresh);
+        // The remote goes away: the fetch fails silently and the last
+        // fetched tip is still the start, never an error.
+        clone.git(&["remote", "set-url", "origin", "/nonexistent/koko-718"]).await.unwrap();
+        assert_eq!(clone.fresh_base_start("main", true, bound).await, fresh);
+        // A base that exists nowhere comes back unchanged.
+        assert_eq!(clone.fresh_base_start("nope", true, bound).await, "nope");
+        assert_eq!(clone.comparison_base("nope").await, None);
     }
 
     #[tokio::test]

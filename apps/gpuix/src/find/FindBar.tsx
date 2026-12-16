@@ -139,7 +139,7 @@ export function FindBar() {
               onClick={() => { if (moreShown) setRenderCap((cap) => cap + RENDER_PAGE); else { setRenderCap((cap) => cap + RENDER_PAGE); loadMoreFind(paneId) } }}
               onKeyDown={(event) => { if (event.key === 'enter' || event.key === 'space') { event.preventDefault(); if (moreShown) setRenderCap((cap) => cap + RENDER_PAGE); else loadMoreFind(paneId) } }}
               style={{ display: 'flex', paddingTop: 6, paddingBottom: 6, paddingLeft: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondary } }}>
-              <Label color={t.link} size={12}>{session?.paging ? 'Loading…' : total == null ? 'Show more results' : `Show more (${total - shown.length} more)`}</Label>
+              <Label color={t.link} size={12}>{session?.paging ? 'Loading…' : total == null ? 'Show more results' : `Show more (${total - ((session?.hitsOffset ?? 0) + hits.length)} more)`}</Label>
             </div>
           )}
         </div>

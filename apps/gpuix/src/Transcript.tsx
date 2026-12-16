@@ -6,6 +6,7 @@ import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
 import { TranscriptFocusRestoration, TranscriptSlot, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
 import { SubagentDivider } from './subagents/Page.tsx'
+import { WorkViewport } from './transcript/WorkWindow.tsx'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 // The thread transcript (`views/Transcript.tsx`): turns grouped by the shared
 // `groupTurns`, rows centred at 736px inside 56px gutters, a date line where a
@@ -188,7 +189,9 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
   const tailRef = useRef(true)
   tailRef.current = atTail
   const [overflow, setOverflow] = useState(false)
+  const [paneTop, setPaneTop] = useState(0)
   const [paneHeight, setPaneHeight] = useState(0)
+  const workViewport = useMemo(() => ({ top: paneTop, bottom: paneTop + paneHeight }), [paneTop, paneHeight])
   const [paneWidth, setPaneWidth] = useState(0)
   const jumpStop = useRef<(() => void) | null>(null)
   useEffect(() => () => jumpStop.current?.(), [threadId])
@@ -204,6 +207,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
       rects[key] = event.rect
       const { viewport, top, bottom } = rects
       if (!viewport) return
+      setPaneTop(viewport.y)
       setPaneHeight(viewport.height)
       setPaneWidth(viewport.width)
       if (hasEarlier || (top && bottom)) setOverflow(hasEarlier || bottom!.y + bottom!.height - top!.y > viewport.height + 1)
@@ -683,7 +687,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
   }, [mountWindow, renderer, setActiveId, showScrollbar])
 
   return (
-    <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
+    <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
       onScroll={(event: { deltaY?: number }) => {
         if (event.deltaY) {
           alignUserScrolled.current = true
@@ -776,7 +780,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
       {find.open && !pane.frozen && <FindBar />}
       {threadId && !pane.frozen && <QuoteToolbar paneId={pane.id} threadId={threadId} paneWidth={paneWidth} />}
       {threadId && !pane.frozen && <MessageMenu paneId={pane.id} threadId={threadId} />}
-    </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider>
+    </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider></WorkViewport.Provider>
   )
 }
 

@@ -30,6 +30,11 @@ expression: schema_for!(Settings)
       "type": "boolean",
       "default": false
     },
+    "fetch_base_branch": {
+      "description": "Fetch a new worktree's base branch first (briefly, never blocking or\nfailing creation) and start from the newest remote commit when the\nlocal base is only behind it. On by default; off starts worktrees\nfrom the local branch as it stands.",
+      "type": "boolean",
+      "default": true
+    },
     "automatic_worktree_cleanup": {
       "description": "Remove clean, merged, inactive managed worktrees when their thread is archived.",
       "type": "boolean",

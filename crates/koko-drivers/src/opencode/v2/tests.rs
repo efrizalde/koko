@@ -65,7 +65,7 @@ fn body(request: &str) -> Value {
 async fn a_root_turn_maps_v2_events_and_anchors_the_user_message() {
     let (base, server) = mock(1).await;
     let (session, mut rx) = session(&base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     handle.send_message("koko-id", &UserMessage::text("hello")).await.unwrap();
     let requests = server.await.unwrap();
     assert!(requests[0].starts_with("POST /api/session/ses_root/prompt "));
@@ -217,7 +217,7 @@ async fn subagent_output_reaches_its_thread_and_never_the_root() {
 async fn permissions_and_forms_reply_to_their_native_endpoints() {
     let (base, server) = mock(4).await;
     let (session, mut rx) = session(&base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     session
         .handle_event(&event(
             "permission.asked",
@@ -289,7 +289,7 @@ async fn skills_commands_mode_and_model_use_v2_endpoints() {
     let (session, _rx) = session(&base);
     session.state.lock().await.commands =
         vec![ProviderCommand { name: "review".into(), description: "Review".into(), ..Default::default() }];
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     let skill = UserMessage {
         parts: vec![ContentPart::Skill { name: "demo".into(), path: "/x/SKILL.md".into() }, ContentPart::Text { text: " go".into() }],
     };
@@ -366,7 +366,7 @@ fn parses_the_v2_skill_catalog() {
 async fn steering_needs_a_running_turn_and_uses_native_delivery() {
     let (base, server) = mock(1).await;
     let (session, _rx) = session(&base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     assert!(matches!(handle.steer("s", &UserMessage::text("also check tests")).await, Err(DriverError::Unsupported(_))));
     session.state.lock().await.active = true;
     handle.steer("s", &UserMessage::text("also check tests")).await.unwrap();
@@ -392,7 +392,7 @@ async fn a_model_switch_carries_the_current_effort() {
     let (session, _rx) = session(&base);
     session.state.lock().await.model = Some("p/m".into());
     session.state.lock().await.effort = Some("xhigh".into());
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     handle.set_model("q/n").await.unwrap();
     let requests = server.await.unwrap();
     assert_eq!(requests.len(), 1);
@@ -408,7 +408,7 @@ async fn an_effort_switch_resends_the_current_model_with_the_variant() {
     let (base, server) = mock(2).await;
     let (session, _rx) = session(&base);
     session.state.lock().await.model = Some("p/m".into());
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     handle.set_effort("xhigh").await.unwrap();
     // A stored `#variant` must not shadow the switch: it is stripped, so the
     // new effort wins and the stored model drops its variant.
@@ -452,7 +452,7 @@ async fn a_new_subagent_is_written_and_a_mode_change_rewrites_every_subagent_fin
     let (session, _rx) = session(&mock.base);
     let scope = vec![json!({"action":"*","resource":"*","effect":"deny"}), json!({"action":"koko_*","resource":"*","effect":"allow"})];
     session.state.lock().await.restrictions = scope.clone();
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     // OpenCode 2 copies the parent's ruleset into a subagent it creates, but that
     // may be the ruleset from before a change still on its way: it is written anyway.
     session
@@ -538,7 +538,7 @@ async fn a_model_switch_leaves_off_an_effort_the_new_model_does_not_list() {
             ("q/full".to_string(), HashSet::from(["low".to_string(), "xhigh".to_string()])),
         ]);
     }
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     for model in ["q/plain", "q/low-only", "q/full", "q/never-listed"] {
         handle.set_model(model).await.unwrap();
     }
@@ -677,7 +677,7 @@ async fn a_turn_still_running_or_not_yet_stored_is_left_alone_after_a_reconnect(
 async fn a_failed_mode_change_leaves_the_mode_as_it_was() {
     let mock = Mock::start(|_, _, _| Reply::Json(500, json!({"error": "no"}))).await;
     let (root_only, _rx) = session(&mock.base);
-    let handle = Handle(root_only.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(root_only.clone(), std::sync::Mutex::new(None), None, false);
     assert!(handle.set_permission_mode(PermissionMode::FullAccess).await.is_err());
     assert_eq!(root_only.state.lock().await.mode, PermissionMode::Supervised, "the thread's own rules were not written");
 }
@@ -695,7 +695,7 @@ async fn a_running_subagent_that_cannot_follow_a_mode_change_is_stopped() {
     })
     .await;
     let (session, mut rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     // Registered as running, rules unwritten: every write to it fails.
     session.state.lock().await.children.insert("ses_kid".into(), ChildRuntime { task_id: "opencode:ses_kid".into(), ..Default::default() });
     handle.set_permission_mode(PermissionMode::FullAccess).await.expect("the thread is in the new mode");
@@ -730,7 +730,7 @@ async fn a_finished_subagent_whose_rewrite_fails_is_stopped_when_it_resumes() {
     })
     .await;
     let (session, mut rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     session
         .handle_event(&event("session.created", json!({"sessionID":"ses_done","parentID":"ses_root","title":"B (@general subagent)"})))
         .await;
@@ -778,7 +778,7 @@ async fn a_subagent_created_while_the_mode_is_being_switched_gets_the_new_rules(
     })
     .await;
     let (session, _rx) = session(&mock.base);
-    let handle = Arc::new(Handle(session.clone(), std::sync::Mutex::new(None), None));
+    let handle = Arc::new(Handle(session.clone(), std::sync::Mutex::new(None), None, false));
     let switching = tokio::spawn({
         let handle = handle.clone();
         async move { handle.set_permission_mode(PermissionMode::AcceptEdits).await }
@@ -802,7 +802,7 @@ async fn a_subagent_created_while_the_mode_is_being_switched_gets_the_new_rules(
 async fn a_child_reported_as_created_after_the_mode_change_is_still_written() {
     let mock = Mock::start(|_, _, _| Reply::Json(200, json!({}))).await;
     let (session, _rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     handle.set_permission_mode(PermissionMode::FullAccess).await.unwrap();
     assert!(mock.requests("PATCH", "/api/session/ses_late").is_empty());
     session
@@ -817,7 +817,7 @@ async fn a_child_reported_as_created_after_the_mode_change_is_still_written() {
 async fn a_finished_subagent_is_rewritten_when_the_mode_changes_not_when_it_resumes() {
     let mock = Mock::start(|_, _, _| Reply::Json(200, json!({}))).await;
     let (session, _rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     session
         .handle_event(&event("session.created", json!({"sessionID":"ses_done","parentID":"ses_root","title":"B (@general subagent)"})))
         .await;
@@ -841,7 +841,7 @@ async fn subagents_the_driver_never_saw_are_found_on_the_server_and_rewritten_at
     })
     .await;
     let (session, _rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     handle.set_permission_mode(PermissionMode::AcceptEdits).await.unwrap();
     for id in ["ses_old", "ses_older"] {
         let writes = mock.requests("PATCH", &format!("/api/session/{id}"));
@@ -869,7 +869,7 @@ async fn a_listing_that_ignores_the_parent_filter_touches_only_this_threads_suba
     })
     .await;
     let (session, _rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     handle.set_permission_mode(PermissionMode::FullAccess).await.unwrap();
     assert_eq!(mock.requests("PATCH", "/api/session/ses_kid").len(), 1);
     for id in ["ses_other_thread", "ses_other_kid"] {
@@ -881,7 +881,7 @@ async fn a_listing_that_ignores_the_parent_filter_touches_only_this_threads_suba
 async fn a_mode_change_that_cannot_list_the_subagents_changes_nothing() {
     let mock = Mock::start(|method, _, _| if method == "GET" { Reply::Json(500, json!({})) } else { Reply::Json(200, json!({})) }).await;
     let (session, _rx) = session(&mock.base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     assert!(handle.set_permission_mode(PermissionMode::FullAccess).await.is_err());
     assert_eq!(session.state.lock().await.mode, PermissionMode::Supervised);
     assert!(mock.requests("PATCH", "/api/session/ses_root").is_empty(), "the thread was not loosened either");
@@ -1206,7 +1206,7 @@ async fn the_subagent_listing_follows_full_pages_only() {
 pub(crate) async fn verify_deny_and_cancel() {
     let (base, server) = mock(1).await;
     let (session, mut rx) = session(&base);
-    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None);
+    let handle = Handle(session.clone(), std::sync::Mutex::new(None), None, false);
     session
         .handle_event(&event("permission.asked", json!({"id":"per_v2_deny","sessionID":"ses_root","action":"shell","resources":["ls"]})))
         .await;

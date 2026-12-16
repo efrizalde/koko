@@ -4,7 +4,7 @@
 import type { StyleDesc } from '@gpuix/react'
 import { searchSegments, type SearchMatchRange } from '../../../../packages/koko-client/src/searchText.ts'
 import { FONT_UI } from '../theme.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
 
 export function HighlightedLabel({
   text,
@@ -43,7 +43,7 @@ export function HighlightedLabel({
             ...(lineHeight ? { lineHeight } : {}),
             ...(segment.matched
               ? { fontWeight: 600, flexShrink: 0 }
-              : { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }),
+              : { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', ...truncatedDirectionStyle(text) }),
           }}
         >
           {segment.text}

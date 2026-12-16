@@ -10,7 +10,9 @@ import { traceThreadClick } from '../perf/startup.ts'
 import { useSyncExternalStore } from 'react'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { machineMemoryKey } from '../../../../packages/koko-client/src/machineTarget.ts'
-import { getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
+import { getFocusedPaneId, getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
+import { cancelSearchJumpsExcept, jumpToSearchHit } from '../find/store.ts'
+import type { SearchJumpTarget } from '../find/model.ts'
 import { patchDraft } from '../composer/store.ts'
 import { chooseMachine } from '../composer/machineTarget.ts'
 import { machineHub, machineRows } from '../machines/index.ts'
@@ -146,6 +148,8 @@ function record() {
   if (!entry) return
   const key = navEntryKey(entry)
   if (key === lastKey) return
+  // A newer navigation cancels a search jump still resolving (#734).
+  cancelSearchJumpsExcept(entry.kind === 'thread' ? entry.id : null)
   const previous = getNav().history.entries[getNav().history.index]
   lastKey = key
   if (entry.kind === 'thread') clearUnread(entry.id)
@@ -258,11 +262,22 @@ export function useNavigationAvailability(): { canBack: boolean; canForward: boo
 
 // ---- the actions the panel, rail, palette and shortcuts share ----
 
-/** Open a thread on Home (a history step like any other). */
-export function openThread(id: string, machineId?: string) {
+/**
+ * Open a thread on Home (a history step like any other). With `jump` (a
+ * search hit's matched message, #734) the thread opens at that message with
+ * the match highlighted; a plain open supersedes any pending jump.
+ */
+export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
   traceThreadClick(id)
   setNav({ page: 'home', settingsOpen: false })
   if (getState().selectedId !== id) void selectThread(id, machineId)
+  if (jump) {
+    // Selection is synchronous unless leaving the current thread is blocked;
+    // then the deferred switch opens the thread plainly rather than jumping late.
+    if (getState().selectedId === id) jumpToSearchHit(getFocusedPaneId(), id, jump)
+  } else {
+    cancelSearchJumpsExcept(null)
+  }
 }
 
 /** The project of the thread on screen (the focused pane's), or null for none or a free chat. */

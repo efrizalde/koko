@@ -3497,6 +3497,12 @@ pub struct Settings {
     pub default_permission_mode: PermissionMode,
     /// Global default for new threads; projects can override.
     pub worktrees_default: bool,
+    /// Fetch a new worktree's base branch first (briefly, never blocking or
+    /// failing creation) and start from the newest remote commit when the
+    /// local base is only behind it. On by default; off starts worktrees
+    /// from the local branch as it stands.
+    #[serde(default = "default_true")]
+    pub fetch_base_branch: bool,
     /// Remove clean, merged, inactive managed worktrees when their thread is archived.
     pub automatic_worktree_cleanup: bool,
     /// Generate thread titles with a model after the first turn.
@@ -4354,6 +4360,7 @@ impl Default for Settings {
             disabled_providers: Default::default(),
             default_permission_mode: PermissionMode::Supervised,
             worktrees_default: false,
+            fetch_base_branch: true,
             automatic_worktree_cleanup: false,
             generate_titles: true,
             title_provider: None,

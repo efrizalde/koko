@@ -94,6 +94,8 @@ export default function Configure() {
       : getDraft(),
   );
   const [branches, setBranches] = useState<BranchInfo[]>([]);
+  // The checked-out branch and the one remembered for this project: a new chat opens on the remembered one.
+  const [branchDefaults, setBranchDefaults] = useState<{ current?: string | null; remembered?: string | null }>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [section, setSection] = useState("");
@@ -117,7 +119,10 @@ export default function Configure() {
     if (options.projectId && !threadId && !isGroupProject(project))
       void rpc("git.branches", { project_id: options.projectId })
         .then((r) => {
-          if (alive) setBranches(r.branches);
+          if (alive) {
+            setBranches(r.branches);
+            setBranchDefaults({ current: r.current, remembered: r.remembered });
+          }
         })
         .catch(() => {
           if (alive) setBranches([]);
@@ -436,16 +441,23 @@ export default function Configure() {
           />
           <Row
             title="Base branch"
-            detail={options.baseBranch || "Current branch"}
+            detail={options.baseBranch || branchDefaults.remembered || branchDefaults.current || "Current branch"}
             onPress={() => setSection(section === "branch" ? "" : "branch")}
           />
           {section === "branch" && (
             <>
-              {choose("Current branch", "current", !options.baseBranch, () =>
-                patch({ baseBranch: "" }),
+              {choose(
+                branchDefaults.current ? `Current branch (${branchDefaults.current})` : "Current branch",
+                "current",
+                !!branchDefaults.current && options.baseBranch === branchDefaults.current,
+                () => {
+                  // Picking the current branch is a pick too: it is remembered.
+                  patch({ baseBranch: branchDefaults.current ?? "" });
+                  setSection("");
+                },
               )}
               {branches.map((b) =>
-                choose(b.name, b.name, b.name === options.baseBranch, () => {
+                choose(b.name, b.name, b.name === (options.baseBranch || branchDefaults.remembered || branchDefaults.current), () => {
                   patch({ baseBranch: b.name });
                   setSection("");
                 }),

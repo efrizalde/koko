@@ -1986,6 +1986,7 @@ impl Orchestrator {
             base_branches: None,
             quoted_from: None,
             comparison_group_id: None,
+            fresh_base: false,
         }))
         .await?;
         Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output, queued: false })

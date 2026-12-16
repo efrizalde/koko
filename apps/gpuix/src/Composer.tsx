@@ -219,6 +219,10 @@ import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.t
 export const COMPOSER_RADIUS = 19.2
 const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention, $ skills, or / commands'
 
+function StashRows({ children }: { children: () => ReactNode }) {
+  return <>{children()}</>
+}
+
 export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | null; tray?: ReactNode; placeholderEnter?: PaintTransformProps }) {
   const status = useApp((s) => s.status)
   useEffect(() => {
@@ -683,6 +687,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               effort: run.effort,
               use_worktree: true,
               ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+              fresh_base: true,
               ...(project && isGroupProject(project)
                 ? groupCreateParams(project, target
                     ? mappedGroupChoice(draft.group, projectId, draft.groupPaths?.[groupPathsKey(machine.key, projectId, target.machineId)])
@@ -723,6 +728,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             effort: choice?.effort,
             use_worktree: useWorktree && !freeChat,
             ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+            fresh_base: true,
             ...(project && isGroupProject(project) ? groupCreateParams(project, mappedGroupChoice(draft.group, projectId!, draft.groupPaths?.[groupPathsKey(machine.key, projectId!, target.machineId)]), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
@@ -741,6 +747,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             effort: choice?.effort,
             use_worktree: useWorktree,
             base_branch: draft.baseBranch ?? undefined,
+            fresh_base: true,
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
@@ -1998,7 +2005,7 @@ export function ComposerView(input: ComposerViewProps) {
                 <IconButton testId="stash-close" label="Close stashed prompts" icon={G.x} glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'scroll' }}>
-                {stashEntries.map((entry) => (
+                <StashRows>{() => stashEntries.map((entry) => (
                   <div key={entry.id} testId={`stash-entry-${entry.id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, paddingLeft: 4, paddingRight: 2, minWidth: 0 }}>
                     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                       <Label color={t.text} size={13} lineHeight={17} truncate>{stashPreview(entry)}</Label>
@@ -2009,7 +2016,7 @@ export function ComposerView(input: ComposerViewProps) {
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
                     <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
-                ))}
+                ))}</StashRows>
               </div>
             </div>
           </TrayFrame>

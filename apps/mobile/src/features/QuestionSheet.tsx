@@ -1,0 +1,216 @@
+// The pending-question bottom sheet (#599): question cards hoisted out of the
+// transcript into one sheet above the composer, so the transcript stays
+// readable above it. It opens at half height (or content height when shorter),
+// drags by its header between a slim bar, half, and full, and collapses when
+// the reader starts scrolling the transcript. Collapsing only hides the cards:
+// they stay mounted, so typed input survives and nothing is answered,
+// cancelled, or timed out by the sheet itself. Detent geometry and snap rules
+// live in `state/questionSheetModel.ts`.
+import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Keyboard, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  ReduceMotion,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
+import { SIZE, withMomentum } from "../components/liquid/motion";
+import {
+  QUESTION_BAR_HEIGHT,
+  questionSheetHeights,
+  resetQuestionDetent,
+  scrollCollapseDetent,
+  snapQuestionDetent,
+  tapQuestionDetent,
+  type QuestionSheetDetent,
+} from "../state/questionSheetModel";
+import { Icon, T } from "../ui/primitives";
+import { AttentionDot } from "../ui/TaskGlyphs";
+import { radius, space, useTheme } from "../ui/theme";
+
+/** Approval ids currently hoisted into the sheet; their transcript rows leave
+ *  a quiet placeholder instead of a second copy of the card. */
+export const HoistedQuestionsContext = createContext<ReadonlySet<string>>(new Set());
+
+export function QuestionSheet({
+  questionIds,
+  collapseSignal,
+  children,
+}: {
+  /** Every pending question in the sheet; a new id resets it to half height. */
+  questionIds: readonly string[];
+  /** Incremented when the reader starts scrolling the transcript. */
+  collapseSignal: number;
+  children: ReactNode;
+}) {
+  const { colors } = useTheme();
+  const { height: viewportHeight } = useWindowDimensions();
+  const reduced = useReducedMotion();
+  const [detent, setDetent] = useState<QuestionSheetDetent>("half");
+  // Start unmeasured-but-tall so the sheet opens at half height and only
+  // shrinks once the cards report a shorter content height.
+  const [contentHeight, setContentHeight] = useState(viewportHeight);
+  // The keyboard shares the screen too: the caps shrink while it is up so
+  // the transcript keeps a readable strip above the sheet.
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", (e) => setKeyboardHeight(e.endCoordinates.height));
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  const heights = questionSheetHeights({ viewportHeight: viewportHeight - keyboardHeight, contentHeight });
+  const height = useSharedValue(heights.half);
+  const dragStart = useSharedValue(heights.half);
+  const dragFloor = useSharedValue(heights.collapsed);
+  const dragCeiling = useSharedValue(heights.full);
+  const detentRef = useRef(detent);
+  detentRef.current = detent;
+  const heightsRef = useRef(heights);
+  heightsRef.current = heights;
+
+  const settle = (next: QuestionSheetDetent, velocityY = 0) => {
+    setDetent(next);
+    const target = heightsRef.current[next];
+    // Reduced motion: state changes are instant, no spring travel.
+    height.set(reduced ? target : withSpring(target, withMomentum(SIZE, -velocityY)));
+  };
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
+
+  // A new question resets to half height so it is seen; one settling while
+  // others remain leaves the sheet where the reader put it.
+  const previousIds = useRef<readonly string[]>(questionIds);
+  useEffect(() => {
+    const reset = resetQuestionDetent(previousIds.current, questionIds);
+    previousIds.current = questionIds;
+    if (reset && detentRef.current !== reset) settleRef.current(reset);
+  }, [questionIds]);
+
+  // Scrolling the transcript yields the screen to it and drops the keyboard.
+  const seenCollapse = useRef(collapseSignal);
+  useEffect(() => {
+    if (collapseSignal === seenCollapse.current) return;
+    seenCollapse.current = collapseSignal;
+    const next = scrollCollapseDetent(detentRef.current);
+    if (next) {
+      Keyboard.dismiss();
+      settleRef.current(next);
+    }
+  }, [collapseSignal]);
+
+  // Content or viewport changes (rotation, a card growing) re-fit the detent
+  // the sheet is already in, without changing which detent that is.
+  useEffect(() => {
+    dragFloor.set(heights.collapsed);
+    dragCeiling.set(heights.full);
+    const target = heights[detent];
+    height.set(reduced ? target : withSpring(target, { ...SIZE, reduceMotion: ReduceMotion.System }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heights.collapsed, heights.half, heights.full]);
+
+  // Dragging or collapsing drops the keyboard on both platforms; choosing an
+  // option does the same from the card's own change handler.
+  const dismissKeyboard = () => Keyboard.dismiss();
+  const applySnap = (translationY: number, velocityY: number) => {
+    const next = snapQuestionDetent({
+      from: detentRef.current,
+      translationY,
+      velocityY,
+      heights: heightsRef.current,
+    });
+    if (next === "collapsed") Keyboard.dismiss();
+    settleRef.current(next, velocityY);
+  };
+  const applyTap = () => settleRef.current(tapQuestionDetent(detentRef.current, heightsRef.current));
+  const pan = Gesture.Pan()
+    .activeOffsetY([-8, 8])
+    .onStart(() => {
+      dragStart.set(height.get());
+      scheduleOnRN(dismissKeyboard);
+    })
+    .onUpdate((e) => {
+      height.set(Math.min(dragCeiling.get(), Math.max(dragFloor.get(), dragStart.get() - e.translationY)));
+    })
+    .onEnd((e) => {
+      scheduleOnRN(applySnap, e.translationY, e.velocityY);
+    });
+  const tap = Gesture.Tap().onEnd((_e, success) => {
+    if (success) scheduleOnRN(applyTap);
+  });
+  const headerGesture = Gesture.Race(pan, tap);
+
+  const sheetStyle = useAnimatedStyle(() => ({ height: height.get() }));
+  const count = questionIds.length;
+  const label = count === 1 ? "Question waiting" : `${count} questions waiting`;
+  const collapsed = detent === "collapsed";
+
+  return (
+    <Animated.View
+      entering={FadeIn.duration(180)}
+      exiting={FadeOut.duration(140)}
+      style={[
+        {
+          borderRadius: radius.lg,
+          borderCurve: "continuous",
+          backgroundColor: colors.surface,
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: colors.line,
+          boxShadow: "0 8px 24px #0000002E",
+          overflow: "hidden",
+        },
+        sheetStyle,
+      ]}
+    >
+      <GestureDetector gesture={headerGesture}>
+        <View
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityHint={
+            collapsed ? "Shows the question" : detent === "half" ? "Expands the question; drag down to collapse it" : "Collapses the question to half height"
+          }
+          accessibilityState={{ expanded: !collapsed }}
+          accessibilityActions={[{ name: "expand", label: "Expand" }, { name: "collapse", label: "Collapse" }]}
+          onAccessibilityAction={(e) => {
+            if (e.nativeEvent.actionName === "expand") settle(detent === "collapsed" ? "half" : "full");
+            if (e.nativeEvent.actionName === "collapse") {
+              Keyboard.dismiss();
+              settle(detent === "full" ? "half" : "collapsed");
+            }
+          }}
+          style={{ height: QUESTION_BAR_HEIGHT, paddingHorizontal: space.lg, justifyContent: "center" }}
+        >
+          <View style={{ alignSelf: "center", width: 36, height: 4, borderRadius: 2, backgroundColor: colors.line, marginBottom: space.xs }} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <AttentionDot />
+            <T variant="subhead" style={{ flex: 1, fontWeight: "600" }} numberOfLines={1}>
+              {label}
+            </T>
+            <Icon name={collapsed ? "chevron.up" : "chevron.down"} size={16} color={colors.secondary} />
+          </View>
+        </View>
+      </GestureDetector>
+      <ScrollView
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        pointerEvents={collapsed ? "none" : "auto"}
+        accessibilityElementsHidden={collapsed}
+        importantForAccessibility={collapsed ? "no-hide-descendants" : "auto"}
+        onContentSizeChange={(_width, bodyHeight) => setContentHeight(QUESTION_BAR_HEIGHT + bodyHeight)}
+        contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.md, gap: space.md }}
+        style={{ flex: 1 }}
+      >
+        {children}
+      </ScrollView>
+    </Animated.View>
+  );
+}

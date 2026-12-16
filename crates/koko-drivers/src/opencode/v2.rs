@@ -278,7 +278,10 @@ fn model_key(model: &Value) -> Option<String> {
     Some(format!("{}/{}", model["providerID"].as_str()?, model["id"].as_str()?))
 }
 
-pub(super) async fn spawn(bin: &Path, config: SessionConfig) -> Result<SpawnedSession> {
+/// `native_background`: this OpenCode writes compaction summaries in the background
+/// by itself (2.3.1+), so "Compact in the background" switches that on or off
+/// instead of Koko preparing a copy.
+pub(super) async fn spawn(bin: &Path, config: SessionConfig, native_background: bool) -> Result<SpawnedSession> {
     let bridge = config.native_tool_bridge.as_ref();
     let mut extra = Vec::new();
     let native_config = match bridge {
@@ -303,6 +306,12 @@ pub(super) async fn spawn(bin: &Path, config: SessionConfig) -> Result<SpawnedSe
         config.env.get("OPENCODE_CONFIG_CONTENT"),
         super::compaction_config(config.model.as_deref(), config.compaction.auto_compact_tokens),
     )?;
+    let native_config = if native_background {
+        super::with_background(native_config, config.env.get("OPENCODE_CONFIG_CONTENT"), config.compaction.background)
+    } else {
+        native_config
+    };
+    let compacts_natively = native_background && config.compaction.background;
     if let Some(native_config) = native_config.as_deref() {
         extra.push(("OPENCODE_CONFIG_CONTENT", native_config));
     }
@@ -406,7 +415,10 @@ pub(super) async fn spawn(bin: &Path, config: SessionConfig) -> Result<SpawnedSe
     let worker = crate::process_tree::SessionTask(tokio::spawn(async move {
         tokio::join!(reader.discover_metadata(), reader.clone().event_loop(Some(stream)));
     }));
-    Ok(SpawnedSession { session: Box::new(Handle(session, std::sync::Mutex::new(Some(tree)), Some(worker))), events: rx })
+    Ok(SpawnedSession {
+        session: Box::new(Handle(session, std::sync::Mutex::new(Some(tree)), Some(worker), compacts_natively)),
+        events: rx,
+    })
 }
 
 /// The connection half of [`Server`], kept by a live session.
@@ -522,6 +534,8 @@ struct Handle(
     Arc<OpencodeSession>,
     #[allow(dead_code)] std::sync::Mutex<Option<crate::process_tree::ProcessTree>>,
     #[allow(dead_code)] Option<crate::process_tree::SessionTask>,
+    /// OpenCode writes compaction summaries in the background by itself.
+    bool,
 );
 
 /// Text and reasoning blocks are numbered within their assistant message.
@@ -1559,6 +1573,9 @@ impl OpencodeSession {
 
 #[async_trait]
 impl AgentSession for Handle {
+    fn background_compaction(&self) -> crate::BackgroundCompaction {
+        if self.3 { crate::BackgroundCompaction::Native } else { crate::BackgroundCompaction::Koko }
+    }
     fn pid(&self) -> Option<u32> {
         self.1.lock().ok()?.as_ref().map(|tree| tree.pid())
     }
