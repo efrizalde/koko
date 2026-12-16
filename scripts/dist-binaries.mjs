@@ -31,7 +31,8 @@ mkdirSync(out, { recursive: true })
 const scratch = mkdtempSync(join(out, ".extract-"))
 try {
   if (windows) {
-    run("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${scratch}'`])
+    // desktop.yml installs Python before extraction. Keep paths out of shell commands.
+    run("python", ["-m", "zipfile", "-e", archive, scratch])
   } else {
     run("tar", ["-xJf", archive, "-C", scratch])
   }
