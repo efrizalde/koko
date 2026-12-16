@@ -26,6 +26,7 @@ import {
 } from "../src/state/layout";
 import { PANE } from "../src/components/liquid/motion";
 import { Sidebar } from "../src/features/Sidebar";
+import { BottomBar } from "../src/features/BottomBar";
 import { ThemeProvider, useTheme } from "../src/ui/theme";
 
 import {
@@ -233,6 +234,7 @@ function Navigation() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={dark ? "light" : "dark"} />
       <NavigationBar style={dark ? "light" : "dark"} />
+      <View style={{ flex: 1 }}>
       <Shell>
       <Stack
         screenLayout={
@@ -297,6 +299,7 @@ function Navigation() {
         <Stack.Screen name="workspace" options={{ title: "Workspace" }} />
         <Stack.Screen name="pulls" options={{ title: "Pull requests", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedules" options={{ title: "Schedules", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
         <Stack.Screen name="pull-send" options={{ title: "Send to agent", ...sheet }} />
@@ -391,6 +394,8 @@ function Navigation() {
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />
       </Stack>
       </Shell>
+      </View>
+      <BottomBar />
       <PreviewRequests />
       <ShareImageHost />
       <ToastHost />

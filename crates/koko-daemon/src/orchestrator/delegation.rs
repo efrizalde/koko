@@ -1776,7 +1776,10 @@ impl Orchestrator {
         cap_batch(&mut items);
         if matches!(parent.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) && harness_supports_steer(parent.provider.kind) {
             let message = UserMessage { parts: vec![ContentPart::AgentResults { items: items.clone() }] };
-            match self.steer_from(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: parent_id, message }, SteerSource::Koko).await {
+            match self
+                .steer_from(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: parent_id, message }, SteerSource::Koko, None)
+                .await
+            {
                 Ok(_) => return Ok(()),
                 Err(error) => tracing::debug!(%parent_id, %error, "steering agent results failed; queueing them instead"),
             }

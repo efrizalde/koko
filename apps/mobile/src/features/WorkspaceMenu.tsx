@@ -23,7 +23,7 @@ import { failedToast } from "../ui/failedToast";
 import { type InspectorTab, useLayout } from "../state/layout";
 import { prPlan, repoPullRows } from "../state/groups";
 import { useLists } from "../state/useLists";
-import { useThreadMachineItems } from "./threadActions";
+import { pinThread, useThreadMachineItems } from "./threadActions";
 
 // Tabs that have a live inspector pane on wide layouts, so the menu reveals them
 // in the dock instead of pushing a full-screen route.
@@ -243,7 +243,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           icon: "pin",
           onPress: () =>
             void run(
-              () => rpc("threads.update", { thread_id: threadId!, pinned: !thread?.pinned }),
+              () => pinThread(thread!, !thread?.pinned),
               thread?.pinned ? "Thread unpinned" : "Thread pinned",
               thread?.pinned ? "unpin the thread" : "pin the thread",
             ),

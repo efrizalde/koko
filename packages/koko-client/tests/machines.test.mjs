@@ -1456,3 +1456,124 @@ test("clearCaches invalidates cached offline MachineConnection views and notifie
   assert.deepEqual(JSON.parse(storage.read()), { v: 1, machines: [] });
   set.dispose();
 });
+
+test("an invalid proof disconnects without blocking the route, and a later healthy answer connects", async () => {
+  const { world, set, store, clock } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { b: "tok-b" },
+  });
+  const host = world.host(T, "b", { badProof: true });
+  world.lists("b", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "offline");
+  assert.equal(set.connection("b").error.code, "identity_unproven");
+  assert.equal(store.records[0].blockedRoutes, undefined, "unproven identity blocks nothing");
+  assert.equal(world.clients.length, 0, "no credential was sent to the unproven address");
+  host.badProof = false;
+  await clock.advance(10_000);
+  assert.equal(set.connection("b").status, "online", "the ordinary retry recovers once the proof is healthy");
+  set.dispose();
+});
+
+test("confirmed revocation stops background attempts until a manual reconnect, other machines unaffected", async () => {
+  const { world, set, clock, creds } = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { a: "tok-a" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(T, "b");
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  let mints = 0;
+  let revoked = true;
+  world.on("a", "network.client_grant", () => {
+    mints++;
+    if (revoked) throw new Error("This device was revoked. Pair it again to connect.");
+    return { token: "tok-b", scopes: [], routes: [] };
+  });
+  await set.ensureAll();
+  assert.equal(set.connection("a").status, "online");
+  assert.equal(set.connection("b").status, "unpaired");
+  const probesBefore = probesTo(world, T).length;
+  const mintsBefore = mints;
+  await clock.advance(10 * 60_000);
+  await set.networkChanged();
+  await set.refresh();
+  await clock.advance(10 * 60_000);
+  assert.equal(mints, mintsBefore, "background refresh and network changes make no new mint attempts");
+  assert.equal(probesTo(world, T).length, probesBefore, "background work does not knock on the revoked machine");
+  assert.equal(set.connection("a").status, "online", "the other direction keeps working");
+  // Reauthorized, then the user asks by hand: recovery is normal.
+  revoked = false;
+  assert.equal(await set.reach("b"), true);
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(creds.tokens.get("b"), "tok-b");
+  set.dispose();
+});
+
+test("an ordinary mint refusal is not revocation and keeps retrying", async () => {
+  const { world, set, clock } = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { a: "tok-a" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(T, "b");
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  let mints = 0;
+  world.on("a", "network.client_grant", () => {
+    mints++;
+    if (mints === 1) throw new Error("b is not connected to this machine right now. Try again when it is online.");
+    return { token: "tok-b", scopes: [], routes: [] };
+  });
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "unpaired");
+  await clock.advance(10 * 60_000);
+  assert.ok(mints > 1, "an ordinary refusal retries in the background");
+  assert.equal(set.connection("b").status, "online");
+  set.dispose();
+});
+
+test("a paused machine gets no mirror recovery from other members until re-enabled", async () => {
+  const { world, set } = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b", paused: true })],
+    credentials: { a: "tok-a", b: "tok-b" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(T, "b");
+  world.lists("a", [], []);
+  let mirrorReads = 0;
+  world.on("a", "network.cached_lists", () => {
+    mirrorReads++;
+    return { snapshot: null };
+  });
+  await set.ensureAll();
+  await set.refresh();
+  assert.equal(mirrorReads, 0, "locally disabling a machine stops its background mirror refresh");
+  set.dispose();
+});
+
+test("a stale mint reply does not overwrite a newer grant", async () => {
+  const { world, set, creds } = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { a: "tok-a" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(T, "b");
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  world.on("a", "network.client_grant", () => {
+    // A reauthorization saved a newer token while this mint was in flight.
+    creds.tokens.set("b", "newer");
+    return { token: "stale", scopes: [], routes: [] };
+  });
+  await set.ensureAll();
+  assert.equal(creds.tokens.get("b"), "newer");
+  assert.equal(world.clients.find((c) => c.machineId === "b").token, "newer");
+  assert.equal(set.connection("b").status, "online");
+  set.dispose();
+});
