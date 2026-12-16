@@ -19,7 +19,7 @@ import { isFreeChatProject, type MachineId, type Project } from "../../../../pac
 import { useBalancePrefs } from "./balancePrefs";
 import { useDraft } from "./draft";
 import { rememberedForDraft } from "../machines/standIn";
-import { loadProviders, providersList, useProvidersVersion } from "./providerLists";
+import { hasFreshProviders, loadProviders, providersList, useProvidersVersion } from "./providerLists";
 import { useMachineView, useStandIn } from "./runtime";
 
 export interface MachineTarget {
@@ -144,7 +144,8 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
     for (const choice of choices) {
       const providers = providersList(choice.machineId);
       eligibility.set(choice.machineId, accountEligibility({
-        loaded: !!providers,
+        // A cached catalog (#650) is a pending choice, not eligibility: only a fresh answer counts as loaded.
+        loaded: hasFreshProviders(choice.machineId),
         providers: providers ?? [],
         accounts: null,
         kind: draft.provider,
@@ -181,7 +182,7 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
   // candidate's list once, so the pick settles on knowledge instead of staying a guess.
   const candidates = prefs.enabled ? target.choices.filter((choice) => choice.selectable && choice.state === "online").map((choice) => choice.machineId).join(",") : "";
   useEffect(() => {
-    for (const id of candidates ? candidates.split(",") : []) if (!providersList(id)) loadProviders(id);
+    for (const id of candidates ? candidates.split(",") : []) if (!hasFreshProviders(id)) loadProviders(id);
   }, [candidates]);
   return target;
 }
