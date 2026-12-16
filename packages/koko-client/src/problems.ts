@@ -56,12 +56,14 @@ export const SUBAGENT_THREAD_SUBJECT = "subagent_thread"
 export const QUEUE_ANCHOR_GONE_SUBJECT = "queue_anchor_gone"
 export const QUEUE_ANCHOR_STALE_SUBJECT = "queue_anchor_stale"
 export const QUEUE_BOUNDARY_SUBJECT = "queue_boundary"
+export const QUEUE_EDITING_SUBJECT = "queue_editing"
 
 /** `Problem.subject`s of a refused queue merge: a row vanished, the queue changed under the merge, the merge would cross the follow-up already sending, or the rows do not belong together. The client re-reads the queue for all four. */
 export const QUEUE_MERGE_GONE_SUBJECT = "queue_merge_gone"
 export const QUEUE_MERGE_STALE_SUBJECT = "queue_merge_stale"
 export const QUEUE_MERGE_BOUNDARY_SUBJECT = "queue_merge_boundary"
 export const QUEUE_MERGE_INCOMPATIBLE_SUBJECT = "queue_merge_incompatible"
+export const QUEUE_MERGE_EDITING_SUBJECT = "queue_merge_editing"
 
 /** `Problem.subject` of a steer that named its turn (`expected_turn_id`) and was refused because that turn is no longer running. Nothing was recorded; the client queues the message behind its follow-ups, keeping its sent order, instead of retrying the steer. */
 export const STEER_TURN_ENDED_SUBJECT = "steer_turn_ended"
@@ -263,10 +265,10 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
     }
     case "conflict":
       // A refused queue move: the daemon names the boundary it hit; the client has already re-read the queue.
-      if (subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT)
+      if (subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT || subject === QUEUE_EDITING_SUBJECT)
         return { title: problem.title ?? "Couldn't move that follow-up", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Move from there.", retryable: true }
       // A refused queue merge: the daemon names the boundary it hit; the client has already re-read the queue.
-      if (subject === QUEUE_MERGE_GONE_SUBJECT || subject === QUEUE_MERGE_STALE_SUBJECT || subject === QUEUE_MERGE_BOUNDARY_SUBJECT || subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT)
+      if (subject === QUEUE_MERGE_GONE_SUBJECT || subject === QUEUE_MERGE_STALE_SUBJECT || subject === QUEUE_MERGE_BOUNDARY_SUBJECT || subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT || subject === QUEUE_MERGE_EDITING_SUBJECT)
         return { title: problem.title ?? "Couldn't merge those follow-ups", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Merge from there.", retryable: true }
       // A named steer whose turn ended: the client queues it in line, so this copy only
       // shows when that requeue could not land either.

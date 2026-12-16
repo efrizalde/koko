@@ -131,6 +131,8 @@ expression: names
 - queue.remove
 - queue.move
 - queue.merge
+- queue.edit_lock
+- queue.edit_unlock
 - threads.pins.set
 - threads.unread.list
 - threads.unread.set

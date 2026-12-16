@@ -89,6 +89,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ANTIGRAVITY_ACCOUNTS_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
+                    features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
@@ -1240,6 +1241,28 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.merge_queued(p.thread_id, p.id, p.into_id).map_err(bad)?;
             ok(Empty {})
+        }
+        QueueEditLock::NAME => {
+            let p: QueueEditLockParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let queue_version =
+                state.orchestrator.lock_queued_edit(&queue_edit_holder(&ctx.principal), p.thread_id, p.id, p.session_id).map_err(bad)?;
+            ok(QueueEditLockResult { queue_version })
+        }
+        QueueEditUnlock::NAME => {
+            let p: QueueEditUnlockParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A stale receipt is a no-op, not an error: the phone resends
+            // only this unlock after a dropped connection, and an answer
+            // either way settles it without replaying a save or a send.
+            let released = state.orchestrator.unlock_queued_edit(
+                &queue_edit_holder(&ctx.principal),
+                p.thread_id,
+                p.id,
+                p.session_id,
+                &p.queue_version,
+            );
+            ok(QueueEditUnlockResult { released })
         }
         ThreadsPinsSet::NAME => {
             let p: ThreadsPinsSetParams = parse(params)?;
@@ -2973,6 +2996,16 @@ fn parse<T: DeserializeOwned>(v: Value) -> Result<T, RpcError> {
 
 fn parse_or_default<T: DeserializeOwned + Default>(v: Value) -> Result<T, RpcError> {
     if v.is_null() { Ok(T::default()) } else { parse(v) }
+}
+
+/// The identity an edit lock binds to: the authenticated principal, so a
+/// paired device and a machine grant are distinct holders and no client
+/// can claim another device's lock by naming it.
+fn queue_edit_holder(principal: &crate::auth::Principal) -> String {
+    match &principal.kind {
+        crate::auth::PrincipalKind::Device => format!("device:{}", principal.token_id),
+        crate::auth::PrincipalKind::Machine { machine_id, .. } => format!("machine:{machine_id}:{}", principal.token_id),
+    }
 }
 
 /// The folder a pasted secret is stored under: the thread's workspace, or the project's folder.

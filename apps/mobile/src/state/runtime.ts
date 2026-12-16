@@ -58,6 +58,7 @@ import {
 } from "../machines/storage";
 import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } from "./machineLists";
 import {
+  QUEUE_EDIT_LOCK_FEATURE,
   SESSION_CLEAR_FEATURE,
   TERMINAL_VISIBILITY_FEATURE,
 } from "../../../../packages/koko-client/src/types";
@@ -999,6 +1000,12 @@ export function supportsSessionClear(threadId: string) {
   const target = hub?.routeFor({ thread_id: threadId });
   const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
   return !!owner?.info?.features?.includes(SESSION_CLEAR_FEATURE);
+}
+/** True when the daemon that runs `threadId` holds a queued follow-up while it is edited (`queue.edit_lock.v1`). */
+export function supportsQueueEditLock(threadId: string) {
+  const target = hub?.routeFor({ thread_id: threadId });
+  const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
+  return !!owner?.info?.features?.includes(QUEUE_EDIT_LOCK_FEATURE);
 }
 /** True when the connected daemon understands group projects (0.15.0 and later). */
 export function supportsGroupProjects() {
