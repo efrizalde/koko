@@ -27,6 +27,7 @@ import {
 } from "../src/state/layout";
 import { PANE } from "../src/components/liquid/motion";
 import { Sidebar } from "../src/features/Sidebar";
+import { BottomBar } from "../src/features/BottomBar";
 import { ThemeProvider, useTheme } from "../src/ui/theme";
 
 import {
@@ -208,6 +209,7 @@ function Navigation() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={dark ? "light" : "dark"} />
       <NavigationBar style={dark ? "light" : "dark"} />
+      <View style={{ flex: 1 }}>
       <Shell>
       <Stack
         screenLayout={
@@ -366,6 +368,8 @@ function Navigation() {
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />
       </Stack>
       </Shell>
+      </View>
+      <BottomBar />
       <PreviewRequests />
       <ShareImageHost />
       <ToastHost />
