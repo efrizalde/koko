@@ -14986,27 +14986,28 @@ for line in sys.stdin:
         assert_eq!(after.status, ThreadStatus::Idle);
         let info = after.subagent.unwrap();
         assert_eq!(info.status, RuntimeTaskStatus::Interrupted);
-        assert_eq!(info.result.as_deref(), Some(open_work::RESTART_UNKNOWN));
+        assert_eq!(info.result.as_deref(), Some(super::open_work::RESTART_UNKNOWN));
         assert!(info.progress.is_none() && info.completed_at.is_some());
         let root_completions = tool_completions(&fixture, thread.id);
         for id in ["launch-1", "child-read", "root-read"] {
             assert!(
                 root_completions
                     .iter()
-                    .any(|(call, output, is_error)| call == id && *is_error && output == open_work::RESTART_TOOL_UNKNOWN),
+                    .any(|(call, output, is_error)| call == id && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN),
                 "{id}: {root_completions:?}"
             );
         }
         assert!(
             tool_completions(&fixture, child.id)
                 .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == open_work::RESTART_TOOL_UNKNOWN)
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
         );
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
                 .iter()
-                .all(|task| task.status == RuntimeTaskStatus::Interrupted && task.detail.as_deref() == Some(open_work::RESTART_UNKNOWN))
+                .all(|task| task.status == RuntimeTaskStatus::Interrupted
+                    && task.detail.as_deref() == Some(super::open_work::RESTART_UNKNOWN))
         );
 
         // A second start with unchanged logs appends nothing: the checkpoint
@@ -15033,7 +15034,7 @@ for line in sys.stdin:
         assert_eq!(settled.status, ThreadStatus::Idle);
         let info = settled.subagent.unwrap();
         assert_eq!(info.status, RuntimeTaskStatus::Interrupted);
-        assert_eq!(info.result.as_deref(), Some(open_work::RESTART_UNKNOWN));
+        assert_eq!(info.result.as_deref(), Some(super::open_work::RESTART_UNKNOWN));
         assert!(info.progress.is_none());
     }
 
@@ -15112,7 +15113,11 @@ for line in sys.stdin:
         // An auth error ends the turn; the process may still run its child.
         fixture
             .orchestrator
-            .handle_driver_event(thread.id, &live, DriverEvent::TurnFailed { error: "not signed in".into(), problem: None })
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::TurnFailed { error: "not signed in".into(), problem: None, accounting: None },
+            )
             .await
             .unwrap();
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
@@ -15137,15 +15142,17 @@ for line in sys.stdin:
         assert_eq!(after.status, ThreadStatus::Failed);
         let info = after.subagent.unwrap();
         assert_eq!(info.status, RuntimeTaskStatus::Failed);
-        assert_eq!(info.result.as_deref(), Some(open_work::AGENT_EXITED));
+        assert_eq!(info.result.as_deref(), Some(super::open_work::AGENT_EXITED));
         assert!(
             tool_completions(&fixture, child.id)
                 .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == open_work::AGENT_EXITED_TOOL)
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::AGENT_EXITED_TOOL)
         );
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
-            tasks.iter().all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(open_work::AGENT_EXITED))
+            tasks
+                .iter()
+                .all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(super::open_work::AGENT_EXITED))
         );
     }
 
@@ -15180,7 +15187,7 @@ for line in sys.stdin:
         assert!(
             tool_completions(&fixture, child.id)
                 .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == open_work::RESTART_TOOL_UNKNOWN)
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
         );
     }
 

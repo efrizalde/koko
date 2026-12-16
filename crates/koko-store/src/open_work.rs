@@ -195,7 +195,11 @@ mod tests {
                 .event_append(
                     thread,
                     Some(turn),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("work"), interaction_mode: Default::default() },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text("work"),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
         }
@@ -248,7 +252,15 @@ mod tests {
         let empty = store.event_log_fingerprint(thread).unwrap();
         let turn = Uuid::now_v7();
         store
-            .event_append(thread, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("work"), interaction_mode: Default::default() })
+            .event_append(
+                thread,
+                Some(turn),
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text("work"),
+                    interaction_mode: Default::default(),
+                },
+            )
             .unwrap();
         let appended = store.event_log_fingerprint(thread).unwrap();
         assert_ne!(empty, appended);
