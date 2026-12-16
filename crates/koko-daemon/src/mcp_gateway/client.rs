@@ -23,6 +23,37 @@ const STDERR_TAIL_BYTES: usize = 2048;
 /// Pages of `tools/list` read before giving up.
 const MAX_TOOL_PAGES: usize = 20;
 
+/// A failure whose explanation includes what the server wrote to its error output. Servers print
+/// tokens, connection strings and signed URLs there, so the tail is kept apart from the message:
+/// `Display` (what an agent is told and what the journal records) never carries it, and only the
+/// server's problem card in Settings shows [`ServerFailure::detail`].
+pub(crate) struct ServerFailure {
+    message: String,
+    detail: String,
+}
+
+// Even a stray `{:?}` in a log must not carry the server's error output.
+impl std::fmt::Debug for ServerFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerFailure").field("message", &self.message).field("detail", &"<kept in Settings>").finish()
+    }
+}
+
+impl ServerFailure {
+    /// What the server said on its way out, for Settings only.
+    pub(crate) fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+impl std::fmt::Display for ServerFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ServerFailure {}
+
 /// Why a connection failed, when the reason changes what the person should do.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ClientError {
@@ -160,15 +191,20 @@ impl Connection {
         }
     }
 
-    /// Add what a failed stdio server said on its way out.
-    async fn explain(&self, error: anyhow::Error) -> anyhow::Error {
-        let Transport::Stdio(stdio) = &self.transport else { return error };
+    /// The bounded tail of what a stdio server wrote to its error output, for Settings only:
+    /// it may carry secrets, so it never joins a message an agent or the journal sees.
+    pub(crate) async fn stderr_tail(&self) -> String {
+        let Transport::Stdio(stdio) = &self.transport else { return String::new() };
         // Give a crashing program a moment to finish writing.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let tail = stdio.stderr.lock().await.clone();
-        stdio.kill().await;
-        let said = last_words(&tail);
-        if said.is_empty() { error } else { anyhow!("{error} It said: {said}") }
+        last_words(&stdio.stderr.lock().await.clone())
+    }
+
+    /// Keep what a failed stdio server said on its way out, apart from the error itself.
+    pub(crate) async fn explain(&self, error: anyhow::Error) -> anyhow::Error {
+        let said = self.stderr_tail().await;
+        self.close().await;
+        if said.is_empty() { error } else { ServerFailure { message: error.to_string(), detail: said }.into() }
     }
 }
 
