@@ -304,6 +304,78 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_run_whose_turn_finishes_before_launch_is_recorded_still_completes() {
+        // A fast reply (for example after a failover inside the launch) can end
+        // the turn while the run row still says `starting`: the launch has not
+        // recorded `started` yet. That completion is matched by run and turn
+        // identity, so it must settle the run instead of being dropped and
+        // leaving the history showing it running forever.
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let schedule =
+            t.due_at(t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), due);
+        let thread = t.fixture.thread(ThreadStatus::Running);
+        let message_id = Uuid::now_v7();
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(utc("2026-11-30T09:00:00Z")), message_id };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        // Followed from before the send, as the launch does.
+        t.fixture.store.meta_set(&format!("schedule_run_message:{message_id}"), &run.id.to_string()).unwrap();
+        let turn = Uuid::now_v7();
+        let emit = |payload: EventPayload| t.fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();
+        emit(EventPayload::TurnStarted {
+            message_id,
+            message: UserMessage::text("Check the nightly build"),
+            interaction_mode: Default::default(),
+        });
+        assert!(t.runs(schedule.id).into_iter().next().unwrap().ended_at.is_none(), "a turn that has not ended still shows running");
+        let reply_id = Uuid::now_v7();
+        emit(EventPayload::AssistantMessageCompleted {
+            message_id: reply_id,
+            origin: EventOrigin::Root,
+            text: "All green.".into(),
+            thinking: None,
+        });
+        let completed = || EventPayload::TurnCompleted {
+            stop_reason: StopReason::Completed,
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 1,
+            terminal_message_id: Some(reply_id),
+            quiet: false,
+        };
+        emit(completed());
+        let ended = t.runs(schedule.id).into_iter().next().unwrap();
+        assert_eq!((ended.outcome, ended.thread_id), (ScheduleRunOutcome::Started, Some(thread.id)));
+        assert!(ended.ended_at.is_some(), "the fast completion settled the run: {ended:?}");
+        // A genuine duplicate completion for the same turn records nothing twice.
+        emit(completed());
+        let again = t.runs(schedule.id).into_iter().next().unwrap();
+        assert_eq!(again.ended_at, ended.ended_at, "one completion, recorded once");
+        // Launch bookkeeping landing after the completion must not resurrect the run.
+        let recorded = t.fixture.orchestrator.schedule_launch(&schedule, run.clone(), Uuid::now_v7()).await;
+        assert_eq!(recorded.ended_at, ended.ended_at, "the stored end wins over the stale launch copy");
+        assert_eq!(t.runs(schedule.id).into_iter().next().unwrap().ended_at, ended.ended_at);
+        assert_eq!(t.threads().len(), 1, "the ended run is not started again");
+    }
+
+    #[tokio::test]
     async fn fresh_session_keeps_one_thread_with_a_new_agent_session_each_run() {
         let t = Scheduled::new();
         let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
