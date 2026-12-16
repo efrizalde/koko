@@ -6013,6 +6013,15 @@ pub struct FilesSearchParams {
     /// Daemons listing [`crate::network::features::FILES_THREAD_ROOT_V1`] read it; older ones search the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// Opaque id of the composer panel searching. A newer search from the
+    /// same connection and panel cancels the previous in-flight one, which
+    /// then answers with an empty result; other panels stay independent.
+    /// Results come from a workspace index cached for up to three seconds,
+    /// so a new file appears at the latest on the first query after that
+    /// entry expires; every delivered path is re-checked live, so a cached
+    /// index never shows a deleted, refused, or permission-revoked path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
 }
 fn default_files_limit() -> u32 {
     30
@@ -6050,6 +6059,9 @@ pub enum FileEntryKind {
 }
 
 /// List one directory of a project (directories first, then files, sorted by name).
+/// A listing may be reused for up to three seconds, so a new file appears at
+/// the latest on the first listing after its directory entry expires; path,
+/// type, and ancestor listing permission are re-checked on every delivery.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesListParams {
     pub project_id: ProjectId,

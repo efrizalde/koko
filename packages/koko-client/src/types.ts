@@ -5333,6 +5333,8 @@ export interface FilesSearchParams {
   limit?: number;
   /** Search this thread's workspace (its worktree) instead of the project root; needs `FILES_THREAD_ROOT_FEATURE`. */
   thread_id?: ThreadId;
+  /** Opaque composer panel id: a newer search from the same connection and panel cancels the previous one (empty result). */
+  panel?: string;
 }
 
 export interface FilesSearchResult {
