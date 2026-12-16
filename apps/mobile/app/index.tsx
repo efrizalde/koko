@@ -266,6 +266,7 @@ function HomeScreen() {
       ...(draft.effort ? { effort: draft.effort } : {}),
       // A group names a base branch per repository instead.
       ...(draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
+      fresh_base: true,
       ...groupCreateFields(chosen, draft, worktree),
       ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
     };

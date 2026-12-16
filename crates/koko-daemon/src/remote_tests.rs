@@ -324,6 +324,7 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
             base_branches: None,
             quoted_from: None,
             comparison_group_id: None,
+            fresh_base: false,
         })
         .await
         .unwrap();

@@ -129,6 +129,10 @@ expression: schema_for!(ThreadsCreateParams)
         "string",
         "null"
       ]
+    },
+    "fresh_base": {
+      "description": "A person starting this chat from a composer: remember the picked base\nbranch for the project (per member, for a group), open later chats\nwith it when none is picked, and start a worktree from the base\nbranch's newest commit (see `Settings::fetch_base_branch`). Absent:\nagents, schedules and handoffs keep choosing their starting commit\nexactly as they did, and nothing is remembered.",
+      "type": "boolean"
     }
   },
   "required": [

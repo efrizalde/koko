@@ -364,7 +364,7 @@ const BRANCH_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 pub async fn branches(cwd: &Path, fetch: bool, include_remote: bool) -> Result<GitBranchesResult> {
     if !Repo::check(cwd).await? {
-        return Ok(GitBranchesResult { current: None, branches: Vec::new() });
+        return Ok(GitBranchesResult { current: None, branches: Vec::new(), remembered: None });
     }
     let repo = Repo::new(cwd);
     if fetch {
@@ -401,7 +401,7 @@ pub async fn branches(cwd: &Path, fetch: bool, include_remote: bool) -> Result<G
             }),
         );
     }
-    Ok(GitBranchesResult { current, branches })
+    Ok(GitBranchesResult { current, branches, remembered: None })
 }
 
 /// How long "gh isn't there" stands before the next ask runs `gh --version` again. A yes stands
@@ -1009,20 +1009,23 @@ pub async fn has_github_remote(cwd: &Path) -> bool {
     run(cwd, "git", &["remote", "get-url", "origin"]).await.is_ok_and(|url| url.contains("github.com"))
 }
 
-/// Commits of HEAD that `origin/<base>` (else the local `base`) does not have.
+/// Commits of HEAD that the base does not have. The base is its remote
+/// counterpart while the local branch is only behind it, so commits that
+/// merely arrived on the base never count as this branch's work; unpushed
+/// or diverged local base commits stay in the comparison.
 pub async fn commits_ahead_of(cwd: &Path, base: &str) -> u32 {
-    for range in [format!("origin/{base}..HEAD"), format!("{base}..HEAD")] {
-        if let Ok(count) = run(cwd, "git", &["rev-list", "--count", &range]).await {
-            return count.trim().parse().unwrap_or(0);
-        }
-    }
-    0
+    let Some(base_ref) = Repo::new(cwd).comparison_base(base).await else { return 0 };
+    run(cwd, "git", &["rev-list", "--count", &format!("{base_ref}..HEAD")])
+        .await
+        .map(|count| count.trim().parse().unwrap_or(0))
+        .unwrap_or(0)
 }
 
 /// Diff of what would go into a PR: committed changes vs the base branch plus the working tree.
+/// The base resolves as in `commits_ahead_of`.
 pub async fn diff_against_base(cwd: &Path, base: &str) -> Result<String> {
-    let merge_base =
-        run(cwd, "git", &["merge-base", &format!("origin/{base}"), "HEAD"]).await.or_else(|_| Ok::<_, anyhow::Error>(base.to_string()))?;
+    let base_ref = Repo::new(cwd).comparison_base(base).await.unwrap_or_else(|| base.to_string());
+    let merge_base = run(cwd, "git", &["merge-base", &base_ref, "HEAD"]).await.or_else(|_| Ok::<_, anyhow::Error>(base_ref.clone()))?;
     run(cwd, "git", &["diff", "--no-color", "--stat", "-p", &merge_base]).await
 }
 
