@@ -290,10 +290,11 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
             name = png_name(&name);
         }
     }
-    // Subtitles and line-delimited transcripts are plain text whatever type
-    // the platform reported (`application/x-subrip`, `application/x-ndjson`);
-    // store them as text so every client previews them as text.
-    if text_attachment_name(&name) {
+    // Well-known text files (subtitles, transcripts, NOTICE, a `.rake`
+    // file, and the rest of `text_attachments`) are plain text whatever
+    // type the platform reported; store them as text so every client
+    // previews them as inert plain text.
+    if crate::text_attachments::is_text_attachment_name(&name) {
         media_type = "text/plain; charset=utf-8".into();
     }
     // Audio is classified by content (#412): platforms report a voice
@@ -331,18 +332,6 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
     Json(info).into_response()
-}
-
-/// Extensions whose content is plain text although platforms report a
-/// non-text media type for them. Mirrors `TEXT_ATTACHMENT_EXTENSIONS` in the
-/// shared client (`packages/koko-client/src/mediaTypes.ts`); keep in step.
-const TEXT_ATTACHMENT_EXTENSIONS: [&str; 5] = ["srt", "smi", "sami", "jsonl", "ndjson"];
-
-fn text_attachment_name(name: &str) -> bool {
-    std::path::Path::new(name)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| TEXT_ATTACHMENT_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 /// Read a whole asset file, or one span of it for a ranged request, from the
@@ -758,18 +747,8 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteRange, allowed_asset_origin, asset_preflight, parse_byte_range, png_name, text_attachment_name};
+    use super::{ByteRange, allowed_asset_origin, asset_preflight, parse_byte_range, png_name};
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-
-    #[test]
-    fn subtitle_and_transcript_names_are_text_attachments() {
-        for name in ["subs.srt", "subs.smi", "subs.sami", "chat.jsonl", "chat.ndjson", "SUBS.SRT", "dir/chat.Jsonl"] {
-            assert!(text_attachment_name(name), "{name}");
-        }
-        for name in ["photo.png", "subs.srt.bak", "srt", ".srt", "notes.txt"] {
-            assert!(!text_attachment_name(name), "{name}");
-        }
-    }
 
     #[test]
     fn byte_ranges_resolve_against_the_file_size() {

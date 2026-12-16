@@ -90,6 +90,7 @@ mod skills;
 mod state;
 mod storage;
 mod terminal;
+mod text_attachments;
 mod thread_export;
 mod thread_image;
 mod thread_projection;

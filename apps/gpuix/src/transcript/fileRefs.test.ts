@@ -39,6 +39,17 @@ describe('inline code file references', () => {
     expect(fileRefCandidate('src/')).toBeNull()
   })
 
+  test('well-known extensionless names are candidates and link once resolved', () => {
+    const names = ['Gemfile', 'Pipfile', 'Tiltfile', 'Fastfile', 'Podfile', 'NOTICE', '.python-version', 'BUILD']
+    for (const name of names) expect(fileRefCandidate(name)).toEqual({ text: name, path: name })
+    expect(fileRefCandidate('Gemfile:12')).toEqual({ text: 'Gemfile:12', path: 'Gemfile', line: 12 })
+    expect(fileRefCandidate('useState')).toBeNull()
+    const out = linkifyFileRefs('see `Pipfile` and `Tiltfile` and `Gemfile`', path => path)
+    expect(out).toBe('see [`Pipfile`](<Pipfile>) and [`Tiltfile`](<Tiltfile>) and [`Gemfile`](<Gemfile>)')
+    // Unresolved well-known names stay code, like any other candidate.
+    expect(linkifyFileRefs('see `Pipfile`', () => null)).toBe('see `Pipfile`')
+  })
+
   test('resolved spans become links around the same code; the rest stay code', () => {
     const out = linkifyFileRefs(reply, path => files[path] ?? null)
     expect(out).toContain('Fixed [`src/dashboard/UnlockPremium.tsx`](<src/dashboard/UnlockPremium.tsx>)')
