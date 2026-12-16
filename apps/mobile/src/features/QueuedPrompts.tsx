@@ -1,16 +1,19 @@
 // Follow-ups queued behind a running turn. The bottom bar shows one capsule ("2 queued");
 // the list, with edit, reorder and remove, lives in the Queued messages sheet (ux-thread S2: no
 // lists expanding inside the floating chrome).
+import { randomUUID } from "expo-crypto";
 import { router } from "expo-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { promptText, replacePromptText } from "../../../../packages/koko-client/src/prompts";
+import type { QueueEditReceipt } from "../../../../packages/koko-client/src/queueEditLock";
 import { isQueueMoveRefusal, queueMoveAnchor, type QueueMoveDirection } from "../../../../packages/koko-client/src/queueMove";
 import { canCancelQueued, canMergeQueued, isQueueMergeRefusal, mergeConfirmation, previousQueuedId } from "../../../../packages/koko-client/src/queueMerge";
 import { confirm } from "../ui/Alert";
 import type { QueuedMessage } from "../state/protocol";
 import { orchestrationLabel } from "../state/orchestration";
-import { errorText, refreshQueue, rpc, useThreadLive } from "../state/runtime";
+import { releaseQueueEdit } from "../state/queueEditLock";
+import { errorText, refreshQueue, rpc, supportsQueueEditLock, useThreadLive } from "../state/runtime";
 import { showToast } from "../ui/Toast";
 import { InsetGroup, ListRow } from "../ui/List";
 import { Button, Field, Icon, T, Tap } from "../ui/primitives";
@@ -46,8 +49,48 @@ export function QueuedCapsule({ threadId, count }: { threadId: string; count: nu
 
 /** The queue as inset rows, numbered in send order: tap to edit a prompt, long-press to move or remove it. */
 export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const editingItem = items.find((item) => item.id === editing);
+  // The editor opens only on a confirmed edit lock, so the message cannot
+  // send half-edited; leaving the editor releases it, and a release that
+  // hits a dropped connection is resent unlock-only on reconnect.
+  const [editing, setEditing] = useState<QueueEditReceipt | null>(null);
+  const editingRef = useRef<QueueEditReceipt | null>(null);
+  editingRef.current = editing;
+  const editingItem = items.find((item) => item.id === editing?.id);
+  // Leaving the sheet mid-edit leaves the editor: release the lock.
+  useEffect(
+    () => () => {
+      if (editingRef.current) void releaseQueueEdit(editingRef.current);
+    },
+    [],
+  );
+  const starting = useRef(false);
+  async function startEdit(item: QueuedMessage) {
+    if (editing?.id === item.id || starting.current) return;
+    starting.current = true;
+    if (editing) void releaseQueueEdit(editing);
+    setEditing(null);
+    const session_id = randomUUID();
+    // An older daemon has no edit lock: the editor still opens, unlocked,
+    // exactly as before; the empty version marks no lock to release.
+    if (!supportsQueueEditLock(item.thread_id)) {
+      setEditing({ thread_id: item.thread_id, id: item.id, session_id, queue_version: "" });
+      starting.current = false;
+      return;
+    }
+    try {
+      const { queue_version } = await rpc("queue.edit_lock", { thread_id: item.thread_id, id: item.id, session_id });
+      setEditing({ thread_id: item.thread_id, id: item.id, session_id, queue_version });
+    } catch (e) {
+      refreshQueue(item.thread_id);
+      showToast(errorText(e, "edit the queued message"));
+    } finally {
+      starting.current = false;
+    }
+  }
+  function closeEditor() {
+    if (editing) void releaseQueueEdit(editing);
+    setEditing(null);
+  }
   return (
     <View style={{ gap: space.lg }}>
       <InsetGroup>
@@ -59,7 +102,7 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
           const previousId = previousQueuedId(items, item.id);
           // A merge never folds under an edit of either row; removal stays
           // available even then, and cancelling clears the edit lock.
-          const canMerge = canMergeQueued(items, item.id) && editing !== item.id && editing !== previousId;
+          const canMerge = canMergeQueued(items, item.id) && editing?.id !== item.id && editing?.id !== previousId;
           return (
             <ListRow
               key={item.id}
@@ -68,20 +111,20 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
               leading={<T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>{index + 1}</T>}
               subtitle={item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
               subtitleLines={item.blocked_reason ? 3 : undefined}
-              onPress={relayed ? undefined : () => setEditing(item.id)}
-              swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing === item.id) setEditing(null); }) }] }}
+              onPress={relayed ? undefined : () => void startEdit(item)}
+              swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}
               menu={[
-                ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => setEditing(item.id) }]),
+                ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => void startEdit(item) }]),
                 ...(previousId ? [{ title: "Merge with previous", icon: "arrow.triangle.merge" as const, disabled: !canMerge, onPress: () => merge(items, item) }] : []),
                 { title: "Move up", icon: "arrow.up" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
                 { title: "Move down", icon: "arrow.down" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
-                { title: "Remove from queue", icon: "trash" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing === item.id }), onPress: () => void remove(item, () => { if (editing === item.id) setEditing(null); }) },
+                { title: "Remove from queue", icon: "trash" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing?.id === item.id }), onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) },
               ]}
             />
           );
         })}
       </InsetGroup>
-      {editingItem && <QueuedEditor key={editingItem.id} item={editingItem} onDone={() => setEditing(null)} />}
+      {editingItem && editing && <QueuedEditor key={editing.session_id} item={editingItem} receipt={editing} onDone={closeEditor} />}
     </View>
   );
 }
@@ -136,12 +179,21 @@ function merge(items: QueuedMessage[], item: QueuedMessage) {
   });
 }
 
-function QueuedEditor({ item, onDone }: { item: QueuedMessage; onDone: () => void }) {
+function QueuedEditor({ item, receipt, onDone }: { item: QueuedMessage; receipt: QueueEditReceipt; onDone: () => void }) {
   const live = useThreadLive(item.thread_id);
   const [text, setText] = useState(promptText(item.message));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const attached = item.message.parts.some((part) => part.type !== "text");
+  // Renew the lock while the editor stays open, so a long edit never
+  // lapses into dispatch; a failed renewal retries on the next beat.
+  useEffect(() => {
+    if (!receipt.queue_version) return;
+    const beat = setInterval(() => {
+      void rpc("queue.edit_lock", { thread_id: receipt.thread_id, id: receipt.id, session_id: receipt.session_id }).catch(() => {});
+    }, 120_000);
+    return () => clearInterval(beat);
+  }, [receipt]);
   async function save() {
     setBusy(true);
     setError("");

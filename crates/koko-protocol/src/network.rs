@@ -98,6 +98,10 @@ pub mod features {
     /// `threads.session.clear` (`/clear`) and the `session_cleared` / `turn_settings_changed` events.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const SESSION_CLEAR_V1: &str = "session.clear.v1";
+    /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
+    /// queued follow-up against dispatch until its last holder releases.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const QUEUE_EDIT_LOCK_V1: &str = "queue.edit_lock.v1";
     /// Accounts across machines: `Settings.accounts_shared` is kept and synced, `AccountSummary` has
     /// `key` and `terminal`, a signed-out terminal login can be signed in, and `accounts.offers` answers.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

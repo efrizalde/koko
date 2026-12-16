@@ -168,6 +168,11 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     "The next follow-up is already sending",
                     "It crossed into its turn before the move landed. The queue below is current; move from there.",
                 ),
+                QueueMoveRefused::Editing => (
+                    crate::orchestrator::QUEUE_EDITING_SUBJECT,
+                    "That follow-up is being edited",
+                    "Finish or cancel the edit, then move it. The queue below is current.",
+                ),
             };
             return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
         }
@@ -188,6 +193,11 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     crate::orchestrator::QUEUE_MERGE_BOUNDARY_SUBJECT,
                     "The next follow-up is already sending",
                     "It crossed into its turn before the merge landed. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Editing => (
+                    crate::orchestrator::QUEUE_MERGE_EDITING_SUBJECT,
+                    "That follow-up is being edited",
+                    "Finish or cancel the edit, then merge. The queue below is current.",
                 ),
                 QueueMergeRefused::Incompatible => (
                     crate::orchestrator::QUEUE_MERGE_INCOMPATIBLE_SUBJECT,

@@ -4,7 +4,7 @@
 // anchor vanished, stopped being adjacent, or is already sending refuses
 // with a typed problem, and the client re-reads the queue.
 import { problemOf } from "./problem.ts";
-import { QUEUE_ANCHOR_GONE_SUBJECT, QUEUE_ANCHOR_STALE_SUBJECT, QUEUE_BOUNDARY_SUBJECT } from "./problems.ts";
+import { QUEUE_ANCHOR_GONE_SUBJECT, QUEUE_ANCHOR_STALE_SUBJECT, QUEUE_BOUNDARY_SUBJECT, QUEUE_EDITING_SUBJECT } from "./problems.ts";
 import type { MessageId, QueuedMessage } from "./types.ts";
 
 export type QueueMoveDirection = "up" | "down";
@@ -39,5 +39,5 @@ export function applyQueueMove(items: readonly QueuedMessage[], id: MessageId, a
 /** A refused move the client resolves by re-reading the queue (gone, stale, or boundary). */
 export function isQueueMoveRefusal(error: unknown): boolean {
   const subject = problemOf(error)?.subject;
-  return subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT;
+  return subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT || subject === QUEUE_EDITING_SUBJECT;
 }

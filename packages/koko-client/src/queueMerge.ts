@@ -9,6 +9,7 @@
 import { problemOf } from "./problem.ts";
 import {
   QUEUE_MERGE_BOUNDARY_SUBJECT,
+  QUEUE_MERGE_EDITING_SUBJECT,
   QUEUE_MERGE_GONE_SUBJECT,
   QUEUE_MERGE_INCOMPATIBLE_SUBJECT,
   QUEUE_MERGE_STALE_SUBJECT,
@@ -90,7 +91,8 @@ export function isQueueMergeRefusal(error: unknown): boolean {
     subject === QUEUE_MERGE_GONE_SUBJECT ||
     subject === QUEUE_MERGE_STALE_SUBJECT ||
     subject === QUEUE_MERGE_BOUNDARY_SUBJECT ||
-    subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT
+    subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT ||
+    subject === QUEUE_MERGE_EDITING_SUBJECT
   );
 }
 

@@ -4516,6 +4516,8 @@ export type AccountSwitchReason = "limit" | "unavailable";
 export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 /** The daemon has `threads.session.clear` (`/clear`) and its transcript rows. */
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
+/** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
+export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
 export const ACCOUNTS_WRITE_FEATURE = "accounts.write.v1";
 /** A daemon that continues a thread waiting for its limit to reset on request (`threads.account_wait.continue`). */
@@ -5622,6 +5624,16 @@ export interface QueuedMessage {
 export interface QueueBlocked {
   message_id: MessageId;
   reason: string;
+}
+
+/** A confirmed edit lock on one queued follow-up: the session that took
+ * it and the queue version naming that row's incarnation on its machine.
+ * The unlock resend after a dropped connection carries exactly this. */
+export interface QueueEditReceipt {
+  thread_id: ThreadId;
+  id: MessageId;
+  session_id: Uuid;
+  queue_version: string;
 }
 
 // ---- machine network (ADE-86; mirrors crates/koko-protocol/src/network.rs) ----
@@ -6845,6 +6857,13 @@ export interface Methods {
     { thread_id: ThreadId; id: MessageId; into_id: MessageId },
     Record<string, never>,
   ];
+  /** Take or renew this device's edit lock on a queued follow-up; the answer confirms the receipt. */
+  "queue.edit_lock": [
+    { thread_id: ThreadId; id: MessageId; session_id: Uuid },
+    { queue_version: string },
+  ];
+  /** Release one edit session; a stale receipt changes nothing and answers `released: false`. */
+  "queue.edit_unlock": [QueueEditReceipt, { released: boolean }];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },

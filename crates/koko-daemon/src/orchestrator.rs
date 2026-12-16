@@ -689,6 +689,11 @@ struct Inner {
     /// when the dispatch settles. A reorder that would cross the claimed
     /// head refuses instead of silently losing to the send already under way.
     queue_claims: std::sync::Mutex<HashMap<ThreadId, MessageId>>,
+    /// Edit locks on queued follow-ups, by thread and message: while any
+    /// holder remains, the row does not dispatch and cannot move or merge.
+    /// In memory only, so a daemon restart drops every lock and the queue
+    /// resumes instead of wedging on a holder that may never return.
+    queue_edit_locks: std::sync::Mutex<HashMap<(ThreadId, MessageId), QueueEditState>>,
     /// The daemon is stopping ([`Orchestrator::begin_shutdown`]): a turn whose agent fails now was
     /// interrupted by the stop, not by its own error.
     shutting_down: std::sync::atomic::AtomicBool,
@@ -1110,6 +1115,7 @@ fn spawn_backoff(attempt: usize) -> Duration {
 pub(crate) const QUEUE_ANCHOR_GONE_SUBJECT: &str = "queue_anchor_gone";
 pub(crate) const QUEUE_ANCHOR_STALE_SUBJECT: &str = "queue_anchor_stale";
 pub(crate) const QUEUE_BOUNDARY_SUBJECT: &str = "queue_boundary";
+pub(crate) const QUEUE_EDITING_SUBJECT: &str = "queue_editing";
 
 /// A queue move the current queue refuses. Typed so the RPC layer answers
 /// with a conflict `Problem` the client resolves by re-reading the queue,
@@ -1124,6 +1130,9 @@ pub(crate) enum QueueMoveRefused {
     /// The move would cross the dispatch boundary: one of the two rows is
     /// the head the queue worker has claimed and is already sending.
     Boundary,
+    /// One of the two rows is being edited under an edit lock; moving it
+    /// would change the queue under the editor.
+    Editing,
 }
 
 impl std::fmt::Display for QueueMoveRefused {
@@ -1132,6 +1141,7 @@ impl std::fmt::Display for QueueMoveRefused {
             Self::Gone => "A follow-up in this move already started or was removed; refresh the queue",
             Self::Stale => "The queue changed while moving; refresh the queue and try again",
             Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
+            Self::Editing => "A follow-up in this move is being edited; finish the edit and try again",
         })
     }
 }
@@ -1143,6 +1153,7 @@ pub(crate) const QUEUE_MERGE_GONE_SUBJECT: &str = "queue_merge_gone";
 pub(crate) const QUEUE_MERGE_STALE_SUBJECT: &str = "queue_merge_stale";
 pub(crate) const QUEUE_MERGE_BOUNDARY_SUBJECT: &str = "queue_merge_boundary";
 pub(crate) const QUEUE_MERGE_INCOMPATIBLE_SUBJECT: &str = "queue_merge_incompatible";
+pub(crate) const QUEUE_MERGE_EDITING_SUBJECT: &str = "queue_merge_editing";
 
 /// A queue merge the current queue refuses. Typed so the RPC layer answers
 /// with a conflict `Problem` the client resolves by re-reading the queue,
@@ -1161,6 +1172,9 @@ pub(crate) enum QueueMergeRefused {
     /// dispatch settings (target, permission) that differ, so folding one
     /// into the other would change where or how it sends.
     Incompatible,
+    /// One of the two rows is being edited under an edit lock; folding it
+    /// would change the message under the editor.
+    Editing,
 }
 
 impl std::fmt::Display for QueueMergeRefused {
@@ -1170,11 +1184,45 @@ impl std::fmt::Display for QueueMergeRefused {
             Self::Stale => "The queue changed while merging; refresh the queue and try again",
             Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
             Self::Incompatible => "These follow-ups cannot merge; they send from different sources or with different settings",
+            Self::Editing => "A follow-up in this merge is being edited; finish the edit and try again",
         })
     }
 }
 
 impl std::error::Error for QueueMergeRefused {}
+
+/// How long an edit lock stands without renewal. The editor renews while
+/// it is open; a phone that vanishes mid-edit cannot wedge the queue past
+/// this lease, and removal clears a lock at once regardless.
+const QUEUE_EDIT_LOCK_LEASE: Duration = Duration::from_secs(600);
+
+/// One device's edit session holding a queued follow-up. `holder` is the
+/// calling principal as the RPC layer authenticated it (device token or
+/// machine grant), never a client-claimed name.
+struct QueueEditHolder {
+    holder: String,
+    session_id: Uuid,
+    expires_at: Instant,
+}
+
+/// The edit locks on one queued row, plus the version naming this
+/// incarnation of the row on this machine. The version survives the last
+/// unlock so a stale receipt stays recognisable, and dies with the row:
+/// a re-queued row or another machine's queue mints a fresh one.
+struct QueueEditState {
+    queue_version: String,
+    holders: Vec<QueueEditHolder>,
+}
+
+impl QueueEditState {
+    fn prune(&mut self, now: Instant) {
+        self.holders.retain(|holder| holder.expires_at > now);
+    }
+    fn held(&mut self, now: Instant) -> bool {
+        self.prune(now);
+        !self.holders.is_empty()
+    }
+}
 
 /// Whether a queued message is the user's own follow-up, the only kind a
 /// merge may fold: a relayed thread message, a delegated-results batch, or
@@ -1746,6 +1794,7 @@ impl Orchestrator {
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
                 queue_wakeup: Arc::new(Notify::new()),
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
+                queue_edit_locks: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
                 tasks_changed: tokio::sync::broadcast::channel(1024).0,
@@ -3765,6 +3814,12 @@ impl Orchestrator {
             return Err(anyhow!("follow-up has already started or was removed; refresh the thread"));
         }
         self.emit(thread_id, None, EventPayload::MessageRemoved { message_id: id })?;
+        // Cancelling clears the message and any edit lock on it, so later
+        // queued messages proceed in order even if the editor vanished.
+        if let Ok(mut locks) = self.inner.queue_edit_locks.lock() {
+            locks.remove(&(thread_id, id));
+        }
+        self.inner.queue_wakeup.notify_one();
         self.messaging_queue_removed(thread_id, id);
         self.schedule_queued_removed(thread_id, id);
         Ok(())
@@ -3800,6 +3855,9 @@ impl Orchestrator {
         if claimed == Some(id) || claimed == Some(anchor_id) {
             return Err(QueueMoveRefused::Boundary.into());
         }
+        if self.queue_edit_held(thread_id, id) || self.queue_edit_held(thread_id, anchor_id) {
+            return Err(QueueMoveRefused::Editing.into());
+        }
         self.emit(thread_id, None, EventPayload::MessageQueueMoved { message_id: id, anchor_id })?;
         Ok(())
     }
@@ -3826,6 +3884,9 @@ impl Orchestrator {
         let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
         if claimed == Some(id) || claimed == Some(into_id) {
             return Err(QueueMergeRefused::Boundary.into());
+        }
+        if self.queue_edit_held(thread_id, id) || self.queue_edit_held(thread_id, into_id) {
+            return Err(QueueMergeRefused::Editing.into());
         }
         let (into, item) = (&queued[into_at], &queued[at]);
         if !mergeable_source(&into.message) || !mergeable_source(&item.message) {
@@ -3856,6 +3917,72 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// Whether a live edit lock holds this queued row.
+    fn queue_edit_held(&self, thread_id: ThreadId, id: MessageId) -> bool {
+        self.inner
+            .queue_edit_locks
+            .lock()
+            .map(|mut locks| locks.get_mut(&(thread_id, id)).is_some_and(|state| state.held(Instant::now())))
+            .unwrap_or(false)
+    }
+
+    /// Take or renew `holder`'s edit lock on a queued follow-up, returning
+    /// the queue version for the confirmed receipt. Several devices may
+    /// hold the same row; dispatch resumes only when the last one releases
+    /// (or its lease lapses). A row already claimed for dispatch refuses,
+    /// so an editor never opens on a message that is already sending.
+    pub fn lock_queued_edit(&self, holder: &str, thread_id: ThreadId, id: MessageId, session_id: Uuid) -> Result<String> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        if !self.inner.store.queue_list(Some(thread_id))?.iter().any(|item| item.id == id) {
+            return Err(anyhow!("This follow-up has already started or was removed. Send a new message instead."));
+        }
+        let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
+        if claimed == Some(id) {
+            return Err(anyhow!("The next follow-up is already sending; refresh the queue and try again"));
+        }
+        let now = Instant::now();
+        let mut locks = self.inner.queue_edit_locks.lock().map_err(|_| anyhow!("queue edit lock poisoned"))?;
+        let state = locks
+            .entry((thread_id, id))
+            .or_insert_with(|| QueueEditState { queue_version: Uuid::now_v7().to_string(), holders: Vec::new() });
+        state.prune(now);
+        if state.holders.iter().any(|held| held.session_id == session_id && held.holder != holder) {
+            return Err(anyhow!("That edit session belongs to another device"));
+        }
+        match state.holders.iter_mut().find(|held| held.session_id == session_id && held.holder == holder) {
+            Some(held) => held.expires_at = now + QUEUE_EDIT_LOCK_LEASE,
+            None => state.holders.push(QueueEditHolder { holder: holder.to_string(), session_id, expires_at: now + QUEUE_EDIT_LOCK_LEASE }),
+        }
+        Ok(state.queue_version.clone())
+    }
+
+    /// Release one edit session's lock. Only an exact match of holder,
+    /// thread, message, session, and queue version releases anything; a
+    /// stale receipt (another device, an older queue incarnation, a queue
+    /// that moved to another machine) changes nothing and answers false.
+    /// Releasing the last holder wakes the queue worker at once.
+    pub fn unlock_queued_edit(&self, holder: &str, thread_id: ThreadId, id: MessageId, session_id: Uuid, queue_version: &str) -> bool {
+        let released = self
+            .inner
+            .queue_edit_locks
+            .lock()
+            .map(|mut locks| {
+                let Some(state) = locks.get_mut(&(thread_id, id)) else { return false };
+                if state.queue_version != queue_version {
+                    return false;
+                }
+                state.prune(Instant::now());
+                let before = state.holders.len();
+                state.holders.retain(|held| !(held.holder == holder && held.session_id == session_id));
+                state.holders.len() != before
+            })
+            .unwrap_or(false);
+        if released && !self.queue_edit_held(thread_id, id) {
+            self.inner.queue_wakeup.notify_one();
+        }
+        released
+    }
+
     /// Claim a thread's queue head for dispatch: under the command gate, so
     /// a reorder and a claim can never interleave. Returns the claimed id,
     /// or `None` when the snapshot's candidate is no longer the head (the
@@ -3864,6 +3991,11 @@ impl Orchestrator {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         let head = self.inner.store.queue_list(Some(thread_id))?.first().map(|item| item.id);
         if head != Some(candidate) {
+            return Ok(None);
+        }
+        // An edit in progress holds the head: the message must not send
+        // half-edited, and everything behind it keeps its order.
+        if self.queue_edit_held(thread_id, candidate) {
             return Ok(None);
         }
         self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.insert(thread_id, candidate);
@@ -13177,6 +13309,88 @@ mod tests {
             matches!(&event.payload, EventPayload::TurnStarted { message, .. } if message.plain_text() == "edited prompt")
         }));
         assert!(fixture.orchestrator.update_queued(edited).is_err());
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].id, second.id);
+    }
+
+    #[tokio::test]
+    async fn a_queued_edit_lock_holds_dispatch_until_the_last_holder_releases() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+        let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
+        fixture.orchestrator.enqueue(first.clone()).unwrap();
+        fixture.orchestrator.enqueue(second.clone()).unwrap();
+
+        // The phone's confirmed lock holds the head, and everything behind it.
+        let phone = Uuid::now_v7();
+        let version = fixture.orchestrator.lock_queued_edit("device:phone", thread.id, first.id, phone).unwrap();
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "the locked head reports waiting");
+        assert!(messages.lock().await.is_empty(), "nothing sends half-edited");
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 2);
+
+        // A stale unlock changes nothing: another device naming the phone's
+        // session, the phone naming an older queue version, or the wrong thread.
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:tablet", thread.id, first.id, phone, &version));
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:phone", thread.id, first.id, phone, "older-version"));
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:phone", Uuid::now_v7(), first.id, phone, &version));
+        assert!(fixture.orchestrator.queue_edit_held(thread.id, first.id));
+
+        // Moving or merging under the edit refuses; the row stays editable
+        // and removable, so a vanished editor never wedges the queue.
+        assert!(fixture.orchestrator.move_queued(thread.id, second.id, first.id).is_err());
+        assert!(fixture.orchestrator.merge_queued(thread.id, second.id, first.id).is_err());
+
+        // A second holder keeps the hold after the phone's resent unlock
+        // lands; only the last release frees dispatch.
+        let tablet = Uuid::now_v7();
+        assert_eq!(fixture.orchestrator.lock_queued_edit("device:tablet", thread.id, first.id, tablet).unwrap(), version);
+        assert!(fixture.orchestrator.unlock_queued_edit("device:phone", thread.id, first.id, phone, &version));
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "one holder remains");
+        assert!(messages.lock().await.is_empty());
+        assert!(fixture.orchestrator.unlock_queued_edit("device:tablet", thread.id, first.id, tablet, &version));
+        // The same unlock resent again is a harmless no-op.
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:tablet", thread.id, first.id, tablet, &version));
+
+        // Both follow-ups now send once, in order.
+        fixture.orchestrator.drain_queues().await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+        fixture.orchestrator.drain_queues().await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(messages.lock().await.iter().map(|message| message.plain_text()).collect::<Vec<_>>(), vec!["first", "second"]);
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_a_locked_follow_up_clears_its_edit_lock() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+        let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
+        fixture.orchestrator.enqueue(first.clone()).unwrap();
+        fixture.orchestrator.enqueue(second.clone()).unwrap();
+        let session = Uuid::now_v7();
+        let version = fixture.orchestrator.lock_queued_edit("device:phone", thread.id, first.id, session).unwrap();
+        // Cancelling stays available under the lock and clears it, so the
+        // next follow-up can proceed; the old receipt then matches nothing.
+        fixture.orchestrator.remove_queued(thread.id, first.id).unwrap();
+        assert!(!fixture.orchestrator.queue_edit_held(thread.id, first.id));
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:phone", thread.id, first.id, session, &version));
         assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].id, second.id);
     }
 

@@ -2868,6 +2868,42 @@ method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRem
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
 
+/// Take (or renew) an edit lock on one queued follow-up. Each edit session
+/// carries its own `session_id`; the daemon binds the lock to the calling
+/// device or machine principal, never to a client-claimed identity, and
+/// holds dispatch of that row while any holder remains. The confirmed
+/// receipt's `queue_version` names this incarnation of the queued row on
+/// this machine: a row removed and re-queued, or a queue that moved to
+/// another machine, carries a different version, so a late unlock from the
+/// old incarnation changes nothing there.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueEditLockParams {
+    pub thread_id: ThreadId,
+    pub id: MessageId,
+    pub session_id: Uuid,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueEditLockResult {
+    pub queue_version: String,
+}
+/// Release one edit session's lock. Accepted only when the calling
+/// principal, thread, message, session, and queue version all match a live
+/// holder; anything stale is a no-op answered with `released: false`, so a
+/// resent unlock can never release another device's edit in progress.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueEditUnlockParams {
+    pub thread_id: ThreadId,
+    pub id: MessageId,
+    pub session_id: Uuid,
+    pub queue_version: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueEditUnlockResult {
+    pub released: bool,
+}
+method!(QueueEditLock, "queue.edit_lock", Some(Scope::OrchestrationOperate), QueueEditLockParams, QueueEditLockResult);
+method!(QueueEditUnlock, "queue.edit_unlock", Some(Scope::OrchestrationOperate), QueueEditUnlockParams, QueueEditUnlockResult);
+
 // ---- provider-owned runtime tasks ----
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -8061,6 +8097,8 @@ registry!(
     QueueRemove,
     QueueMove,
     QueueMerge,
+    QueueEditLock,
+    QueueEditUnlock,
     ThreadsPinsSet,
     ThreadsUnreadList,
     ThreadsUnreadSet,
