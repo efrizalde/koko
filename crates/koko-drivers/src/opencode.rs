@@ -897,19 +897,86 @@ pub(super) fn remember_windows(windows: &HashMap<String, u64>) {
     }
 }
 
+/// OpenCode's default recent-history amount kept verbatim beside a summary
+/// (`compaction.keep.tokens`; the legacy name is `preserve_recent_tokens`).
+const DEFAULT_KEEP_RECENT_TOKENS: u64 = 15_000;
+/// OpenCode's default buffer below the window when none is set: 15% of the
+/// window, at least 16K.
+fn default_buffer(window: u64) -> u64 {
+    (window * 15 / 100).max(16_000)
+}
+
 /// OpenCode compacts once the context passes the model's window less
 /// `compaction.buffer`, so a threshold needs the window. A model this daemon
 /// has not seen yet keeps OpenCode's default until the next launch.
+///
+/// On a small window the default keep-recent amount can reach past that
+/// trigger line, leaving no room for a summary plus usable output. Then the
+/// keep amount scales to half the trigger line (`scaled_keep_recent`), so
+/// compaction runs between a tool result and the next request and the latest
+/// tool result stays in the retained tail. Large windows set nothing new.
 pub(super) fn compaction_config(model: Option<&str>, tokens: Option<u64>) -> Option<Value> {
-    let (model, tokens) = (model?, tokens?);
-    let window = KNOWN_WINDOWS.lock().ok()?.get(model).copied()?;
-    (tokens < window).then(|| json!({ "auto": true, "buffer": window - tokens }))
+    let model = model?;
+    let window = KNOWN_WINDOWS.lock().ok()?.get(model).copied().filter(|window| *window > 0)?;
+    let mut config = serde_json::Map::new();
+    let trigger = match tokens {
+        Some(tokens) if tokens < window => {
+            config.insert("auto".into(), json!(true));
+            config.insert("buffer".into(), json!(window - tokens));
+            tokens
+        }
+        _ => {
+            // The default buffer can eat most of a small window, leaving a
+            // trigger line too low to summarize against. Cap it at half the
+            // window so compaction runs with output room after it.
+            let buffer = default_buffer(window).min(window / 2);
+            if buffer < default_buffer(window) {
+                config.insert("auto".into(), json!(true));
+                config.insert("buffer".into(), json!(buffer));
+            }
+            window - buffer
+        }
+    };
+    if let Some(keep) = crate::scaled_keep_recent(trigger, DEFAULT_KEEP_RECENT_TOKENS) {
+        config.insert("auto".into(), json!(true));
+        config.insert("keep".into(), json!({ "tokens": keep }));
+        config.insert("preserve_recent_tokens".into(), json!(keep));
+        tracing::info!(model, window, trigger, keep, "small window: scaling OpenCode keep-recent so compaction leaves output room");
+    }
+    (!config.is_empty()).then_some(Value::Object(config))
+}
+
+/// Whether the user's own inline config already sets the keep-recent amount
+/// (either name) or the buffer the trigger line is derived from. An explicit
+/// value is respected: Koko's scaled keep is dropped, never silently merged
+/// over it.
+fn explicit_compaction_knobs(raw: Option<&String>) -> bool {
+    let Some(raw) = raw else { return false };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else { return false };
+    let Some(section) = value.get("compaction").and_then(Value::as_object) else { return false };
+    ["keep", "preserve_recent_tokens", "buffer", "reserved"].iter().any(|key| section.contains_key(*key))
 }
 
 /// The inline config with `compaction` merged in, over the user's own inline
 /// config when Koko adds nothing else.
 pub(super) fn with_compaction(native: Option<String>, base: Option<&String>, compaction: Option<Value>) -> Result<Option<String>> {
-    let Some(compaction) = compaction else { return Ok(native) };
+    let Some(mut compaction) = compaction else { return Ok(native) };
+    if (explicit_compaction_knobs(base) || explicit_compaction_knobs(native.as_ref()))
+        && let Some(object) = compaction.as_object_mut()
+    {
+        // A scaled keep travels with its capped buffer; both give way to
+        // an explicit user value. A threshold buffer (no keep beside it)
+        // is Koko's own setting and stays.
+        if object.remove("keep").is_some() {
+            object.remove("buffer");
+        }
+        object.remove("preserve_recent_tokens");
+        // Nothing left but forcing auto-compaction on: leave the user's
+        // own config exactly as it was.
+        if object.len() == 1 && object.contains_key("auto") {
+            return Ok(native);
+        }
+    }
     let mut config = match native.as_ref().or(base) {
         Some(raw) => serde_json::from_str::<Value>(raw)
             .map_err(|error| DriverError::Unsupported(format!("OPENCODE_CONFIG_CONTENT is not valid JSON: {error}")))?,
@@ -3308,6 +3375,38 @@ pub(crate) mod compaction_tests {
         assert_eq!(super::compaction_config(Some("anthropic/claude-test-window"), Some(1_000_000)), None, "at the window: nothing to set");
         assert_eq!(super::compaction_config(Some("vendor/never-seen"), Some(300_000)), None, "an unknown window keeps the default");
         assert_eq!(super::compaction_config(None, Some(300_000)), None);
+    }
+
+    #[test]
+    fn a_small_window_scales_keep_recent_below_the_trigger_line() {
+        // 32K window: buffer 16K, trigger 16,768, default keep 15K fits.
+        super::remember_windows(&[("vendor/small-32k".to_string(), 32_768)].into_iter().collect());
+        assert_eq!(super::compaction_config(Some("vendor/small-32k"), None), None);
+        // 24K window: the 16K default buffer caps at half the window, the
+        // 12,288 trigger is below the 15K default keep, so keep halves the
+        // trigger and a summary plus output room remain.
+        super::remember_windows(&[("vendor/small-24k".to_string(), 24_576)].into_iter().collect());
+        assert_eq!(
+            super::compaction_config(Some("vendor/small-24k"), None),
+            Some(json!({ "auto": true, "buffer": 12288, "keep": { "tokens": 6144 }, "preserve_recent_tokens": 6144 }))
+        );
+        // 16K window: the default buffer eats the window, so it caps at
+        // half and compaction can run at all.
+        super::remember_windows(&[("vendor/small-16k".to_string(), 16_384)].into_iter().collect());
+        assert_eq!(
+            super::compaction_config(Some("vendor/small-16k"), None),
+            Some(json!({ "auto": true, "buffer": 8192, "keep": { "tokens": 4096 }, "preserve_recent_tokens": 4096 }))
+        );
+        // An explicit user keep or buffer in the inline config is respected:
+        // the scaled keep is dropped, never merged over it.
+        let scaled = super::compaction_config(Some("vendor/small-24k"), None);
+        for base in [
+            r#"{"compaction":{"keep":{"tokens":9000}}}"#.to_string(),
+            r#"{"compaction":{"preserve_recent_tokens":9000}}"#.to_string(),
+            r#"{"compaction":{"buffer":2000}}"#.to_string(),
+        ] {
+            assert_eq!(super::with_compaction(None, Some(&base), scaled.clone()).unwrap(), None, "{base}");
+        }
     }
 
     #[test]

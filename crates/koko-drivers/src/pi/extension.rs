@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -236,19 +236,19 @@ impl Drop for StagedExtension {
 }
 
 /// A one-session OMP settings overlay (`--config <file>`), so Koko's
-/// auto-compact threshold applies without writing the user's `config.yml`.
-/// Removed with the session.
+/// auto-compact threshold and small-window keep-recent amount apply without
+/// writing the user's `config.yml`. Removed with the session.
 pub struct CompactionOverlay {
     directory: PathBuf,
     path: PathBuf,
 }
 
 impl CompactionOverlay {
-    pub fn new(threshold_tokens: u64) -> Result<Self> {
+    pub fn new(threshold_tokens: Option<u64>, keep_recent_tokens: Option<u64>) -> Result<Self> {
         let directory = std::env::temp_dir().join(format!("koko-omp-config-{}-{}", std::process::id(), Uuid::new_v4().simple()));
         create_private_directory(&directory)?;
         let path = directory.join("koko-compaction.yml");
-        if let Err(error) = write_private_file(&path, overlay_yaml(threshold_tokens).as_bytes()) {
+        if let Err(error) = write_private_file(&path, overlay_yaml(threshold_tokens, keep_recent_tokens).as_bytes()) {
             let _ = fs::remove_file(&path);
             let _ = fs::remove_dir(&directory);
             return Err(error.into());
@@ -261,13 +261,34 @@ impl CompactionOverlay {
     }
 }
 
-/// OMP's fixed compaction trigger. A positive `thresholdTokens` wins over `thresholdPercent`.
-fn overlay_yaml(threshold_tokens: u64) -> String {
-    format!(
-        "compaction:
-  thresholdTokens: {threshold_tokens}
-"
-    )
+/// OMP's fixed compaction trigger (a positive `thresholdTokens` wins over
+/// `thresholdPercent`) and, on a small window, the scaled keep-recent amount.
+fn overlay_yaml(threshold_tokens: Option<u64>, keep_recent_tokens: Option<u64>) -> String {
+    let mut yaml = "compaction:\n".to_string();
+    if let Some(tokens) = threshold_tokens {
+        yaml.push_str(&format!("  thresholdTokens: {tokens}\n"));
+    }
+    if let Some(tokens) = keep_recent_tokens {
+        yaml.push_str(&format!("  keepRecentTokens: {tokens}\n"));
+    }
+    yaml
+}
+
+/// Whether the user's own OMP config already sets `compaction.keepRecentTokens`
+/// (global, project, or a `PI_CONFIG_FILES` overlay). The overlay Koko passes
+/// would win over all of those, so an explicit value is respected by not
+/// scaling at all. A plain key scan: any mention counts, which only ever
+/// leaves the user's value in charge.
+pub fn explicit_keep_recent(cwd: &Path, env: &HashMap<String, String>) -> bool {
+    let mut files = vec![cwd.join(".omp").join("config.yml"), cwd.join(".omp").join("settings.json")];
+    let home = env.get("HOME").cloned().or_else(|| std::env::var("HOME").ok()).or_else(|| env.get("USERPROFILE").cloned());
+    if let Some(home) = home {
+        files.push(PathBuf::from(home).join(".omp").join("agent").join("config.yml"));
+    }
+    if let Some(overlays) = env.get("PI_CONFIG_FILES").cloned().or_else(|| std::env::var("PI_CONFIG_FILES").ok()) {
+        files.extend(std::env::split_paths(&overlays));
+    }
+    files.iter().any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains("keepRecentTokens")))
 }
 
 impl Drop for CompactionOverlay {
@@ -401,12 +422,12 @@ mod tests {
     #[test]
     fn the_compaction_overlay_sets_omps_fixed_threshold_and_is_removed_with_the_session() {
         assert_eq!(
-            super::overlay_yaml(250_000),
+            super::overlay_yaml(Some(250_000), None),
             "compaction:
   thresholdTokens: 250000
 "
         );
-        let overlay = super::CompactionOverlay::new(250_000).unwrap();
+        let overlay = super::CompactionOverlay::new(Some(250_000), None).unwrap();
         let path = overlay.path.clone();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
@@ -420,6 +441,23 @@ mod tests {
         assert_eq!(args, ["--config".to_string(), path.to_string_lossy().into_owned()]);
         drop(overlay);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_compaction_overlay_can_carry_only_a_scaled_keep_recent() {
+        assert_eq!(super::overlay_yaml(None, Some(8192)), "compaction:\n  keepRecentTokens: 8192\n");
+        assert_eq!(super::overlay_yaml(Some(16_384), Some(8192)), "compaction:\n  thresholdTokens: 16384\n  keepRecentTokens: 8192\n");
+    }
+
+    #[test]
+    fn an_explicit_keep_recent_in_the_users_config_is_detected() {
+        let root = std::env::temp_dir().join(format!("koko-omp-explicit-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join(".omp")).unwrap();
+        let env = std::collections::HashMap::from([("HOME".to_string(), root.display().to_string())]);
+        assert!(!super::explicit_keep_recent(&root, &env));
+        std::fs::write(root.join(".omp").join("config.yml"), "compaction:\n  keepRecentTokens: 9000\n").unwrap();
+        assert!(super::explicit_keep_recent(&root, &env));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     use std::ffi::OsStr;
