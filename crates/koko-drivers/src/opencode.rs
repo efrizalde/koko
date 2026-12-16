@@ -36,6 +36,9 @@ use crate::{
 const MIN_VERSION: (u64, u64, u64) = (1, 10, 0);
 /// The v2 API Koko was built against; earlier 2.x builds predate it.
 const MIN_V2_VERSION: (u64, u64, u64) = (2, 2, 0);
+/// OpenCode writes the compaction summary in the background on its own from this
+/// version (`compaction.background`, on by default).
+const NATIVE_BACKGROUND_COMPACTION_VERSION: (u64, u64, u64) = (2, 3, 1);
 const MAX_SKILL_DISCOVERY_BYTES: usize = 8 * 1024 * 1024;
 const MODEL_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -238,20 +241,25 @@ fn api_for(version: (u64, u64, u64)) -> std::result::Result<Api, String> {
 /// Binary path -> (modification time, parsed version).
 type VersionCache = HashMap<PathBuf, (Option<std::time::SystemTime>, Option<(u64, u64, u64)>)>;
 
-/// The API of `bin`, cached by path and modification time. An unreadable
-/// version keeps the v1 path, as before v2 support.
-pub(crate) async fn api_of(bin: &Path) -> std::result::Result<Api, String> {
+/// The version of `bin`, cached by path and modification time.
+async fn cached_version(bin: &Path) -> Option<(u64, u64, u64)> {
     static CACHE: std::sync::Mutex<Option<VersionCache>> = std::sync::Mutex::new(None);
     let modified = std::fs::metadata(bin).and_then(|meta| meta.modified()).ok();
     let cached = CACHE.lock().unwrap().as_ref().and_then(|cache| cache.get(bin).cloned());
-    let version = match cached {
+    match cached {
         Some((stamp, version)) if stamp == modified && modified.is_some() => version,
         _ => {
             let version = version_of(bin, &["--version"]).await.and_then(|line| parse_semver(&line));
             CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(bin.to_path_buf(), (modified, version));
             version
         }
-    };
+    }
+}
+
+/// The API of `bin`, cached by path and modification time. An unreadable
+/// version keeps the v1 path, as before v2 support.
+pub(crate) async fn api_of(bin: &Path) -> std::result::Result<Api, String> {
+    let version = cached_version(bin).await;
     match version {
         // Spawning never rejected an old 1.x build; only 2.x and later are gated here.
         Some(version) if version.0 >= 2 => api_for(version),
@@ -406,7 +414,8 @@ impl AgentDriver for OpencodeDriver {
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession> {
         let bin = resolve(ProviderKind::Opencode, config.binary.as_ref())?;
         if api_of(&bin).await.map_err(DriverError::Unsupported)? == Api::V2 {
-            return v2::spawn(&bin, config).await;
+            let native_background = cached_version(&bin).await.is_some_and(|version| version >= NATIVE_BACKGROUND_COMPACTION_VERSION);
+            return v2::spawn(&bin, config, native_background).await;
         }
         let native_config = config
             .native_tool_bridge
@@ -915,6 +924,29 @@ pub(super) fn with_compaction(native: Option<String>, base: Option<&String>, com
     };
     section.extend(compaction.as_object().into_iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
     serde_json::to_string(&config).map(Some).map_err(|error| DriverError::Other(error.into()))
+}
+
+/// OpenCode 2.3.1+ writes its compaction summary in the background unless told
+/// not to. With "Compact in the background" off, Koko tells it not to; with it
+/// on, OpenCode's own config (an explicit `background: false` or `auto: false`
+/// included) is left alone. An inline config Koko can't read, such as one with an
+/// unquoted `{env:…}` substitution, is passed on unchanged.
+pub(super) fn with_background(native: Option<String>, base: Option<&String>, background: bool) -> Option<String> {
+    if background {
+        return native;
+    }
+    let mut config = match native.as_ref().or(base) {
+        Some(raw) => match serde_json::from_str::<Value>(raw) {
+            Ok(config) => config,
+            Err(_) => return native,
+        },
+        None => json!({}),
+    };
+    let Some(object) = config.as_object_mut() else { return native };
+    let section = object.entry("compaction").or_insert_with(|| json!({}));
+    let Some(section) = section.as_object_mut() else { return native };
+    section.insert("background".into(), json!(false));
+    serde_json::to_string(&config).ok().or(native)
 }
 
 /// The inline config with the Koko MCP server added. Both APIs read this
@@ -3289,6 +3321,27 @@ pub(crate) mod compaction_tests {
         let merged: Value = serde_json::from_str(&super::with_compaction(Some(native), Some(&base), compaction).unwrap().unwrap()).unwrap();
         assert_eq!(merged, json!({ "mcp": { "koko": {} }, "compaction": { "auto": true, "buffer": 500 } }));
         assert_eq!(super::with_compaction(None, Some(&base), None).unwrap(), None, "nothing to add: the user's env stays as it is");
+    }
+
+    #[test]
+    fn opencodes_own_background_summary_follows_the_labs_switch() {
+        let base = r#"{"model":"anthropic/x","compaction":{"auto":true}}"#.to_string();
+        // On: OpenCode's own config decides, an explicit opt-out included.
+        assert_eq!(super::with_background(None, Some(&base), true), None, "switch on: the user's env stays as it is");
+        let native = r#"{"compaction":{"buffer":500}}"#.to_string();
+        assert_eq!(super::with_background(Some(native.clone()), Some(&base), true), Some(native.clone()));
+        // Off: OpenCode is told not to write one, over the user's inline config or Koko's own.
+        let off: Value = serde_json::from_str(&super::with_background(None, Some(&base), false).unwrap()).unwrap();
+        assert_eq!(off, json!({ "model": "anthropic/x", "compaction": { "auto": true, "background": false } }));
+        let off: Value = serde_json::from_str(&super::with_background(Some(native), Some(&base), false).unwrap()).unwrap();
+        assert_eq!(off, json!({ "compaction": { "buffer": 500, "background": false } }));
+        let off: Value = serde_json::from_str(&super::with_background(None, None, false).unwrap()).unwrap();
+        assert_eq!(off, json!({ "compaction": { "background": false } }));
+        // An inline config Koko can't read is passed on as it is.
+        let substituted = r#"{"compaction": {env:COMPACTION}}"#.to_string();
+        assert_eq!(super::with_background(None, Some(&substituted), false), None);
+        let odd = r#"{"compaction": true}"#.to_string();
+        assert_eq!(super::with_background(None, Some(&odd), false), None);
     }
 
     pub(crate) async fn verify_deny_and_cancel() {
