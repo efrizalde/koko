@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, FromRequestParts, Query, Request, State};
@@ -398,6 +399,10 @@ pub struct ConnectionCtx {
     subs: Mutex<HashMap<SubscriptionId, Subscription>>,
     thread_projects: Mutex<HashMap<ThreadId, ProjectId>>,
     terminal_subs: Mutex<HashMap<TerminalId, tokio::task::JoinHandle<()>>>,
+    /// Whether this connection wants `terminal.activity` reports (#655).
+    /// On at connect, as before; `terminals.activity.set` turns it off for a
+    /// Light background computer and back on when it is shown.
+    terminal_activity: AtomicBool,
     out: Outbox,
 }
 
@@ -591,6 +596,16 @@ impl ConnectionCtx {
         self.terminal_subs.lock().await.insert(id, handle);
     }
 
+    /// `terminals.activity.set` (#655): stop or resume this connection's
+    /// terminal activity reports. Output subscriptions are untouched.
+    pub fn set_terminal_activity(&self, enabled: bool) {
+        self.terminal_activity.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn terminal_activity_enabled(&self) -> bool {
+        self.terminal_activity.load(Ordering::Relaxed)
+    }
+
     pub async fn unsubscribe_terminal(&self, id: TerminalId) {
         if let Some(h) = self.terminal_subs.lock().await.remove(&id) {
             h.abort();
@@ -719,12 +734,42 @@ impl Drop for ConnectionSlot {
     }
 }
 
+/// This connection's terminal-visibility vote; withdrawn on drop so a hidden
+/// vote never outlives its client. Starts visible, so a client that never
+/// reports visibility never pauses polling for anyone.
+struct VisibilitySlot(AppState, Uuid);
+
+impl VisibilitySlot {
+    fn claim(state: &AppState, id: Uuid) -> Self {
+        state.terminals.connection_opened(id);
+        Self(state.clone(), id)
+    }
+}
+
+impl Drop for VisibilitySlot {
+    fn drop(&mut self) {
+        if self.0.terminals.connection_closed(self.1) {
+            // The last hidden client left and polling resumed: refresh git
+            // state now instead of waiting for the next sweep.
+            let state = self.0.clone();
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    if let Err(error) = state.orchestrator.refresh_projects_git().await {
+                        tracing::debug!(%error, "git refresh after visibility resume failed");
+                    }
+                });
+            }
+        }
+    }
+}
+
 async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let _slot = ConnectionSlot::claim(&state);
     let ClientSocket { mut sink, mut stream } = socket;
     let (out_tx, mut out_rx) = mpsc::channel::<QueuedFrame>(64);
     let closed = tokio_util::sync::CancellationToken::new();
     let id = Uuid::now_v7();
+    let _visibility = VisibilitySlot::claim(&state, id);
     let requests = ws_lanes::RequestBudget::new(id.to_string());
     // Terminal keystrokes are one ordered stream per connection: a task per request would let two writes pass each other
     // (and a burst would hit the concurrency limit), so they queue here and run one at a time.
@@ -737,6 +782,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
         subs: Mutex::new(HashMap::new()),
         thread_projects: Mutex::new(HashMap::new()),
         terminal_subs: Mutex::new(HashMap::new()),
+        terminal_activity: AtomicBool::new(true),
         out: Outbox { sender: out_tx, budget: Arc::new(tokio::sync::Semaphore::new(OUTBOX_BYTES)), closed: closed.clone() },
     });
     let mut live = state.events.subscribe();
@@ -764,7 +810,8 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut request_progress = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.requests().subscribe());
     let mut remote_children = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_remote_children());
     // Terminal activity (#115) goes to clients that may operate terminals,
-    // whether or not they are subscribed to that terminal's output.
+    // whether or not they are subscribed to that terminal's output, unless
+    // the connection turned reports off (`terminals.activity.set`, #655).
     let mut terminal_activity = ctx.principal.has(Scope::TerminalOperate).then(|| state.terminals.subscribe_activity());
     // Only the local desktop app attaches as the updater of this machine's app (ADE-125); the notice names one connection.
     let mut app_update_notices = crate::auth::is_bootstrap(&state, &ctx.principal).then(|| state.app_updates.subscribe());
@@ -1248,6 +1295,11 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
             } => {
                 match activity {
                     Ok(activity) => {
+                        // Light background sync (#655): this connection asked
+                        // for no terminal reports until its computer is shown.
+                        if !ctx.terminal_activity_enabled() {
+                            continue;
+                        }
                         let allowed = match activity.thread_id {
                             Some(thread_id) => ctx.thread_allowed(&state, thread_id).await,
                             None => ctx.principal.allowed_projects.is_none(),
@@ -1759,12 +1811,25 @@ mod resource_budget_tests {
             subs: Mutex::new(HashMap::new()),
             thread_projects: Mutex::new(HashMap::new()),
             terminal_subs: Mutex::new(HashMap::new()),
+            terminal_activity: AtomicBool::new(true),
             out: Outbox {
                 sender,
                 budget: Arc::new(tokio::sync::Semaphore::new(OUTBOX_BYTES)),
                 closed: tokio_util::sync::CancellationToken::new(),
             },
         }
+    }
+
+    #[test]
+    fn terminal_activity_reports_start_on_and_follow_the_connection_opt_out() {
+        // #655: every connection starts with reports on (the behavior before
+        // Light background sync); the opt-out is this connection's alone.
+        let ctx = ctx();
+        assert!(ctx.terminal_activity_enabled());
+        ctx.set_terminal_activity(false);
+        assert!(!ctx.terminal_activity_enabled());
+        ctx.set_terminal_activity(true);
+        assert!(ctx.terminal_activity_enabled());
     }
 
     #[tokio::test]

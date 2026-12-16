@@ -2,7 +2,8 @@ import { receiveUpdateStatus, initializeUpdateStorage } from "../machines/update
 import { EARLIER_HISTORY_ENTRIES, FIRST_PAGE_BUDGET } from "../../../../packages/koko-client/src/historyPaging";
 import { PairingError, pairWithCode } from "../../../../packages/koko-client/src/pairWithCode";
 import { applyThreadList, hasListCursor, moreParams, refreshParams, type ThreadListState } from "../../../../packages/koko-client/src/threadListCursor";
-import { createLinger, createPrefetchQueue, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
+import { createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
+import { isSnoozed } from "../../../../packages/koko-client/src/snooze";
 import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
 import {
   createTranscriptDisk,
@@ -56,7 +57,11 @@ import {
   type KeyValue,
 } from "../machines/storage";
 import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } from "./machineLists";
-import { QUEUE_EDIT_LOCK_FEATURE, SESSION_CLEAR_FEATURE } from "../../../../packages/koko-client/src/types";
+import {
+  QUEUE_EDIT_LOCK_FEATURE,
+  SESSION_CLEAR_FEATURE,
+  TERMINAL_VISIBILITY_FEATURE,
+} from "../../../../packages/koko-client/src/types";
 import type { MachineId } from "./protocol";
 import { setDraft } from "./draft";
 import { contextOf, prProblemModel, problemModel, sentenceOf, type PhoneContext, type ProblemModel } from "./problems";
@@ -316,8 +321,13 @@ function restoreThread(id: string): Promise<void> {
 
 /** A closed thread stays in memory, followed by the event stream, for five minutes before it may be evicted. */
 const linger = createLinger({ expire: () => trimSnapshots() });
-/** First pages of the threads at the top of a list, fetched ahead of a tap. */
+/**
+ * First pages fetched ahead of a tap, two at a time: the likely threads, the
+ * top rows of the list on screen, and a pressed row bumped to the front. The
+ * wish list holds all of them, so neither source replaces the other.
+ */
 const prefetch = createPrefetchQueue({
+  limit: PREFETCH_TOP_ROWS + LIKELY_THREADS + 1,
   run: (id) => loadThread(id, { prefetch: true }),
   skip: (id) => {
     if (threadListeners.has(id) || loads.has(id) || newChats.uncreated(id)) return true;
@@ -330,12 +340,103 @@ const prefetch = createPrefetchQueue({
     return saved !== undefined && !!listed && saved >= listed.last_seq;
   },
 });
-function listedThread(id: string): Thread | undefined {
+/** The row a list holds for `id`, as its machine last listed it (before any optimistic patch, #711). */
+export function listedThread(id: string): Thread | undefined {
   return state.threads.find((thread) => thread.id === id) ?? hub?.view().threads.all.find((entry) => entry.thread.id === id)?.thread;
+}
+/** The top rows of the list on screen, in order. */
+let topRowIds: string[] = [];
+/** The likely threads of the last launch or return, in order (`warmLikelyThreads`). */
+let likelyIds: string[] = [];
+/** The last row a finger landed on: it stays at the front of the wish list until another is pressed. */
+let pressedId: string | null = null;
+/** The thread last opened this session: a launch with none falls back to saved copies. */
+let lastOpenedId: string | null = null;
+/** Hand the queue every wish at once: pressed first, then likely, then the top rows. */
+function wantPrefetch() {
+  prefetch.want([...new Set([...(pressedId ? [pressedId] : []), ...likelyIds, ...topRowIds])]);
 }
 /** The rows at the top of a thread list: their first pages load ahead of a tap (bounded, two at a time). */
 export function prefetchThreads(threads: readonly Pick<Thread, "id">[]) {
-  prefetch.want(threads.slice(0, PREFETCH_TOP_ROWS).map((thread) => thread.id));
+  topRowIds = threads.slice(0, PREFETCH_TOP_ROWS).map((thread) => thread.id);
+  wantPrefetch();
+}
+/**
+ * A finger landed on a thread row: its saved copy goes into memory and it
+ * jumps the prefetch queue at once, so catch-up starts before the press ends
+ * and the screen it opens draws content instead of an empty frame. A scroll
+ * that touches row after row stays cheap: the queue still fetches two at a
+ * time and keeps only its bounded wish list, and a restored copy is trimmed
+ * with every other snapshot.
+ */
+export function warmPressedThread(id: string) {
+  if (!id) return;
+  pressedId = id;
+  void restoreThread(id);
+  prefetch.bump(id);
+}
+/**
+ * After a launch and on return to the app: catch up the threads most likely
+ * to be opened next (`likelyThreads`, at most four) through the same queue as
+ * the top rows, skipping threads already open and threads on away machines.
+ * Their saved copies go into memory first, so one that is already current
+ * needs no fetch and the rest draw at once while they catch up. Never throws
+ * and never gates the list on screen: warming runs behind it.
+ */
+export async function warmLikelyThreads(): Promise<void> {
+  const epoch = generation;
+  try {
+    await prepareTranscriptDisk();
+    if (epoch !== generation) return;
+    const savedRows = (await transcriptDisk()?.recent().catch(() => [])) ?? [];
+    if (epoch !== generation) return;
+    // Every machine's listed threads, newest first; with no merged view yet,
+    // the computer the phone is at. One row per id, as the lists show them.
+    const entries = hub?.view().threads.all ?? [];
+    const listed = entries.length
+      ? entries.map((entry) => ({ thread: entry.thread, machineId: entry.machineId, offline: entry.offline }))
+      : state.threads.map((thread) => ({ thread, machineId: hub?.primaryMachineId, offline: false }));
+    const threads: Thread[] = [];
+    const ownerOf = new Map<string, string | undefined>();
+    const needsYou = new Set<string>();
+    const running = new Set<string>();
+    const away = new Set<string>();
+    for (const { thread, machineId, offline } of listed) {
+      if (ownerOf.has(thread.id)) continue;
+      ownerOf.set(thread.id, machineId);
+      threads.push(thread);
+      if (offline || !threadConnection(thread.id).open) away.add(thread.id);
+      const summary =
+        (machineId ? hub?.set.activityOf(machineId)?.find((a) => a.thread_id === thread.id) : undefined) ??
+        state.activity.find((a) => a.thread_id === thread.id);
+      // Waiting on the reader outranks running, as the shelves order them. A
+      // snoozed thread that is merely running waits for its wake instead.
+      if (thread.status === "awaiting-approval" || summary?.pending_request || summary?.pending_child_request)
+        needsYou.add(thread.id);
+      else if (
+        (thread.status === "running" ||
+          (summary !== undefined &&
+            summary.active_agents + summary.active_processes + summary.active_monitors + (summary.active_children ?? 0) > 0)) &&
+        !isSnoozed(thread)
+      )
+        running.add(thread.id);
+    }
+    likelyIds = likelyThreads({
+      threads,
+      needsYou,
+      running,
+      current: [...threadListeners.keys()],
+      away,
+      lastOpened: lastOpenedId,
+      // A saved copy counts only for the machine its thread lives on now.
+      saved: savedRows.filter((row) => ownerOf.get(row.threadId) === row.machineId).map((row) => row.threadId),
+    });
+    await Promise.all(likelyIds.map((id) => restoreThread(id)));
+    if (epoch !== generation) return;
+    wantPrefetch();
+  } catch {
+    // Warming is best effort: the list and a tap still load everything.
+  }
 }
 const KEY = "koko.ink.environments";
 
@@ -492,6 +593,7 @@ export function useThreadValue<T>(
       const owner = id ? remoteOwner(id) : undefined;
       if (owner) ensureRemoteEvents(owner);
       if (id) {
+        lastOpenedId = id;
         linger.hold(id);
         // The disk copy shows at once, the machine online or not (#248).
         void restoreThread(id);
@@ -941,6 +1043,18 @@ export function machineNameFor(params?: unknown, machineId?: MachineId) {
 export function clearError() {
   publish({ error: null });
 }
+/**
+ * Terminal visibility vote: the daemon pauses terminal polling only while
+ * every connected client is hidden, so the phone reports its foreground
+ * state and never freezes a desktop that is still watching. A fresh
+ * connection starts visible on the daemon, so this is also sent on open.
+ */
+function voteVisibility(visible = AppState.currentState === "active") {
+  if (!client?.info?.features?.includes(TERMINAL_VISIBILITY_FEATURE)) return;
+  void client
+    .call("terminals.visibility", { visible })
+    .catch(() => {});
+}
 let booted = false;
 export async function boot() {
   if (booted) return;
@@ -967,9 +1081,13 @@ export async function boot() {
     });
   }
   AppState.addEventListener("change", (next) => {
+    voteVisibility(next === "active");
     if (next === "active") {
       void client?.checkConnection();
-      void hub?.foreground().catch(() => {});
+      // Back in the app: warm the likely threads again once the machines
+      // have had their chance to reconnect. A resume that refreshes the
+      // lists warms from the fresher rows as well; the queue dedupes.
+      void (hub?.foreground().catch(() => {}) ?? Promise.resolve()).then(() => warmLikelyThreads());
     } else {
       cacheFile?.flush();
       listCache().flush();
@@ -1203,6 +1321,13 @@ export function connect(id: string | null) {
   else if (hub?.primaryMachineId) resumable.delete(hub.primaryMachineId);
   linger.expireAll();
   prefetch.invalidate();
+  if (state.activeId !== id) {
+    // Another computer: its likely threads and last-opened are its own.
+    topRowIds = [];
+    likelyIds = [];
+    pressedId = null;
+    lastOpenedId = null;
+  }
   threadListeners.forEach((set) => set.forEach((fn) => fn()));
   publish({
     activeId: id,
@@ -1255,7 +1380,10 @@ export function connect(id: string | null) {
         publish({ error: errorText(error, "clear cached conversations") }));
     }
     publish({ status, error: status === "open" ? null : (detail ?? null) });
-    if (status === "open") failover.downSince = undefined;
+    if (status === "open") {
+      failover.downSince = undefined;
+      if (client === next) voteVisibility();
+    }
     else failover.downSince ??= Date.now();
     watchNetworkClient();
     tryOtherAddresses(thisGeneration, env, next);
@@ -1358,9 +1486,13 @@ export function connect(id: string | null) {
           })
           .catch(() => {});
       }
-      void refresh().catch((e) => {
-        if (generation === thisGeneration) publish({ error: errorText(e, "load your projects and threads") });
-      });
+      void refresh()
+        .catch((e) => {
+          if (generation === thisGeneration) publish({ error: errorText(e, "load your projects and threads") });
+        })
+        .then(() => {
+          if (generation === thisGeneration) void warmLikelyThreads();
+        });
       void loadNotes();
       void loadTasks();
       readyHooks.forEach((ready) => ready());
@@ -1374,9 +1506,13 @@ export function connect(id: string | null) {
       if (generation !== thisGeneration || !resumed) return;
       snapshots.finishReplay();
       subscriptionReady = true;
-      void refresh().catch((e) => {
-        if (generation === thisGeneration) publish({ error: errorText(e, "load your projects and threads") });
-      });
+      void refresh()
+        .catch((e) => {
+          if (generation === thisGeneration) publish({ error: errorText(e, "load your projects and threads") });
+        })
+        .then(() => {
+          if (generation === thisGeneration) void warmLikelyThreads();
+        });
       void loadNotes();
       void loadTasks();
       readyHooks.forEach((ready) => ready());

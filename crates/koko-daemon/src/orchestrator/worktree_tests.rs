@@ -628,6 +628,102 @@ async fn worktree_cleanup_refuses_removal_without_process_ownership_support() {
     assert!(PathBuf::from(&thread.cwd).exists());
 }
 
+fn worktree_create_params(fixture: &Fixture, thread_id: ThreadId) -> methods::ThreadsCreateParams {
+    let mut params = client_create(fixture, thread_id, None, "hello");
+    params.use_worktree = Some(true);
+    params.message = None;
+    params
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_slow_worktree_create_leaves_nothing_and_the_retry_creates_once() {
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    // A slow checkout: the hook marks that git is mid-create, then sleeps.
+    let hooks = fixture.root.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let marker = fixture.root.join("checkout-started");
+    koko_protocol::process::write_executable(
+        &hooks.join("post-checkout"),
+        format!("#!/bin/sh\ntouch {}\nsleep 30\n", marker.display()),
+    )
+    .unwrap();
+    run_git(&fixture.root, &["config", "core.hooksPath", &hooks.to_string_lossy()]);
+
+    let thread_id = Uuid::now_v7();
+    let orchestrator = fixture.orchestrator.clone();
+    let params = worktree_create_params(&fixture, thread_id);
+    let creating = tokio::spawn(async move { orchestrator.create_thread(params).await });
+    eventually(|| async { marker.exists().then_some(()) }).await;
+    creating.abort();
+    let _ = creating.await;
+
+    // The cancelled attempt settles by removing its worktree and branch;
+    // no thread row was ever committed.
+    let dir = fixture.orchestrator.worktree_dir(&fixture.project, &thread_id.to_string());
+    let repo = Repo::new(&fixture.project.path);
+    eventually(|| async { (!dir.exists()).then_some(()) }).await;
+    eventually(|| async {
+        repo.rev_parse(&format!("refs/heads/koko/{thread_id}")).await.is_err().then_some(())
+    })
+    .await;
+    assert!(fixture.store.thread_get(thread_id).unwrap().is_none(), "no thread from the cancelled create");
+    assert_eq!(fixture.store.threads_list(None, true).unwrap().len(), 0);
+
+    // The retry with the same id creates exactly one thread and worktree.
+    run_git(&fixture.root, &["config", "--unset", "core.hooksPath"]);
+    let thread = fixture.orchestrator.create_thread(worktree_create_params(&fixture, thread_id)).await.unwrap();
+    assert_eq!(thread.id, thread_id);
+    assert!(dir.exists(), "the retry's worktree exists");
+    assert_eq!(fixture.store.threads_list(None, true).unwrap().len(), 1, "exactly one thread");
+    let again = fixture.orchestrator.create_thread(worktree_create_params(&fixture, thread_id)).await.unwrap();
+    assert_eq!(again.id, thread_id);
+    assert_eq!(fixture.store.threads_list(None, true).unwrap().len(), 1, "a further retry is the same thread");
+}
+
+#[tokio::test]
+async fn an_unresolvable_base_branch_fails_plainly_and_creates_nothing() {
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread_id = Uuid::now_v7();
+    let mut params = worktree_create_params(&fixture, thread_id);
+    params.base_branch = Some("no-such-branch-597".into());
+    let error = fixture.orchestrator.create_thread(params).await.unwrap_err().to_string();
+    assert!(error.contains("no-such-branch-597") && error.contains("could not be resolved"), "{error}");
+    assert!(fixture.store.thread_get(thread_id).unwrap().is_none(), "no thread on a substituted branch");
+    let dir = fixture.orchestrator.worktree_dir(&fixture.project, &thread_id.to_string());
+    assert!(!dir.exists(), "no worktree left behind");
+    assert!(
+        Repo::new(&fixture.project.path).rev_parse(&format!("refs/heads/koko/{thread_id}")).await.is_err(),
+        "no branch left behind"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_reclaims_the_worktree_an_uncommitted_attempt_left_behind() {
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread_id = Uuid::now_v7();
+    // What a daemon stop mid-create leaves: the folder and branch for this
+    // id, with no thread row referencing them.
+    let dir = fixture.orchestrator.worktree_dir(&fixture.project, &thread_id.to_string());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    run_git(&fixture.root, &["worktree", "add", "-b", &format!("koko/{thread_id}"), &dir.to_string_lossy()]);
+    assert!(dir.exists());
+
+    let thread = fixture.orchestrator.create_thread(worktree_create_params(&fixture, thread_id)).await.unwrap();
+    assert_eq!(thread.id, thread_id);
+    assert_eq!(thread.worktree.as_ref().map(|worktree| worktree.path.as_str()), Some(dir.to_string_lossy().as_ref()));
+    assert_eq!(fixture.store.threads_list(None, true).unwrap().len(), 1, "exactly one thread");
+}
+
 #[tokio::test]
 async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
     let mut fixture = Fixture::new();

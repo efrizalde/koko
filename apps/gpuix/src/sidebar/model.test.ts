@@ -3,6 +3,7 @@ import { FREE_CHAT_PROJECT_ID, type Project, type Thread } from '../../../../pac
 import { DEFAULT_FILTER } from '../nav/store.ts'
 import { rememberedActivitySections } from './activity.ts'
 import { buildRows, dismissedChildren, type Row } from './model.ts'
+import { byPinnedThenNewestLive, liveProgress } from '../liveProgress.ts'
 
 const delegated = (id: string, status: 'running' | 'completed'): Thread => ({
   id, title: id, status: status === 'running' ? 'running' : 'idle', parent_thread_id: 'parent',
@@ -263,5 +264,108 @@ describe('a copy of a project whose folder is gone on another machine', () => {
 
   test('is hidden with the project collapsed', () => {
     expect(rows({ p: true }).some((row) => row.kind === 'gone-copy')).toBe(false)
+  })
+})
+
+test('grouped, collapsed, activity, and Recents rows keep running order through steady ticks (#745)', () => {
+  const project = { id: 'p', name: 'p', path: '/p', is_git: false, brief_in_all_threads: false, space_id: null } as unknown as Project
+  const running = (id: string, project_id = 'p') => ({ id, title: id, project_id, status: 'running', pinned: false, updated_at: '2026-10-20T00:00:00Z', last_seq: 1, provider: { kind: 'claude-code', instance: 'default' } }) as unknown as Thread
+  const threads = [running('a'), running('b'), running('c', FREE_CHAT_PROJECT_ID), running('d', FREE_CHAT_PROJECT_ID)]
+  const nav = { children: {}, activity: {}, unread: {}, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: [] as string[], composerDrafts: {}, attentionDismissals: {} }
+  let seq = 0
+  const tick = (thread_id: string, at: string) => liveProgress.note(null, {
+    kind: 'assistant_text_delta', seq: ++seq, thread_id, at, message_id: 'm', origin: { kind: 'root' }, delta: 'x'.repeat(64),
+  } as never)
+  const orders = () => {
+    const sorted = [...threads].sort(byPinnedThenNewestLive)
+    const base = { projects: [project], threads: sorted, selectedId: null, draft: null, showAll: {}, expanded: {}, nav, now: Date.parse('2026-10-21T00:00:00Z') }
+    const grouped = buildRows({ ...base, collapsed: {} })
+    const collapsed = buildRows({ ...base, collapsed: { p: true, [FREE_CHAT_PROJECT_ID]: true } })
+    const activity = buildRows({ ...base, collapsed: {}, nav: { ...nav, sidebarView: 'activity' as const } })
+    return {
+      grouped: grouped.filter(row => row.kind === 'thread').map(row => row.key),
+      collapsedThreads: collapsed.find(row => row.kind === 'project')?.kind === 'project'
+        ? collapsed.find(row => row.kind === 'project')!.collapsedThreads?.map(thread => thread.id) : undefined,
+      activity: activity.filter(row => row.kind === 'thread').map(row => row.key),
+    }
+  }
+  liveProgress.clearAll()
+  try {
+    // b and d anchor after a and c, so they lead their lists.
+    expect(tick('a', '2026-10-21T00:00:00Z')).toBe(true)
+    expect(tick('b', '2026-10-21T00:00:01Z')).toBe(true)
+    expect(tick('c', '2026-10-21T00:00:00Z')).toBe(true)
+    expect(tick('d', '2026-10-21T00:00:01Z')).toBe(true)
+    const before = orders()
+    expect(before).toEqual({ grouped: ['b', 'a', 'd', 'c'], collapsedThreads: ['b', 'a'], activity: ['b', 'd', 'a', 'c'] })
+    // Alternating steady ticks from every running thread move nothing, in
+    // any view: they all read the one run anchor.
+    for (const [id, at] of [['a', '2026-10-21T00:05:00Z'], ['c', '2026-10-21T00:06:00Z'], ['b', '2026-10-21T00:07:00Z'], ['d', '2026-10-21T00:08:00Z']] as const)
+      expect(tick(id, at)).toBe(false)
+    expect(orders()).toEqual(before)
+  } finally {
+    liveProgress.clearAll()
+  }
+})
+
+describe('hide empty projects (#744)', () => {
+  const project = (id: string) => ({ id, name: id, path: `/${id}`, is_git: false, brief_in_all_threads: false, space_id: null }) as unknown as Project
+  const thread = (id: string, project_id: string, extra: Partial<Thread> = {}) =>
+    ({ id, title: id, project_id, status: 'idle', pinned: false, updated_at: '2026-10-20T00:00:00Z', last_seq: 1, provider: { kind: 'claude-code', instance: 'default' }, ...extra }) as unknown as Thread
+  const nav = { children: {}, activity: {}, unread: {}, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: ['a', 'b', 'c'], composerDrafts: {}, attentionDismissals: {} }
+  const projects = [project('a'), project('b'), project('c')]
+  const build = (threads: Thread[], extra: Partial<Parameters<typeof buildRows>[0]> = {}) =>
+    buildRows({ projects, threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav: { ...nav, hideEmptyProjects: true }, now: 0, ...extra } as Parameters<typeof buildRows>[0])
+  const projectIds = (rows: Row[]) => rows.filter((row) => row.kind === 'project').map((row) => row.key)
+
+  test('off by default: an empty project keeps its row and empty state', () => {
+    const rows = buildRows({ projects, threads: [thread('ta', 'a')], selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav, now: 0 })
+    expect(projectIds(rows)).toEqual(['a', 'b', 'c'])
+    expect(rows.some((row) => row.key === 'b:empty')).toBe(true)
+  })
+
+  test('on: empty and archived-only projects leave, order of the rest is kept, off restores the exact list', () => {
+    const threads = [thread('ta', 'a'), thread('tc', 'c')]
+    const hidden = build(threads, { archivedCounts: { b: 3 } })
+    expect(projectIds(hidden)).toEqual(['a', 'c'])
+    expect(hidden.some((row) => row.key.startsWith('b'))).toBe(false)
+    const restored = buildRows({ projects, threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav, now: 0, archivedCounts: { b: 3 } })
+    expect(projectIds(restored)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('a new or restored thread brings the project back in its original place', () => {
+    expect(projectIds(build([thread('ta', 'a'), thread('tc', 'c')]))).toEqual(['a', 'c'])
+    expect(projectIds(build([thread('ta', 'a'), thread('tb', 'b'), thread('tc', 'c')]))).toEqual(['a', 'b', 'c'])
+  })
+
+  test('under the pinned filter, individually pinned threads remain and other projects stay hidden', () => {
+    const rows = build([thread('ta', 'a'), thread('pin', 'b', { pinned: true }), thread('tc', 'c')], {
+      nav: { ...nav, hideEmptyProjects: true, filter: { threads: 'pinned', agent: null, tag: null } },
+    })
+    expect(projectIds(rows)).toEqual(['b'])
+    expect(rows.some((row) => row.key === 'pin')).toBe(true)
+  })
+
+  test('threads left out by the bounded list, drafts, and gone copies keep the project visible', () => {
+    const threads = [thread('ta', 'a')]
+    expect(projectIds(build(threads, { omitted: { b: 4 } }))).toEqual(['a', 'b'])
+    expect(projectIds(build(threads, { draft: { projectId: 'b' } }))).toEqual(['a', 'b'])
+    expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, composerDrafts: { 'project:b:main': true } } }))).toEqual(['a', 'b'])
+    const copy = { machineId: 'vps', projectId: 'b-vps' }
+    const gone = build(threads, { goneCopies: (id) => (id === 'b' ? [copy] : []) })
+    expect(projectIds(gone)).toEqual(['a', 'b'])
+    expect(gone.some((row) => row.kind === 'gone-copy')).toBe(true)
+  })
+
+  test('a visible child thread keeps its project visible', () => {
+    const child = { ...delegated('kid', 'running'), project_id: 'b' } as unknown as Thread
+    const rows = build([thread('ta', 'a')], { nav: { ...nav, hideEmptyProjects: true, children: { kid: child } } })
+    expect(projectIds(rows)).toEqual(['a', 'b'])
+  })
+
+  test('everything hidden: a message offers showing empty projects again, Recents still list', () => {
+    const rows = build([thread('chat', FREE_CHAT_PROJECT_ID)])
+    expect(rows[0]).toMatchObject({ kind: 'message', key: '__empty-hidden', showEmptyProjects: true })
+    expect(rows.map((row) => row.kind)).toContain('recents')
   })
 })

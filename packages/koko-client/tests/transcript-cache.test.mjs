@@ -334,3 +334,16 @@ test("a failed or partial index read deletes nothing and eviction resumes on the
   await cold.wipeMachine("mac");
   assert.deepEqual(ids(store), [], "manual wipe works with an unreadable index");
 });
+
+test("recent saved copies come back most recently used first, index only", async () => {
+  const store = memoryTranscriptCacheStore();
+  store.write({ machineId: "mac", threadId: "old", schema: 1, lastSeq: 1, bytes: 2, usedAt: 100, body: "{}" });
+  store.write({ machineId: "vps", threadId: "new", schema: 1, lastSeq: 1, bytes: 2, usedAt: 300, body: "{}" });
+  store.write({ machineId: "mac", threadId: "mid", schema: 1, lastSeq: 1, bytes: 2, usedAt: 200, body: "{}" });
+  store.write({ machineId: "mac", threadId: "stale-schema", schema: 2, lastSeq: 1, bytes: 2, usedAt: 400, body: "{}" });
+  const cache = new TranscriptCache(store, { schema: 1 });
+  assert.deepEqual((await cache.recent()).map((row) => row.threadId), ["new", "mid", "old"]);
+  assert.deepEqual((await cache.recent(2)).map((row) => `${row.machineId}:${row.threadId}`), ["vps:new", "mac:mid"]);
+  cache.setEnabled(false);
+  assert.deepEqual(await cache.recent(), [], "a disabled cache names no saved copies");
+});

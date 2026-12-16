@@ -465,6 +465,15 @@ pub enum SessionError {
     Transport(String),
 }
 
+/// A server retry hint (#600): `Retry-After` in seconds, or a bare 429's conventional
+/// minute. HTTP-date hints are not parsed; the bounded backoff covers those.
+pub(super) fn retry_hint(status: u16, header: Option<&str>) -> Option<Duration> {
+    if let Some(seconds) = header.and_then(|value| value.trim().parse::<u64>().ok()) {
+        return Some(Duration::from_secs(seconds));
+    }
+    (status == StatusCode::TOO_MANY_REQUESTS.as_u16()).then(|| Duration::from_secs(60))
+}
+
 fn probe_timeout(ip: IpAddr) -> Duration {
     if ip.is_loopback() { Duration::from_secs(3) } else { Duration::from_secs(10) }
 }
@@ -525,6 +534,12 @@ pub async fn open(
         .await
         .map_err(|error| ProbeError::Unreachable(if error.is_timeout() { "timed out".into() } else { "could not connect".into() }))?;
     if !response.status().is_success() {
+        if let Some(hint) = retry_hint(
+            response.status().as_u16(),
+            response.headers().get(reqwest::header::RETRY_AFTER).and_then(|value| value.to_str().ok()),
+        ) {
+            network.peers.note_retry_hint(&target.machine_id, hint);
+        }
         return Err(ProbeError::Unreachable(format!("answered {}", response.status())).into());
     }
     let answer: well_known::WellKnown = response.json().await.map_err(|_| ProbeError::Malformed)?;
@@ -552,6 +567,9 @@ pub async fn open(
         .map_err(|error| SessionError::Transport(error.without_url().to_string()))?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
+        if let Some(hint) = retry_hint(status, response.headers().get(reqwest::header::RETRY_AFTER).and_then(|value| value.to_str().ok())) {
+            network.peers.note_retry_hint(&target.machine_id, hint);
+        }
         let message = response.text().await.unwrap_or_default();
         if status == StatusCode::FORBIDDEN.as_u16()
             && let Ok(notice) = serde_json::from_str::<RemovalNotice>(&message)
@@ -580,6 +598,15 @@ pub async fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_hints_are_read_from_the_header_or_a_bare_429() {
+        assert_eq!(retry_hint(429, Some("120")), Some(Duration::from_secs(120)));
+        assert_eq!(retry_hint(503, Some(" 30 ")), Some(Duration::from_secs(30)));
+        assert_eq!(retry_hint(429, None), Some(Duration::from_secs(60)));
+        assert_eq!(retry_hint(403, None), None, "a refusal is not a pause request");
+        assert_eq!(retry_hint(503, Some("Wed, 21 Oct 2015 07:28:00 GMT")), None, "dates fall back to backoff");
+    }
 
     #[test]
     fn the_request_message_binds_every_field_in_order() {

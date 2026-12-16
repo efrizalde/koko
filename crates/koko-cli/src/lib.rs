@@ -2445,10 +2445,11 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Steer { thread, prompt } => {
             let result = client
-                .call::<ThreadsSteer>(QueuedMessage {
+                .call::<ThreadsSteer>(ThreadsSteerParams {
                     thread_id: thread.parse()?,
                     id: uuid::Uuid::now_v7(),
                     message: UserMessage::text(join_prompt(prompt)?),
+                    expected_turn_id: None,
                 })
                 .await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -2935,8 +2936,9 @@ pub async fn run() -> Result<()> {
         Cmd::Files { cmd: Some(cmd), .. } => utilities::run_files(&client, cmd, json).await?,
         Cmd::Files { cmd: None, project, query } => {
             let project = project.ok_or_else(|| anyhow!("Name a project: koko files <project> [query], or koko files send --help"))?;
-            let r =
-                client.call::<FilesSearch>(FilesSearchParams { project_id: project.parse()?, query, limit: 30, thread_id: None }).await?;
+            let r = client
+                .call::<FilesSearch>(FilesSearchParams { project_id: project.parse()?, query, limit: 30, thread_id: None, panel: None })
+                .await?;
             for f in &r.files {
                 println!("{f}");
             }

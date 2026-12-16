@@ -13,7 +13,8 @@ function sameDay(a: Date, b: Date) {
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-const fullFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+const fullOptions: Intl.DateTimeFormatOptions = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+const fullFormat = new Intl.DateTimeFormat(undefined, fullOptions)
 const longDateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
 const shortDateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
 const weekdayLong = new Intl.DateTimeFormat(undefined, { weekday: 'long' })
@@ -44,7 +45,10 @@ export function whenPhrase(iso: string, now = new Date()): string {
   return `${longDateFormat.format(at)} at ${time}`
 }
 
-export function fullWhen(iso: string): string {
+export function fullWhen(iso: string, timeZone?: string): string {
+  if (timeZone) {
+    return new Intl.DateTimeFormat(undefined, { ...fullOptions, timeZone }).format(new Date(iso))
+  }
   return fullFormat.format(new Date(iso))
 }
 
@@ -212,11 +216,11 @@ export function outcomeLabel(run: ScheduleRun): string {
     case 'starting':
       return 'Starting…'
     case 'started':
-      return (run.trigger === 'manual' ? 'Ran now' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
+      return (run.trigger === 'manual' ? 'Ran now' : run.after_sleep ? 'Ran late after sleep' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
     case 'skipped':
-      return 'Skipped' + missed
+      return (run.after_sleep ? 'Skipped after sleep' : 'Skipped') + missed
     case 'succeeded':
-      return (run.trigger === 'manual' ? 'Ran now' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
+      return (run.trigger === 'manual' ? 'Ran now' : run.after_sleep ? 'Ran late after sleep' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
     case 'failed':
       return run.thread_id ? 'Failed' : 'Didn’t start'
   }
@@ -271,7 +275,7 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
   return { headline, detail: draft.timing.kind === 'once' ? missed : `${often} ${missed}`, next }
 }
 
-const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, string> = {
+export const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, string> = {
   supervised: 'asks before it edits files or runs commands',
   'accept-edits': 'edits files without asking, and asks before it runs commands',
   auto: 'asks only before actions it detects as unsafe',
@@ -283,6 +287,11 @@ const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, st
  * approval lets it do. Approving lets a file anyone with push access wrote run an agent on this computer, so the review names
  * the agent, its permissions and when it runs, and calls out full access.
  */
+// A run can be long: say so before approval, with the script cap where there is one.
+function longRunningWords(schedule: Schedule): string {
+  return schedule.script ? ' Each run is long-running: the script can run for up to 10 minutes.' : ' A run can take a long time to finish.'
+}
+
 export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 'warning' | 'danger' | 'neutral'; title: string; body: string; detail?: string; approve: boolean } | null {
   const repo = schedule.repo
   if (!repo) return null
@@ -292,7 +301,7 @@ export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 
   if (!repo.content_hash) return { tone: 'danger', title: `Its entry in ${file} can’t be read`, body: 'It won’t run until the file is fixed.', detail: repo.problem ?? undefined, approve: false }
   if (repo.approved_hash === repo.content_hash) return { tone: 'info', title: `Shared in ${file}`, body: 'Approved on this computer. To change it, edit the file; any change needs your approval again.', approve: false }
   const permission = PERMISSION_WORDS[schedule.permission_mode ?? 'supervised']
-  const what = `If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.`
+  const what = `If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.${longRunningWords(schedule)}`
   const changed = repo.approved_hash ? 'Its entry changed since you approved it, so it’s paused. ' : ''
   return {
     tone: schedule.permission_mode === 'full-access' ? 'danger' : 'warning',
@@ -314,7 +323,7 @@ export function proposalReview(schedule: Schedule, agent: string): { tone: 'warn
   return {
     tone: schedule.permission_mode === 'full-access' ? 'danger' : 'warning',
     title: proposal.revision > 1 ? 'An agent revised this schedule' : 'An agent proposed this schedule',
-    body: `${changed}If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}. It won’t run until you approve it.`,
+    body: `${changed}If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.${longRunningWords(schedule)} It won’t run until you approve it.`,
     approve: true,
   }
 }

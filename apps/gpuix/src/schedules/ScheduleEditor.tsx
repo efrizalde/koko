@@ -44,6 +44,7 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
+import { localParts, timingFor } from './proposalTiming.ts'
 import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
@@ -57,48 +58,6 @@ const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 const PAUSE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#000" stroke-width="2.25" stroke-linecap="round" d="M9 6.5v11M15 6.5v11"/></svg>'
 /** One label column for every form row, More options included (the longest is "Use a cron line"). */
 const LABEL_WIDTH = 112
-
-function pad(n: number) {
-  return String(n).padStart(2, '0')
-}
-
-/** Local `YYYY-MM-DD` and `HH:MM` of an instant. */
-function localParts(iso: string) {
-  const at = new Date(iso)
-  return { date: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`, time: `${pad(at.getHours())}:${pad(at.getMinutes())}` }
-}
-
-/** The time of day a timing runs at, for carrying it over to another choice. */
-function timeOf(timing: ScheduleTiming): string {
-  if (timing.kind === 'daily' || timing.kind === 'weekly') return timing.time
-  if (timing.kind === 'once') return localParts(timing.at).time
-  return '09:00'
-}
-
-/** The timing a When choice starts with, carrying the time of day over. */
-function timingFor(preset: Preset, from: ScheduleTiming): ScheduleTiming {
-  const time = timeOf(from)
-  switch (preset) {
-    case 'once': {
-      const at = new Date(Date.now() + 86_400_000)
-      const [hour, minute] = time.split(':').map(Number)
-      at.setHours(hour ?? 9, minute ?? 0, 0, 0)
-      return { kind: 'once', at: at.toISOString() }
-    }
-    case 'every_hours':
-      return { kind: 'every_hours', hours: from.kind === 'every_hours' ? from.hours : from.kind === 'after_finish' ? Math.max(1, Math.round(from.minutes / 60)) : 1, from: new Date().toISOString() }
-    case 'after_finish':
-      return { kind: 'after_finish', minutes: from.kind === 'after_finish' ? from.minutes : from.kind === 'every_hours' ? from.hours * 60 : 30 }
-    case 'daily':
-      return { kind: 'daily', time }
-    case 'weekdays':
-      return { kind: 'weekly', days: [1, 2, 3, 4, 5], time }
-    case 'days':
-      return { kind: 'weekly', days: from.kind === 'weekly' ? from.days : [1], time }
-    case 'cron':
-      return { kind: 'cron', expr: from.kind === 'cron' ? from.expr : `${Number(time.slice(3, 5))} ${Number(time.slice(0, 2))} * * 1-5` }
-  }
-}
 
 /** T3 Code's rule as the default: clock times skip what was missed, intervals and one-time runs catch up once. */
 function missedDefault(kind: Kind): ScheduleDraft['missed'] {
@@ -650,7 +609,7 @@ function Summary({ parts, prominent, tone }: { parts: { headline: string; detail
 }
 
 /** The current time, moved on once a minute, for countdowns. */
-function useMinute(): Date {
+export function useMinute(): Date {
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const handle = setInterval(() => setNow(new Date()), 30_000)
@@ -687,7 +646,7 @@ function MoreOptions({ open: forced, children }: { open?: boolean; children: Rea
 
 /** A chip that opens a menu of choices, each with an optional line explaining it. */
 /** `shown` replaces the chip's text when the choice reads on into the control after it ("Every [4] hours"). */
-function MenuChip({ value, options, onChange, label, testId, shown }: { value: string; options: readonly { value: string; label: string; detail?: string }[]; onChange: (value: string) => void; label: string; testId?: string; shown?: string }) {
+export function MenuChip({ value, options, onChange, label, testId, shown, icon, trigger }: { trigger?: (open: boolean) => ReactNode; icon?: string; value: string; options: readonly { value: string; label: string; detail?: string }[]; onChange: (value: string) => void; label: string; testId?: string; shown?: string }) {
   const t = useTheme()
   const current = options.find((option) => option.value === value)
   const detailed = options.some((option) => option.detail)
@@ -700,7 +659,9 @@ function MenuChip({ value, options, onChange, label, testId, shown }: { value: s
       minWidth={200}
       padding={6}
       gap={2}
-      trigger={(open) => <PickerChip open={open} label={label}>{shown ?? current?.label ?? value}</PickerChip>}
+      label={label}
+      rootStyle={trigger ? { flexDirection: 'column' } : undefined}
+      trigger={trigger ?? ((open) => <PickerChip open={open} label={label} icon={icon} bare={!!icon} truncate={!!icon}>{shown ?? current?.label ?? value}</PickerChip>)}
     >
       {options.map((option) => (
         <PickerItem key={option.value} id={option.value} testId={testId && `${testId}-${option.value}`} onSelect={() => onChange(option.value)} style={detailed ? { minHeight: 40, paddingTop: 4, paddingBottom: 4, paddingLeft: 10, paddingRight: 10 } : { minHeight: 30, paddingLeft: 10, paddingRight: 10 }}>
@@ -728,51 +689,74 @@ const segmentOf = (preset: Preset): Segment => (preset === 'every_hours' || pres
  * When it runs, as something to look at: the kind of repeat, the time of day as the largest thing on the page, the days as pills
  * to tap, and the next runs as calendar tiles. A cron line (More options) takes the card's place with its field.
  */
-function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming }: { preset: Preset; timing: ScheduleTiming; preview: { times: string[]; error?: string | null } | null; timingError: string | null; onPreset: (preset: Preset) => void; onTiming: (timing: ScheduleTiming) => void }) {
+interface TimingPanel {
+  zoneField: ReactNode
+  once?: { date: string; time: string; set: (date: string, time: string) => void }
+}
+
+const repeats = [
+  { value: 'daily', label: 'Daily' }, { value: 'days', label: 'Weekly' },
+  { value: 'every_hours', label: 'Interval' }, { value: 'once', label: 'Once' }, { value: 'cron', label: 'Cron' },
+]
+
+export function WhenCard({ preset, timing, preview, timingError, onPreset, onTiming, panel }: { panel?: TimingPanel; preset: Preset; timing: ScheduleTiming; preview: { times: string[]; error?: string | null } | null; timingError: string | null; onPreset: (preset: Preset) => void; onTiming: (timing: ScheduleTiming) => void }) {
   const t = useTheme()
   const passed = !!preview && preview.times.length === 0 && !timingError
+  const repeat = preset === 'weekdays' ? 'days' : preset === 'after_finish' ? 'every_hours' : preset
+  const fields = timing.kind === 'cron' ? (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      {!panel && <Label color={t.textSecondary} size={13} lineHeight={18}>Cron line</Label>}
+      <TextField testId="schedule-cron" label="Cron line" mono width={panel ? 176 : 220} invalid={!!timingError} placeholder="30 9 * * 1-5" value={timing.expr} onChange={(expr) => onTiming({ kind: 'cron', expr })} />
+    </div>
+  ) : <TimingControls panel={panel} timing={timing} onChange={onTiming} onPreset={onPreset} />
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {preset === 'cron' ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <Label color={t.textSecondary} size={13} lineHeight={18}>Cron line</Label>
-          <TextField testId="schedule-cron" label="Cron line" mono width={220} invalid={!!timingError} placeholder="30 9 * * 1-5" value={timing.kind === 'cron' ? timing.expr : ''} onChange={(expr) => onTiming({ kind: 'cron', expr })} />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: panel ? 8 : 14 }}>
+      {panel ? <>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          <MenuChip testId="schedule-preset" label="Repeat" icon={N.schedules} value={repeat} options={repeats}
+            trigger={open => <PickerChip square icon={N.schedules} open={open}>{repeats.find(r => r.value === repeat)?.label}</PickerChip>}
+            onChange={value => { if (value !== repeat) onPreset(value as Preset) }} />
+          {repeat !== 'every_hours' && fields}
+          {panel.zoneField}
         </div>
-      ) : (
-        <>
-          <div style={{ display: 'flex' }}>
-            <Segmented testId="schedule-preset" aria-label="Repeat" options={SEGMENTS} value={segmentOf(preset)} onChange={(value) => onPreset(value === 'hours' ? (preset === 'after_finish' ? 'after_finish' : 'every_hours') : value === 'once' ? 'once' : 'weekdays')} />
-          </div>
-          <TimingControls timing={timing} onChange={onTiming} onPreset={onPreset} />
-        </>
-      )}
-      <div style={{ height: 1, marginLeft: -14, marginRight: -14, backgroundColor: t.cardEdge }} />
+        {repeat === 'every_hours' && fields}
+        {timing.kind === 'weekly' && <DayPills compact days={timing.days} onChange={days => onTiming({ ...timing, days })} />}
+      </> : <>
+        {preset !== 'cron' && <div style={{ display: 'flex' }}>
+          <Segmented testId="schedule-preset" aria-label="Repeat" options={SEGMENTS} value={segmentOf(preset)} onChange={(value) => onPreset(value === 'hours' ? (preset === 'after_finish' ? 'after_finish' : 'every_hours') : value === 'once' ? 'once' : 'weekdays')} />
+        </div>}
+        {fields}
+        <div style={{ height: 1, marginLeft: -14, marginRight: -14, backgroundColor: t.cardEdge }} />
+      </>}
       {timingError ? (
         <div testId="schedule-preview"><Label color={t.red} size={12} lineHeight={16}>{timingError}</Label></div>
       ) : passed ? (
         <div testId="schedule-preview"><Label color={t.red} size={12} lineHeight={16}>That time has passed. Pick one in the future.</Label></div>
       ) : (
-        <NextRuns times={preview?.times ?? []} />
+        !panel && <NextRuns times={preview?.times ?? []} />
       )}
     </div>
   )
 }
 
 /** What a repeat needs besides itself: the time and days, the hours between runs, or the date and time. */
-function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming; onChange: (timing: ScheduleTiming) => void; onPreset: (preset: Preset) => void }) {
+function TimingControls({ timing, onChange, onPreset, panel }: { panel?: TimingPanel; timing: ScheduleTiming; onChange: (timing: ScheduleTiming) => void; onPreset: (preset: Preset) => void }) {
   const t = useTheme()
   switch (timing.kind) {
     case 'once': {
-      const parts = localParts(timing.at)
+      const parts = panel?.once ?? localParts(timing.at)
       const set = (date: string, time: string) => {
+        if (panel?.once) return panel.once.set(date, time)
         const next = new Date(`${date}T${time}:00`)
         if (!Number.isNaN(next.getTime())) onChange({ kind: 'once', at: next.toISOString() })
       }
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-          <TimeHero value={parts.time} onChange={(time) => set(parts.date, time)} />
+          <TimeHero compact={!!panel} value={parts.time} onChange={(time) => set(parts.date, time)} />
           <Label color={t.textSecondary} size={13} lineHeight={18}>on</Label>
-          <DateField value={parts.date} onCommit={(date) => set(date, parts.time)} />
+          {panel
+            ? <TextField testId="schedule-date" label="Date" width={120} placeholder="YYYY-MM-DD" value={parts.date} onChange={date => set(date, parts.time)} />
+            : <DateField value={parts.date} onCommit={date => set(date, parts.time)} />}
         </div>
       )
     }
@@ -788,17 +772,18 @@ function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming
             ) : (
               <NumberField testId="schedule-after-finish-minutes" label="Minutes after the previous run finishes" value={timing.minutes} min={1} max={10080} unit={timing.minutes === 1 ? 'minute' : 'minutes'} onCommit={(minutes) => onChange({ ...timing, minutes })} />
             )}
-            {afterFinish && <Label color={t.textSecondary} size={13} lineHeight={18}>after the previous run finishes</Label>}
+            {afterFinish && <Label color={t.textSecondary} size={13} lineHeight={18} style={{ flexShrink: 1 }}>after the previous run finishes</Label>}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Switch aria-label="Count from when the previous run finishes" testId="schedule-after-finish" checked={afterFinish} onCheckedChange={(on) => onPreset(on ? 'after_finish' : 'every_hours')} />
-            <Label color={t.textTertiary} size={12} lineHeight={16}>Count from when the previous run finishes, so a long run pushes the next one out.</Label>
+            <Label color={panel ? t.textSecondary : t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 1 }}>{panel ? 'Count from the end of the previous run' : 'Count from when the previous run finishes, so a long run pushes the next one out.'}</Label>
           </div>
         </div>
       )
     }
     case 'daily':
     case 'weekly': {
+      if (panel) return <TimeHero compact value={timing.time} onChange={time => onChange({ ...timing, time })} />
       const days = timing.kind === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : timing.days
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 22, flexWrap: 'wrap' }}>
@@ -813,7 +798,7 @@ function TimingControls({ timing, onChange, onPreset }: { timing: ScheduleTiming
 }
 
 /** The seven days as round pills: tap to add or drop one. Under them, what the days amount to ("Every weekday"). */
-function DayPills({ days, onChange }: { days: readonly number[]; onChange: (days: number[]) => void }) {
+function DayPills({ days, onChange, compact }: { compact?: boolean; days: readonly number[]; onChange: (days: number[]) => void }) {
   const t = useTheme()
   const c = useControls()
   const caption = daysCaption(days)
@@ -834,8 +819,8 @@ function DayPills({ days, onChange }: { days: readonly number[]; onChange: (days
               onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onChange(on ? days.filter((d) => d !== day) : [...days, day].sort()) }}
               style={{
                 display: 'flex',
-                width: 32,
-                height: 32,
+                width: compact ? 26 : 32,
+                height: compact ? 26 : 32,
                 borderRadius: 16,
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -850,7 +835,7 @@ function DayPills({ days, onChange }: { days: readonly number[]; onChange: (days
           )
         })}
       </div>
-      <div testId="schedule-days-caption" style={{ display: 'flex' }}><Label color={days.length ? t.textSecondary : t.warning} size={12} lineHeight={16}>{caption}</Label></div>
+      {(!compact || !days.length) && <div testId="schedule-days-caption" style={{ display: 'flex' }}><Label color={days.length ? t.textSecondary : t.warning} size={12} lineHeight={16}>{caption}</Label></div>}
     </div>
   )
 }
@@ -864,7 +849,7 @@ function clockParts(time: string): { main: string; period: string } {
 }
 
 /** The time of day, large, on a tile that opens the kit time picker on the chosen hour and minute. */
-function TimeHero({ value, onChange }: { value: string; onChange: (time: string) => void }) {
+function TimeHero({ value, onChange, compact }: { compact?: boolean; value: string; onChange: (time: string) => void }) {
   const t = useTheme()
   const c = useControls()
   const { main, period } = clockParts(value)
@@ -875,7 +860,9 @@ function TimeHero({ value, onChange }: { value: string; onChange: (time: string)
       align="start"
       padding={6}
       minWidth={0}
-      trigger={(open) => (
+      trigger={(open) => compact ? (
+        <PickerChip icon={N.clock} square open={open} label="Time">{clockLabel(value)}</PickerChip>
+      ) : (
         <div aria-label={`Time, ${clockLabel(value)}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: 54, paddingLeft: 14, paddingRight: 10, borderRadius: 13, cursor: 'pointer', backgroundColor: open ? c.chip.open : c.chip.bg, hover: { backgroundColor: c.chip.hover } }}>
           <Label color={t.text} size={32} lineHeight={38} weight={650} style={{ pointerEvents: 'none' }}>{main}</Label>
           {period && <Label color={t.textSecondary} size={15} lineHeight={20} weight={600} style={{ paddingTop: 8, pointerEvents: 'none' }}>{period}</Label>}
@@ -1042,7 +1029,7 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
               <Label color={t.text} size={13} lineHeight={18}>{outcomeLabel(run)}</Label>
               <Label color={t.textTertiary} size={12} lineHeight={16}>
-                {[fullWhen(run.started_at), run.reason ?? run.machine_name].filter(Boolean).join(' · ')}
+                {[fullWhen(run.started_at), run.late_note, run.reason ?? run.machine_name].filter(Boolean).join(' · ')}
               </Label>
               {(run.output ?? run.check_output) && (
                 <Label color={t.textSecondary} size={12} lineHeight={16}>{(run.output ?? run.check_output)!.split('\n').slice(0, 3).join('\n')}</Label>

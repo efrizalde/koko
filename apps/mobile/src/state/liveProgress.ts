@@ -1,4 +1,4 @@
-// The phone's live-progress ordering (#658): one tracker fed by the primary
+// The phone's live-progress ordering (#658, #745): one tracker fed by the primary
 // computer's event stream and every other machine's (`runtime.ts`), keyed per
 // machine so identical thread ids never collide. Lists resolve a thread's
 // owner through `machineOfThread`; with one machine that is undefined and the
@@ -28,7 +28,7 @@ export function notePrimaryLiveEvent(event: ThreadEvent) {
   liveProgress.note(PRIMARY_KEY, event);
 }
 
-/** The primary disconnected: its live values clear back to persisted times. */
+/** The primary disconnected: its run anchors clear back to persisted times. */
 export function clearPrimaryLive() {
   liveProgress.clearMachine(PRIMARY_KEY);
 }
@@ -38,7 +38,7 @@ export function noteLiveEvent(machineId: MachineId, event: ThreadEvent) {
   liveProgress.note(machineId, event);
 }
 
-/** A machine disconnected: its live values clear back to persisted times. */
+/** A machine disconnected: its run anchors clear back to persisted times. */
 export function clearLiveMachine(machineId: MachineId) {
   liveProgress.clearMachine(machineId);
 }
@@ -53,7 +53,7 @@ export function progressOfLists(lists: {
   };
 }
 
-/** Re-render when an ordering timestamp advances or clears (throttled in the tracker). */
+/** Re-render when a run anchor moves or clears; steady ticks never bump it. */
 export function useLiveProgressVersion(): number {
   return useSyncExternalStore(
     (listener) => liveProgress.subscribe(listener),

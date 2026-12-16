@@ -56,8 +56,10 @@ export function hoverTrigger<K>(ctl: HoverController<K>, key: K, element: ReactE
       if (focusOpens && !press.current) ctl.openNow(key)
     }),
     onBlur: compose(p.onBlur, () => ctl.hide()),
-    onKeyDown: compose(p.onKeyDown, ((event: { key?: string }) => {
-      if (event.key === 'escape') ctl.hide()
+    onKeyDown: compose(p.onKeyDown, ((event: { key?: string; preventDefault?: () => void }) => {
+      // Hiding a showing popup claims the press (#735); with none showing for
+      // this trigger, Escape travels on to the surface around it.
+      if (event.key === 'escape' && Object.is(ctl.active, key)) { event.preventDefault?.(); ctl.hide() }
     }) as Handler),
   })
 }
