@@ -234,6 +234,8 @@ fn main() {
     method::<QueueRemove>(&mut methods);
     method::<QueueMove>(&mut methods);
     method::<QueueMerge>(&mut methods);
+    method::<QueueEditLock>(&mut methods);
+    method::<QueueEditUnlock>(&mut methods);
     method::<ThreadsRelease>(&mut methods);
     method::<ThreadsCompact>(&mut methods);
     method::<ThreadsAnswer>(&mut methods);
@@ -266,6 +268,8 @@ fn main() {
     method::<TerminalsClose>(&mut methods);
     method::<TerminalsSubscribe>(&mut methods);
     method::<TerminalsUnsubscribe>(&mut methods);
+    method::<TerminalsVisibility>(&mut methods);
+    method::<TerminalsActivitySet>(&mut methods);
     method::<SettingsGet>(&mut methods);
     method::<SettingsUpdate>(&mut methods);
     method::<ComputerStatusGet>(&mut methods);

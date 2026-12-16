@@ -10,9 +10,12 @@ import { RG } from './glyphs.ts'
 import { holdTitle, isSensitiveCard, releaseCard } from './typingGuard.ts'
 
 export function TypingHint({ approval, provider }: { approval: ApprovalRequest; provider: string | undefined }) {
+  return <HeldHint id={approval.id} title={holdTitle(approval, provider)} sensitive={isSensitiveCard(approval)} />
+}
+
+export function HeldHint({ id, title, sensitive }: { id: string; title: string; sensitive?: boolean }) {
   const k = useCardTokens()
-  const title = holdTitle(approval, provider)
-  const open = () => releaseCard(approval.id)
+  const open = () => releaseCard(id)
   return (
     <div testId="typing-hint" role="button" aria-label={`${title}. Open now`} tabIndex={0} onClick={open} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') open() }}
       style={{ display: 'flex', alignItems: 'center', gap: 8, height: 32, marginLeft: 6, marginRight: 6, marginTop: 4, marginBottom: 2, paddingLeft: 10, paddingRight: 8, borderRadius: 10, cursor: 'pointer', minWidth: 0, hover: { backgroundColor: k.hover } }}>
@@ -21,7 +24,7 @@ export function TypingHint({ approval, provider }: { approval: ApprovalRequest; 
         <Label color={k.t.textSecondary} size={12.5} lineHeight={18} weight={500} truncate>{title}</Label>
         <Label color={k.t.textTertiary} size={12.5} lineHeight={18} truncate>{'· it opens when you pause'}</Label>
       </div>
-      {!isSensitiveCard(approval) && <Kbd keys={['esc']} />}
+      {!sensitive && <Kbd keys={['esc']} />}
     </div>
   )
 }

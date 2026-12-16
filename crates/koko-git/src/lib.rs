@@ -56,6 +56,201 @@ pub enum RepoState {
 /// How long a repository probe may take before it counts as a failure rather than an answer.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// How long a checkout (`git worktree add`, `git switch`) may take before it
+/// is stopped and creation fails with a retryable error. Generous on purpose:
+/// a very large repository, a sparse checkout expanding its scope, or a
+/// partial clone fetching missing files over a slow link can legitimately
+/// take minutes, but no checkout may hold thread creation (and every chat
+/// queued behind it) forever.
+pub const CHECKOUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long a small plumbing probe around a checkout (`rev-parse`,
+/// `symbolic-ref`, `config --get`, `merge-base --is-ancestor`) may take.
+/// These answer from local refs and config; a minute is already generous,
+/// and a hung probe must not block creation either.
+const PLUMBING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a stopped checkout's process tree gets to exit on its own
+/// before it is killed outright.
+const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A git command that ran past its limit and was stopped, tree and all.
+/// Typed so checkout callers can turn it into a clear, retryable failure
+/// instead of matching on message text.
+#[derive(Debug)]
+struct GitTimedOut {
+    args: String,
+    limit: std::time::Duration,
+}
+
+impl std::fmt::Display for GitTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "git {} timed out after {} seconds and was stopped", self.args, self.limit.as_secs())
+    }
+}
+
+impl std::error::Error for GitTimedOut {}
+
+/// Ask every process in the tree rooted at `pid` to exit. On Unix the child
+/// runs in its own process group, so one signal reaches git, its hooks, and
+/// any fetch or filter helpers they started. Windows has no such signal for
+/// console processes; `taskkill /T` walks the live root's tree instead, and
+/// is already forced, so there is no separate graceful step there.
+fn terminate_tree(pid: u32) {
+    #[cfg(unix)]
+    signal_group(pid, libc::SIGTERM);
+    #[cfg(windows)]
+    taskkill_tree(pid);
+}
+
+/// Kill every process in the tree rooted at `pid` now.
+fn force_kill_tree(pid: u32) {
+    #[cfg(unix)]
+    signal_group(pid, libc::SIGKILL);
+    #[cfg(windows)]
+    taskkill_tree(pid);
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: i32) -> bool {
+    // SAFETY: `kill` with a negative pid signals the process group the
+    // caller spawned for this command; no memory is touched.
+    unsafe { libc::kill(-(pid as i32), signal) == 0 }
+}
+
+/// Whether anything in `pid`'s process group still runs. Only meaningful
+/// once the root has been reaped: a zombie root still answers for its group.
+#[cfg(unix)]
+fn tree_alive(pid: u32) -> bool {
+    signal_group(pid, 0)
+}
+
+#[cfg(windows)]
+fn taskkill_tree(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .no_window()
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Owns a spawned git command's process tree until it is proven finished.
+/// Dropping it armed (the caller cancelled, or the future was dropped)
+/// stops the tree the same way a timeout does, so no git, hook, or fetch
+/// helper is left running behind a creation that already gave up.
+struct TreeGuard {
+    pid: u32,
+    armed: bool,
+}
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        terminate_tree(self.pid);
+        // Drop cannot wait, so a detached thread finishes the job on Unix.
+        // It stops polling as soon as the group is gone, so it never
+        // signals a recycled id. On Windows `terminate_tree` is already a
+        // forced tree kill while the root still links its descendants.
+        #[cfg(unix)]
+        {
+            let pid = self.pid;
+            let _ = std::thread::Builder::new().name("koko-git-reap".into()).spawn(move || {
+                let deadline = std::time::Instant::now() + TERMINATE_GRACE;
+                while std::time::Instant::now() < deadline {
+                    if !tree_alive(pid) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                force_kill_tree(pid);
+            });
+        }
+    }
+}
+
+/// Why a bounded git command produced no output.
+enum RunFailure {
+    Spawn(std::io::Error),
+    TimedOut,
+}
+
+/// Run `cmd` to completion, collecting its output, and stop its whole
+/// process tree when `limit` passes (or when the caller cancels, through
+/// [`TreeGuard`]). The limit covers the pipes closing too: a descendant
+/// that outlives git while holding stdout open is part of the hang, not a
+/// reason to wait past the limit. On timeout the tree is asked to exit,
+/// killed after [`TERMINATE_GRACE`] if it has not, and the root is reaped
+/// before this returns, so the caller can clean up and retry at once.
+async fn run_tree(mut cmd: Command, limit: Option<std::time::Duration>) -> Result<std::process::Output, RunFailure> {
+    use tokio::io::AsyncReadExt;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().map_err(RunFailure::Spawn)?;
+    let pid = child.id().expect("spawned git command");
+    let mut guard = TreeGuard { pid, armed: true };
+    fn pump<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+        pipe: Option<R>,
+    ) -> (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = buffer.clone();
+        let task = tokio::spawn(async move {
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = [0u8; 8192];
+            while let Ok(read) = pipe.read(&mut chunk).await {
+                if read == 0 {
+                    break;
+                }
+                into.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend_from_slice(&chunk[..read]);
+            }
+        });
+        (buffer, task)
+    }
+    let (stdout, mut stdout_task) = pump(child.stdout.take());
+    let (stderr, mut stderr_task) = pump(child.stderr.take());
+    let work = async {
+        let status = child.wait().await;
+        let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
+        status
+    };
+    let status = match limit {
+        Some(limit) => match tokio::time::timeout(limit, work).await {
+            Ok(status) => status,
+            Err(_) => {
+                terminate_tree(pid);
+                if tokio::time::timeout(TERMINATE_GRACE, child.wait()).await.is_err() {
+                    force_kill_tree(pid);
+                    let _ = tokio::time::timeout(TERMINATE_GRACE, child.wait()).await;
+                }
+                // The root is reaped; prove the rest of the group is gone
+                // too, killing again if a descendant ignored the first ask.
+                #[cfg(unix)]
+                {
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                    while tree_alive(pid) && tokio::time::Instant::now() < deadline {
+                        force_kill_tree(pid);
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+                guard.armed = false;
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(RunFailure::TimedOut);
+            }
+        },
+        None => work.await,
+    };
+    guard.armed = false;
+    let status = status.map_err(RunFailure::Spawn)?;
+    let take = |buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+        std::mem::take(&mut *buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    };
+    Ok(std::process::Output { status, stdout: take(stdout), stderr: take(stderr) })
+}
+
 /// The environment that makes git's messages the untranslated ones, so "not a git repository" is recognised the same
 /// way on every install. `LANGUAGE` is cleared too: gettext reads it ahead of `LC_ALL`.
 const PROBE_LOCALE: [(&str, &str); 2] = [("LC_ALL", "C"), ("LANGUAGE", "")];
@@ -156,6 +351,9 @@ pub struct Repo {
 #[derive(Debug, Clone)]
 pub struct GitOutput {
     pub success: bool,
+    /// The exit code, when git exited normally (`merge-base --is-ancestor`
+    /// answers through it: 0 yes, 1 no, anything else an error).
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -315,11 +513,12 @@ impl Repo {
             Err(error) => return RepoState::Failed(format!("the folder could not be read ({})", error.kind())),
         }
         let mut cmd = Command::new("git").no_window();
-        cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]).stdin(Stdio::null()).kill_on_drop(true);
+        cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]);
         cmd.envs(PROBE_LOCALE);
-        match tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await {
-            Ok(out) => probe_state(out, path),
-            Err(_) => RepoState::Failed(format!("git did not answer within {} seconds", PROBE_TIMEOUT.as_secs())),
+        match run_tree(cmd, Some(PROBE_TIMEOUT)).await {
+            Ok(out) => probe_state(Ok(out), path),
+            Err(RunFailure::Spawn(error)) => probe_state(Err(error), path),
+            Err(RunFailure::TimedOut) => RepoState::Failed(format!("git did not answer within {} seconds", PROBE_TIMEOUT.as_secs())),
         }
     }
 
@@ -402,7 +601,7 @@ impl Repo {
     }
 
     pub async fn head(&self) -> Option<String> {
-        self.git(&["rev-parse", "--verify", "HEAD"]).await.ok()
+        self.git_checked(&["rev-parse", "--verify", "HEAD"], PLUMBING_TIMEOUT).await.ok().map(|out| out.stdout)
     }
 
     /// The tree the index would commit (`git write-tree`): the staged state,
@@ -415,7 +614,11 @@ impl Repo {
     }
 
     pub async fn current_branch(&self) -> Option<String> {
-        self.git(&["symbolic-ref", "--short", "-q", "HEAD"]).await.ok().filter(|s| !s.is_empty())
+        self.git_checked(&["symbolic-ref", "--short", "-q", "HEAD"], PLUMBING_TIMEOUT)
+            .await
+            .ok()
+            .map(|out| out.stdout)
+            .filter(|s| !s.is_empty())
     }
 
     /// Branch state of this working tree, read from git now: the checked-out
@@ -539,19 +742,12 @@ impl Repo {
     pub async fn fresh_base_start(&self, base: &str, fetch: bool, bound: std::time::Duration) -> String {
         if fetch && let Some((remote, branch, tracking)) = self.base_counterpart(base).await {
             let refspec = format!("+refs/heads/{branch}:{tracking}");
-            let mut cmd = Command::new("git").no_window();
-            cmd.arg("-C")
-                .arg(&self.workdir)
-                .args(["fetch", "--quiet", "--no-tags", &remote, &refspec])
-                .envs(self.env.iter().map(|(k, v)| (k, v)))
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
             // The bound is the whole point: a slow remote delays creation by
-            // at most this long, then the last fetched tip is used.
-            let _ = tokio::time::timeout(bound, cmd.output()).await;
+            // at most this long, then the last fetched tip is used. The
+            // bounded runner stops the fetch's whole tree (an ssh or
+            // credential helper included), not just git itself.
+            let _ =
+                self.output_with(&["fetch", "--quiet", "--no-tags", &remote, &refspec], &[("GIT_TERMINAL_PROMPT", "0")], Some(bound)).await;
         }
         if !fetch && self.rev_parse(&format!("refs/heads/{base}")).await.is_ok() {
             return base.to_string();
@@ -561,12 +757,15 @@ impl Repo {
 
     /// Check out a branch in this working tree. A remote-tracking branch
     /// (`origin/feature`) without a local one gets a local branch tracking it.
+    /// The probes and the checkout itself are time-bounded
+    /// ([`PLUMBING_TIMEOUT`], [`CHECKOUT_TIMEOUT`]): a hung checkout fails
+    /// visibly instead of holding creation, and its process tree is stopped.
     pub async fn switch(&self, branch: &str) -> Result<()> {
         if self.rev_parse(&format!("refs/heads/{branch}")).await.is_err() && self.rev_parse(&format!("refs/remotes/{branch}")).await.is_ok()
         {
-            return self.git(&["switch", "--track", branch]).await.map(|_| ());
+            return self.checkout(&["switch", "--track", branch], CHECKOUT_TIMEOUT).await;
         }
-        self.git(&["switch", branch]).await.map(|_| ())
+        self.checkout(&["switch", branch], CHECKOUT_TIMEOUT).await
     }
 
     /// Snapshot the working tree into a dangling commit and return its hash.
@@ -1102,9 +1301,11 @@ impl Repo {
     // ---- state queries used by delegated-worktree cleanup ----
 
     /// Whether the working tree has no changes, counting untracked files
-    /// (ignored files do not count).
+    /// (ignored files do not count). Bounded like the other probes around
+    /// creation: a hung status (a stuck file-system monitor, say) must not
+    /// hold a checkout failure path, or the queue behind it, forever.
     pub async fn is_clean(&self) -> Result<bool> {
-        Ok(self.git(&["status", "--porcelain"]).await?.is_empty())
+        Ok(self.git_checked(&["status", "--porcelain"], std::time::Duration::from_secs(120)).await?.stdout.is_empty())
     }
 
     /// Branch tips, the current branch and `origin/HEAD` in one git call that
@@ -1184,20 +1385,11 @@ impl Repo {
     /// Whether `ancestor` is reachable from `descendant` (`git merge-base
     /// --is-ancestor`). An unknown revision is an error, not `false`.
     pub async fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
-        let out = Command::new("git")
-            .no_window()
-            .arg("-C")
-            .arg(&self.workdir)
-            .args(["merge-base", "--is-ancestor", ancestor, descendant])
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(spawn_error)?;
-        match out.status.code() {
+        let out = self.output_with(&["merge-base", "--is-ancestor", ancestor, descendant], &[], Some(PLUMBING_TIMEOUT)).await?;
+        match out.code {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(anyhow!("git merge-base --is-ancestor failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            _ => Err(anyhow!("git merge-base --is-ancestor failed: {}", out.stderr)),
         }
     }
 
@@ -1299,12 +1491,14 @@ impl Repo {
 
     /// Resolve a revision to a full commit id.
     pub async fn rev_parse(&self, revision: &str) -> Result<String> {
-        self.git(&["rev-parse", "--verify", &format!("{revision}^{{commit}}")]).await
+        Ok(self.git_checked(&["rev-parse", "--verify", &format!("{revision}^{{commit}}")], PLUMBING_TIMEOUT).await?.stdout)
     }
 
     /// Delete a local branch. Without `force` git refuses unless it is merged.
+    /// Bounded: this runs in checkout cleanup, where a hung git would keep
+    /// holding the creation queue the timeout just freed.
     pub async fn delete_branch(&self, branch: &str, force: bool) -> Result<()> {
-        self.git(&["branch", if force { "-D" } else { "-d" }, "--", branch]).await.map(|_| ())
+        self.git_checked(&["branch", if force { "-D" } else { "-d" }, "--", branch], PLUMBING_TIMEOUT).await.map(|_| ())
     }
 
     /// Files and lines changed from `base` to `head` (binary files count as a file).
@@ -1335,24 +1529,61 @@ impl Repo {
 
     async fn output_with(&self, args: &[&str], env: &[(&str, &str)], timeout: Option<std::time::Duration>) -> Result<GitOutput> {
         let mut cmd = Command::new("git").no_window();
-        cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null()).kill_on_drop(true);
+        cmd.arg("-C").arg(&self.workdir).args(args);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         // Never wait for a person at a prompt or an editor.
         cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true");
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let run = cmd.output();
-        let out = match timeout {
-            Some(limit) => tokio::time::timeout(limit, run).await.map_err(|_| anyhow!("git {} timed out", args.join(" ")))?,
-            None => run.await,
-        }
-        .map_err(spawn_error)?;
+        // The tree runner, not `cmd.output()`: past `timeout` (or on
+        // cancellation) git's hooks and helpers are stopped with it, so a
+        // timed-out command leaves no orphan processes behind.
+        let out = match run_tree(cmd, timeout).await {
+            Ok(out) => out,
+            Err(RunFailure::Spawn(error)) => return Err(spawn_error(error).into()),
+            Err(RunFailure::TimedOut) => {
+                return Err(GitTimedOut { args: args.join(" "), limit: timeout.unwrap_or_default() }.into());
+            }
+        };
         Ok(GitOutput {
             success: out.status.success(),
+            code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
             stderr: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
         })
+    }
+
+    /// Run git within `limit` and fail on a non-zero exit, with the same
+    /// error shape as the unbounded [`Repo::git`] path.
+    async fn git_checked(&self, args: &[&str], limit: std::time::Duration) -> Result<GitOutput> {
+        let out = self.output_with(args, &[], Some(limit)).await?;
+        if !out.success {
+            return Err(anyhow!("git {} failed: {}", args.join(" "), out.stderr));
+        }
+        Ok(out)
+    }
+
+    /// Run a checkout command within `limit`. A timeout becomes the clear,
+    /// retryable failure creation shows: the checkout was stopped, other
+    /// chats can start, and trying again is the way forward. The caller's
+    /// existing cleanup (branch and folder removal) runs after this
+    /// returns, with the whole process tree already stopped.
+    async fn checkout(&self, args: &[&str], limit: std::time::Duration) -> Result<()> {
+        match self.git_checked(args, limit).await {
+            Ok(_) => Ok(()),
+            Err(error) if error.downcast_ref::<GitTimedOut>().is_some() => {
+                let waited = if limit.as_secs() >= 60 {
+                    format!("{} minutes", limit.as_secs() / 60)
+                } else {
+                    format!("{} seconds", limit.as_secs())
+                };
+                Err(anyhow!(
+                    "The checkout timed out after {waited} and was stopped, so other chats can start.                      Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
+                ))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
@@ -1474,7 +1705,7 @@ impl Repo {
 
     /// A configured value, or `None` when it is unset or empty.
     pub async fn config_get(&self, key: &str) -> Option<String> {
-        let out = self.output(&["config", "--get", key]).await.ok()?;
+        let out = self.output_with(&["config", "--get", key], &[], Some(PLUMBING_TIMEOUT)).await.ok()?;
         Some(out.stdout.trim().to_string()).filter(|value| out.success && !value.is_empty())
     }
 
@@ -1485,7 +1716,7 @@ impl Repo {
 
     /// The remote's default branch as the clone recorded it (`origin/HEAD`).
     pub async fn default_branch(&self) -> Option<String> {
-        let out = self.git(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]).await.ok()?;
+        let out = self.git_checked(&["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], PLUMBING_TIMEOUT).await.ok()?.stdout;
         out.strip_prefix("origin/").map(str::to_string).filter(|name| !name.is_empty())
     }
 
@@ -1497,16 +1728,18 @@ impl Repo {
 
     /// Whether `name` is an acceptable branch name.
     pub async fn is_valid_branch_name(&self, name: &str) -> bool {
-        !name.starts_with('-') && self.output(&["check-ref-format", "--branch", name]).await.is_ok_and(|out| out.success)
+        !name.starts_with('-')
+            && self.output_with(&["check-ref-format", "--branch", name], &[], Some(PLUMBING_TIMEOUT)).await.is_ok_and(|out| out.success)
     }
 
     /// Create `name` (forked from `from`, HEAD when `None`) and switch to it.
+    /// A checkout like [`Repo::switch`], with the same time bound.
     pub async fn create_branch(&self, name: &str, from: Option<&str>) -> Result<()> {
         let mut args = vec!["switch", "-c", name];
         if let Some(from) = from {
             args.push(from);
         }
-        self.git(&args).await.map(|_| ())
+        self.checkout(&args, CHECKOUT_TIMEOUT).await
     }
 
     /// Stage and commit. With `paths`, only those paths are committed (a new
@@ -1532,13 +1765,17 @@ impl Repo {
 
     /// The branch's upstream (`origin/feature`), if it has one.
     pub async fn upstream(&self, branch: &str) -> Option<String> {
-        self.git(&["rev-parse", "--abbrev-ref", &format!("{branch}@{{upstream}}")]).await.ok().filter(|value| !value.is_empty())
+        self.git_checked(&["rev-parse", "--abbrev-ref", &format!("{branch}@{{upstream}}")], PLUMBING_TIMEOUT)
+            .await
+            .ok()
+            .map(|out| out.stdout)
+            .filter(|value| !value.is_empty())
     }
 
     /// The remote a branch pushes to: its upstream's remote, else `origin`,
     /// else the only remote. `None` when there is no remote.
     pub async fn push_remote(&self, branch: &str) -> Option<String> {
-        let remotes: Vec<String> = self.git(&["remote"]).await.ok()?.lines().map(str::to_string).collect();
+        let remotes: Vec<String> = self.git_checked(&["remote"], PLUMBING_TIMEOUT).await.ok()?.stdout.lines().map(str::to_string).collect();
         if let Some(remote) = self.config_get(&format!("branch.{branch}.remote")).await
             && remotes.contains(&remote)
         {
@@ -1605,26 +1842,40 @@ impl Repo {
     // ---- worktrees ----
 
     /// Add a worktree on a new branch, forked from `start` (HEAD when `None`).
+    /// This is the background checkout thread creation waits on (full or
+    /// sparse, fetching missing files in a partial clone): bounded by
+    /// [`CHECKOUT_TIMEOUT`], with the whole process tree stopped past it,
+    /// so one hung checkout fails visibly and frees creation for the chats
+    /// queued behind it instead of holding them forever.
     pub async fn worktree_add(&self, path: &Path, branch: &str, start: Option<&str>) -> Result<()> {
+        self.worktree_add_within(path, branch, start, CHECKOUT_TIMEOUT).await
+    }
+
+    async fn worktree_add_within(&self, path: &Path, branch: &str, start: Option<&str>, limit: std::time::Duration) -> Result<()> {
         let p = path.to_string_lossy().to_string();
         // A remote-tracking start (`origin/feature`) must not become the new branch's upstream.
         let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
         if let Some(start) = start {
             args.push(start);
         }
-        self.git(&args).await.map(|_| ())
+        self.checkout(&args, limit).await
     }
 
-    /// Restore a managed worktree on its retained branch.
+    /// Restore a managed worktree on its retained branch. A checkout like
+    /// [`Repo::worktree_add`], with the same time bound.
     pub async fn worktree_add_existing(&self, path: &Path, branch: &str) -> Result<()> {
-        self.git(&["worktree", "add", &path.to_string_lossy(), branch]).await.map(|_| ())
+        self.checkout(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT).await
     }
 
     /// Forget worktrees whose directory no longer exists (`git worktree prune`).
+    /// Bounded: it runs in checkout cleanup (see [`Repo::delete_branch`]).
     pub async fn worktree_prune(&self) -> Result<()> {
-        self.git(&["worktree", "prune"]).await.map(|_| ())
+        self.git_checked(&["worktree", "prune"], PLUMBING_TIMEOUT).await.map(|_| ())
     }
 
+    /// Remove a worktree. Bounded by [`CHECKOUT_TIMEOUT`]: deleting a very
+    /// large tree can legitimately take minutes, but a hung removal in
+    /// checkout cleanup must not keep holding creation either.
     pub async fn worktree_remove(&self, path: &Path, force: bool) -> Result<()> {
         let p = path.to_string_lossy().to_string();
         let mut args = vec!["worktree", "remove"];
@@ -1632,7 +1883,7 @@ impl Repo {
             args.push("--force");
         }
         args.push(&p);
-        self.git(&args).await.map(|_| ())
+        self.git_checked(&args, CHECKOUT_TIMEOUT).await.map(|_| ())
     }
 }
 
@@ -2854,6 +3105,70 @@ mod group_tests {
         let snapshot = repo.snapshot("first").await.unwrap();
         let paths = repo.git(&["ls-tree", "-r", "--name-only", &snapshot]).await.unwrap();
         assert_eq!(paths.lines().collect::<Vec<_>>(), ["a.txt", "root-new.txt", "sub/in.txt"]);
+    }
+
+    /// A checkout that hangs (here a smudge filter that sleeps, with a
+    /// child of its own, the way a stuck fetch helper or filter would) is
+    /// stopped at the limit with a clear retryable failure, leaves no
+    /// orphan processes, and the same creation succeeds on retry once the
+    /// hang is gone: the queue behind it is freed, not held forever.
+    #[tokio::test]
+    async fn hung_worktree_checkout_times_out_kills_the_tree_and_retry_succeeds() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join(".gitattributes"), "a.txt filter=hang\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let pid_file = dir.path().join("filter-child.pid");
+        // The filter arrives through the environment, as a user's configured
+        // filter would through config: checkout runs it and waits on it.
+        let hanging = Repo::new(dir.path()).with_env([
+            ("KOKO_FILTER_PID".to_string(), pid_file.to_string_lossy().replace('\\', "/")),
+            ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "filter.hang.smudge".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "sleep 60 & echo $! > \"$KOKO_FILTER_PID\"; wait; cat".to_string()),
+            ("GIT_CONFIG_KEY_1".to_string(), "filter.hang.required".to_string()),
+            ("GIT_CONFIG_VALUE_1".to_string(), "true".to_string()),
+        ]);
+        let wt = dir.path().join("wt");
+        let started = std::time::Instant::now();
+        let error = hanging.worktree_add_within(&wt, "koko/hung", None, std::time::Duration::from_secs(5)).await.unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "the limit freed creation promptly: {:?}", started.elapsed());
+        assert!(error.to_string().contains("checkout timed out"), "{error}");
+        assert!(error.to_string().contains("Try again"), "{error}");
+        // No orphan filter child remains. A zombie counts as stopped: it
+        // runs nothing and only waits for its new parent to reap it.
+        #[cfg(unix)]
+        {
+            // The filter shell writes this as it starts; give a loaded
+            // runner a moment to flush it before reading.
+            let write_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !pid_file.exists() && std::time::Instant::now() < write_deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let child: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                // SAFETY: signal 0 only probes whether the process exists.
+                let exists = unsafe { libc::kill(child, 0) == 0 };
+                let zombie = std::fs::read_to_string(format!("/proc/{child}/stat"))
+                    .map(|stat| stat.rsplit(") ").next().is_some_and(|rest| rest.starts_with('Z')))
+                    .unwrap_or(false);
+                if !exists || zombie {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "filter child {child} outlived the checkout timeout");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        // Retry, as creation does after cleaning up what the failed attempt
+        // made: the same branch and folder now check out normally.
+        let _ = repo.worktree_remove(&wt, true).await;
+        let _ = std::fs::remove_dir_all(&wt);
+        let _ = repo.worktree_prune().await;
+        let _ = repo.delete_branch("koko/hung", true).await;
+        repo.worktree_add(&wt, "koko/hung", None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
     }
 
     /// Genuine git failures are not masked as an empty scope: a commit git

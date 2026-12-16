@@ -660,8 +660,44 @@ impl Orchestrator {
         let id = thread_id.to_string();
         let branch = branch.map_or_else(|| format!("koko/{id}"), str::to_string);
         let container = self.worktree_dir(project, &id);
+        // A cancelled earlier attempt at this id settles first; what it left
+        // behind uncommitted is reclaimed so the retry can start again. A
+        // container a committed thread owns is never touched (#597).
+        self.wait_worktree_settling(thread_id).await;
+        if container.exists() && !self.thread_owns_worktrees(thread_id, &[], Some(&container)) {
+            let trees = members
+                .iter()
+                .filter(|m| m.included)
+                .map(|m| (PathBuf::from(&m.source_path), Some(member_dir(&container, &m.path)), Some(branch.clone())))
+                .collect::<Vec<_>>();
+            self.discard_uncommitted_worktrees(thread_id, &trees, Some(&container)).await;
+        }
         ensure!(!container.exists(), "{} already exists. Remove it, or start the chat again.", container.display());
+        // Every explicitly requested base resolves before anything is made,
+        // so a bad name never leaves a half-built container or a member
+        // silently starting from another branch.
+        for member in members.iter().filter(|m| m.included) {
+            if let Some(start) = starts.get(&member.path)
+                && Repo::new(&member.source_path).rev_parse(start).await.is_err()
+            {
+                return Err(anyhow!(
+                    "The base branch \"{start}\" could not be resolved in {}. Check the branch name, then start the chat again.",
+                    member.name
+                ));
+            }
+        }
         std::fs::create_dir_all(container.parent().unwrap())?;
+        // Dropping this future from here on removes what it made.
+        let mut guard_trees = Vec::new();
+        for member in members.iter().filter(|m| m.included) {
+            let had_branch = Repo::new(&member.source_path).rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
+            guard_trees.push((
+                PathBuf::from(&member.source_path),
+                Some(member_dir(&container, &member.path)),
+                (!had_branch).then(|| branch.clone()),
+            ));
+        }
+        let mut guard = worktree_create::WorktreeCreateGuard::arm(self, thread_id, guard_trees, Some(container.clone()));
         let source = PathBuf::from(&project.path);
         let total = members.iter().filter(|m| m.included).count() as u32;
         let mut created: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -735,8 +771,10 @@ impl Orchestrator {
             }
             let _ = std::fs::remove_dir_all(&container);
             self.send_workspace_progress(thread_id, 0, total, None);
+            guard.disarm();
             return Err(error);
         }
+        guard.disarm();
         Ok((WorktreeInfo { path: container.to_string_lossy().into_owned(), branch }, members))
     }
 }

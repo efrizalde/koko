@@ -888,6 +888,8 @@ export interface SystemRowPart {
   text: string;
   /** The schedule that started this run (`kind: "schedule"`), when the run recorded it. Absent on older rows. */
   schedule_id?: string;
+  /** Provider-only context for the row; clients never draw it. */
+  context?: string | null;
 }
 
 export interface UserMessage {
@@ -3261,6 +3263,10 @@ export interface ScheduleRun {
   /** A steer-or-start prompt waiting in the thread's queue: outcome stays `"starting"` until delivery. */
   queued?: boolean;
   reason?: string | null;
+  /** Due time and delay, worded for a person, when the run was meaningfully late. */
+  late_note?: string | null;
+  /** The lateness followed sleep, on sleep evidence rather than a clock gap alone. */
+  after_sleep?: boolean;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
   /** The pre-run check's bounded output, when one ran. */
@@ -3648,6 +3654,21 @@ export interface TerminalsSubscribeParams {
   terminal_id: TerminalId;
   replay?: boolean;
 }
+/** This connection's visibility vote. Daemons with `terminal.visibility.v1`. */
+export interface TerminalsVisibilityParams {
+  visible: boolean;
+}
+export interface TerminalsVisibilityResult {
+  /** Polling is paused because every open connection voted hidden. */
+  paused: boolean;
+}
+
+/** `terminals.activity.set` (#655): whether this connection wants `terminal.activity` reports. Daemons with `terminals.activity.v1`. */
+export interface TerminalsActivitySetParams {
+  enabled: boolean;
+}
+
+export const TERMINALS_ACTIVITY_FEATURE = "terminals.activity.v1";
 
 export interface TerminalOutputNotification {
   terminal_id: TerminalId;
@@ -4519,6 +4540,10 @@ export type AccountSwitchReason = "limit" | "unavailable";
 export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 /** The daemon has `threads.session.clear` (`/clear`) and its transcript rows. */
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
+/** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
+export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
+/** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
+export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
 export const ACCOUNTS_WRITE_FEATURE = "accounts.write.v1";
 /** A daemon that continues a thread waiting for its limit to reset on request (`threads.account_wait.continue`). */
@@ -5323,6 +5348,8 @@ export interface FilesSearchParams {
   limit?: number;
   /** Search this thread's workspace (its worktree) instead of the project root; needs `FILES_THREAD_ROOT_FEATURE`. */
   thread_id?: ThreadId;
+  /** Opaque composer panel id: a newer search from the same connection and panel cancels the previous one (empty result). */
+  panel?: string;
 }
 
 export interface FilesSearchResult {
@@ -5621,10 +5648,32 @@ export interface QueuedMessage {
   blocked_reason?: string;
 }
 
+/** A steer into a thread's running turn. With `expected_turn_id` set, the daemon refuses it
+ * before recording it (conflict problem, subject `steer_turn_ended`) when that turn is no
+ * longer running, instead of letting it become a follow-up ahead of the client's queued
+ * order; the client then queues it behind its follow-ups. Absent behaves as always. An
+ * older daemon ignores the unknown field; on `queue.add` it is likewise ignored. */
+export interface ThreadsSteerParams {
+  id: MessageId;
+  thread_id: ThreadId;
+  message: UserMessage;
+  expected_turn_id?: TurnId;
+}
+
 /** One queued message the daemon is holding, and why. */
 export interface QueueBlocked {
   message_id: MessageId;
   reason: string;
+}
+
+/** A confirmed edit lock on one queued follow-up: the session that took
+ * it and the queue version naming that row's incarnation on its machine.
+ * The unlock resend after a dropped connection carries exactly this. */
+export interface QueueEditReceipt {
+  thread_id: ThreadId;
+  id: MessageId;
+  session_id: Uuid;
+  queue_version: string;
 }
 
 // ---- machine network (ADE-86; mirrors crates/koko-protocol/src/network.rs) ----
@@ -6773,7 +6822,7 @@ export interface Methods {
   "subagents.send": [QueuedMessage, SubagentMessage];
   "subagents.messages": [ThreadsInterruptParams, SubagentMessage[]];
   "subagents.send_to_parent": [SubagentMessageActionParams, SubagentMessage];
-  "threads.steer": [QueuedMessage, ThreadsSendResult];
+  "threads.steer": [ThreadsSteerParams, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
@@ -6848,6 +6897,13 @@ export interface Methods {
     { thread_id: ThreadId; id: MessageId; into_id: MessageId },
     Record<string, never>,
   ];
+  /** Take or renew this device's edit lock on a queued follow-up; the answer confirms the receipt. */
+  "queue.edit_lock": [
+    { thread_id: ThreadId; id: MessageId; session_id: Uuid },
+    { queue_version: string },
+  ];
+  /** Release one edit session; a stale receipt changes nothing and answers `released: false`. */
+  "queue.edit_unlock": [QueueEditReceipt, { released: boolean }];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
@@ -7037,6 +7093,9 @@ export interface Methods {
   "terminals.close": [TerminalsCloseParams, Empty];
   "terminals.subscribe": [TerminalsSubscribeParams, Empty];
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
+  /** Vote this connection visible or hidden. Daemons with `terminal.visibility.v1`. */
+  "terminals.visibility": [TerminalsVisibilityParams, TerminalsVisibilityResult];
+  "terminals.activity.set": [TerminalsActivitySetParams, Empty];
   "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
   "terminals.history.clear": [Empty, TerminalsHistoryClearResult];
   "approvals.respond": [ApprovalsRespondParams, Empty];

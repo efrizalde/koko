@@ -23,7 +23,7 @@ import { failedToast } from "../ui/failedToast";
 import { type InspectorTab, useLayout } from "../state/layout";
 import { prPlan, repoPullRows } from "../state/groups";
 import { useLists } from "../state/useLists";
-import { useThreadMachineItems } from "./threadActions";
+import { pinThread, useThreadMachineItems } from "./threadActions";
 
 // Tabs that have a live inspector pane on wide layouts, so the menu reveals them
 // in the dock instead of pushing a full-screen route.
@@ -71,7 +71,7 @@ function useWorkspaceState(thread?: Thread | null) {
 
 export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
   const { colors } = useTheme();
-  const { regular, openInspector } = useLayout();
+  const { wide, openInspector } = useLayout();
   const { git, diff, reload } = useWorkspaceState(thread);
   const menu = useMenuSurface();
   const anchor = useRef<View>(null);
@@ -84,7 +84,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
 
   function navigate(tab: string) {
     const inspectorTab = INSPECTOR_TAB[tab];
-    if (regular && inspectorTab) openInspector(inspectorTab);
+    if (wide && inspectorTab) openInspector(inspectorTab);
     else if (tab === "Preview") router.push({ pathname: "/preview", params: { threadId } });
     else router.push({ pathname: "/workspace", params: { threadId, tab } });
   }
@@ -243,7 +243,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           icon: "pin",
           onPress: () =>
             void run(
-              () => rpc("threads.update", { thread_id: threadId!, pinned: !thread?.pinned }),
+              () => pinThread(thread!, !thread?.pinned),
               thread?.pinned ? "Thread unpinned" : "Thread pinned",
               thread?.pinned ? "unpin the thread" : "pin the thread",
             ),

@@ -179,11 +179,23 @@ function mathAt(cell: string, i: number): string | null {
   return inline[0];
 }
 
+/** A checkbox input tag's state marker, or null for any other tag. Only the `checked` attribute's presence is read. */
+function checkboxMarker(tag: string): string | null {
+  const attrs = /^<input\b([^>]*)>$/i.exec(tag)?.[1];
+  if (attrs === undefined) return null;
+  const type = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+  if ((type?.[1] ?? type?.[2] ?? type?.[3] ?? "").trim().toLowerCase() !== "checkbox") return null;
+  // Quoted values go first so a `checked` inside one (a value, a label) is not read as the attribute.
+  const bare = attrs.replace(/"[^"]*"|'[^']*'/g, '""');
+  return /(?:^|\s)checked(?=\s|=|\/|$)/i.test(bare) ? "[x]" : "[ ]";
+}
+
 /**
  * A cell's inline Markdown as pieces: code spans keep their text, formulas
  * keep their raw TeX, links keep label and destination, images keep their
  * alt text, emphasis keeps its words, HTML tags drop to their inner text
- * (`<br>` becomes a space).
+ * (`<br>` becomes a space, a checkbox input becomes its `[x]` / `[ ]` state,
+ * other form controls drop without leaking their values).
  */
 function inlinePieces(cell: string): InlinePiece[] {
   const pieces: InlinePiece[] = [];
@@ -231,7 +243,21 @@ function inlinePieces(cell: string): InlinePiece[] {
     const emphasis = /^(\*|_)([^*_]+?)\1/.exec(rest);
     if (emphasis) { for (const piece of inlinePieces(emphasis[2]!)) push(piece.text, { ...piece, emphasis: true }); i += emphasis[0].length; continue; }
     const tag = /^<[^>\n]+>/.exec(rest);
-    if (tag) { if (/^<br\s*\/?>$/i.test(tag[0])) push(" "); i += tag[0].length; continue; }
+    if (tag) {
+      if (/^<br\s*\/?>$/i.test(tag[0])) push(" ");
+      else {
+        const marker = checkboxMarker(tag[0]);
+        if (marker) {
+          // Keep the marker its own word beside a label or other text; a task-list
+          // marker already in the source is plain text and never reaches here.
+          const before = i > 0 && !/\s/.test(cell[i - 1]!) ? " " : "";
+          const after = cell[i + tag[0].length];
+          push(`${before}${marker}${after !== undefined && !/\s/.test(after) ? " " : ""}`);
+        }
+      }
+      i += tag[0].length;
+      continue;
+    }
     // Plain run up to the next construct opener.
     let end = i + 1;
     while (

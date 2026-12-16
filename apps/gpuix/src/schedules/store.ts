@@ -1,7 +1,7 @@
 // Schedules (#297): the list the Schedules page shows, kept fresh by `schedules.changed`. A schedule lives on the daemon of the
 // machine that keeps it (`homes.ts`): this computer's, or another machine's in the network. The list is every reachable
 // machine's schedules together, each machine's last list kept for when it is away.
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { configDir } from '../environments/registry.ts'
@@ -231,6 +231,33 @@ async function readList(holder: Holder, token: number): Promise<void> {
 export async function refreshSchedules(focused?: Holder) {
   const token = ++generation
   await Promise.all(['', ...remoteHolders(focused)].map((holder) => readList(holder, token)))
+}
+
+// Subscribe only to the thread's daemon. Wait for its list before showing cached proposals.
+export function useProposalFeed(holder: Holder | null) {
+  const online = useMachines().some(m => m.machineId === holder && !m.offline)
+  const [ready, setReady] = useState<Holder | null>(null)
+  useEffect(() => {
+    setReady(null)
+    if (holder === null || (holder && !online)) return
+    let client: KokoClient
+    try { client = holderClient(holder) } catch { return }
+    let live = true
+    const off = client.onNotification('schedules.changed', value => {
+      const event = value as SchedulesChangedNotification
+      if (event.deleted_id) dropFrom(holder, event.deleted_id)
+      if (event.schedule) putIn(holder, event.schedule)
+      publish()
+    })
+    void client.call('schedules.list', {}).then(result => {
+      if (!live || !Array.isArray(result.schedules)) return
+      lists[holder] = { schedules: result.schedules, offline: false }
+      publish()
+      setReady(holder)
+    }).catch(() => { /* Older daemons may not support schedules. */ })
+    return () => { live = false; off() }
+  }, [holder, online])
+  return holder !== null && ready === holder && (!holder || online)
 }
 
 export function useSchedulesFeed(focused?: Holder) {

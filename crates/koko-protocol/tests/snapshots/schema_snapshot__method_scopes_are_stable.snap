@@ -260,6 +260,10 @@ expression: scopes
   - "orchestration:operate"
 - - queue.merge
   - "orchestration:operate"
+- - queue.edit_lock
+  - "orchestration:operate"
+- - queue.edit_unlock
+  - "orchestration:operate"
 - - threads.pins.set
   - "orchestration:operate"
 - - threads.unread.list
@@ -329,6 +333,10 @@ expression: scopes
 - - terminals.subscribe
   - "terminal:operate"
 - - terminals.unsubscribe
+  - "terminal:operate"
+- - terminals.visibility
+  - "orchestration:read"
+- - terminals.activity.set
   - "terminal:operate"
 - - settings.get
   - "orchestration:read"

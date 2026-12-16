@@ -146,6 +146,7 @@ describe('repoReview', () => {
     expect(review.tone).toBe('warning')
     expect(review.body).toContain('Claude Code runs the prompt below in this project every weekday')
     expect(review.body).toContain('asks before it edits files or runs commands')
+    expect(review.body).toContain('long time to finish')
   })
   test('full access is called out', () => {
     const review = repoReview(shared({ key: 'nightly', content_hash: 'a' }, { permission_mode: 'full-access' }), 'Codex')!
@@ -160,6 +161,19 @@ describe('repoReview', () => {
   })
 })
 
+describe('outcomeLabel', () => {
+  const run = (patch: Record<string, unknown>) => ({ outcome: 'started', trigger: 'catch_up', occurrences: 1, ...patch }) as never
+  test('sleep is named only when the run carries sleep evidence', () => {
+    expect(outcomeLabel(run({ after_sleep: true }))).toBe('Ran late after sleep')
+    expect(outcomeLabel(run({}))).toBe('Ran late')
+    expect(outcomeLabel(run({ outcome: 'skipped', after_sleep: true, occurrences: 3 }))).toBe('Skipped after sleep · 3 missed runs')
+  })
+  test('a script approval says how long a run can take', () => {
+    const shared = { ...draft(), name: 'Backup', prompt: '', script: 'backup.sh', permission_mode: 'supervised', repo: { key: 'backup', content_hash: 'a' } } as unknown as Schedule
+    expect(repoReview(shared, 'Claude Code')!.body).toContain('long-running: the script can run for up to 10 minutes')
+  })
+})
+
 describe('proposalReview', () => {
   const proposed = (proposal: Schedule['proposal'], patch: Partial<Schedule> = {}) => ({ ...draft(), name: 'Nightly', prompt: 'p', permission_mode: 'supervised', proposal, ...patch }) as Schedule
   const waiting = { thread_id: 't', proposed_at: '2026-12-15T00:00:00Z', revision: 1, content_hash: 'a' }
@@ -171,6 +185,7 @@ describe('proposalReview', () => {
     const review = proposalReview(proposed(waiting), 'Claude Code')!
     expect(review).toMatchObject({ approve: true, tone: 'warning', title: 'An agent proposed this schedule' })
     expect(review.body).toContain('Claude Code runs the prompt below in this project every weekday')
+    expect(review.body).toContain('A run can take a long time to finish')
     expect(proposalReview(proposed({ ...waiting, revision: 2 }), 'x')!.title).toBe('An agent revised this schedule')
     expect(proposalReview(proposed(waiting, { permission_mode: 'full-access' }), 'x')!.tone).toBe('danger')
   })

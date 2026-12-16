@@ -67,6 +67,7 @@ mod note_tidy;
 mod notes;
 mod older;
 mod omp_recovery;
+mod open_work;
 mod oversized;
 mod pick_request;
 mod picker_refusals;
@@ -93,6 +94,7 @@ pub(crate) mod subagents;
 mod tasks;
 mod thread_rename;
 mod visual_answer;
+mod worktree_create;
 mod worktrees;
 mod writing_style;
 
@@ -646,6 +648,9 @@ struct Inner {
     lead_commands: Mutex<()>,
     /// Creates that carry a client-chosen thread id, one at a time per id (`with_client_thread_id`).
     client_thread_ids: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// Cancelled worktree-backed creations still removing what they made, by
+    /// thread id: a retry waits for the entry to clear (`worktree_create`).
+    worktree_settling: std::sync::Mutex<HashMap<ThreadId, Arc<Notify>>>,
     thread_updates: std::sync::Mutex<()>,
     store: Store,
     drivers: DriverRegistry,
@@ -689,6 +694,11 @@ struct Inner {
     /// when the dispatch settles. A reorder that would cross the claimed
     /// head refuses instead of silently losing to the send already under way.
     queue_claims: std::sync::Mutex<HashMap<ThreadId, MessageId>>,
+    /// Edit locks on queued follow-ups, by thread and message: while any
+    /// holder remains, the row does not dispatch and cannot move or merge.
+    /// In memory only, so a daemon restart drops every lock and the queue
+    /// resumes instead of wedging on a holder that may never return.
+    queue_edit_locks: std::sync::Mutex<HashMap<(ThreadId, MessageId), QueueEditState>>,
     /// The daemon is stopping ([`Orchestrator::begin_shutdown`]): a turn whose agent fails now was
     /// interrupted by the stop, not by its own error.
     shutting_down: std::sync::atomic::AtomicBool,
@@ -955,9 +965,22 @@ impl Orchestrator {
         live: &LiveSession,
         delivery: Option<audio_capability::AudioDelivery>,
     ) -> std::borrow::Cow<'a, UserMessage> {
-        // "From schedule …" is the person's row; the provider gets only the prompt.
+        // "From schedule …" is the person's row; the provider gets only the prompt, plus a late
+        // run's timing context where the row carries one. The stored message keeps both as written.
         if message.parts.iter().any(schedules::is_schedule_row) {
-            let prompt = UserMessage { parts: message.parts.iter().filter(|part| !schedules::is_schedule_row(part)).cloned().collect() };
+            let prompt = UserMessage {
+                parts: message
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        ContentPart::SystemRow { kind: SystemRowKind::Schedule, context: Some(context), .. } => {
+                            Some(ContentPart::Text { text: context.clone() })
+                        }
+                        part if schedules::is_schedule_row(part) => None,
+                        part => Some(part.clone()),
+                    })
+                    .collect(),
+            };
             return std::borrow::Cow::Owned(self.provider_message_with_audio(&prompt, live, delivery).into_owned());
         }
         // The tools are in this session but not set up on this machine: they reach another one.
@@ -1114,6 +1137,7 @@ fn spawn_backoff(attempt: usize) -> Duration {
 pub(crate) const QUEUE_ANCHOR_GONE_SUBJECT: &str = "queue_anchor_gone";
 pub(crate) const QUEUE_ANCHOR_STALE_SUBJECT: &str = "queue_anchor_stale";
 pub(crate) const QUEUE_BOUNDARY_SUBJECT: &str = "queue_boundary";
+pub(crate) const QUEUE_EDITING_SUBJECT: &str = "queue_editing";
 
 /// A queue move the current queue refuses. Typed so the RPC layer answers
 /// with a conflict `Problem` the client resolves by re-reading the queue,
@@ -1128,6 +1152,9 @@ pub(crate) enum QueueMoveRefused {
     /// The move would cross the dispatch boundary: one of the two rows is
     /// the head the queue worker has claimed and is already sending.
     Boundary,
+    /// One of the two rows is being edited under an edit lock; moving it
+    /// would change the queue under the editor.
+    Editing,
 }
 
 impl std::fmt::Display for QueueMoveRefused {
@@ -1136,6 +1163,7 @@ impl std::fmt::Display for QueueMoveRefused {
             Self::Gone => "A follow-up in this move already started or was removed; refresh the queue",
             Self::Stale => "The queue changed while moving; refresh the queue and try again",
             Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
+            Self::Editing => "A follow-up in this move is being edited; finish the edit and try again",
         })
     }
 }
@@ -1147,6 +1175,7 @@ pub(crate) const QUEUE_MERGE_GONE_SUBJECT: &str = "queue_merge_gone";
 pub(crate) const QUEUE_MERGE_STALE_SUBJECT: &str = "queue_merge_stale";
 pub(crate) const QUEUE_MERGE_BOUNDARY_SUBJECT: &str = "queue_merge_boundary";
 pub(crate) const QUEUE_MERGE_INCOMPATIBLE_SUBJECT: &str = "queue_merge_incompatible";
+pub(crate) const QUEUE_MERGE_EDITING_SUBJECT: &str = "queue_merge_editing";
 
 /// A queue merge the current queue refuses. Typed so the RPC layer answers
 /// with a conflict `Problem` the client resolves by re-reading the queue,
@@ -1165,6 +1194,9 @@ pub(crate) enum QueueMergeRefused {
     /// dispatch settings (target, permission) that differ, so folding one
     /// into the other would change where or how it sends.
     Incompatible,
+    /// One of the two rows is being edited under an edit lock; folding it
+    /// would change the message under the editor.
+    Editing,
 }
 
 impl std::fmt::Display for QueueMergeRefused {
@@ -1174,11 +1206,69 @@ impl std::fmt::Display for QueueMergeRefused {
             Self::Stale => "The queue changed while merging; refresh the queue and try again",
             Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
             Self::Incompatible => "These follow-ups cannot merge; they send from different sources or with different settings",
+            Self::Editing => "A follow-up in this merge is being edited; finish the edit and try again",
         })
     }
 }
 
 impl std::error::Error for QueueMergeRefused {}
+
+/// How long an edit lock stands without renewal. The editor renews while
+/// it is open; a phone that vanishes mid-edit cannot wedge the queue past
+/// this lease, and removal clears a lock at once regardless.
+const QUEUE_EDIT_LOCK_LEASE: Duration = Duration::from_secs(600);
+
+/// One device's edit session holding a queued follow-up. `holder` is the
+/// calling principal as the RPC layer authenticated it (device token or
+/// machine grant), never a client-claimed name.
+struct QueueEditHolder {
+    holder: String,
+    session_id: Uuid,
+    expires_at: Instant,
+}
+
+/// The edit locks on one queued row, plus the version naming this
+/// incarnation of the row on this machine. The version survives the last
+/// unlock so a stale receipt stays recognisable, and dies with the row:
+/// a re-queued row or another machine's queue mints a fresh one.
+struct QueueEditState {
+    queue_version: String,
+    holders: Vec<QueueEditHolder>,
+}
+
+impl QueueEditState {
+    fn prune(&mut self, now: Instant) {
+        self.holders.retain(|holder| holder.expires_at > now);
+    }
+    fn held(&mut self, now: Instant) -> bool {
+        self.prune(now);
+        !self.holders.is_empty()
+    }
+}
+
+/// `Problem.subject` of a steer that named its turn (`expected_turn_id`) and
+/// was refused because that turn is no longer the running one
+/// (`packages/koko-client/src/problems.ts`). The client tells it apart from a
+/// transport failure and queues the message behind its follow-ups instead of
+/// letting it start a turn ahead of them.
+pub(crate) const STEER_TURN_ENDED_SUBJECT: &str = "steer_turn_ended";
+
+/// A named steer whose turn ended, or whose provider would not take it into
+/// that turn. Typed so the RPC layer answers with a conflict `Problem` the
+/// client resolves by requeueing in its own order. The message is never
+/// recorded before this refusal, so the same id can queue right after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SteerTurnEnded {
+    pub expected_turn_id: TurnId,
+}
+
+impl std::fmt::Display for SteerTurnEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("That turn has ended, so your message was not steered into it. Queue it to keep it in line.")
+    }
+}
+
+impl std::error::Error for SteerTurnEnded {}
 
 /// Whether a queued message is the user's own follow-up, the only kind a
 /// merge may fold: a relayed thread message, a delegated-results batch, or
@@ -1726,6 +1816,7 @@ impl Orchestrator {
                 question_answers: Mutex::new(()),
                 lead_commands: Mutex::new(()),
                 client_thread_ids: std::sync::Mutex::new(HashMap::new()),
+                worktree_settling: std::sync::Mutex::new(HashMap::new()),
                 thread_updates: std::sync::Mutex::new(()),
                 store,
                 drivers,
@@ -1750,6 +1841,7 @@ impl Orchestrator {
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
                 queue_wakeup: Arc::new(Notify::new()),
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
+                queue_edit_locks: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
                 tasks_changed: tokio::sync::broadcast::channel(1024).0,
@@ -2127,30 +2219,7 @@ impl Orchestrator {
     pub async fn recover_after_restart(&self) -> Result<()> {
         self.forget_retired_resend_markers();
         self.fail_all_subagent_messages("Not delivered — native session ended before delivery could be confirmed.")?;
-        let threads = self.inner.store.threads_list(None, true)?;
-        for t in &threads {
-            let tasks = self.inner.store.runtime_tasks_for_thread(t.id)?;
-            let mut checkpoint_turns = HashSet::new();
-            for mut task in tasks.into_iter().filter(|task| task.status.is_active()) {
-                task.status = RuntimeTaskStatus::Interrupted;
-                task.detail = Some("Daemon restarted before this work finished".into());
-                task.capabilities = RuntimeTaskCapabilities::default();
-                task.updated_at = Utc::now();
-                task.completed_at = Some(task.updated_at);
-                checkpoint_turns.insert(task.origin_turn_id);
-                self.emit(t.id, Some(task.origin_turn_id), EventPayload::RuntimeTaskCompleted { task: task.clone() })?;
-                if t.subagent.is_none()
-                    && let Err(error) = self.subagent_sync(t.id, &task, None)
-                {
-                    tracing::warn!(thread_id = %t.id, task_id = %task.id, %error, "could not settle the subagent thread");
-                }
-            }
-            for turn_id in checkpoint_turns {
-                if self.inner.store.checkpoint_get(t.id, turn_id)?.is_some_and(|checkpoint| checkpoint.after.is_none()) {
-                    self.checkpoint(t, turn_id, "after").await;
-                }
-            }
-        }
+        self.reconcile_open_work_after_restart().await?;
         for mut t in self.inner.store.threads_running()? {
             // Record threads rest at Idle with their turn open, so the running list misses them;
             // their own recovery pass below closes the turn without the "send a message" notice.
@@ -2171,7 +2240,11 @@ impl Orchestrator {
                 self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
             }
             // A restart is not the agent's failure: end the turn as interrupted and
-            // leave the thread idle so its queue keeps draining.
+            // leave the thread idle so its queue keeps draining. A schedule run cut off this way
+            // settles host-stopped, not as a person's cancel.
+            if let Some(turn_id) = last_turn {
+                self.mark_schedule_host_stopped(turn_id);
+            }
             self.emit(
                 t.id,
                 last_turn,
@@ -2202,6 +2275,7 @@ impl Orchestrator {
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
         self.rotation_recover_after_restart().await?;
+        self.checkpoint_open_work()?;
         Ok(())
     }
 
@@ -2217,6 +2291,10 @@ impl Orchestrator {
     }
 
     pub async fn shutdown(&self) {
+        // From here the settle path writes nothing guessed: work still open
+        // when the daemon stops is recorded at the next start as outcome
+        // unknown, not as a failure this shutdown invented.
+        self.begin_shutdown();
         self.shutdown_background_compactions().await;
         let mut sessions: Vec<_> = self.inner.sessions.lock().await.drain().collect();
         sessions.extend(self.inner.retained_sessions.lock().await.drain().map(|((thread_id, _), (_, live))| (thread_id, live)));
@@ -2928,6 +3006,10 @@ impl Orchestrator {
         for (member, branch) in &remember {
             self.remember_base(&project, member.as_deref(), branch);
         }
+        // Until the thread row below commits, a cancellation removes the
+        // worktree again instead of orphaning it (#597).
+        let mut worktree_guard =
+            worktree.as_ref().map(|worktree| self.guard_created_worktree(id, Path::new(&project.path), worktree, &members));
         // A free chat gets its own folder under the shared root, so its
         // files are invisible to every other free chat.
         let cwd = if free_chat {
@@ -2985,6 +3067,9 @@ impl Orchestrator {
             forked_from: None,
         };
         self.inner.store.thread_upsert(&thread)?;
+        if let Some(guard) = &mut worktree_guard {
+            guard.disarm();
+        }
         if params.pin_account || thread.provider.instance != "default" {
             self.inner.store.meta_set(&format!("account_override:{}", thread.id), &thread.provider.instance)?;
         }
@@ -3072,7 +3157,33 @@ impl Orchestrator {
             Some(fetch) => base_branch::fresh_start(Path::new(&project.path), base, fetch).await,
             None => base.map(str::to_string),
         };
+        // An explicitly requested base that cannot be resolved (after any
+        // fresh fetch) fails before anything is made, never by silently
+        // starting from another branch.
+        if let Some(base) = base
+            && match start.as_deref() {
+                Some(start) => repo.rev_parse(start).await.is_err(),
+                None => true,
+            }
+        {
+            self.send_workspace_progress(thread_id, 0, 1, None);
+            return Err(anyhow!(
+                "The base branch \"{base}\" could not be resolved in {}. Check the branch name, then start the chat again.",
+                project.name
+            ));
+        }
+        // A cancelled earlier attempt at this id may still be settling, or
+        // may have left its folder and branch behind; both are reclaimed so
+        // the retry creates exactly one worktree (#597).
+        self.reclaim_unreferenced_worktree(thread_id, Path::new(&project.path), &dir, &branch).await;
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
+        // Dropping this future from here on removes what it made.
+        let mut guard = worktree_create::WorktreeCreateGuard::arm(
+            self,
+            thread_id,
+            vec![(PathBuf::from(&project.path), (!had_dir).then(|| dir.clone()), (!had_branch).then(|| branch.clone()))],
+            None,
+        );
         let added = repo.worktree_add(&dir, &branch, start.as_deref()).await;
         if added.is_ok() {
             self.seed_worktree(
@@ -3096,8 +3207,10 @@ impl Orchestrator {
             if !had_branch {
                 let _ = repo.delete_branch(&branch, true).await;
             }
+            guard.disarm();
             return Err(error);
         }
+        guard.disarm();
         Ok(WorktreeInfo { path: dir.to_string_lossy().to_string(), branch })
     }
 
@@ -3769,6 +3882,12 @@ impl Orchestrator {
             return Err(anyhow!("follow-up has already started or was removed; refresh the thread"));
         }
         self.emit(thread_id, None, EventPayload::MessageRemoved { message_id: id })?;
+        // Cancelling clears the message and any edit lock on it, so later
+        // queued messages proceed in order even if the editor vanished.
+        if let Ok(mut locks) = self.inner.queue_edit_locks.lock() {
+            locks.remove(&(thread_id, id));
+        }
+        self.inner.queue_wakeup.notify_one();
         self.messaging_queue_removed(thread_id, id);
         self.schedule_queued_removed(thread_id, id);
         Ok(())
@@ -3804,6 +3923,9 @@ impl Orchestrator {
         if claimed == Some(id) || claimed == Some(anchor_id) {
             return Err(QueueMoveRefused::Boundary.into());
         }
+        if self.queue_edit_held(thread_id, id) || self.queue_edit_held(thread_id, anchor_id) {
+            return Err(QueueMoveRefused::Editing.into());
+        }
         self.emit(thread_id, None, EventPayload::MessageQueueMoved { message_id: id, anchor_id })?;
         Ok(())
     }
@@ -3830,6 +3952,9 @@ impl Orchestrator {
         let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
         if claimed == Some(id) || claimed == Some(into_id) {
             return Err(QueueMergeRefused::Boundary.into());
+        }
+        if self.queue_edit_held(thread_id, id) || self.queue_edit_held(thread_id, into_id) {
+            return Err(QueueMergeRefused::Editing.into());
         }
         let (into, item) = (&queued[into_at], &queued[at]);
         if !mergeable_source(&into.message) || !mergeable_source(&item.message) {
@@ -3860,6 +3985,72 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// Whether a live edit lock holds this queued row.
+    fn queue_edit_held(&self, thread_id: ThreadId, id: MessageId) -> bool {
+        self.inner
+            .queue_edit_locks
+            .lock()
+            .map(|mut locks| locks.get_mut(&(thread_id, id)).is_some_and(|state| state.held(Instant::now())))
+            .unwrap_or(false)
+    }
+
+    /// Take or renew `holder`'s edit lock on a queued follow-up, returning
+    /// the queue version for the confirmed receipt. Several devices may
+    /// hold the same row; dispatch resumes only when the last one releases
+    /// (or its lease lapses). A row already claimed for dispatch refuses,
+    /// so an editor never opens on a message that is already sending.
+    pub fn lock_queued_edit(&self, holder: &str, thread_id: ThreadId, id: MessageId, session_id: Uuid) -> Result<String> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        if !self.inner.store.queue_list(Some(thread_id))?.iter().any(|item| item.id == id) {
+            return Err(anyhow!("This follow-up has already started or was removed. Send a new message instead."));
+        }
+        let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
+        if claimed == Some(id) {
+            return Err(anyhow!("The next follow-up is already sending; refresh the queue and try again"));
+        }
+        let now = Instant::now();
+        let mut locks = self.inner.queue_edit_locks.lock().map_err(|_| anyhow!("queue edit lock poisoned"))?;
+        let state = locks
+            .entry((thread_id, id))
+            .or_insert_with(|| QueueEditState { queue_version: Uuid::now_v7().to_string(), holders: Vec::new() });
+        state.prune(now);
+        if state.holders.iter().any(|held| held.session_id == session_id && held.holder != holder) {
+            return Err(anyhow!("That edit session belongs to another device"));
+        }
+        match state.holders.iter_mut().find(|held| held.session_id == session_id && held.holder == holder) {
+            Some(held) => held.expires_at = now + QUEUE_EDIT_LOCK_LEASE,
+            None => state.holders.push(QueueEditHolder { holder: holder.to_string(), session_id, expires_at: now + QUEUE_EDIT_LOCK_LEASE }),
+        }
+        Ok(state.queue_version.clone())
+    }
+
+    /// Release one edit session's lock. Only an exact match of holder,
+    /// thread, message, session, and queue version releases anything; a
+    /// stale receipt (another device, an older queue incarnation, a queue
+    /// that moved to another machine) changes nothing and answers false.
+    /// Releasing the last holder wakes the queue worker at once.
+    pub fn unlock_queued_edit(&self, holder: &str, thread_id: ThreadId, id: MessageId, session_id: Uuid, queue_version: &str) -> bool {
+        let released = self
+            .inner
+            .queue_edit_locks
+            .lock()
+            .map(|mut locks| {
+                let Some(state) = locks.get_mut(&(thread_id, id)) else { return false };
+                if state.queue_version != queue_version {
+                    return false;
+                }
+                state.prune(Instant::now());
+                let before = state.holders.len();
+                state.holders.retain(|held| !(held.holder == holder && held.session_id == session_id));
+                state.holders.len() != before
+            })
+            .unwrap_or(false);
+        if released && !self.queue_edit_held(thread_id, id) {
+            self.inner.queue_wakeup.notify_one();
+        }
+        released
+    }
+
     /// Claim a thread's queue head for dispatch: under the command gate, so
     /// a reorder and a claim can never interleave. Returns the claimed id,
     /// or `None` when the snapshot's candidate is no longer the head (the
@@ -3868,6 +4059,11 @@ impl Orchestrator {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         let head = self.inner.store.queue_list(Some(thread_id))?.first().map(|item| item.id);
         if head != Some(candidate) {
+            return Ok(None);
+        }
+        // An edit in progress holds the head: the message must not send
+        // half-edited, and everything behind it keeps its order.
+        if self.queue_edit_held(thread_id, candidate) {
             return Ok(None);
         }
         self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.insert(thread_id, candidate);
@@ -3884,12 +4080,43 @@ impl Orchestrator {
 
     /// Deliver new user input within the current native turn. The turn gate also
     /// serializes retries, so a lost RPC reply does not send the prompt twice.
+    /// Test shorthand for an unnamed client steer; the RPC path is `steer_named`.
+    #[cfg(test)]
     pub async fn steer(&self, params: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
+        self.steer_named(methods::ThreadsSteerParams {
+            id: params.id,
+            thread_id: params.thread_id,
+            message: params.message,
+            expected_turn_id: None,
+        })
+        .await
+    }
+
+    /// `steer` for a client call, which may name the turn it intends to join
+    /// (`expected_turn_id`): a named steer is refused before it is recorded
+    /// when that turn is no longer running, so the client can queue the
+    /// message in its own order instead of it jumping ahead as a follow-up.
+    pub async fn steer_named(&self, params: methods::ThreadsSteerParams) -> Result<methods::ThreadsSendResult> {
         // A steer is new input: during a drain it is refused retryably while
         // the turn it would steer finishes (#305).
         self.inner.drain.refuse_if_closed()?;
         self.ensure_attachments_here(&params.message)?;
-        self.steer_from(params, SteerSource::Client).await
+        let expected_turn_id = params.expected_turn_id;
+        self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
+    }
+
+    /// The refusal a named steer gets when `expected` is not the turn running
+    /// now, checked against the live session's turn. `None` when it is.
+    async fn named_turn_refusal(&self, thread_id: ThreadId, expected: TurnId) -> Option<SteerTurnEnded> {
+        let refused = Some(SteerTurnEnded { expected_turn_id: expected });
+        let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else {
+            return refused;
+        };
+        let turn = live.turn.lock().await;
+        match turn.as_ref().filter(|turn| !turn.completed && turn.internal.is_none()) {
+            Some(active) if active.id == expected => None,
+            _ => refused,
+        }
     }
 
     /// When a running session declines a live steer (`DriverError::SteerFallback`),
@@ -3907,7 +4134,12 @@ impl Orchestrator {
         }
     }
 
-    pub(super) async fn steer_from(&self, mut params: methods::QueuedMessage, source: SteerSource) -> Result<methods::ThreadsSendResult> {
+    pub(super) async fn steer_from(
+        &self,
+        mut params: methods::QueuedMessage,
+        source: SteerSource,
+        expected_turn_id: Option<TurnId>,
+    ) -> Result<methods::ThreadsSendResult> {
         self.ensure_not_subagent(params.thread_id)?;
         self.ensure_not_inbound(params.thread_id)?;
         anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
@@ -3943,14 +4175,29 @@ impl Orchestrator {
         if let Some(result) = receipt()? {
             return Ok(result);
         }
+        // A named steer is checked before anything is recorded for it, so a
+        // refusal leaves the message free to queue under the same id. The
+        // delivery checks under the steer gate below re-check it, since the
+        // turn can end while this call waits.
+        if let Some(expected) = expected_turn_id
+            && let Some(refusal) = self.named_turn_refusal(params.thread_id, expected).await
+        {
+            return Err(refusal.into());
+        }
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         let target = {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
             let saved = self.inner.store.meta_get(&format!("steer_request:{}", params.id))?;
             if let Some(saved) = saved {
-                let original: methods::QueuedMessage = serde_json::from_str(&saved)?;
+                let original: methods::ThreadsSteerParams = serde_json::from_str(&saved)?;
+                let request = methods::ThreadsSteerParams {
+                    id: params.id,
+                    thread_id: params.thread_id,
+                    message: params.message.clone(),
+                    expected_turn_id,
+                };
                 anyhow::ensure!(
-                    serde_json::to_value(&original)? == serde_json::to_value(&params)?,
+                    serde_json::to_value(&original)? == serde_json::to_value(&request)?,
                     "Message id already belongs to another steering request."
                 );
                 serde_json::from_str(
@@ -3963,6 +4210,12 @@ impl Orchestrator {
             } else {
                 let target = self.thread_target(thread.id)?.target;
                 if self.target_differs(&thread, &target)? {
+                    // A named steer joins the turn it named or not at all:
+                    // restarting that turn on the new target is not joining
+                    // it, so it is refused and the client queues it in order.
+                    if let Some(expected) = expected_turn_id {
+                        return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                    }
                     // Restarting the turn on the new target is the user's call;
                     // Koko's own deliveries wait for that turn in the queue.
                     anyhow::ensure!(
@@ -3975,7 +4228,15 @@ impl Orchestrator {
                     receiving.provider = target.provider.clone();
                     self.validate_permission_recorded(&thread, &receiving, mode)?;
                     self.inner.store.meta_set_many(&[
-                        (&format!("steer_request:{}", params.id), &serde_json::to_string(&params)?),
+                        (
+                            &format!("steer_request:{}", params.id),
+                            &serde_json::to_string(&methods::ThreadsSteerParams {
+                                id: params.id,
+                                thread_id: params.thread_id,
+                                message: params.message.clone(),
+                                expected_turn_id,
+                            })?,
+                        ),
                         (&format!("steer_target:{}", params.id), &serde_json::to_string(&target)?),
                         (&format!("steer_permission:{}", params.id), &serde_json::to_string(&mode)?),
                     ])?;
@@ -4023,16 +4284,20 @@ impl Orchestrator {
                 .await;
         }
         if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            if let Some(expected) = expected_turn_id {
+                return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+            }
             return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
         }
-        let live = self
-            .inner
-            .sessions
-            .lock()
-            .await
-            .get(&params.thread_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("The agent is still starting. Try steering again in a moment, or queue this message."))?;
+        let live = match self.inner.sessions.lock().await.get(&params.thread_id).cloned() {
+            Some(live) => live,
+            None => {
+                if let Some(expected) = expected_turn_id {
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                }
+                return Err(anyhow!("The agent is still starting. Try steering again in a moment, or queue this message."));
+            }
+        };
         let _steer_gate = live.steers.gate.lock().await;
         if !live.session.steer_may_pend() {
             let mut turn = live.turn.lock().await;
@@ -4041,10 +4306,13 @@ impl Orchestrator {
             }
             // A handoff turn is Koko's own, and a refresh that began meanwhile
             // (checked again under the turn lock) refuses steering.
-            let active = turn
-                .as_ref()
-                .filter(|turn| !turn.completed && turn.internal.is_none())
-                .ok_or_else(|| anyhow!("This turn has ended. Send your message to start the next turn."))?;
+            let active = turn.as_ref().filter(|turn| !turn.completed && turn.internal.is_none());
+            let Some(active) = active.filter(|active| expected_turn_id.is_none_or(|expected| active.id == expected)) else {
+                if let Some(expected) = expected_turn_id {
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                }
+                return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
+            };
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
             live.touch();
             let active_id = active.id;
@@ -4071,6 +4339,12 @@ impl Orchestrator {
                 }
                 Err(koko_drivers::DriverError::SteerFallback) if source == SteerSource::Client => {
                     drop(turn);
+                    // A named steer the provider will not take into its turn
+                    // is refused, never delivered as a follow-up ahead of
+                    // the client's queued order.
+                    if let Some(expected) = expected_turn_id {
+                        return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                    }
                     return self.fallback_steer_to_followup(params).await;
                 }
                 Err(error) => return Err(error.into()),
@@ -4086,15 +4360,26 @@ impl Orchestrator {
             let turn = live.turn.lock().await;
             // A handoff turn is Koko's own, and a refresh that began meanwhile
             // (checked again under the turn lock) refuses steering.
-            let active = turn
-                .as_ref()
-                .filter(|turn| !turn.completed && turn.internal.is_none())
-                .ok_or_else(|| anyhow!("This turn has ended. Send your message to start the next turn."))?;
+            let active = turn.as_ref().filter(|turn| !turn.completed && turn.internal.is_none());
+            let Some(active) = active.filter(|active| expected_turn_id.is_none_or(|expected| active.id == expected)) else {
+                if let Some(expected) = expected_turn_id {
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
+                }
+                return Err(anyhow!("This turn has ended. Send your message to start the next turn."));
+            };
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
             live.touch();
             active.id
         };
         let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+        // Delivery re-checks a named steer before handing it to the provider:
+        // the turn may have ended (and another begun) while the provider
+        // message was being built, and nothing is recorded yet.
+        if let Some(expected) = expected_turn_id
+            && let Some(refusal) = self.named_turn_refusal(params.thread_id, expected).await
+        {
+            return Err(refusal.into());
+        }
         let steer_id = params.id.to_string();
         let seq = live.steers.next_seq.fetch_add(1, Ordering::Relaxed);
         live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner()).insert(
@@ -4179,6 +4464,15 @@ impl Orchestrator {
                     && let Some(result) = receipt()?
                 {
                     return Ok(result);
+                }
+                // As above: a named steer is refused for the client to
+                // requeue in order, unless a settlement already recorded it
+                // (a revert appends it behind the queue, which is in order).
+                if let Some(expected) = expected_turn_id {
+                    if let Some(result) = receipt()? {
+                        return Ok(result);
+                    }
+                    return Err(SteerTurnEnded { expected_turn_id: expected }.into());
                 }
                 self.fallback_steer_to_followup(params).await
             }
@@ -7284,6 +7578,10 @@ impl Orchestrator {
     }
 
     async fn interrupt_runtime_tasks(&self, thread_id: ThreadId, live: &Arc<LiveSession>, detail: &str) {
+        self.end_runtime_tasks(thread_id, live, RuntimeTaskStatus::Interrupted, detail).await;
+    }
+
+    async fn end_runtime_tasks(&self, thread_id: ThreadId, live: &Arc<LiveSession>, status: RuntimeTaskStatus, detail: &str) {
         let ids = live.tasks.lock().await.values().filter(|task| task.status.is_active()).map(|task| task.id.clone()).collect::<Vec<_>>();
         for id in ids {
             let _ = self
@@ -7292,7 +7590,7 @@ impl Orchestrator {
                     live,
                     DriverRuntimeTaskUpdate {
                         id,
-                        status: Some(RuntimeTaskStatus::Interrupted),
+                        status: Some(status),
                         detail: Some(detail.into()),
                         backgrounded: None,
                         last_tool_name: None,
@@ -7360,6 +7658,11 @@ impl Orchestrator {
         )
         .await;
         let exit_error = exit.exit_error;
+        // Whether the daemon closed this session on purpose, captured before
+        // the cleanup below marks every retiring session released: only a
+        // session already released here was closed deliberately, the rest
+        // exited on their own.
+        let released_before_exit = live.is_released();
         self.inner.retained_sessions.lock().await.retain(|_, (_, current)| !Arc::ptr_eq(current, &live));
         // An idle session retired for an update must not remove its replacement.
         let cleanup_barrier = {
@@ -7388,7 +7691,26 @@ impl Orchestrator {
         if let Err(error) = self.drain_pending_steers_on_exit(thread_id, &live, None, true) {
             tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
         }
-        self.interrupt_runtime_tasks(thread_id, &live, "Provider exited before this work finished").await;
+        let shutting_down = self.shutting_down();
+        if !shutting_down {
+            // The agent process is gone while the daemon stays up: its native
+            // subagents and tool calls end failed, with the exit wording. A
+            // session the daemon closed on purpose (archive, idle release)
+            // ends them interrupted instead: nobody crashed.
+            let (status, detail, tool_wording) = if released_before_exit {
+                (
+                    RuntimeTaskStatus::Interrupted,
+                    "The agent session ended before this work finished.",
+                    "The agent ended before finishing this tool call.",
+                )
+            } else {
+                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL)
+            };
+            if let Err(error) = self.close_open_tool_calls(thread_id, None, false, tool_wording) {
+                tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+            }
+            self.end_runtime_tasks(thread_id, &live, status, detail).await;
+        }
         let (turn, resend) = {
             let mut turn_guard = live.turn.lock().await;
             let turn = turn_guard.take();
@@ -7401,16 +7723,18 @@ impl Orchestrator {
             };
             (turn, resend)
         };
-        if let Some(plan) = resend {
+        if let Some(plan) = resend.filter(|_| !shutting_down) {
             self.run_resend(thread_id, &live, plan).await;
         } else if let Some(mut turn) = turn.filter(|t| !t.completed) {
             // A handoff turn is invisible: its rotation goes on without a handoff.
             if let Some(internal) = turn.internal.as_mut() {
                 internal.finish(Err("The session exited before it wrote a handoff.".into()));
+            } else if shutting_down {
+                self.interrupt_turn_for_shutdown(thread_id, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
                 self.fail_exited_turn(thread_id, &live, turn.id, exit_error.as_deref()).await;
             }
-        } else if let Some(error) = exit_error.as_deref() {
+        } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down) {
             // No turn was waiting, but the next one would resume the same missing conversation.
             self.forget_conversation_after_exit(thread_id, error);
         }
@@ -7441,6 +7765,50 @@ impl Orchestrator {
         }
         let kind = self.inner.store.thread_get(thread_id).ok().flatten()?.provider.kind;
         koko_drivers::failure::classify(kind, text)
+    }
+
+    /// The daemon is stopping in the middle of a turn: the turn ends as
+    /// interrupted (never a guessed failure), its root tool calls close as
+    /// failed, and its subagents are left for the next start to record as
+    /// outcome unknown.
+    async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
+        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.");
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::TurnCompleted {
+                stop_reason: StopReason::Interrupted,
+                usage: Usage::default(),
+                cost_usd: None,
+                duration_ms: 0,
+                terminal_message_id: None,
+                quiet: false,
+            },
+        );
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Warning,
+                text: format!(
+                    "Koko's daemon on {} stopped, so this turn was interrupted. Send a message to continue.",
+                    crate::rpc::hostname()
+                ),
+                data: None,
+                problem: None,
+            },
+        );
+        if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id)
+            && matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+        {
+            t.status = ThreadStatus::Idle;
+            let _ = self.update_thread(t);
+        }
+        self.delegation_turn_finished(
+            thread_id,
+            turn_id,
+            delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
+        );
     }
 
     /// The provider exited in the middle of a user's turn.
@@ -8165,6 +8533,15 @@ impl Orchestrator {
                 }
                 drop(turn_guard);
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
+                // A turn ending with root tool calls still open closes them in
+                // the same session; calls that launched background work still
+                // running are spared.
+                let tool_wording = match stop_reason {
+                    StopReason::Interrupted => "Stopped before this tool call finished.",
+                    StopReason::Completed => "The agent ended its turn before this tool call finished.",
+                    _ => "The turn ended before this tool call finished.",
+                };
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 self.inner.store.usage_insert(&TurnUsageRow {
                     turn_id,
@@ -8280,6 +8657,12 @@ impl Orchestrator {
                     self.retire_catalog_broken(thread_id, live).await;
                 }
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
+                let tool_wording = if self.shutting_down() {
+                    "The daemon stopped before this tool call finished."
+                } else {
+                    "The turn failed before this tool call finished."
+                };
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -8424,9 +8807,9 @@ impl Orchestrator {
                     && turn_guard.as_ref().is_some_and(|turn| !turn.completed && turn.internal.is_none());
                 // A conversation Claude Code no longer has is taken over when the pump ends (a fresh session,
                 // or the turn's failure); its exit is no row of its own.
-                if let Some(error) =
-                    error.filter(|error| !live.is_released() && !fails_turn && !self.is_missing_conversation(thread_id, error))
-                {
+                if let Some(error) = error.filter(|error| {
+                    !live.is_released() && !fails_turn && !self.shutting_down() && !self.is_missing_conversation(thread_id, error)
+                }) {
                     // The headline says what happened; the harness's own words
                     // (a stderr tail) and the exit code are only its details.
                     let problem = self.exited_problem(thread_id, Some(&exit_detail(code, &error)), false);
@@ -11527,7 +11910,7 @@ mod tests {
                 .expect("Exited must retire the session even while its sender is retained");
             assert!(!fixture.has_session(&thread).await);
             let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
-            assert!(tasks.iter().all(|task| task.status == RuntimeTaskStatus::Interrupted && task.completed_at.is_some()));
+            assert!(tasks.iter().all(|task| task.status == RuntimeTaskStatus::Failed && task.completed_at.is_some()));
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
             drop(tx);
         }
@@ -12094,6 +12477,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn named_steer_joins_its_turn_and_refuses_another_before_recording() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+        let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("initial request")).await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A follow-up already waiting in line, sent before the steer below.
+        let queued = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued first") };
+        fixture.orchestrator.enqueue(queued.clone()).unwrap();
+
+        let named = |id: MessageId, text: &str, expected_turn_id: TurnId| methods::ThreadsSteerParams {
+            id,
+            thread_id: thread.id,
+            message: UserMessage::text(text),
+            expected_turn_id: Some(expected_turn_id),
+        };
+        let accepted = fixture.orchestrator.steer_named(named(Uuid::now_v7(), "Steer this turn", turn_id)).await.unwrap();
+        assert_eq!(accepted.turn_id, turn_id);
+        assert!(!accepted.queued);
+
+        // Naming a turn that is not the running one refuses before recording:
+        // no steered event, no queue row, no follow-up turn ahead of the line.
+        let refused_id = Uuid::now_v7();
+        let error = fixture.orchestrator.steer_named(named(refused_id, "too late", Uuid::now_v7())).await.unwrap_err();
+        assert!(error.downcast_ref::<super::SteerTurnEnded>().is_some(), "{error:#}");
+        let events = fixture.store.events_for_thread(thread.id).unwrap();
+        assert!(
+            !events.iter().any(|ev| matches!(&ev.payload, EventPayload::MessageSteered { message_id, .. } if *message_id == refused_id)),
+            "a refused named steer is not recorded"
+        );
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(), vec![queued.id]);
+
+        // The client queues the same id behind the waiting follow-up, in order.
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: refused_id, thread_id: thread.id, message: UserMessage::text("too late") })
+            .unwrap();
+        assert_eq!(
+            fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![queued.id, refused_id]
+        );
+    }
+
+    #[tokio::test]
+    async fn named_steer_refuses_after_its_turn_ended_and_provider_decline() {
+        // The named turn already ended.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, _) = fixture.park_recording(&thread, Instant::now()).await;
+        let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("initial request")).await.unwrap();
+        live.turn_ready.notified().await;
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+        let late_id = Uuid::now_v7();
+        let error = fixture
+            .orchestrator
+            .steer_named(methods::ThreadsSteerParams {
+                id: late_id,
+                thread_id: thread.id,
+                message: UserMessage::text("too late"),
+                expected_turn_id: Some(turn_id),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<super::SteerTurnEnded>().is_some(), "{error:#}");
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "nothing is recorded for a refused steer");
+        // The same id can queue right after, as the client does on refusal.
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: late_id, thread_id: thread.id, message: UserMessage::text("too late") })
+            .unwrap();
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
+
+        // The provider declines a named steer into its running turn: a
+        // validation refusal, not a follow-up delivered ahead of the queue.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let live = fixture
+            .active_session(
+                &thread,
+                TestSession { messages: messages.clone(), steer_fallback: true, steer_may_pend: true, ..Default::default() },
+            )
+            .await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let declined_id = Uuid::now_v7();
+        let error = fixture
+            .orchestrator
+            .steer_named(methods::ThreadsSteerParams {
+                id: declined_id,
+                thread_id: thread.id,
+                message: UserMessage::text("join this turn"),
+                expected_turn_id: Some(turn_id),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<super::SteerTurnEnded>().is_some(), "{error:#}");
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty());
+        assert!(messages.lock().await.is_empty(), "the declined steer never reached the provider as a message");
+    }
+
+    #[tokio::test]
     async fn steer_fallback_queues_followup_and_delivers_on_next_turn() {
         assert!(super::delegation::harness_supports_steer(ProviderKind::Cursor));
         // agy acp takes a message inside a running turn; its -p fallback answers with this same queued path.
@@ -12161,6 +12652,7 @@ mod tests {
                 .steer_from(
                     methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("internal") },
                     super::SteerSource::Koko,
+                    None,
                 )
                 .await
                 .is_err()
@@ -12784,7 +13276,7 @@ mod tests {
         };
         fixture.store.thread_message_insert(&record).unwrap();
         let queued = methods::QueuedMessage { id: record.id, thread_id: thread.id, message: UserMessage::text("Also check the docs") };
-        let sent = fixture.orchestrator.steer_from(queued.clone(), super::SteerSource::Koko).await.unwrap();
+        let sent = fixture.orchestrator.steer_from(queued.clone(), super::SteerSource::Koko, None).await.unwrap();
         assert!(!sent.queued);
         // What `deliver_thread_message` records for a steer that returned as taken.
         fixture.orchestrator.message_transition(record.id, &[ThreadMessageState::Held], ThreadMessageState::Steered).unwrap();
@@ -13262,6 +13754,88 @@ mod tests {
             matches!(&event.payload, EventPayload::TurnStarted { message, .. } if message.plain_text() == "edited prompt")
         }));
         assert!(fixture.orchestrator.update_queued(edited).is_err());
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].id, second.id);
+    }
+
+    #[tokio::test]
+    async fn a_queued_edit_lock_holds_dispatch_until_the_last_holder_releases() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+        let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
+        fixture.orchestrator.enqueue(first.clone()).unwrap();
+        fixture.orchestrator.enqueue(second.clone()).unwrap();
+
+        // The phone's confirmed lock holds the head, and everything behind it.
+        let phone = Uuid::now_v7();
+        let version = fixture.orchestrator.lock_queued_edit("device:phone", thread.id, first.id, phone).unwrap();
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "the locked head reports waiting");
+        assert!(messages.lock().await.is_empty(), "nothing sends half-edited");
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 2);
+
+        // A stale unlock changes nothing: another device naming the phone's
+        // session, the phone naming an older queue version, or the wrong thread.
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:tablet", thread.id, first.id, phone, &version));
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:phone", thread.id, first.id, phone, "older-version"));
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:phone", Uuid::now_v7(), first.id, phone, &version));
+        assert!(fixture.orchestrator.queue_edit_held(thread.id, first.id));
+
+        // Moving or merging under the edit refuses; the row stays editable
+        // and removable, so a vanished editor never wedges the queue.
+        assert!(fixture.orchestrator.move_queued(thread.id, second.id, first.id).is_err());
+        assert!(fixture.orchestrator.merge_queued(thread.id, second.id, first.id).is_err());
+
+        // A second holder keeps the hold after the phone's resent unlock
+        // lands; only the last release frees dispatch.
+        let tablet = Uuid::now_v7();
+        assert_eq!(fixture.orchestrator.lock_queued_edit("device:tablet", thread.id, first.id, tablet).unwrap(), version);
+        assert!(fixture.orchestrator.unlock_queued_edit("device:phone", thread.id, first.id, phone, &version));
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "one holder remains");
+        assert!(messages.lock().await.is_empty());
+        assert!(fixture.orchestrator.unlock_queued_edit("device:tablet", thread.id, first.id, tablet, &version));
+        // The same unlock resent again is a harmless no-op.
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:tablet", thread.id, first.id, tablet, &version));
+
+        // Both follow-ups now send once, in order.
+        fixture.orchestrator.drain_queues().await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+        fixture.orchestrator.drain_queues().await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(messages.lock().await.iter().map(|message| message.plain_text()).collect::<Vec<_>>(), vec!["first", "second"]);
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_a_locked_follow_up_clears_its_edit_lock() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+        let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
+        fixture.orchestrator.enqueue(first.clone()).unwrap();
+        fixture.orchestrator.enqueue(second.clone()).unwrap();
+        let session = Uuid::now_v7();
+        let version = fixture.orchestrator.lock_queued_edit("device:phone", thread.id, first.id, session).unwrap();
+        // Cancelling stays available under the lock and clears it, so the
+        // next follow-up can proceed; the old receipt then matches nothing.
+        fixture.orchestrator.remove_queued(thread.id, first.id).unwrap();
+        assert!(!fixture.orchestrator.queue_edit_held(thread.id, first.id));
+        assert!(!fixture.orchestrator.unlock_queued_edit("device:phone", thread.id, first.id, session, &version));
         assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].id, second.id);
     }
 
@@ -15003,6 +15577,273 @@ for line in sys.stdin:
         let kinds: Vec<_> = fixture.store.events_for_thread(child.id).unwrap().iter().map(|event| event.payload.kind()).collect();
         assert_eq!(kinds.iter().filter(|kind| **kind == "turn_completed").count(), 1);
         assert!(!kinds.contains(&"turn_failed"));
+    }
+
+    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool)> {
+        fixture
+            .store
+            .events_for_thread(thread_id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, .. } => {
+                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn subagent_with_open_tool() -> (Fixture, Thread, Arc<LiveSession>, Thread) {
+        let (fixture, thread, live) = subagent_fixture().await;
+        let o = &fixture.orchestrator;
+        o.handle_driver_event(
+            thread.id,
+            &live,
+            DriverEvent::ToolStarted(ToolCall { id: "launch-1".into(), name: "Agent".into(), input: json!({}), parent_id: None }),
+        )
+        .await
+        .unwrap();
+        o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(agent_task("task-1", Some("launch-1"), None)))
+            .await
+            .unwrap();
+        o.handle_driver_event(
+            thread.id,
+            &live,
+            DriverEvent::ToolStarted(ToolCall {
+                id: "child-read".into(),
+                name: "Read".into(),
+                input: json!({"file_path": "note.txt"}),
+                parent_id: Some("launch-1".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let child = child_of(&fixture, thread.id, "task-1");
+        (fixture, thread, live, child)
+    }
+
+    #[tokio::test]
+    async fn a_daemon_restart_ends_open_tool_calls_as_unknown_and_checkpoints_unchanged_logs() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "root-read".into(), name: "Read".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        let after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(after.status, ThreadStatus::Idle);
+        let info = after.subagent.unwrap();
+        assert_eq!(info.status, RuntimeTaskStatus::Interrupted);
+        assert_eq!(info.result.as_deref(), Some(super::open_work::RESTART_UNKNOWN));
+        assert!(info.progress.is_none() && info.completed_at.is_some());
+        let root_completions = tool_completions(&fixture, thread.id);
+        for id in ["launch-1", "child-read", "root-read"] {
+            assert!(
+                root_completions
+                    .iter()
+                    .any(|(call, output, is_error)| call == id && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN),
+                "{id}: {root_completions:?}"
+            );
+        }
+        assert!(
+            tool_completions(&fixture, child.id)
+                .iter()
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
+        );
+        let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .all(|task| task.status == RuntimeTaskStatus::Interrupted
+                    && task.detail.as_deref() == Some(super::open_work::RESTART_UNKNOWN))
+        );
+
+        // A second start with unchanged logs appends nothing: the checkpoint
+        // covers every log the first start reconciled.
+        let counts = (fixture.store.events_for_thread(thread.id).unwrap().len(), fixture.store.events_for_thread(child.id).unwrap().len());
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        assert_eq!(
+            counts,
+            (fixture.store.events_for_thread(thread.id).unwrap().len(), fixture.store.events_for_thread(child.id).unwrap().len())
+        );
+
+        // A record that again claims live progress with no task behind it
+        // invalidates its checkpoint and ends as unknown, not failed.
+        let mut stale = child_of(&fixture, thread.id, "task-1");
+        stale.status = ThreadStatus::Running;
+        let info = stale.subagent.as_mut().unwrap();
+        info.status = RuntimeTaskStatus::Running;
+        info.progress = Some("Using Read".into());
+        info.result = None;
+        info.completed_at = None;
+        fixture.store.thread_upsert(&stale).unwrap();
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        let settled = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(settled.status, ThreadStatus::Idle);
+        let info = settled.subagent.unwrap();
+        assert_eq!(info.status, RuntimeTaskStatus::Interrupted);
+        assert_eq!(info.result.as_deref(), Some(super::open_work::RESTART_UNKNOWN));
+        assert!(info.progress.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_child_settling_with_open_tool_calls_closes_them_in_the_same_session() {
+        for (status, wording) in [
+            (RuntimeTaskStatus::Completed, "The subagent finished before this tool call reported a result."),
+            (RuntimeTaskStatus::Stopped, "Stopped before this tool call finished."),
+        ] {
+            let (fixture, thread, live, child) = subagent_with_open_tool().await;
+            fixture
+                .orchestrator
+                .handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("task-1", status)))
+                .await
+                .unwrap();
+            let events = fixture.store.events_for_thread(child.id).unwrap();
+            let completion = events.iter().position(|event| {
+                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, .. }
+                    if tool_call_id == "child-read" && output.as_str() == Some(wording))
+            });
+            let turn_end = events.iter().position(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }));
+            assert!(completion.is_some() && completion < turn_end, "{status:?}: {events:?}");
+            assert_eq!(child_of(&fixture, thread.id, "task-1").subagent.unwrap().status, status);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_ending_closes_its_open_root_tool_calls() {
+        let (fixture, thread, live, _child) = subagent_with_open_tool().await;
+        // The child settles first; a completed turn with the child still
+        // running is held open for its background work instead of ending.
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("task-1", RuntimeTaskStatus::Completed)),
+            )
+            .await
+            .unwrap();
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "root-read".into(), name: "Read".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+        let completions = tool_completions(&fixture, thread.id);
+        assert!(
+            completions.iter().any(|(call, output, is_error)| call == "root-read"
+                && *is_error
+                && output == "The agent ended its turn before this tool call finished."),
+            "{completions:?}"
+        );
+        // The settled child's launch and nested copies close with the turn too.
+        for id in ["launch-1", "child-read"] {
+            assert!(completions.iter().any(|(call, _, is_error)| call == id && *is_error), "{id}: {completions:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_leaves_background_children_running() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "root-read".into(), name: "Read".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        // An auth error ends the turn; the process may still run its child.
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::TurnFailed { error: "not signed in".into(), problem: None, accounting: None },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        let child_after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(child_after.status, ThreadStatus::Running);
+        assert_eq!(child_after.subagent.unwrap().status, RuntimeTaskStatus::Running);
+        assert!(tool_completions(&fixture, child.id).is_empty());
+        let completions = tool_completions(&fixture, thread.id);
+        assert!(completions.iter().any(|(call, _, is_error)| call == "root-read" && *is_error), "{completions:?}");
+        assert!(!completions.iter().any(|(call, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_exit_fails_its_native_subagents_and_tool_calls() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(DriverEvent::Exited { code: Some(1), error: Some("process died".into()) }).await.unwrap();
+        drop(tx);
+        fixture.orchestrator.clone().pump(thread.id, live, rx).await;
+
+        let after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(after.status, ThreadStatus::Failed);
+        let info = after.subagent.unwrap();
+        assert_eq!(info.status, RuntimeTaskStatus::Failed);
+        assert_eq!(info.result.as_deref(), Some(super::open_work::AGENT_EXITED));
+        assert!(
+            tool_completions(&fixture, child.id)
+                .iter()
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::AGENT_EXITED_TOOL)
+        );
+        let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(super::open_work::AGENT_EXITED))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_shutdown_writes_no_guessed_settlement_for_the_next_start() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        fixture.orchestrator.begin_shutdown();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(DriverEvent::Exited { code: Some(1), error: Some("stopped with the daemon".into()) }).await.unwrap();
+        drop(tx);
+        fixture.orchestrator.clone().pump(thread.id, live, rx).await;
+
+        // The root turn ends as interrupted; the subagent record and its tool
+        // call are untouched, so the next start records the unknown outcome.
+        let root_events = fixture.store.events_for_thread(thread.id).unwrap();
+        assert!(!root_events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })));
+        assert!(
+            root_events
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. }))
+        );
+        let during = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(during.status, ThreadStatus::Running);
+        assert_eq!(during.subagent.unwrap().status, RuntimeTaskStatus::Running);
+        assert!(tool_completions(&fixture, child.id).is_empty());
+        assert!(fixture.store.runtime_tasks_for_thread(thread.id).unwrap().iter().all(|task| task.status.is_active()));
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        let after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(after.status, ThreadStatus::Idle);
+        assert_eq!(after.subagent.unwrap().status, RuntimeTaskStatus::Interrupted);
+        assert!(
+            tool_completions(&fixture, child.id)
+                .iter()
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
+        );
     }
 
     include!("orchestrator/antigravity_tests.rs");

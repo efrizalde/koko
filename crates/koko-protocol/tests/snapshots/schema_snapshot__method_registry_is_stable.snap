@@ -131,6 +131,8 @@ expression: names
 - queue.remove
 - queue.move
 - queue.merge
+- queue.edit_lock
+- queue.edit_unlock
 - threads.pins.set
 - threads.unread.list
 - threads.unread.set
@@ -166,6 +168,8 @@ expression: names
 - terminals.close
 - terminals.subscribe
 - terminals.unsubscribe
+- terminals.visibility
+- terminals.activity.set
 - settings.get
 - settings.update
 - computer.status

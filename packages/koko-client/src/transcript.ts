@@ -474,9 +474,20 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     case "turn_resumed":
       blocks = blocks.filter((block) => block.kind !== "turn_end" || block.turnId !== turnId)
       break
-    case "turn_started":
+    case "turn_started": {
+      // A retried user message that was already written, written again
+      // under its own id: the new copy supersedes the old one and the
+      // errors between them, so exactly one question and the latest error
+      // show, even when this send then fails. Only the current turn is
+      // touched: a copy behind a newer question (a split batch reaching
+      // back) stays as it is.
+      const old = blocks.findIndex((block) => block.kind === "user" && block.id === ev.message_id)
+      if (old >= 0 && blocks.slice(old + 1).some((block) => block.kind === "user")) break
+      if (old >= 0)
+        blocks = blocks.filter((block, index) => index !== old && !(index > old && block.kind === "turn_end" && block.error))
       blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message, interactionMode: ev.interaction_mode }]
       break
+    }
     case "image_received":
       if (ev.turn_id && ev.origin.kind === "root" && !blocks.some((block) => block.kind === "image" && block.id === ev.id && block.turnId === ev.turn_id)) blocks = [...blocks, { kind: "image", id: ev.id, turnId: ev.turn_id, at, seq: ev.seq, source: ev.media ? mediaSource(ev.media) : ev.source }]
       break
@@ -665,8 +676,10 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     }
     case "turn_completed":
+      // A turn settles once: a repeated settlement replaces its ending
+      // instead of stacking a second one under the same question.
       blocks = [
-        ...finishTurn(blocks, turnId),
+        ...finishTurn(blocks, turnId).filter((block) => block.kind !== "turn_end" || block.turnId !== turnId),
         {
           kind: "turn_end",
           id: `end:${turnId}`,
@@ -684,8 +697,9 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       blocks = finishIdleCompaction(blocks, turnId, at, ev.stop_reason !== "completed")
       break
     case "turn_failed":
+      // The latest error is the one that shows.
       blocks = [
-        ...finishTurn(blocks, turnId),
+        ...finishTurn(blocks, turnId).filter((block) => block.kind !== "turn_end" || block.turnId !== turnId),
         {
           kind: "turn_end",
           id: `end:${turnId}`,

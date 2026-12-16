@@ -1,17 +1,32 @@
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useSyncExternalStore } from "react";
 import { Platform, useWindowDimensions } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  planSplitLayout,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+} from "./splitLayout";
 
-// Width tiers, in points. Below SPLIT the app is the single-column phone stack;
-// at or above it a persistent sidebar sits beside the detail. The third
-// (inspector) column only appears when the sidebar, a readable conversation, and
-// the inspector genuinely fit at once — otherwise opening the inspector collapses
-// the sidebar. Deriving the three-column threshold from the live sidebar width
-// keeps the promise "three columns only when they fit."
-export const SPLIT_MIN_WIDTH = 700;
-export const SIDEBAR_DEFAULT_WIDTH = 300;
-export const SIDEBAR_MIN_WIDTH = 248;
-export const SIDEBAR_MAX_WIDTH = 440;
+// Width tiers, in points, derived in splitLayout.ts (#660): the two-pane
+// split starts where the narrowest usable list plus the narrowest readable
+// conversation fit on the safe-area width, so foldable and split-screen
+// windows below the old fixed tablet width still get both panes. The wider
+// tier (inspector column, settings rail, full-height sheets) keeps the old
+// threshold. The third (inspector) column only appears when the sidebar, a
+// readable conversation, and the inspector genuinely fit at once — otherwise
+// opening the inspector collapses the sidebar.
+export {
+  CONVERSATION_MIN_WIDTH,
+  LIST_MIN_WIDTH,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  SPLIT_MIN_SAFE_HEIGHT,
+  SPLIT_MIN_WIDTH,
+  WIDE_MIN_WIDTH,
+} from "./splitLayout";
 const INSPECTOR_MIN = 380;
 const INSPECTOR_MAX = 560;
 const CONVERSATION_MIN = 480;
@@ -75,7 +90,8 @@ function persist(key: string, value: string) {
 }
 
 export function useLayout() {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const s = useSyncExternalStore(
     (fn) => {
       listeners.add(fn);
@@ -86,21 +102,30 @@ export function useLayout() {
     getSnapshot,
     getSnapshot,
   );
-  const sidebarWidth = s.sidebarWidth;
-  const regular = width >= SPLIT_MIN_WIDTH;
+  // No platform signal for a hinge/separator reaches JS with the current
+  // dependencies, so hasSeparator stays unset here; planSplitLayout already
+  // stacks when one is reported, ready for a native signal to feed it.
+  const plan = planSplitLayout({
+    width,
+    height,
+    insets,
+    preferredSidebarWidth: s.sidebarWidth,
+  });
+  const { regular, wide, sidebarWidth } = plan;
+  const safeWidth = plan.safeWidth;
   const threeColumn =
-    width >= sidebarWidth + INSPECTOR_MIN + CONVERSATION_MIN;
+    safeWidth >= sidebarWidth + INSPECTOR_MIN + CONVERSATION_MIN;
 
   // In three-column mode the sidebar and conversation both stay, so the inspector
   // is bounded to leave the conversation a readable width. When it is not three-
   // column the sidebar is collapsed away, so the inspector only shares with the
   // conversation and can grow a little wider.
   const inspectorCeiling = threeColumn
-    ? Math.min(INSPECTOR_MAX, width - sidebarWidth - CONVERSATION_MIN)
-    : Math.min(INSPECTOR_MAX, width - CONVERSATION_MIN);
+    ? Math.min(INSPECTOR_MAX, safeWidth - sidebarWidth - CONVERSATION_MIN)
+    : Math.min(INSPECTOR_MAX, safeWidth - CONVERSATION_MIN);
   const inspectorWidth = Math.round(
     clamp(
-      width * (threeColumn ? 0.4 : 0.42),
+      safeWidth * (threeColumn ? 0.4 : 0.42),
       INSPECTOR_MIN,
       Math.max(INSPECTOR_MIN, inspectorCeiling),
     ),
@@ -154,9 +179,13 @@ export function useLayout() {
 
   return {
     regular,
+    wide,
     threeColumn,
     width,
     sidebarWidth,
+    resizeMinWidth: plan.resizeMinWidth,
+    resizeMaxWidth: plan.resizeMaxWidth,
+    resizeAdjustable: plan.resizeAdjustable,
     inspectorWidth,
     sidebarOpen: s.sidebarOpen,
     inspectorOpen: s.inspectorOpen,

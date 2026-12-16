@@ -15,7 +15,8 @@ import { environmentKey } from '../shell/environment.ts'
 // - the other machines' threads follow their own event streams (`remoteLive.ts`), only while another machine is connected.
 //
 // Text deltas cost one switch here and nothing else: no state changes, no render,
-// beyond the live-progress fold (#658), which re-sorts only on a throttled advance.
+// beyond the live-progress fold (#658, #745), which re-sorts only when a run
+// anchors, re-anchors on a real event, or clears; steady ticks never move rows.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -23,6 +24,7 @@ import { isChildThread, isInboundThread, isRemoteChildThread } from '../../../..
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compaction.ts'
 import {
+  TERMINAL_VISIBILITY_FEATURE,
   THREADS_UNREAD_CHANGED_NOTIFICATION,
   USAGE_LIMITS_CHANGED_NOTIFICATION,
   type Settings,
@@ -60,7 +62,7 @@ const ACTIVITY_DEBOUNCE_MS = 600
 
 const byRecent = byPinnedThenNewest
 
-/** Re-sort the listed threads after a live-progress advance or clear (#658); a no-op when the order stands. */
+/** Re-sort the listed threads after a run anchor moves or clears (#745); a no-op when the order stands. */
 function resortThreads() {
   const threads = getState().threads
   const sorted = [...threads].sort(byPinnedThenNewest)
@@ -181,8 +183,9 @@ function onEvent(event: ThreadEvent) {
   notePendingAgentUpdateWait(event)
   for (const tap of eventTaps) tap(event)
   if (idleCompactions.silent(event)) return
-  // Live progress ordering (#658): substantive activity raises a running thread;
-  // stopping clears it back to its persisted position.
+  // Live progress ordering (#658, #745): a run's first activity raises the
+  // thread once and steady ticks keep its place; stopping clears the anchor
+  // back to its persisted position.
   if (liveProgress.note(null, event)) resortThreads()
   switch (event.kind) {
     case 'thread_created':
@@ -357,6 +360,7 @@ interface Prefs {
   snoozedOpen?: NavState['snoozedOpen']
   snoozeWokeSeen?: NavState['snoozeWokeSeen']
   sidebarView?: NavState['sidebarView']
+  hideEmptyProjects?: boolean
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
   spaceId?: string
@@ -390,6 +394,7 @@ function persistPrefs() {
     snoozedOpen: getNav().snoozedOpen,
     snoozeWokeSeen: getNav().snoozeWokeSeen,
     sidebarView: getNav().sidebarView,
+    hideEmptyProjects: getNav().hideEmptyProjects,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
     spaceId: getNav().spaceId ?? undefined,
@@ -443,6 +448,7 @@ export function startLive() {
     projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
     automaticUnread: prefs.unread ?? {}, manualUnread: [], mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, snoozedOpen: prefs.snoozedOpen ?? {}, snoozeWokeSeen: prefs.snoozeWokeSeen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
+    hideEmptyProjects: prefs.hideEmptyProjects === true,
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
@@ -523,6 +529,15 @@ export function startLive() {
     void loadProviders().catch(() => {})
   }))
   stops.push(onThreadActivity(activity => { if (getClient() === client) applyActivity(activity) }))
+  // Terminal visibility vote: the daemon pauses terminal polling only while
+  // every connected client is hidden, so this window reports its own state
+  // and never freezes a phone that is still watching. Sent on open (a fresh
+  // connection starts visible on the daemon) and on every change.
+  const voteVisibility = (visible: boolean) => {
+    if (getClient() !== client || !client.info?.features?.includes(TERMINAL_VISIBILITY_FEATURE)) return
+    void client.call('terminals.visibility', { visible }).catch(() => {})
+  }
+  stops.push(onWindowVisibility(voteVisibility))
   const cursorUpdate = followCursorUpdate({
     status: () => client.call('cursor.status', {}),
     reload: () => { if (getClient() === client) { void loadProviders(true).catch(() => {}); reloadComposerCatalogs() } },
@@ -532,6 +547,7 @@ export function startLive() {
   stops.push(cursorUpdate.stop)
   stops.push(subscribeNav(() => cursorUpdate.observe(getNav().providers)))
   const onOpen = () => {
+    voteVisibility(isWindowVisible())
     void loadProviders().catch(() => { if (getClient() === client) setNav({ providersLoaded: true }) })
     askLimits()
     void loadSpaces()
@@ -543,8 +559,8 @@ export function startLive() {
   }
   stops.push(client.onStatus((status) => {
     if (status === 'open' && getClient() === client) onOpen()
-    // Disconnecting clears the live values (#658); replay after reconnect
-    // restores the original progress times from the events themselves.
+    // Disconnecting clears the run anchors (#658, #745); replay after
+    // reconnect restores the original run times from the events themselves.
     else if (getClient() === client && liveProgress.clearMachine(null)) resortThreads()
   }))
   if (client.status === 'open') onOpen()

@@ -12,6 +12,7 @@ mod mcp_gateway;
 mod media;
 mod network;
 mod notes;
+mod open_work;
 mod outbox;
 mod pins;
 mod pricing;
@@ -42,6 +43,7 @@ pub use notes::{
     NOTE_BODY_MAX_BYTES, NOTE_RETENTION_DAYS, NOTE_TITLE_MAX_CHARS, NoteError, NoteTarget, checklist as note_checklist,
     preview as note_preview,
 };
+pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
 pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
 pub use schedules::ScheduleClaim;

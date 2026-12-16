@@ -180,6 +180,8 @@ export interface ModelPickerProps {
   /** The daemon's refusal memory for a configuration (#337), re-read when the panel opens and after a failed pick. */
   loadRefusals?: (provider: ProviderInstance) => Promise<PickerRefusals>
   onBrowseCatalog?: (provider: ProviderInstance, force: boolean) => Promise<ProviderStatus>
+  /** Alternate trigger for a labeled form field. */
+  trigger?: (open: boolean) => ReactNode
   /** The trigger's label (`ComposerModelTriggerLabel`). */
   label: (color: string) => ReactNode
   /** The trigger's lead where the provider mark is not enough (the account dot over the mark); defaults to the mark. */
@@ -222,12 +224,19 @@ export function ModelPicker(props: ModelPickerProps) {
     if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
   }
   return (
-    <div style={{ display: 'flex', position: 'relative', minWidth: 0, flexShrink: 1 }}>
+    <div style={{ display: 'flex', position: 'relative', minWidth: 0, flexShrink: 1, ...(props.trigger ? { flexDirection: 'column' } : {}) }}>
       <div
         ref={(el) => {
           triggerRef.current = el
         }}
         testId="model-picker"
+        onKeyDown={props.trigger ? e => {
+          if (enabled && (e.key === 'enter' || e.key === 'space' || e.key === 'down')) {
+            e.preventDefault()
+            setOpen(true)
+            props.onOpenChange?.(true)
+          }
+        } : undefined}
         tabIndex={0}
         onMouseDown={() => {
           pressedWhileOpen.current = open
@@ -248,9 +257,9 @@ export function ModelPicker(props: ModelPickerProps) {
         }}
         style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}
       >
-        <PickerChip bare truncate open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
+        {props.trigger ? props.trigger(open) : <PickerChip bare truncate open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
           {props.label(t.text)}
-        </PickerChip>
+        </PickerChip>}
       </div>
       {open && (
         // The desktop popover's open (`ModelPicker.tsx:129`): 250 ms smooth-out fade from the trigger.
@@ -863,7 +872,9 @@ function ModelPickerPanel({
               setQuery(value)
               cursor.move(null)
             }}
-            onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift)}
+            // Escape closes the picker only: marked prevented so the composer's
+            // Escape-to-stop (#735) does not take the same press.
+            onKeyDown={(e) => { if (e.key === 'escape') e.preventDefault(); onKeyDown(e.key ?? '', isPrimary(e.modifiers), !!e.modifiers?.shift) }}
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
             onSubmit={() => onKeyDown('enter', false)}
           />
@@ -1685,6 +1696,7 @@ export function EffortSlider({
         }}
         onKeyDown={(e) => {
           if (e.key === 'escape') {
+            e.preventDefault()
             onEscape()
             return
           }

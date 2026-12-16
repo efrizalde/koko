@@ -168,8 +168,24 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     "The next follow-up is already sending",
                     "It crossed into its turn before the move landed. The queue below is current; move from there.",
                 ),
+                QueueMoveRefused::Editing => (
+                    crate::orchestrator::QUEUE_EDITING_SUBJECT,
+                    "That follow-up is being edited",
+                    "Finish or cancel the edit, then move it. The queue below is current.",
+                ),
             };
             return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
+        }
+        if cause.is::<crate::orchestrator::SteerTurnEnded>() {
+            // Not retryable as the same call: the client queues the message
+            // behind its follow-ups instead, keeping its sent order.
+            let mut problem =
+                Problem::new(ProblemKind::Conflict, detail).with_subject(crate::orchestrator::STEER_TURN_ENDED_SUBJECT).with_copy(
+                    "That turn already ended",
+                    "Your message was not steered into it. It can wait in line behind your queued follow-ups instead.",
+                );
+            problem.retryable = false;
+            return Some(problem);
         }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMergeRefused>() {
             use crate::orchestrator::QueueMergeRefused;
@@ -188,6 +204,11 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     crate::orchestrator::QUEUE_MERGE_BOUNDARY_SUBJECT,
                     "The next follow-up is already sending",
                     "It crossed into its turn before the merge landed. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Editing => (
+                    crate::orchestrator::QUEUE_MERGE_EDITING_SUBJECT,
+                    "That follow-up is being edited",
+                    "Finish or cancel the edit, then merge. The queue below is current.",
                 ),
                 QueueMergeRefused::Incompatible => (
                     crate::orchestrator::QUEUE_MERGE_INCOMPATIBLE_SUBJECT,
@@ -463,6 +484,15 @@ mod tests {
             parent_title: None,
         });
         assert!(problem_from(&unnamed).hint.as_deref().is_some_and(|hint| hint.contains(&parent_id.to_string())));
+    }
+
+    #[test]
+    fn a_named_steer_refusal_is_a_distinct_conflict() {
+        let error = anyhow::Error::new(crate::orchestrator::SteerTurnEnded { expected_turn_id: uuid::Uuid::now_v7() });
+        let problem = problem_from(&error);
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Conflict, Some("steer_turn_ended")));
+        assert_eq!(code_for(&problem), Some(codes::CONFLICT));
+        assert!(!problem.retryable, "the client requeues in order; the same steer never retries");
     }
 
     #[test]

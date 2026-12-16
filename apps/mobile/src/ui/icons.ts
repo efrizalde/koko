@@ -54,6 +54,7 @@ export const androidIcons = {
   gearshape: "settings",
   globe: "language",
   hammer: "construction",
+  house: "home",
   bell: "notifications",
   moon: "dark_mode",
   iphone: "smartphone",
