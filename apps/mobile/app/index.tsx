@@ -24,6 +24,7 @@ import { newThreadId } from "../src/state/ids";
 import { groupCreateFields, supportsWorktree } from "../src/state/groups";
 import { currentSpaceId, loadSpacesThroughNetwork, useInSpace, useSpaceProjects, useSpaces } from "../src/state/spaces";
 import { activityLine, bucketWord, BUCKET_RANK, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
+import { reconcileRestoredPlaces, restoredSortTime } from "../src/state/restoredPlace";
 import { attentionSignals, useListState } from "../src/state/listState";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
@@ -61,6 +62,7 @@ const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] 
 /** The project's most recent top-level threads (no subagents, delegated children or archived). */
 function continueThreads(threads: readonly Thread[], projectId: string | undefined) {
   if (!projectId) return [];
+  reconcileRestoredPlaces(threads);
   return threads
     .filter(
       (t) =>
@@ -70,7 +72,7 @@ function continueThreads(threads: readonly Thread[], projectId: string | undefin
         !t.delegation &&
         t.status !== "archived",
     )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .sort((a, b) => restoredSortTime(b).localeCompare(restoredSortTime(a)))
     .slice(0, PICKUP_ROWS);
 }
 
@@ -208,7 +210,7 @@ function HomeScreen() {
       recent.filter((t) => t.id !== overview.newestNeedsYou?.id).sort(
         (a, b) =>
           BUCKET_RANK[threadBucket(a, signals, isWorking)] - BUCKET_RANK[threadBucket(b, signals, isWorking)] ||
-          b.updated_at.localeCompare(a.updated_at),
+          restoredSortTime(b).localeCompare(restoredSortTime(a)),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [recent, overview.newestNeedsYou, listState, isWorking],
@@ -490,9 +492,9 @@ function HomeScreen() {
                       title={thread.title || "Untitled thread"}
                       meta={
                         bucketWord(threadBucket(thread, signals, isWorking)) ??
-                        (working ? "Working" : relativeTime(thread.updated_at))
+                        (working ? "Working" : relativeTime(restoredSortTime(thread)))
                       }
-                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(thread.updated_at))}`}
+                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
                       separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
                     />

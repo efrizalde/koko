@@ -9,6 +9,7 @@ import { isFreeChatProject } from "../src/state/protocol";
 import { currentClient, useApp } from "../src/state/runtime";
 import { currentSpaceId, SPACE_COPY, useSpaceProjects, useSpaces } from "../src/state/spaces";
 import { moveInOrder, orderProjects } from "../src/state/threadList";
+import { restoredSortTime } from "../src/state/restoredPlace";
 import { projectMenuItems } from "../src/features/projectActions";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { ListRow, ListSeparator, SectionFooter } from "../src/ui/List";
@@ -27,7 +28,7 @@ export default function Projects() {
   const home = homeOf(currentClient()?.info?.data_dir);
   const recent = useMemo(() => {
     const at: Record<string, string> = {};
-    for (const t of app.threads) if ((at[t.project_id] ?? "") < t.updated_at) at[t.project_id] = t.updated_at;
+    for (const t of app.threads) { const sortAt = restoredSortTime(t); if ((at[t.project_id] ?? "") < sortAt) at[t.project_id] = sortAt; }
     return at;
   }, [app.threads]);
   const ordered = useMemo(
