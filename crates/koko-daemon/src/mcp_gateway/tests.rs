@@ -392,6 +392,82 @@ fn a_start_error_keeps_the_line_that_names_the_problem() {
     assert_eq!(client::last_words("\n \n"), "");
 }
 
+#[test]
+fn a_stdio_server_inherits_no_provider_credential_or_account_config() {
+    let inherited = [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/home/me"),
+        ("LANG", "en_US.UTF-8"),
+        ("LC_ALL", "en_US.UTF-8"),
+        ("HTTPS_PROXY", "http://proxy"),
+        ("ANTHROPIC_API_KEY", "daemon-key"),
+        ("ANTHROPIC_AUTH_TOKEN", "daemon-token"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "daemon-oauth"),
+        ("CLAUDE_CONFIG_DIR", "/data/accounts/claude/a1"),
+        ("OPENAI_API_KEY", "daemon-key"),
+        ("CODEX_API_KEY", "daemon-key"),
+        ("CODEX_HOME", "/data/accounts/codex/a1"),
+        ("CODEX_SQLITE_HOME", "/data/accounts/codex/shared"),
+        ("CURSOR_API_KEY", "daemon-key"),
+        ("GEMINI_API_KEY", "daemon-key"),
+        ("GOOGLE_API_KEY", "daemon-key"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/data/google.json"),
+        ("XAI_API_KEY", "daemon-key"),
+        ("GROQ_API_KEY", "daemon-key"),
+        ("OPENROUTER_API_KEY", "daemon-key"),
+        ("MISTRAL_API_KEY", "daemon-key"),
+        ("AI_GATEWAY_API_KEY", "daemon-key"),
+        ("CEREBRAS_API_KEY", "daemon-key"),
+        ("TOGETHER_API_KEY", "daemon-key"),
+        ("DEEPSEEK_API_KEY", "daemon-key"),
+        ("OPENCODE_CONFIG", "/data/accounts/opencode/config"),
+        ("PI_CODING_AGENT_DIR", "/data/accounts/pi/a1"),
+        ("OMP_PROFILE", "work"),
+        ("GROK_HOME", "/data/accounts/grok"),
+        ("KOKO_CURSOR_AUTH_FILE", "/data/accounts/cursor/auth.json"),
+        ("KOKO_ANTIGRAVITY_HOME", "/data/accounts/antigravity/a1"),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+        // A lowercase spelling is still a credential.
+        ("anthropic_api_key", "daemon-key"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.into(), value.into()));
+    let env: BTreeMap<String, String> = client::child_environment(inherited, &BTreeMap::new())
+        .into_iter()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(
+        env,
+        BTreeMap::from([
+            ("PATH".into(), "/usr/bin".into()),
+            ("HOME".into(), "/home/me".into()),
+            ("LANG".into(), "en_US.UTF-8".into()),
+            ("LC_ALL".into(), "en_US.UTF-8".into()),
+            ("HTTPS_PROXY".into(), "http://proxy".into()),
+        ]),
+        "only ordinary variables pass through"
+    );
+}
+
+#[test]
+fn a_configured_entry_reaches_the_server_even_under_a_withheld_name() {
+    let inherited = [("OPENAI_API_KEY", "daemon-key"), ("CLAUDE_CONFIG_DIR", "/data/accounts/claude/a1"), ("PATH", "/usr/bin")]
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()));
+    let configured = BTreeMap::from([
+        ("OPENAI_API_KEY".to_string(), "the-server's-own-key".to_string()),
+        ("PATH".to_string(), "/opt/server/bin".to_string()),
+    ]);
+    // Applied in order, as `Command::envs` applies them: the last entry for a name wins.
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in client::child_environment(inherited, &configured) {
+        env.insert(name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned());
+    }
+    assert_eq!(env["OPENAI_API_KEY"], "the-server's-own-key", "explicit configuration is the consent boundary");
+    assert_eq!(env["PATH"], "/opt/server/bin", "a configured entry overrides the inherited one");
+    assert!(!env.contains_key("CLAUDE_CONFIG_DIR"), "an unconfigured account variable stays out");
+}
+
 /// A stdio server whose start blocks until a release file appears, so a test can remove, disable
 /// or narrow it while its start is in flight. It records its pid in the marker file when the
 /// handshake begins and appends to the calls file for every tool call it is sent.
