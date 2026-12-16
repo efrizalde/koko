@@ -330,7 +330,8 @@ const prefetch = createPrefetchQueue({
     return saved !== undefined && !!listed && saved >= listed.last_seq;
   },
 });
-function listedThread(id: string): Thread | undefined {
+/** The row a list holds for `id`, as its machine last listed it (before any optimistic patch, #711). */
+export function listedThread(id: string): Thread | undefined {
   return state.threads.find((thread) => thread.id === id) ?? hub?.view().threads.all.find((entry) => entry.thread.id === id)?.thread;
 }
 /** The rows at the top of a thread list: their first pages load ahead of a tap (bounded, two at a time). */

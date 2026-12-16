@@ -10,7 +10,8 @@ import { machineHub, useMachineView } from "../state/runtime";
 import { offersMachineMoves, threadMachineModel } from "../state/threadMachineModel";
 import type { Thread } from "../state/protocol";
 import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
-import { errorText, mutate, rpc } from "../state/runtime";
+import { optimisticThreadWrite } from "../state/optimisticThread";
+import { errorText, listedThread, mutate, rpc } from "../state/runtime";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
@@ -18,7 +19,10 @@ import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type Sno
 
 /** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
 export async function archiveThread(threadId: string, updatedAt?: string) {
-  const result = await mutate("threads.archive", { thread_id: threadId });
+  // The row leaves the live lists at once; a refused archive puts it back (#711).
+  const result = await optimisticThreadWrite(listedThread(threadId), { status: "archived" }, () =>
+    mutate("threads.archive", { thread_id: threadId }),
+  );
   showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
 }
 
@@ -35,7 +39,10 @@ export async function unarchiveThread(threadId: string, updatedAt?: string): Pro
   if (updatedAt) rememberRestoredPlace(threadId, updatedAt);
   else forgetRestoredPlace(threadId);
   try {
-    await mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) });
+    // The row reads idle at once; a refused unarchive restores it (#711).
+    await optimisticThreadWrite(listedThread(threadId), { status: "idle" }, () =>
+      mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) }),
+    );
     return true;
   } catch (e) {
     forgetRestoredPlace(threadId);
@@ -69,13 +76,20 @@ export async function exportThread(thread: Thread) {
   }
 }
 
+/** Pin or unpin, the row showing it at once and rolling back on a refusal (#711). Rejects when the write failed. */
+export async function pinThread(thread: Thread, pinned: boolean) {
+  await optimisticThreadWrite(listedThread(thread.id), { pinned }, () =>
+    mutate("threads.update", { thread_id: thread.id, pinned }),
+  );
+}
+
 /** Pin or unpin with a five-second Undo toast (#47). */
 export async function togglePinThread(thread: Thread) {
   const pinned = !thread.pinned;
-  await mutate("threads.update", { thread_id: thread.id, pinned });
+  await pinThread(thread, pinned);
   showToast(pinned ? "Thread pinned" : "Thread unpinned", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, pinned: !pinned }).catch(() => {}),
+    onPress: () => void pinThread(thread, !pinned).catch(() => {}),
   }, 5000);
 }
 
