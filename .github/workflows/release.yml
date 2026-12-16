@@ -214,6 +214,7 @@ jobs:
     if: needs.plan.outputs.channel != 'staging'
     needs: [plan, custom-release-ci]
     uses: ./.github/workflows/android.yml
+    secrets: inherit
 
   custom-desktop:
     if: needs.plan.outputs.channel != 'staging'
