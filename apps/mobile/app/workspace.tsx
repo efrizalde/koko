@@ -13,7 +13,7 @@ import { Files } from "../src/features/Files";
 import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
-import { showArchivedToast, snoozeThread, togglePinThread, wakeThread } from "../src/features/threadActions";
+import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, wakeThread } from "../src/features/threadActions";
 import { restoredSortTime } from "../src/state/restoredPlace";
 import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
@@ -207,7 +207,15 @@ export default function Workspace() {
                     <ListRow
                       title="Unarchive thread"
                       leading="tray.and.arrow.up"
-                      onPress={() => void run(() => rpc("threads.unarchive", { thread_id: thread.id }), "Thread unarchived")}
+                      onPress={() =>
+                        void (async () => {
+                          // The shared action patches the listed row at once and toasts a refusal itself (#711).
+                          if (await unarchiveThread(thread.id)) {
+                            showToast("Thread unarchived");
+                            await loadThread(thread.id);
+                          }
+                        })()
+                      }
                     />
                   )
                 ) : (
@@ -228,8 +236,8 @@ export default function Workspace() {
                           destructive: false,
                           onConfirm: () =>
                             void run(async () => {
-                              const result = await rpc("threads.archive", { thread_id: thread.id });
-                              showArchivedToast(thread.id, restoredSortTime(thread), result?.archived_child_thread_ids?.length ?? 0);
+                              // The shared action patches the listed row at once and shows the Undo toast (#711).
+                              await archiveThread(thread.id, restoredSortTime(thread));
                               router.dismissTo("/library");
                             }),
                         });
