@@ -232,13 +232,7 @@ impl Orchestrator {
         fetch: bool,
         include_remote: bool,
     ) -> Result<methods::GitBranchesResult> {
-        let member = match repo {
-            Some(repo) => {
-                project.members.iter().find(|m| m.path == repo).ok_or_else(|| anyhow!("{repo} isn't a repository of {}.", project.name))?
-            }
-            None => project.members.first().ok_or_else(|| anyhow!("{} has no repositories yet. Add one in its settings.", project.name))?,
-        };
-        github::branches(&group_git::member_dir(Path::new(&project.path), &member.path), fetch, include_remote).await
+        self.branches_with_remembered(project, repo, fetch, include_remote).await
     }
 
     /// Whether any member of a group thread has something to commit.

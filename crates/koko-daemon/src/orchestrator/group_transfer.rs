@@ -560,7 +560,7 @@ impl Orchestrator {
             }
             self.group_discard_workspace(&members, &container, branch).await;
         }
-        self.create_group_workspace(project, thread_id, members, &starts, Some(branch))
+        self.create_group_workspace(project, thread_id, members, &starts, Some(branch), None)
             .await
             .map_err(|error| conflict(format!("Could not create the worktrees for this group: {error:#}")))
     }

@@ -2571,6 +2571,8 @@ export interface ThreadsCreateParams {
   quoted_from?: QuotedFrom;
   /** The model-comparison group this run belongs to (#42); recorded on the thread. */
   comparison_group_id?: string;
+  /** A person starting this chat from a composer: remember the picked base branch for the project and start a worktree from its newest commit. Absent: agents, schedules and handoffs keep their starting commit. */
+  fresh_base?: boolean;
 }
 
 export interface ThreadsGetParams {
@@ -3893,6 +3895,8 @@ export interface Settings {
   disabled_providers?: ProviderKind[];
   default_permission_mode: PermissionMode;
   worktrees_default: boolean;
+  /** Fetch a new worktree's base branch first and start from the newest remote commit when the local base is only behind. Absent from an older daemon (on). */
+  fetch_base_branch?: boolean;
   automatic_worktree_cleanup?: boolean;
   generate_titles: boolean;
   title_provider?: ProviderKind | null;
@@ -4811,6 +4815,8 @@ export interface BranchInfo {
 
 export interface GitBranchesResult {
   current?: string | null;
+  /** The base branch last picked for this project on this machine, while it still exists: a new chat opens with it selected. */
+  remembered?: string | null;
   /** Local branches, most recently committed first. Empty when the project is not a repository. */
   branches: BranchInfo[];
 }

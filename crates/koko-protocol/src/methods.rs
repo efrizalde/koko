@@ -1999,6 +1999,14 @@ pub struct ThreadsCreateParams {
     /// from the same prompt share one client-chosen id. Recorded on the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison_group_id: Option<String>,
+    /// A person starting this chat from a composer: remember the picked base
+    /// branch for the project (per member, for a group), open later chats
+    /// with it when none is picked, and start a worktree from the base
+    /// branch's newest commit (see `Settings::fetch_base_branch`). Absent:
+    /// agents, schedules and handoffs keep choosing their starting commit
+    /// exactly as they did, and nothing is remembered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_base: bool,
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 
@@ -4732,6 +4740,11 @@ pub struct BranchInfo {
 pub struct GitBranchesResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// The base branch last picked for this project (this member, for a
+    /// group) on this machine, while it still exists: a new chat opens with
+    /// it selected. Absent until one is picked, and after it is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remembered: Option<String>,
     /// Local branches, most recently committed first, then the remote ones when asked for. Empty when the project is
     /// not a repository.
     pub branches: Vec<BranchInfo>,

@@ -683,6 +683,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               effort: run.effort,
               use_worktree: true,
               ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+              fresh_base: true,
               ...(project && isGroupProject(project)
                 ? groupCreateParams(project, target
                     ? mappedGroupChoice(draft.group, projectId, draft.groupPaths?.[groupPathsKey(machine.key, projectId, target.machineId)])
@@ -723,6 +724,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             effort: choice?.effort,
             use_worktree: useWorktree && !freeChat,
             ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
+            fresh_base: true,
             ...(project && isGroupProject(project) ? groupCreateParams(project, mappedGroupChoice(draft.group, projectId!, draft.groupPaths?.[groupPathsKey(machine.key, projectId!, target.machineId)]), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
@@ -741,6 +743,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             effort: choice?.effort,
             use_worktree: useWorktree,
             base_branch: draft.baseBranch ?? undefined,
+            fresh_base: true,
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),

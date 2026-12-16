@@ -110,7 +110,7 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
             maxHeight={320}
             trailing={branch ? <><Icon source={G.branch} size={12} color={muted(t, 0.6)} /><Label color={muted(t, 0.7)} size={12} truncate>{branch}</Label></> : undefined}
           >
-            <BranchList project={project} machineId={machineId} repo={member.path} selected={branch} onPick={(name) => save({ ...choice, baseBranches: { ...choice.baseBranches, [member.path]: name } })} />
+            <BranchList project={project} machineId={machineId} repo={member.path} selected={choice.baseBranches[member.path] ?? null} onPick={(name) => save({ ...choice, baseBranches: { ...choice.baseBranches, [member.path]: name } })} />
           </MenuSub>
         )
       })}
@@ -142,7 +142,7 @@ function BranchList({ project, repo, selected, onPick, machineId }: { project: P
   return (
     <>
       {branches.branches.map((b) => (
-        <MenuItem key={b.name} id={`branch:${b.name}`} testId={`tray-branch-${repo}-${b.name}`} label={b.name} detail={b.is_current ? 'current' : undefined} checked={(selected ?? branches.current) === b.name} onSelect={() => onPick(b.name)} />
+        <MenuItem key={b.name} id={`branch:${b.name}`} testId={`tray-branch-${repo}-${b.name}`} label={b.name} detail={b.is_current ? 'current' : undefined} checked={(selected ?? branches.remembered ?? branches.current) === b.name} onSelect={() => onPick(b.name)} />
       ))}
     </>
   )
