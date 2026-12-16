@@ -1911,7 +1911,7 @@ async fn retrying_a_delegate_after_a_cancelled_worktree_create_reuses_the_identi
     let t = Delegating::new().await;
     init_project_repo(&t.fixture.root);
     let operation_id = Uuid::now_v7();
-    let child_id = derived_operation_id(operation_id, 0x7b);
+    let child_id = super::derived_operation_id(operation_id, 0x7b);
     // What a cancelled first attempt leaves behind: its worktree folder and
     // branch, with no child thread committed.
     let dir = t.fixture.orchestrator.worktree_dir(&t.fixture.project, &child_id.to_string());

@@ -144,7 +144,12 @@ impl Orchestrator {
         }
         let repo = Repo::new(repo_path);
         if dir.exists() || repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok() {
-            self.discard_uncommitted_worktrees(thread_id, &[(repo_path.to_path_buf(), dir.to_path_buf(), branch.to_string())], None).await;
+            self.discard_uncommitted_worktrees(
+                thread_id,
+                &[(repo_path.to_path_buf(), Some(dir.to_path_buf()), Some(branch.to_string()))],
+                None,
+            )
+            .await;
         }
     }
 
