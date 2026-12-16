@@ -2516,6 +2516,10 @@ export interface ThreadSearchHit {
   thread: Thread;
   snippet?: string | null;
   matched_at?: DateTime | null;
+  /** Event sequence of the matched message; absent for title-only/browse hits and older daemons. */
+  matched_seq?: EventSeq | null;
+  /** Message id of the matched message (the find hit's `item_id`). */
+  matched_item_id?: MessageId | null;
 }
 
 export interface ThreadsSearchResult {

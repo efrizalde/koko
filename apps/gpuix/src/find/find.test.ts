@@ -8,7 +8,7 @@ import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { editorHasFocus, noteEditorFocus } from '../dock/editorFocus.ts'
 import { setNav } from '../nav/store.ts'
 import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
-import { nthMatch, stepIndex, targetOf } from './model.ts'
+import { nthMatch, resolveSearchHit, searchHitPageDirection, searchJumpTarget, stepIndex, targetOf } from './model.ts'
 import { closeFind, findCount, findDay, findKey, findRange, getFind } from './store.ts'
 import { onFindKey } from './keys.ts'
 
@@ -93,7 +93,7 @@ describe('date range and honest counts', () => {
   })
 
   test('the count uses the whole-history total, and a date-only search counts too', () => {
-    const base = { query: 'zebra', from: '', to: '', searchedKey: findKey('zebra', '', ''), status: 'done' as const, hits: [hit(1, 'message', 0)], truncated: true, total: 1234, index: 0, failure: null }
+    const base = { query: 'zebra', from: '', to: '', searchedKey: findKey('zebra', '', ''), status: 'done' as const, hits: [hit(1, 'message', 0)], hitsOffset: 0, truncated: true, total: 1234, index: 0, failure: null }
     expect(findCount(base)).toBe('1 of 1234')
     expect(findCount({ ...base, total: null })).toBe('1 of 1+')
     expect(findCount({ ...base, query: '', from: '2026-12-01', searchedKey: findKey('', '2026-12-01', ''), total: 40 })).toBe('1 of 40')
@@ -139,5 +139,38 @@ describe('⌘F', () => {
     restore?.()
     restore = setKeyPlatform('linux')
     expect(press('f', { ctrl: true })).toBe(true)
+  })
+})
+
+describe('opening a cross-thread search hit (#734)', () => {
+  test('only a message hit carries a jump target', () => {
+    expect(searchJumpTarget({ matched_seq: 42, matched_item_id: 'm1' }, ' zebra ')).toEqual({ query: 'zebra', matchedSeq: 42, matchedItemId: 'm1' })
+    expect(searchJumpTarget({}, 'zebra')).toBeNull()
+    expect(searchJumpTarget({ matched_seq: 42 }, 'zebra')).toBeNull()
+    expect(searchJumpTarget({ matched_seq: 42, matched_item_id: 'm1' }, '  ')).toBeNull()
+  })
+
+  test('the jump resolves to the first match in the matched message, not reasoning or another message', () => {
+    const hits = [
+      { ...hit(9, 'reasoning', 0), item_id: 'm1' },
+      { ...hit(9, 'message', 3), item_id: 'other' },
+      { ...hit(12, 'message', 5), item_id: 'm1' },
+      { ...hit(12, 'message', 40), item_id: 'm1' },
+    ]
+    expect(resolveSearchHit(hits, { matchedItemId: 'm1' })).toBe(2)
+    expect(resolveSearchHit(hits, { matchedItemId: 'gone' })).toBe(-1)
+  })
+
+  test('a find page says whether the matched message is earlier, later, or in its span', () => {
+    const hits = [hit(10, 'message', 0), hit(20, 'message', 0)]
+    expect(searchHitPageDirection(hits, 30)).toBe('later')
+    expect(searchHitPageDirection(hits, 5)).toBe('earlier')
+    expect(searchHitPageDirection(hits, 15)).toBe('here')
+    expect(searchHitPageDirection([], 15)).toBe('here')
+  })
+
+  test('the count names the rank inside a jump window', () => {
+    const base = { query: 'zebra', from: '', to: '', searchedKey: findKey('zebra', '', ''), status: 'done' as const, hits: [hit(90, 'message', 0)], hitsOffset: 1233, truncated: false, total: 1234, index: 0, failure: null }
+    expect(findCount(base)).toBe('1234 of 1234')
   })
 })
