@@ -420,6 +420,13 @@ expression: schema_for!(ThreadsSteerParams)
               ],
               "format": "uuid"
             },
+            "context": {
+              "description": "Provider-only context for this row (a late schedule run's timing note): the daemon puts\nit in the provider's copy in place of the row, and clients never draw it. Absent when\nthe provider gets nothing for the row, as on an on-time run.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "type": "string",
               "const": "system_row"
