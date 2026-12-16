@@ -1,9 +1,10 @@
-// Schedules on the phone (#200): every machine's schedules, each read from the daemon of the machine that keeps it, as the
+// Schedules on the phone: every machine's schedules, each read from the daemon of the machine that keeps it, as the
 // desktop's Schedules page reads them (`apps/gpuix/src/schedules/store.ts`). A machine that is away shows its last list from
-// the phone's offline copy (`listCache.ts`), marked last known, and its rows take no action until it is back. Pause, resume
-// and run now go to the keeping machine, which checks the phone's access as it does the desktop's.
+// the phone's offline copy (`listCache.ts`), marked last known, and its rows take no action until it is back. Every
+// action (pause, resume, run now, create, edit, delete, move, approve) goes to the keeping machine, which checks the
+// phone's access as it does the desktop's.
 import { useSyncExternalStore } from "react";
-import type { MachineId, Schedule, ScheduleRun } from "./protocol";
+import type { MachineId, Schedule, ScheduleDraft, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
 import { listCache } from "./listCache";
 import { problemModel, type ProblemModel } from "./problems";
 import { activeEnvironment, machineHub, onEnvironmentReset, rpc } from "./runtime";
@@ -112,4 +113,102 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
   const { holder, unavailable: _unavailable, ...saved } = schedule;
   put({ ...saved, last_run: run }, holder);
   return run;
+}
+
+function removeFrom(holder: MachineId, id: string) {
+  const list = lists[holder];
+  if (!list) return;
+  lists[holder] = { ...list, schedules: list.schedules.filter((s) => s.id !== id) };
+  listCache().put(holder, "schedules", lists[holder]!.schedules);
+  publish();
+}
+
+/** Create on the machine that will keep it. Throws what the machine said. */
+export async function createSchedule(
+  draft: ScheduleDraft,
+  keeper: MachineId,
+): Promise<Schedule> {
+  const schedule = await rpc("schedules.create", draft, keeper);
+  put(schedule, keeper);
+  return schedule;
+}
+
+/** Save an edited draft where the schedule lives. Throws what the machine said. */
+export async function saveSchedule(
+  schedule: ListedSchedule,
+  draft: ScheduleDraft,
+): Promise<Schedule> {
+  const saved = await rpc("schedules.update", { id: schedule.id, draft }, schedule.holder);
+  put(saved, schedule.holder);
+  return saved;
+}
+
+/**
+ * Move the timer (and, with a draft, the edited settings) to another machine. The row leaves the
+ * old keeper's list and joins the new one's.
+ */
+export async function moveSchedule(
+  schedule: ListedSchedule,
+  target: MachineId,
+  draft?: ScheduleDraft,
+): Promise<Schedule> {
+  const moved = await rpc(
+    "schedules.move",
+    { id: schedule.id, machine_id: target, ...(draft ? { draft } : {}) },
+    schedule.holder,
+  );
+  removeFrom(schedule.holder, schedule.id);
+  put(moved, target);
+  return moved;
+}
+
+/** Delete on the keeper. Threads its runs started stay (the daemon's default). */
+export async function deleteSchedule(schedule: ListedSchedule): Promise<void> {
+  await rpc("schedules.delete", { id: schedule.id, sessions: "keep" }, schedule.holder);
+  removeFrom(schedule.holder, schedule.id);
+}
+
+/** Approve exactly the content the hash names; a newer edit is refused by the daemon. */
+export async function approveSchedule(schedule: ListedSchedule, contentHash: string): Promise<Schedule> {
+  const approved = await rpc("schedules.approve", { id: schedule.id, content_hash: contentHash }, schedule.holder);
+  put(approved, schedule.holder);
+  return approved;
+}
+
+/** The schedule and its past runs, fresh from the keeper. */
+export async function loadScheduleRuns(
+  schedule: ListedSchedule,
+): Promise<{ schedule: Schedule; runs: ScheduleRun[] }> {
+  const result = await rpc("schedules.get", { id: schedule.id, run_limit: 50 }, schedule.holder);
+  put(result.schedule, schedule.holder);
+  return result;
+}
+
+/** Opening a schedule clears its unseen failed-run count. */
+export async function markScheduleSeen(schedule: ListedSchedule): Promise<void> {
+  if (!(schedule.unseen_failed_runs ?? 0)) return;
+  put(await rpc("schedules.mark_seen", { id: schedule.id }, schedule.holder), schedule.holder);
+}
+
+/** The daemon's next-runs preview for a draft timing: the same answer the desktop shows. */
+export async function previewSchedule(
+  timing: ScheduleTiming,
+  timeZone: string,
+  keeper: MachineId,
+): Promise<SchedulesPreviewResult> {
+  return rpc("schedules.preview", { timing, time_zone: timeZone, count: 5 }, keeper);
+}
+
+/**
+ * Whether a machine stays reachable while the others sleep: keep-reachable is on and its login
+ * item starts the daemon. False when it cannot be asked.
+ */
+export async function machineStaysOn(machineId: MachineId): Promise<boolean> {
+  try {
+    const status = await rpc("network.status", {}, machineId);
+    const reachable = status.keep_reachable;
+    return !!reachable?.enabled && (!!reachable.registered || !!reachable.running || !!reachable.external);
+  } catch {
+    return false;
+  }
 }
