@@ -648,7 +648,7 @@ async fn cancelling_a_slow_worktree_create_leaves_nothing_and_the_retry_creates_
     let marker = fixture.root.join("checkout-started");
     koko_protocol::process::write_executable(
         &hooks.join("post-checkout"),
-        &format!("#!/bin/sh\ntouch {}\nsleep 30\n", marker.display()),
+        format!("#!/bin/sh\ntouch {}\nsleep 30\n", marker.display()),
     )
     .unwrap();
     run_git(&fixture.root, &["config", "core.hooksPath", &hooks.to_string_lossy()]);
