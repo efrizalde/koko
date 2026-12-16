@@ -23,20 +23,97 @@ const SNIPPET_BEFORE: usize = 40;
 const SNIPPET_AFTER: usize = 80;
 
 /// A query folded once for matching. Matches never cross a line, as in browser find and GPUIX's `highlight`.
+///
+/// Matching is normalization-insensitive: query and text are both decomposed (NFD, after per-character
+/// lowercasing when case-insensitive), so a composed spelling finds the decomposed one and the other way
+/// round. A match must start and end where a character ends, meaning at the edge of a starter plus its
+/// combining marks (a Hangul syllable's jamo count as one character): searching an accented letter never
+/// matches the first part of a letter carrying a further mark, and a plain letter never matches inside an
+/// accented one. Both rules are read off the decomposed form alone, so which occurrences exist does not
+/// depend on how either side happened to be stored. The returned range covers
+/// the whole original character(s), however they were stored.
 pub struct FindQuery {
     raw: String,
     needle: String,
-    fold: Fold,
+    case_sensitive: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fold {
-    /// Case-sensitive.
-    Exact,
-    /// Case-insensitive with an ASCII needle: an ASCII-lowercased copy keeps every byte offset.
-    Ascii,
-    /// Case-insensitive with a non-ASCII needle: Unicode lowercase, offsets mapped back.
-    Unicode,
+/// One character of the decomposed form, remembering the original character it came from so a match maps
+/// back to whole original characters even when marks were reordered into canonical order.
+struct Decomposed {
+    ch: char,
+    origin_start: usize,
+    origin_end: usize,
+    combining_class: u8,
+}
+
+fn is_hangul_lead(ch: char) -> bool {
+    matches!(ch, '\u{1100}'..='\u{115F}' | '\u{A960}'..='\u{A97C}')
+}
+
+fn is_hangul_vowel(ch: char) -> bool {
+    matches!(ch, '\u{1160}'..='\u{11A7}' | '\u{D7B0}'..='\u{D7C6}')
+}
+
+fn is_hangul_tail(ch: char) -> bool {
+    matches!(ch, '\u{11A8}'..='\u{11FF}' | '\u{D7CB}'..='\u{D7FB}')
+}
+
+/// `text` decomposed for matching: per-character lowercase when case-insensitive (so query and text fold
+/// the same way in every position), canonical decomposition, then combining marks in canonical order.
+fn decompose(text: &str, case_sensitive: bool) -> Vec<Decomposed> {
+    fn push(out: &mut Vec<Decomposed>, origin_start: usize, origin_end: usize, part: char) {
+        out.push(Decomposed {
+            ch: part,
+            origin_start,
+            origin_end,
+            combining_class: unicode_normalization::char::canonical_combining_class(part),
+        });
+    }
+    fn decompose_one(out: &mut Vec<Decomposed>, origin_start: usize, origin_end: usize, part: char) {
+        // Hangul syllables decompose algorithmically into lead, vowel and optional tail jamo.
+        if ('\u{AC00}'..='\u{D7A3}').contains(&part) {
+            let syllable = part as u32 - 0xAC00;
+            push(out, origin_start, origin_end, char::from_u32(0x1100 + syllable / 588).expect("lead jamo"));
+            push(out, origin_start, origin_end, char::from_u32(0x1161 + (syllable % 588) / 28).expect("vowel jamo"));
+            if !syllable.is_multiple_of(28) {
+                push(out, origin_start, origin_end, char::from_u32(0x11A7 + syllable % 28).expect("tail jamo"));
+            }
+        } else {
+            unicode_normalization::char::decompose_canonical(part, |decomposed| push(out, origin_start, origin_end, decomposed));
+        }
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for (at, ch) in text.char_indices() {
+        // Lowercasing can expand one character into several (and decomposition each of those), so fold
+        // first and decompose what it produced; the origin stays the one original character.
+        if case_sensitive {
+            decompose_one(&mut out, at, at + ch.len_utf8(), ch);
+        } else {
+            for part in ch.to_lowercase() {
+                decompose_one(&mut out, at, at + ch.len_utf8(), part);
+            }
+        }
+    }
+    // Canonical ordering: each run of combining marks sorts stably by combining class.
+    let mut run_start = 0;
+    while run_start < out.len() {
+        if out[run_start].combining_class == 0 {
+            run_start += 1;
+            continue;
+        }
+        let mut run_end = run_start + 1;
+        while run_end < out.len() && out[run_end].combining_class != 0 {
+            run_end += 1;
+        }
+        out[run_start..run_end].sort_by_key(|part| part.combining_class);
+        run_start = run_end;
+    }
+    out
+}
+
+fn decomposed_string(text: &str, case_sensitive: bool) -> String {
+    decompose(text, case_sensitive).into_iter().map(|part| part.ch).collect()
 }
 
 impl FindQuery {
@@ -45,71 +122,89 @@ impl FindQuery {
         if query.is_empty() || query.contains(['\n', '\r']) {
             return None;
         }
-        let fold = if case_sensitive {
-            Fold::Exact
-        } else if query.is_ascii() {
-            Fold::Ascii
-        } else {
-            Fold::Unicode
-        };
-        let needle = match fold {
-            Fold::Exact => query.to_owned(),
-            Fold::Ascii => query.to_ascii_lowercase(),
-            Fold::Unicode => query.to_lowercase(),
-        };
-        Some(Self { raw: query.to_owned(), needle, fold })
+        Some(Self { raw: query.to_owned(), needle: decomposed_string(query, case_sensitive), case_sensitive })
     }
 
     /// Byte ranges of the non-overlapping matches in `text`, in order.
     pub fn ranges(&self, text: &str) -> Vec<(usize, usize)> {
-        let within_line = |(start, end): &(usize, usize)| !text[*start..*end].contains('\n');
-        match self.fold {
-            Fold::Exact => text.match_indices(&self.needle).map(|(at, m)| (at, at + m.len())).filter(within_line).collect(),
-            Fold::Ascii => {
-                if text.len() < self.needle.len() {
-                    return Vec::new();
-                }
-                let lowered = text.to_ascii_lowercase();
-                lowered.match_indices(&self.needle).map(|(at, m)| (at, at + m.len())).filter(within_line).collect()
+        // Pure ASCII on both sides cannot hold a combining mark or a decomposed spelling, so every
+        // position is a character edge and the literal search is already the whole rule.
+        if self.needle.is_ascii() && text.is_ascii() {
+            if self.case_sensitive {
+                return text.match_indices(&self.needle).map(|(at, m)| (at, at + m.len())).collect();
             }
-            Fold::Unicode => {
-                // `origin[i]` is the byte in `text` of the character that produced lowered byte `i`.
-                let mut lowered = String::with_capacity(text.len());
-                let mut origin = Vec::with_capacity(text.len() + 1);
-                for (at, ch) in text.char_indices() {
-                    for lower in ch.to_lowercase() {
-                        let before = lowered.len();
-                        lowered.push(lower);
-                        origin.extend(std::iter::repeat_n(at, lowered.len() - before));
-                    }
+            let lowered = text.to_ascii_lowercase();
+            return lowered.match_indices(&self.needle).map(|(at, m)| (at, at + m.len())).collect();
+        }
+        let parts = decompose(text, self.case_sensitive);
+        let mut haystack = String::with_capacity(text.len());
+        let mut byte_at = Vec::with_capacity(parts.len());
+        for part in &parts {
+            byte_at.push(haystack.len());
+            haystack.push(part.ch);
+        }
+        // Whether a match may start (or end) before each decomposed character: at a starter that does
+        // not continue a Hangul syllable. The end of the text is always an edge.
+        let edge_before = |index: usize| -> bool {
+            let part = &parts[index];
+            if part.combining_class != 0 {
+                return false;
+            }
+            if is_hangul_vowel(part.ch) && index > 0 && is_hangul_lead(parts[index - 1].ch) {
+                return false;
+            }
+            !(is_hangul_tail(part.ch) && index > 1 && is_hangul_vowel(parts[index - 1].ch) && is_hangul_lead(parts[index - 2].ch))
+        };
+        let char_index = |byte: usize| byte_at.binary_search(&byte).ok();
+        let mut ranges = Vec::new();
+        let mut from = 0;
+        while let Some(found) = haystack[from..].find(&self.needle) {
+            let start = from + found;
+            let end = start + self.needle.len();
+            let first = char_index(start);
+            let past = if end == haystack.len() { Some(parts.len()) } else { char_index(end) };
+            let whole = match (first, past) {
+                (Some(first), Some(past)) if first < past => {
+                    (first == 0 || edge_before(first)) && (past == parts.len() || edge_before(past))
                 }
-                origin.push(text.len());
-                lowered
-                    .match_indices(&self.needle)
-                    .map(|(at, m)| (origin[at], origin[at + m.len()]))
-                    .filter(|(start, end)| start < end)
-                    .filter(within_line)
-                    .collect()
+                _ => false,
+            };
+            if whole {
+                let (first, past) = (first.expect("checked"), past.expect("checked"));
+                let origin_start = parts[first..past].iter().map(|part| part.origin_start).min().expect("non-empty match");
+                let origin_end = parts[first..past].iter().map(|part| part.origin_end).max().expect("non-empty match");
+                if !text[origin_start..origin_end].contains('\n') {
+                    ranges.push((origin_start, origin_end));
+                }
+                from = end;
+            } else {
+                // A refused candidate may overlap a real match, so step one character, not past it.
+                from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
             }
         }
+        ranges
     }
 
     /// Whether a JSON document can hold a match in one of its strings. serde_json escapes only `"`, `\` and control
-    /// characters, so for a needle without those a match in a decoded string is a match in the raw text too.
+    /// characters, so for a needle without those a match in a decoded string is a match in the raw text too,
+    /// once both are decomposed the same way the matcher decomposes them.
     fn may_match_json(&self, json: &str, scratch: &mut String) -> bool {
         if self.raw.chars().any(|ch| ch == '"' || ch == '\\' || ch.is_control()) {
             return true;
         }
-        match self.fold {
-            Fold::Exact => json.contains(&self.needle),
-            Fold::Ascii => {
-                scratch.clear();
-                scratch.push_str(json);
-                scratch.make_ascii_lowercase();
-                scratch.contains(&self.needle)
+        if json.is_ascii() {
+            if !self.needle.is_ascii() {
+                return false;
             }
-            Fold::Unicode => json.to_lowercase().contains(&self.needle),
+            if self.case_sensitive {
+                return json.contains(&self.needle);
+            }
+            scratch.clear();
+            scratch.push_str(json);
+            scratch.make_ascii_lowercase();
+            return scratch.contains(&self.needle);
         }
+        decomposed_string(json, self.case_sensitive).contains(&self.needle)
     }
 }
 
@@ -475,6 +570,84 @@ mod tests {
         assert_eq!(unicode.ranges("un été chaud"), vec![(3, 8)]);
         assert!(FindQuery::new("Needle", true).unwrap().ranges(text).is_empty());
         assert!(FindQuery::new("a\nb", false).is_none());
+    }
+
+    #[test]
+    fn composed_and_decomposed_spellings_match_each_other_whole() {
+        // The same word stored composed, decomposed, and composed in capitals.
+        let text = "café cafe\u{301} CAFÉ";
+        let whole = vec![(0, 5), (6, 12), (13, 18)];
+        for query in ["café", "cafe\u{301}", "CAFÉ", "CAFE\u{301}"] {
+            assert_eq!(FindQuery::new(query, false).unwrap().ranges(text), whole, "query {query:?}");
+        }
+        // Case-sensitive and case-insensitive agree on which occurrences exist.
+        assert_eq!(FindQuery::new("café", true).unwrap().ranges(text), vec![(0, 5), (6, 12)]);
+        assert_eq!(FindQuery::new("cafe\u{301}", true).unwrap().ranges(text), vec![(0, 5), (6, 12)]);
+        // Marks stored out of canonical order still match, and the range covers every original byte.
+        assert_eq!(FindQuery::new("a\u{300}\u{315}", true).unwrap().ranges("a\u{315}\u{300}"), vec![(0, 5)]);
+        // A match never crosses a line, in either spelling.
+        assert_eq!(FindQuery::new("café", false).unwrap().ranges("café\ncafe\u{301}"), vec![(0, 5), (6, 12)]);
+        assert!(FindQuery::new("café", false).unwrap().ranges("caf\né").is_empty());
+    }
+
+    #[test]
+    fn a_query_never_matches_the_first_part_of_a_longer_character() {
+        // An accented letter carrying a further mark, composed and decomposed.
+        for text in ["ế", "e\u{302}\u{301}"] {
+            assert!(FindQuery::new("ê", false).unwrap().ranges(text).is_empty(), "text {text:?}");
+            assert!(FindQuery::new("e\u{302}", false).unwrap().ranges(text).is_empty(), "text {text:?}");
+        }
+        // A plain letter does not match inside an accented one, in either spelling or case mode.
+        for case_sensitive in [true, false] {
+            assert!(FindQuery::new("e", case_sensitive).unwrap().ranges("café cafe\u{301}").is_empty());
+        }
+        // A letter with a mark that has no composed form is still one character.
+        assert!(FindQuery::new("q", true).unwrap().ranges("q\u{301}").is_empty());
+        assert_eq!(FindQuery::new("q\u{301}", true).unwrap().ranges("q\u{301}"), vec![(0, 3)]);
+        // A Hangul syllable without its tail does not match inside the syllable with one, and the
+        // jamo spelling of a whole syllable matches the composed one whole.
+        assert!(FindQuery::new("가", false).unwrap().ranges("각").is_empty());
+        assert!(FindQuery::new("\u{1100}\u{1161}", false).unwrap().ranges("각").is_empty());
+        assert!(FindQuery::new("\u{1100}\u{1161}", false).unwrap().ranges("\u{1100}\u{1161}\u{11a8}").is_empty());
+        assert_eq!(FindQuery::new("가", false).unwrap().ranges("\u{1100}\u{1161}"), vec![(0, 6)]);
+        assert_eq!(FindQuery::new("\u{1100}\u{1161}\u{11a8}", false).unwrap().ranges("각"), vec![(0, 3)]);
+        // A lone mark does not match inside a character, and case folding that adds a mark
+        // (İ folds to i plus a combining dot) does not let the plain letter match either.
+        assert!(FindQuery::new("\u{301}", true).unwrap().ranges("café").is_empty());
+        assert!(FindQuery::new("i", false).unwrap().ranges("İ").is_empty());
+        assert_eq!(FindQuery::new("İ", false).unwrap().ranges("i\u{307}"), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn offsets_and_snippets_stay_correct_around_decomposed_matches() {
+        let query = FindQuery::new("café", false).unwrap();
+        let origin = Origin {
+            seq: 7,
+            turn_id: TurnId::nil(),
+            part: ThreadFindPart::Message,
+            item_id: "m".into(),
+            role: ThreadFindRole::Assistant,
+            at: DateTime::UNIX_EPOCH,
+        };
+        let mut out = Collector { hits: Vec::new(), offset: 0, limit: 10, total: 0 };
+        // Emoji (2 UTF-16 units), then the decomposed spelling (5 units), then the composed (4).
+        part_hits(&query, "😀 cafe\u{301} café", &origin, &mut out);
+        assert_eq!(out.hits.iter().map(|hit| (hit.offset, hit.length)).collect::<Vec<_>>(), vec![(3, 5), (9, 4)]);
+        assert_eq!(out.hits[0].snippet, "😀 cafe\u{301} café");
+    }
+
+    #[test]
+    fn the_json_prefilter_sees_through_normalization() {
+        let mut scratch = String::new();
+        let decomposed = FindQuery::new("cafe\u{301}", false).unwrap();
+        assert!(decomposed.may_match_json("{\"output\":\"café\"}", &mut scratch));
+        let composed = FindQuery::new("café", false).unwrap();
+        assert!(composed.may_match_json("{\"output\":\"cafe\u{301}\"}", &mut scratch));
+        assert!(!composed.may_match_json("{\"output\":\"tea\"}", &mut scratch));
+        // A query whose decomposed form is ASCII still finds its composed spelling in stored JSON.
+        let kelvin = FindQuery::new("K", true).unwrap();
+        assert!(kelvin.may_match_json("{\"output\":\"\u{212a}\"}", &mut scratch));
+        assert_eq!(kelvin.ranges("\u{212a}"), vec![(0, 3)]);
     }
 
     #[test]
