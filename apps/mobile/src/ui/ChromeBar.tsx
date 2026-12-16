@@ -12,10 +12,13 @@
 //            solid only over the bottom safe area.
 //   top      solid over the status bar, a long eased ramp across the header,
 //            dissolving TOP_FADE (20 pt) below it.
-//   iOS      system chrome blur + `chrome` tint through that mask (100 %
-//            `background` with Reduce Transparency). The top bar's material
-//            fades in over the first 8 pt of scroll, on the UI thread.
+//   iOS      system chrome blur + `chrome` tint through that mask. The top
+//            bar's material fades in over the first 8 pt of scroll, on the
+//            UI thread.
 //   Android  `background` through the same ramp (no blur to sample).
+//   Either platform, Reduce Transparency or Increase Contrast (see
+//   `useMaterial`) replaces the ramp with a solid fill and a defined edge at
+//   the bar's inner boundary; layout and hit targets do not move.
 import MaskedView from "@react-native-masked-view/masked-view";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
@@ -29,7 +32,6 @@ import {
   type PropsWithChildren,
 } from "react";
 import {
-  AccessibilityInfo,
   Dimensions,
   Platform,
   StyleSheet,
@@ -45,6 +47,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
+import { useMaterial } from "./useMaterial";
 
 /** The least a bottom bar's ramp runs, when the bar itself is short. */
 export const EDGE_FADE = 48;
@@ -54,18 +57,6 @@ export const TOP_FADE = 20;
 // is barely veiled until close to the edge.
 const RAMP_STOPS = [0, 0.3, 0.6, 0.85, 1] as const;
 const RAMP_ALPHA = ["00", "14", "4D", "B3", "FF"] as const;
-
-/** iOS "Reduce Transparency": draw bars opaque. */
-export function useReduceTransparency() {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(setReduced);
-    const sub = AccessibilityInfo.addEventListener("reduceTransparencyChanged", setReduced);
-    return () => sub.remove();
-  }, []);
-  return reduced;
-}
 
 /**
  * Leading space the iPadOS window controls (● ● ●) take in a custom header.
@@ -127,7 +118,7 @@ export function ChromeBar({
 }>) {
   const { colors, dark } = useTheme();
   const insets = useSafeAreaInsets();
-  const reduceTransparency = useReduceTransparency();
+  const materialPref = useMaterial();
   const windowControls = useWindowControlsInset();
   const { publish } = useContext(ChromeContext);
   const top = edge === "top";
@@ -136,10 +127,8 @@ export function ChromeBar({
     return { opacity: interpolate(scrollY.get(), [0, 8], [0, 1], "clamp") };
   });
   const ios = Platform.OS === "ios";
-  const fill = ios ? (
-    reduceTransparency ? (
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: colors[tone] }]} />
-    ) : (
+  const fill =
+    ios && !materialPref.solid ? (
       <>
         <BlurView
           intensity={80}
@@ -148,8 +137,7 @@ export function ChromeBar({
         />
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.chrome }]} />
       </>
-    )
-  ) : null;
+    ) : null;
   // One mask for both platforms: solid only over the safe area at the screen's
   // edge, an eased ramp across the rest of the bar (inside a bottom bar; across
   // and just past a top bar).
@@ -177,7 +165,26 @@ export function ChromeBar({
     top: 0,
     bottom: top ? -TOP_FADE : 0,
   };
-  const material = fill ? (
+  // A solid fill stops at the bar's own boundary: the ramp region reaches
+  // TOP_FADE past a top bar only so the material can dissolve there, and an
+  // opaque strip would cover content the list insets do not account for.
+  const material = materialPref.solid ? (
+    <View pointerEvents="none" style={{ ...region, bottom: 0 }}>
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: colors[tone] }]} />
+      {materialPref.edge && (
+        <View
+          style={{
+            position: "absolute",
+            start: 0,
+            end: 0,
+            height: 1,
+            ...(top ? { bottom: 0 } : { top: 0 }),
+            backgroundColor: colors.muted,
+          }}
+        />
+      )}
+    </View>
+  ) : fill ? (
     <MaskedView pointerEvents="none" style={region} maskElement={shape("#000000")}>
       {fill}
     </MaskedView>
@@ -203,8 +210,13 @@ export function ChromeBar({
         style,
       ]}
     >
-      {/* Top bars start clear and fill as content scrolls under them. */}
-      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, top ? reveal : null]}>
+      {/* Top bars start clear and fill as content scrolls under them. A solid
+          material is present from the start: fading it in would put text
+          over moving content for the users who asked for solid surfaces. */}
+      <Animated.View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, top && !materialPref.solid ? reveal : null]}
+      >
         {material}
       </Animated.View>
       {children}
