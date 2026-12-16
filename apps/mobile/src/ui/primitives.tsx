@@ -135,6 +135,7 @@ export function Icon({
 export function Tap({
   children,
   onPress,
+  onPressIn,
   onLongPress,
   label,
   hint,
@@ -147,6 +148,8 @@ export function Tap({
   static: isStatic = false,
 }: PropsWithChildren<{
   onPress?: (event: GestureResponderEvent) => void;
+  /** The finger landed, before the press ends: a thread row starts warming here. */
+  onPressIn?: () => void;
   onLongPress?: (event: GestureResponderEvent) => void;
   label: string;
   hint?: string;
@@ -180,7 +183,10 @@ export function Tap({
       disabled={disabled}
       onPress={onPress}
       onLongPress={onLongPress}
-      onPressIn={() => setPressed(true)}
+      onPressIn={() => {
+        setPressed(true);
+        onPressIn?.();
+      }}
       onPressOut={() => setPressed(false)}
       // Trackpad/pointer feedback on iPad; touch devices never fire these.
       onHoverIn={() => setHovered(true)}

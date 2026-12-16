@@ -2568,7 +2568,30 @@ pub struct ThreadRecapState {
 }
 method!(ThreadRecapGet, "threads.recap.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadRecapState);
 method!(ThreadRecapGenerate, "threads.recap.generate", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadRecapState);
-method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), QueuedMessage, ThreadsSendResult);
+/// A steer into a thread's running turn: a [`QueuedMessage`] plus the turn it
+/// means to join. With `expected_turn_id` set, the daemon refuses the steer
+/// before recording it (a conflict problem, subject `steer_turn_ended`) when
+/// that turn is no longer running or a different turn is, instead of letting
+/// the message become a follow-up ahead of the client's queued order; the
+/// client then queues it behind its follow-ups. Absent, the steer behaves as
+/// it always has. An older daemon ignores the unknown field and answers as
+/// today; on `queue.add` the field is likewise ignored, never an error.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsSteerParams {
+    pub id: MessageId,
+    pub thread_id: ThreadId,
+    pub message: UserMessage,
+    /// The running turn this steer intends to join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_turn_id: Option<TurnId>,
+}
+impl ThreadsSteerParams {
+    /// The message alone, as the queue and the transcript record it.
+    pub fn queued_message(&self) -> QueuedMessage {
+        QueuedMessage { id: self.id, thread_id: self.thread_id, message: self.message.clone() }
+    }
+}
+method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), ThreadsSteerParams, ThreadsSendResult);
 method!(SubagentsSend, "subagents.send", Some(Scope::OrchestrationOperate), QueuedMessage, SubagentMessage);
 method!(SubagentsMessages, "subagents.messages", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Vec<SubagentMessage>);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3128,6 +3151,18 @@ fn default_true() -> bool {
 method!(TerminalsSubscribe, "terminals.subscribe", Some(Scope::TerminalOperate), TerminalsSubscribeParams, Empty);
 method!(TerminalsUnsubscribe, "terminals.unsubscribe", Some(Scope::TerminalOperate), TerminalsCloseParams, Empty);
 
+/// Whether this connection wants `terminal.activity` reports (#655). A desktop
+/// in Light background sync turns them off for a computer nobody has opened
+/// yet, so its terminals cost nothing until it is shown; turning them back on
+/// resumes reports from then on (nothing missed is replayed). Per connection:
+/// a reconnect starts enabled again, as every client did before. Daemons that
+/// have it list `terminals.activity.v1` in `daemon.info` features.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsActivitySetParams {
+    pub enabled: bool,
+}
+method!(TerminalsActivitySet, "terminals.activity.set", Some(Scope::TerminalOperate), TerminalsActivitySetParams, Empty);
+
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
 /// lists show when `secret_like` is set; `command` is the text as typed, for
@@ -3227,7 +3262,8 @@ pub enum TerminalActivityKind {
 
 /// Params of the `terminal.activity` notification: sent to every client that
 /// may operate terminals, subscribed or not, so a background terminal can
-/// still announce that it finished. Name and exit code only, never output.
+/// still announce that it finished, unless the connection turned reports off
+/// with `terminals.activity.set` (#655). Name and exit code only, never output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalActivityNotification {
     pub terminal_id: TerminalId,
@@ -5977,6 +6013,15 @@ pub struct FilesSearchParams {
     /// Daemons listing [`crate::network::features::FILES_THREAD_ROOT_V1`] read it; older ones search the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// Opaque id of the composer panel searching. A newer search from the
+    /// same connection and panel cancels the previous in-flight one, which
+    /// then answers with an empty result; other panels stay independent.
+    /// Results come from a workspace index cached for up to three seconds,
+    /// so a new file appears at the latest on the first query after that
+    /// entry expires; every delivered path is re-checked live, so a cached
+    /// index never shows a deleted, refused, or permission-revoked path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
 }
 fn default_files_limit() -> u32 {
     30
@@ -6014,6 +6059,9 @@ pub enum FileEntryKind {
 }
 
 /// List one directory of a project (directories first, then files, sorted by name).
+/// A listing may be reused for up to three seconds, so a new file appears at
+/// the latest on the first listing after its directory entry expires; path,
+/// type, and ancestor listing permission are re-checked on every delivery.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesListParams {
     pub project_id: ProjectId,
@@ -8096,6 +8144,7 @@ registry!(
     TerminalsClose,
     TerminalsSubscribe,
     TerminalsUnsubscribe,
+    TerminalsActivitySet,
     SettingsGet,
     SettingsUpdate,
     ComputerStatusGet,

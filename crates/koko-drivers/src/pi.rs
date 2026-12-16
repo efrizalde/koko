@@ -202,9 +202,59 @@ pub(crate) async fn omp_catalog(bin: &std::path::Path, context: &ProbeContext) -
     omp_models_from_json(&output)
 }
 
+/// Context windows omp reported, by selector. A later launch derives the
+/// small-window keep-recent amount from them; a model this daemon has not
+/// seen yet keeps omp's default until the next launch.
+static OMP_KNOWN_WINDOWS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u64>>> = std::sync::LazyLock::new(Default::default);
+
+/// omp's default recent-history amount kept verbatim beside a summary
+/// (`compaction.keepRecentTokens`).
+const OMP_DEFAULT_KEEP_RECENT_TOKENS: u64 = 20_000;
+
+/// The overlay values for an omp launch: Koko's fixed threshold when set,
+/// plus a scaled keep-recent amount when the model's trigger line is at or
+/// below the default keep amount. Without a threshold the trigger is the
+/// window less omp's reserve (the larger of 16,384 and 15% of the window,
+/// capped at half the window through a fixed threshold). `None` keep leaves omp's default, and an
+/// explicit user keep-recent value is never scaled over.
+fn omp_compaction_overlay(model: Option<&str>, threshold_tokens: Option<u64>, explicit_keep_recent: bool) -> (Option<u64>, Option<u64>) {
+    let window = model.and_then(|model| OMP_KNOWN_WINDOWS.lock().ok()?.get(model).copied()).filter(|window| *window > 0);
+    let Some(window) = window else { return (threshold_tokens, None) };
+    let (threshold, trigger) = match threshold_tokens {
+        Some(tokens) if tokens < window => (Some(tokens), tokens),
+        _ => {
+            // The reserve can eat most of a small window; cap it at half
+            // the window (a fixed threshold at the other half) so the
+            // trigger line leaves room to summarize against.
+            let reserve = (window * 15 / 100).max(16_384);
+            if reserve > window / 2 { (Some(window / 2), window / 2) } else { (threshold_tokens, window - reserve) }
+        }
+    };
+    let keep = if explicit_keep_recent { None } else { crate::scaled_keep_recent(trigger, OMP_DEFAULT_KEEP_RECENT_TOKENS) };
+    if let Some(keep) = keep {
+        tracing::info!(model, window, trigger, keep, "small window: scaling omp keep-recent so compaction leaves output room");
+    }
+    // A capped-reserve threshold only exists to make the scaled keep usable;
+    // without scaling (explicit user keep) leave omp's own trigger alone.
+    if keep.is_none() && threshold != threshold_tokens {
+        return (threshold_tokens, None);
+    }
+    (threshold, keep)
+}
+
 pub(crate) fn omp_models_from_json(output: &[u8]) -> Option<Vec<ProviderModel>> {
     let value = serde_json::from_slice::<Value>(output).ok()?;
     let items = value.get("models").and_then(Value::as_array)?;
+    if let Ok(mut known) = OMP_KNOWN_WINDOWS.lock() {
+        for item in items {
+            if let (Some(id), Some(window)) = (
+                item.get("selector").and_then(Value::as_str),
+                item.get("contextWindow").and_then(Value::as_u64).filter(|window| *window > 0),
+            ) {
+                known.insert(id.to_string(), window);
+            }
+        }
+    }
     let mut models: Vec<ProviderModel> = items
         .iter()
         .filter_map(|item| {
@@ -367,10 +417,21 @@ impl AgentDriver for PiDriver {
         if let Some(extension) = &extension {
             extension.configure(&mut cmd, config.native_tool_bridge.as_ref());
         }
-        // Only OMP has a fixed token trigger (`compaction.thresholdTokens`); Pi's is a reserve.
-        let compaction_overlay = match (self.flavor, config.compaction.auto_compact_tokens) {
-            (Flavor::Omp, Some(tokens)) => Some(extension::CompactionOverlay::new(tokens)?),
-            _ => None,
+        // Only OMP takes a launch overlay (`--config`): its fixed token
+        // trigger (`compaction.thresholdTokens`) and, on a small window, a
+        // scaled `compaction.keepRecentTokens`. Pi exposes keep-recent only
+        // in its settings files, which Koko never edits, so Pi keeps its own
+        // value. An explicit user keep-recent in omp's config is respected.
+        let compaction_overlay = match self.flavor {
+            Flavor::Omp => {
+                let explicit = extension::explicit_keep_recent(&config.cwd, &config.env);
+                let (threshold, keep) = omp_compaction_overlay(config.model.as_deref(), config.compaction.auto_compact_tokens, explicit);
+                match (threshold, keep) {
+                    (None, None) => None,
+                    _ => Some(extension::CompactionOverlay::new(threshold, keep)?),
+                }
+            }
+            Flavor::Pi => None,
         };
         if let Some(overlay) = &compaction_overlay {
             overlay.configure(&mut cmd);
@@ -1499,7 +1560,7 @@ impl PiSession {
             if let (Some(id), Some(command)) = (tool_call_id, frame.pointer("/args/command").and_then(Value::as_str))
                 && (st.bash_commands.contains_key(id) || st.bash_commands.len() < MAX_ACTIVE_TOOLS)
             {
-                st.bash_commands.insert(id.to_string(), first_line(command));
+                st.bash_commands.insert(id.to_string(), first_line(crate::background_command_label(command.trim_start())));
             }
             let known_command = tool_call_id.and_then(|id| st.bash_commands.get(id)).map(String::as_str);
             let Some(task) = omp_background_process(frame, known_command) else { return };
@@ -2074,7 +2135,7 @@ fn omp_background_process(frame: &Value, known_command: Option<&str>) -> Option<
     let command = args
         .get("command")
         .and_then(Value::as_str)
-        .map(first_line)
+        .map(|command| first_line(crate::background_command_label(command.trim_start())))
         .filter(|value| !value.is_empty())
         .or_else(|| known_command.filter(|value| !value.is_empty()).map(str::to_string));
     let detail_root = frame.pointer("/partialResult/details").or_else(|| frame.pointer("/result/details")).or_else(|| frame.get("details"));
@@ -2608,6 +2669,29 @@ pub(crate) mod tests {
     const OMP_ANTIGRAVITY_MODELS: &str = include_str!("../tests/fixtures/omp-models-antigravity.json");
 
     #[test]
+    fn a_small_omp_window_scales_keep_recent_below_the_trigger_line() {
+        let catalog = br#"{"models":[
+            {"selector":"vendor/small-32k","provider":"vendor","name":"Small","contextWindow":32768},
+            {"selector":"vendor/large","provider":"vendor","name":"Large","contextWindow":200000},
+            {"selector":"vendor/tiny-16k","provider":"vendor","name":"Tiny","contextWindow":16384}
+        ]}"#;
+        omp_models_from_json(catalog).unwrap();
+        // 32K window: reserve 16,384, trigger 16,384, default keep 20K
+        // would starve output, so keep halves the trigger.
+        assert_eq!(omp_compaction_overlay(Some("vendor/small-32k"), None, false), (None, Some(8192)));
+        // Large window and unknown model: omp's defaults, untouched.
+        assert_eq!(omp_compaction_overlay(Some("vendor/large"), None, false), (None, None));
+        assert_eq!(omp_compaction_overlay(Some("vendor/never-seen"), None, false), (None, None));
+        assert_eq!(omp_compaction_overlay(None, Some(100_000), false), (Some(100_000), None));
+        // 16K window: the reserve eats the window, so the threshold halves
+        // it and keep halves that trigger.
+        assert_eq!(omp_compaction_overlay(Some("vendor/tiny-16k"), None, false), (Some(8192), Some(4096)));
+        // An explicit user keep-recent value is respected, never scaled over.
+        assert_eq!(omp_compaction_overlay(Some("vendor/small-32k"), None, true), (None, None));
+        assert_eq!(omp_compaction_overlay(Some("vendor/tiny-16k"), None, true), (None, None));
+    }
+
+    #[test]
     fn omp_catalog_keeps_antigravity_models_and_their_efforts() {
         let models = omp_models_from_json(OMP_ANTIGRAVITY_MODELS.as_bytes()).unwrap();
         assert_eq!(models.len(), 21);
@@ -2929,6 +3013,16 @@ pub(crate) mod tests {
         assert_eq!(progress.stats.tool_uses, Some(7));
         assert_eq!(progress.stats.token_count, Some(1234));
         assert_eq!(progress.stats.duration_ms, Some(2500));
+    }
+
+    #[test]
+    fn labels_omp_background_here_strings() {
+        let frame = json!({
+            "type": "tool_execution_update", "toolCallId": "shell", "toolName": "bash",
+            "args": { "command": "@'\ninput\n'@ | python -" },
+            "partialResult": { "details": { "async": { "state": "running", "jobId": "42", "type": "bash" } } }
+        });
+        assert_eq!(omp_background_process(&frame, None).unwrap().title, "python -");
     }
 
     #[test]

@@ -440,6 +440,8 @@ export type ListRowProps = {
   /** Greyed but still pressable: a machine that is offline and shown from its cache. */
   dimmed?: boolean;
   onPress?: () => void;
+  /** The finger landed, before the press ends: a thread row starts warming here. */
+  onPressIn?: () => void;
   /** Accessible name when the title alone says too little. */
   label?: string;
   /** Long-press actions (iOS native context menu, Android themed menu). */
@@ -474,6 +476,7 @@ export function ListRow(props: ListRowProps) {
     disabled,
     dimmed,
     onPress,
+    onPressIn,
     label,
     menu,
     menuTitle,
@@ -606,6 +609,7 @@ export function ListRow(props: ListRowProps) {
             disabled={disabled}
             feedback="highlight"
             onPress={onPress}
+            onPressIn={onPressIn}
             onLongPress={onLongPress}
             style={{ backgroundColor: background }}
           >
@@ -622,6 +626,7 @@ export function ListRow(props: ListRowProps) {
         disabled={disabled}
         feedback="highlight"
         onPress={onPress}
+        onPressIn={onPressIn}
         style={{ backgroundColor: background }}
       >
         {body}

@@ -112,6 +112,10 @@ pub mod features {
     /// `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree) rather than the
     /// project root. A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const FILES_THREAD_ROOT_V1: &str = "files.thread_root.v1";
+    /// `terminals.activity.set`: a connection may turn `terminal.activity`
+    /// reports off for itself (#655, Light background sync). A daemon feature
+    /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
+    pub const TERMINALS_ACTIVITY_V1: &str = "terminals.activity.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.

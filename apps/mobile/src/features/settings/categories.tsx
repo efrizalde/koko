@@ -23,9 +23,14 @@ import { GeneralSettings } from "./General";
 import { IntegrationsSettings } from "./Integrations";
 import { SystemSettings } from "./System";
 import { UsageSettings } from "./Usage";
+import { BottomBarSettings } from "./BottomBar";
+import { BOTTOM_BAR_SECTIONS } from "../BottomBar";
+import { useBottomBarPrefs } from "../../state/bottomBar";
+import { bottomBarLayout } from "../../state/bottomBarModel";
 
 export type CategoryId =
   | "appearance"
+  | "bottombar"
   | "computers"
   | "updates"
   | "general"
@@ -42,6 +47,7 @@ export type Category = { id: CategoryId; title: string; icon: IconName; subtitle
 
 export const TITLES: Record<CategoryId, string> = {
   appearance: "Appearance",
+  bottombar: "Bottom bar",
   computers: "Machines",
   updates: "App updates",
   general: "General",
@@ -63,6 +69,10 @@ export const categoryOf = (value: string | undefined): CategoryId =>
 export function useCategories(): { phone: Category[]; computer: Category[]; computerName: string } {
   const app = useApp();
   const { appearance } = useTheme();
+  const { prefs: bottomBarPrefs } = useBottomBarPrefs();
+  const bottomBarShown = bottomBarLayout(bottomBarPrefs).bar
+    .map((id) => BOTTOM_BAR_SECTIONS[id].short)
+    .join(", ");
   const { textScale } = useTextScale();
   const { settings } = useSettings();
   const { accounts, loaded } = useAccounts();
@@ -75,6 +85,14 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
   const connection = !environment ? "Not connected" : shown === "open" ? "Connected" : shown === "connecting" ? "Connecting" : shown === "reconnecting" ? "Reconnecting…" : "Offline";
   const phone: Category[] = [
     { id: "appearance", title: TITLES.appearance, icon: "circle.lefthalf.filled", subtitle: textScale === 1 ? APPEARANCE_LABELS[appearance] : `${APPEARANCE_LABELS[appearance]} · Text ${textScaleLabel(textScale)}` },
+    {
+      id: "bottombar",
+      title: TITLES.bottombar,
+      icon: "house",
+      subtitle: bottomBarShown
+        ? `Home, Threads, ${bottomBarShown}, More`
+        : "Home, Threads, More",
+    },
     {
       id: "computers",
       title: TITLES.computers,
@@ -113,6 +131,8 @@ export function SettingsBody({ category }: { category: CategoryId }): ReactNode 
   switch (category) {
     case "appearance":
       return <AppearanceSettings />;
+    case "bottombar":
+      return <BottomBarSettings />;
     case "computers":
       return <MachinesSettings />;
     case "updates":

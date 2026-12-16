@@ -147,3 +147,40 @@ test("exporting a table preserves a formula's raw TeX in every format", () => {
   assert.equal(cellText("**$a*b$**"), "$a*b$");
   assert.equal(cellHtml("$a<b$"), "$a&lt;b$");
 });
+
+test("checkbox cells copy their state to CSV, spreadsheet and HTML, Markdown unchanged", () => {
+  const source = [
+    "| Task | Done |",
+    "| --- | --- |",
+    '| Ship | <input type="checkbox" checked> |',
+    '| Wait | <input type="checkbox"> |',
+  ].join("\n");
+  const table = onlyTable(source);
+  assert.equal(tableCsv(table), "Task,Done\r\nShip,[x]\r\nWait,[ ]");
+  assert.equal(tableTsv(table), "Task\tDone\nShip\t[x]\nWait\t[ ]");
+  const html = tableCopyPayload(table, "html");
+  assert.equal(html.text, tableTsv(table));
+  assert.ok(html.html.includes("<td>[x]</td>"), html.html);
+  assert.ok(html.html.includes("<td>[ ]</td>"), html.html);
+  assert.equal(tableMarkdown(table), source);
+});
+
+test("checkbox state reads the checked attribute in any spelling, beside a label", () => {
+  assert.equal(cellText('<INPUT CHECKED type="checkbox" disabled> Ship'), "[x] Ship");
+  assert.equal(cellText("<input type='checkbox' checked='' /> Ship"), "[x] Ship");
+  assert.equal(cellText("<input type=checkbox checked=checked>Ship"), "[x] Ship");
+  assert.equal(cellText('<input type="checkbox" data-note="checked"> Ship'), "[ ] Ship");
+  assert.equal(cellHtml('<input type="checkbox" checked> Ship'), "[x] Ship");
+});
+
+test("a task-list item in a cell is not double-marked and other inputs leak nothing", () => {
+  const table = onlyTable(
+    ["| Task | Done |", "| --- | --- |", "| Ship | - [x] shipped |", '| Wait | <input type="text" value="secret"> |'].join("\n"),
+  );
+  const csv = tableCsv(table);
+  assert.equal(csv.match(/\[x\]/g).length, 1, csv);
+  assert.ok(!csv.includes("secret"), csv);
+  assert.ok(!tableHtml(table).includes("secret"));
+  // A checkbox written as code stays literal text, not a state.
+  assert.equal(cellText('`<input type="checkbox" checked>`'), '<input type="checkbox" checked>');
+});
