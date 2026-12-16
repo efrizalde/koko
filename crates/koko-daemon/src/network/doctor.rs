@@ -62,6 +62,21 @@ fn keep_reachable_checks(state: &AppState) -> Vec<DoctorCheck> {
     checks
 }
 
+/// Whether timeouts and grace periods can count awake time only (#600), or fall back to
+/// the wall clock for want of sleep evidence on this platform.
+fn sleep_evidence_check() -> DoctorCheck {
+    match super::wake_watch::sleep_evidence() {
+        Some(evidence) => pass("sleep.evidence", format!("Sleep is recorded by the {evidence}; timeouts count awake time only"), None),
+        None => check(
+            "sleep.evidence",
+            DoctorStatus::Warn,
+            "This platform reports no sleep record; timeouts and grace periods fall back to the wall clock",
+            Some("After the computer sleeps, reconnects may wait for the usual backoff instead of resuming at once."),
+            None,
+        ),
+    }
+}
+
 /// Run the checks. `only` limits the per-peer checks to one machine and skips the machine-wide ones.
 pub async fn report(state: &AppState, only: Option<&str>) -> DoctorReport {
     let network = &state.network;
@@ -141,6 +156,7 @@ pub async fn report(state: &AppState, only: Option<&str>) -> DoctorReport {
             _ => {}
         }
         checks.extend(keep_reachable_checks(state));
+        checks.push(sleep_evidence_check());
         if !membership.has_network() {
             checks.push(check(
                 "membership.self_member",
@@ -362,5 +378,18 @@ mod tests {
         let bad = check("x", DoctorStatus::Warn, "hmm", Some("do something"), Some("m1"));
         assert_eq!(bad.next_step.as_deref(), Some("do something"));
         assert_eq!(bad.machine_id.as_deref(), Some("m1"));
+    }
+
+    #[test]
+    fn the_sleep_evidence_check_names_the_fallback_when_there_is_none() {
+        let check = sleep_evidence_check();
+        assert_eq!(check.id, "sleep.evidence");
+        match super::super::wake_watch::sleep_evidence() {
+            Some(_) => assert_eq!(check.status, DoctorStatus::Pass),
+            None => {
+                assert_eq!(check.status, DoctorStatus::Warn);
+                assert!(check.title.contains("fall back to the wall clock"), "{}", check.title);
+            }
+        }
     }
 }
