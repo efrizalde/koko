@@ -2223,7 +2223,7 @@ mod tests {
         (origin_dir, origin, clone_dir, clone, start)
     }
 
-    async fn commit_file(repo: &Repo, dir: &Path, name: &str, text: &str, message: &str) -> String {
+    async fn commit_named_file(repo: &Repo, dir: &Path, name: &str, text: &str, message: &str) -> String {
         std::fs::write(dir.join(name), text).unwrap();
         repo.git(&["add", "."]).await.unwrap();
         repo.git(&["commit", "-q", "-m", message]).await.unwrap();
@@ -2233,7 +2233,7 @@ mod tests {
     #[tokio::test]
     async fn a_base_only_behind_starts_at_the_fetched_remote_tip_without_moving_local() {
         let (origin_dir, origin, _clone_dir, clone, start) = clone_with_origin().await;
-        let fresh = commit_file(&origin, origin_dir.path(), "b.txt", "two\n", "second").await;
+        let fresh = commit_named_file(&origin, origin_dir.path(), "b.txt", "two\n", "second").await;
         let bound = std::time::Duration::from_secs(10);
         // With the fetch on, the start is the newest remote commit and the
         // local branch stays where it was.
@@ -2242,7 +2242,7 @@ mod tests {
         // Comparisons use the same remote tip while the local base is behind.
         assert_eq!(clone.comparison_base("main").await.as_deref(), Some(fresh.as_str()));
         // With the fetch off, no fetch happens and the local branch stands.
-        let newer = commit_file(&origin, origin_dir.path(), "c.txt", "three\n", "third").await;
+        let newer = commit_named_file(&origin, origin_dir.path(), "c.txt", "three\n", "third").await;
         assert_eq!(clone.fresh_base_start("main", false, bound).await, "main");
         assert_eq!(clone.rev_parse("refs/remotes/origin/main").await.unwrap(), fresh, "the remote-tracking ref did not move");
         assert_ne!(fresh, newer);
@@ -2253,11 +2253,11 @@ mod tests {
         let (origin_dir, origin, clone_dir, clone, _start) = clone_with_origin().await;
         let bound = std::time::Duration::from_secs(10);
         // Unpushed local commits: the local tip wins even after a fetch.
-        let local = commit_file(&clone, &clone_dir.path().join("clone"), "local.txt", "mine\n", "local").await;
+        let local = commit_named_file(&clone, &clone_dir.path().join("clone"), "local.txt", "mine\n", "local").await;
         assert_eq!(clone.fresh_base_start("main", true, bound).await, local);
         // Diverged: the remote moved too, and the local tip still wins, for
         // the start and for comparisons.
-        commit_file(&origin, origin_dir.path(), "theirs.txt", "theirs\n", "theirs").await;
+        commit_named_file(&origin, origin_dir.path(), "theirs.txt", "theirs\n", "theirs").await;
         assert_eq!(clone.fresh_base_start("main", true, bound).await, local);
         assert_eq!(clone.comparison_base("main").await.as_deref(), Some(local.as_str()));
     }
@@ -2265,7 +2265,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_remote_still_starts_from_the_last_fetched_tip() {
         let (origin_dir, origin, _clone_dir, clone, _start) = clone_with_origin().await;
-        let fresh = commit_file(&origin, origin_dir.path(), "b.txt", "two\n", "second").await;
+        let fresh = commit_named_file(&origin, origin_dir.path(), "b.txt", "two\n", "second").await;
         let bound = std::time::Duration::from_secs(10);
         assert_eq!(clone.fresh_base_start("main", true, bound).await, fresh);
         // The remote goes away: the fetch fails silently and the last
