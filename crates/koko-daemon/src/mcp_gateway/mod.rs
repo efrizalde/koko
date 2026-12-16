@@ -542,22 +542,22 @@ impl McpGateway {
                 return Err(Self::stale_start(&server.name));
             }
             let connection = Connection::open(endpoint, timeout).await?;
-            let generation = connection.tools_changed_generation();
+            let listed_generation = connection.tools_changed_generation();
             match tokio::time::timeout(timeout, connection.list_tools()).await {
-                Ok(Ok(tools)) => Ok((connection, tools, generation)),
+                Ok(Ok(tools)) => Ok((connection, tools, listed_generation)),
                 Ok(Err(error)) => Err(connection.explain(error).await),
                 Err(_) => Err(connection.explain(anyhow!("The server didn't list its tools within {} seconds.", timeout.as_secs())).await),
             }
         }
         .await;
         match opened {
-            Ok((connection, tools, generation)) => {
+            Ok((connection, tools, listed_generation)) => {
                 let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
                 let running = Arc::new(Running {
                     fingerprint: fingerprint.clone(),
                     connection,
                     tools: std::sync::RwLock::new(tools),
-                    listed_generation: AtomicU64::new(generation),
+                    listed_generation: AtomicU64::new(listed_generation),
                     relisting: tokio::sync::Mutex::new(()),
                 });
                 // Currency and registration are one step under the running lock: a stop bumps the
