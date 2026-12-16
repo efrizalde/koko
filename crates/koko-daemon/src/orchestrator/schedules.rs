@@ -1527,13 +1527,13 @@ impl Orchestrator {
     }
 
     /// Start one claimed run and record how it went. Never fails: a failure is the run's outcome.
-    async fn schedule_launch(&self, schedule: &Schedule, mut run: ScheduleRun, message_id: Uuid) -> ScheduleRun {
+    pub(super) async fn schedule_launch(&self, schedule: &Schedule, mut run: ScheduleRun, message_id: Uuid) -> ScheduleRun {
         if !self.inner.schedules.launching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(run.id) {
             return run;
         }
         // A run that waited for a confirmed wake (#419) keeps that note whatever its outcome.
         let waited = run.reason.clone().filter(|reason| reason.starts_with("Waited for a confirmed wake"));
-        let (outcome, reason) = match Box::pin(self.schedule_launch_inner(schedule, &mut run, message_id)).await {
+        let (mut outcome, reason) = match Box::pin(self.schedule_launch_inner(schedule, &mut run, message_id)).await {
             // A started run may carry a note (a machine that won't report how it ends).
             Ok(LaunchOutcome::Started) => (ScheduleRunOutcome::Started, run.reason.take()),
             // Queued behind the turn in progress (#531): not started, not ended, and not a success
@@ -1554,7 +1554,7 @@ impl Orchestrator {
             run.ended_at = Some(Utc::now());
         }
         run.outcome = outcome;
-        run.reason = match (reason, waited) {
+        run.reason = match (reason, waited.clone()) {
             (Some(reason), Some(waited)) if reason != waited => Some(format!("{reason} {waited}")),
             (reason, waited) => reason.or(waited),
         };
@@ -1567,6 +1567,34 @@ impl Orchestrator {
             if schedule.thread_policy == ScheduleThreadPolicy::NewEach || schedule.script.is_some() {
                 run.thread_id = None;
             }
+        }
+        // The turn may have finished while the launch was still recording it (a fast reply, for
+        // example after a failover inside the launch): that end is already stored and matched by
+        // run and turn identity, so this stale launch copy must not resurrect the run as running.
+        // Keep the stored end and fill only what the launch learned that it lacks.
+        if let Ok(Some(stored)) = self.inner.store.schedule_run_get(run.id)
+            && stored.ended_at.is_some()
+            && stored.ended_at != run.ended_at
+        {
+            let mut merged = stored;
+            if merged.thread_id.is_none() {
+                merged.thread_id = run.thread_id;
+            }
+            if merged.check_output.is_none() {
+                merged.check_output = run.check_output.take();
+            }
+            if merged.output.is_none() {
+                merged.output = run.output.take();
+            }
+            if merged.machine_id.is_empty() {
+                merged.machine_id = run.machine_id.clone();
+                merged.machine_name = run.machine_name.clone();
+            }
+            if merged.reason.is_none() {
+                merged.reason = waited.clone();
+            }
+            run = merged;
+            outcome = run.outcome;
         }
         if let Err(error) = self.inner.store.schedule_run_update(&run) {
             tracing::warn!(schedule = %schedule.id, %error, "could not record a schedule run");
@@ -1633,6 +1661,11 @@ impl Orchestrator {
         };
         let mut last_skip = None;
         for placement in candidates {
+            // An earlier placement's turn already ended this run: never start it again on the
+            // next machine, and never overwrite its end with this stale copy.
+            if self.inner.store.schedule_run_get(run.id)?.is_some_and(|stored| stored.ended_at.is_some()) {
+                return Ok(LaunchOutcome::Started);
+            }
             (run.machine_id, run.machine_name) = match &placement {
                 Placement::Here => (String::new(), self.home_name()),
                 Placement::Peer { id, name } => (id.clone(), name.clone()),
@@ -2156,10 +2189,9 @@ impl Orchestrator {
             self.publish_schedule(run.schedule_id);
             return Ok(Empty {});
         }
-        if run.outcome == ScheduleRunOutcome::Starting && !run.queued {
-            // The report beat the answer to `peer.schedules.start`: the outbox tries again in a moment.
-            return Err(RpcError::new(codes::NOT_AVAILABLE, "This run is still being recorded. Try again in a moment."));
-        }
+        // An end report that beat the answer to `peer.schedules.start` (the reply finished
+        // before the launch was recorded) settles the run now, matched by run identity; the
+        // launch bookkeeping that lands later keeps the stored end.
         self.schedule_run_ended(run, Some(params.thread_id), params.failure).map_err(internal)?;
         Ok(Empty {})
     }
@@ -2500,7 +2532,7 @@ impl Orchestrator {
                     self.schedule_report_home(remote, event.thread_id, failure.clone())?;
                 }
             } else if let Some(run) = store.schedule_run_get(value.parse()?)? {
-                self.schedule_run_ended(run, None, failure.clone())?;
+                self.schedule_run_ended(run, Some(event.thread_id), failure.clone())?;
             }
         }
         Ok(())
@@ -2655,13 +2687,13 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// A run's turn ended: completed (`failure` is `None`), failed or stopped. Only a started run that hasn't ended
-    /// changes, so a repeated or late report changes nothing.
+    /// A run's turn ended: completed (`failure` is `None`), failed or stopped. Callers match the
+    /// end to this run by turn identity, so a fast reply that finishes while the launch is still
+    /// recording `started` settles the run here instead of being dropped as too early. Only a run
+    /// that hasn't ended changes, so a repeated or late report changes nothing.
     fn schedule_run_ended(&self, mut run: ScheduleRun, thread_id: Option<ThreadId>, failure: Option<String>) -> Result<()> {
         let store = &self.inner.store;
-        if !(run.outcome == ScheduleRunOutcome::Started || (run.outcome == ScheduleRunOutcome::Starting && run.queued))
-            || run.ended_at.is_some()
-        {
+        if !matches!(run.outcome, ScheduleRunOutcome::Started | ScheduleRunOutcome::Starting) || run.ended_at.is_some() {
             return Ok(());
         }
         run.queued = false;
