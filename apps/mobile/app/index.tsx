@@ -41,9 +41,6 @@ import { useSendTransition } from "../src/components/liquid/SendTransition";
 import { DRAFT_SEND_THREAD, outgoingBlock } from "../src/state/sendTransition";
 import { UserMessageBubble } from "../src/features/UserMessageBubble";
 
-/** Each header side fits two 44 pt buttons, so the title stays centred. */
-const HEADER_SIDE = 96;
-
 /** Rows in Continue. */
 const PICKUP_ROWS = 3;
 
@@ -359,39 +356,19 @@ function HomeScreen() {
           )}
         </View>
       ) : (
-        // 44 pt targets on an 8 pt grid: Threads leads, the computer (a switcher)
-        // centres, Tasks and Notes trail. Equal side columns keep the title centred.
-        // Settings lives on the Threads screen.
+        // The bottom bar carries Threads, Tasks and Notes; the header only
+        // names the computer, centred.
         <View
           style={{
             paddingTop: insets.top + space.xs,
             paddingHorizontal: space.sm,
             flexDirection: "row",
             alignItems: "center",
+            justifyContent: "center",
+            minHeight: 44,
           }}
         >
-          <View style={{ flex: 1, minWidth: HEADER_SIDE, alignItems: "flex-start" }}>
-            <IconButton
-              name="list.bullet"
-              label="Threads"
-              onPress={() => router.push("/library")}
-            />
-          </View>
-          <View style={{ flexShrink: 1, alignItems: "center" }}>
-            <MachineTitle />
-          </View>
-          <View style={{ flex: 1, minWidth: HEADER_SIDE, flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <IconButton
-              name="checklist"
-              label="Tasks"
-              onPress={() => router.push("/todo")}
-            />
-            <IconButton
-              name="doc.text"
-              label="Notes"
-              onPress={() => router.push("/notes")}
-            />
-          </View>
+          <MachineTitle />
         </View>
       )}
       <ScrollView
