@@ -10,6 +10,40 @@ test("subtitle and transcript names preview as text whatever type was reported",
   }
 });
 
+test("well-known extensionless names preview as text whatever type was reported", () => {
+  for (const name of [
+    "NOTICE", "AUTHORS", "CONTRIBUTORS", "CHANGELOG", ".mailmap",
+    ".python-version", ".node-version", ".ruby-version", ".tool-versions",
+    ".java-version", ".go-version", ".terraform-version",
+    "BUILD.bazel", "BUILD", "WORKSPACE", "meson.build",
+    "Fastfile", "Podfile", "Gemfile", "Pipfile", "Tiltfile",
+    "dir/NOTICE", "dir\\Fastfile",
+  ]) {
+    assert.equal(isTextAttachment(name, "application/octet-stream"), true, name);
+    assert.equal(isTextAttachment(name, undefined), true, name);
+    assert.equal(uploadMediaType(name, "application/octet-stream"), "text/plain; charset=utf-8", name);
+  }
+});
+
+test("well-known text extensions preview as text whatever type was reported", () => {
+  for (const name of [
+    "tasks.rake", "gem.gemspec", "pod.podspec",
+    "main.tf", "api.proto", "schema.prisma", "default.nix", "page.astro",
+    "view.erb", "app.code-workspace",
+    "script.pl", "main.zig", "main.jl", "main.nim", "main.cr", "main.gleam",
+    "token.sol", "app.csproj", "form.vb", "project.pbxproj", "view.m",
+    "init.el", "init.vim", "core.cmake", "config.jsonnet", "chip.v",
+    "boot.asm", "solver.f90", "card.hbs", "page.liquid", "page.pug",
+    "page.twig", "page.ejs", "player.gd", "glow.gdshader", "project.godot",
+    "config.nu", "policy.cue", "shader.glsl", "shader.wgsl", "shader.hlsl",
+    "shader.metal", "run.sh", "index.cjs", "query.sql", "index.php",
+    "script.tcl", "paper.tex",
+  ]) {
+    assert.equal(isTextAttachment(name, "application/octet-stream"), true, name);
+    assert.equal(uploadMediaType(name, "application/octet-stream"), "text/plain; charset=utf-8", name);
+  }
+});
+
 test("text media types preview as text; other types keep today's behavior", () => {
   assert.equal(isTextAttachment("notes.txt", "text/plain"), true);
   assert.equal(isTextAttachment("notes.md", "text/markdown; charset=utf-8"), true);
@@ -21,6 +55,9 @@ test("text media types preview as text; other types keep today's behavior", () =
   assert.equal(isTextAttachment("srt", "application/octet-stream"), false, "no extension, no text treatment");
   assert.equal(isTextAttachment(".srt", "application/octet-stream"), false, "a dotfile name is not an extension");
   assert.equal(isTextAttachment("subs.srt.bak", "application/octet-stream"), false);
+  assert.equal(isTextAttachment("NOTICE.bak", "application/octet-stream"), false);
+  assert.equal(isTextAttachment("attachment", "application/octet-stream"), false, "arbitrary extensionless names stay binary");
+  assert.equal(isTextAttachment("dir.with.dots/attachment", "application/octet-stream"), false);
 });
 
 test("uploads of text-like names carry a text type; jfif and others are unchanged", () => {
@@ -33,6 +70,7 @@ test("uploads of text-like names carry a text type; jfif and others are unchange
 
 test("extension and media type helpers read names plainly", () => {
   assert.equal(fileExtension("a/b/c.SRT"), "srt");
+  assert.equal(fileExtension("a.b/c"), "", "a dot in a directory is not an extension");
   assert.equal(fileExtension("noext"), "");
   assert.equal(fileExtension("trailing."), "");
   assert.equal(baseMediaType("Text/Plain; Charset=UTF-8"), "text/plain");

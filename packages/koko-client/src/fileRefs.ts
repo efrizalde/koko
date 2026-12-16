@@ -5,6 +5,8 @@
  * a code span is a link straight away, as a bare URL in running text is.
  */
 
+import { TEXT_ATTACHMENT_NAMES } from "./mediaTypes.ts";
+
 /** One inline code span that might name a file. */
 export interface FileRefCandidate {
   /** The span's text as written. */
@@ -27,8 +29,12 @@ export function fileRefCandidate(text: string): FileRefCandidate | null {
   const location = LOCATION.exec(value);
   const path = location ? value.slice(0, location.index) : value;
   const line = location ? Number(location[1] ?? location[2]) : undefined;
-  // A directory or an extension; trailing dots and slashes are prose or folders.
-  if (!path || /[./]$/.test(path) || !(/\//.test(path) || /\.[A-Za-z0-9]{1,12}$/.test(path))) return null;
+  // A directory, an extension, or a well-known extensionless file name
+  // (`Gemfile`, `Pipfile`, `Tiltfile`, `NOTICE`, a version-pin dotfile);
+  // trailing dots and slashes are prose or folders. The daemon still has
+  // to confirm the file exists before any of these becomes a link.
+  const wellKnown = TEXT_ATTACHMENT_NAMES.includes(path.toLowerCase());
+  if (!path || /[./]$/.test(path) || !(wellKnown || /\//.test(path) || /\.[A-Za-z0-9]{1,12}$/.test(path))) return null;
   // `1.2.3`, `v2.0` and `e.g.` are not files.
   if (!/\//.test(path) && /^v?\d+(\.\d+)+$/i.test(path)) return null;
   return { text, path, ...(line && Number.isSafeInteger(line) && line > 0 ? { line } : {}) };
