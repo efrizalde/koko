@@ -37,6 +37,17 @@ test('pending or unsuccessful CI cannot publish', () => {
   assert.equal(assessCI([{ ...run, status: 'in_progress' }], sha, 'main').state, 'waiting')
   for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', 'timed_out', null]) assert.equal(assessCI([{ ...run, conclusion }], sha, 'main').state, 'failed')
 })
+test('cancelled manual duplicates do not mask the underlying release CI result', () => {
+  const duplicate = { ...run, id: 2, run_number: 2, event: 'workflow_dispatch', conclusion: 'cancelled' }
+  assert.equal(assessCI([duplicate, run], sha, 'main').run.id, run.id)
+  assert.equal(assessCI([duplicate], sha, 'main').state, 'failed')
+  assert.equal(assessCI([duplicate, { ...run, status: 'in_progress' }], sha, 'main').state, 'waiting')
+  for (const change of [{ conclusion: 'failure' }, { run_attempt: 2 }, { event: 'push' }]) {
+    assert.equal(assessCI([run, { ...duplicate, ...change }], sha, 'main').state, 'failed')
+  }
+  const failed = { ...run, run_number: 2, conclusion: 'failure' }
+  assert.equal(assessCI([run, failed, { ...duplicate, run_number: 3 }], sha, 'main').state, 'failed')
+})
 test('latest run and attempt take precedence over prior success', () => {
   assert.equal(assessCI([run, { ...run, run_attempt: 2, conclusion: 'failure' }], sha, 'main').state, 'failed')
   assert.equal(assessCI([run, { ...run, run_number: 2, status: 'queued' }], sha, 'main').state, 'waiting')
