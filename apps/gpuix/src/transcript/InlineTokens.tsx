@@ -30,7 +30,7 @@ import { ownProjectId, threadClient, threadClientOrNull, useApp, usePaneAccess, 
 import { openTabFromPane } from '../tabs/open.ts'
 import { openTask } from '../tasks/store.ts'
 import { FONT_UI } from '../theme.ts'
-import { useTheme } from '../ui.tsx'
+import { truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { resolveWorkspaceFile } from './fileLinks.ts'
 import { TEXT } from './kit.tsx'
 import { allowOutsideFile } from './outsideFile.ts'
@@ -103,7 +103,7 @@ export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
 }
 
 const Word = ({ text, color, weight, truncate = false }: { text: string; color: string; weight?: number; truncate?: boolean }) =>
-  <text style={{ color, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text', ...(weight ? { fontWeight: weight } : {}), ...(truncate ? { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 1 } : {}) }}>{text}</text>
+  <text style={{ color, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text', ...(weight ? { fontWeight: weight } : {}), ...(truncate ? { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 1, ...truncatedDirectionStyle(text) } : {}) }}>{text}</text>
 
 /** Words and spaces as separate nodes so a long sentence wraps like running text; a long word as its pieces. */
 export function Words({ text, color, weight }: { text: string; color: string; weight?: number }) {

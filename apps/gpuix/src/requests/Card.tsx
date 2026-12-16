@@ -11,7 +11,7 @@ import { pressTransform } from '../motion/press.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { FONT_MONO } from '../theme.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
@@ -401,7 +401,7 @@ export function NotesWell({ preview }: { preview: string }) {
   const shown = split.items.slice(0, 5)
   return (
     <Well indent={34} style={{ gap: 2 }}>
-      {split.text && <text style={{ color: k.arg, fontSize: 12, lineHeight: 17.4, fontFamily: '.SystemUIFont', lineClamp: 3, minWidth: 0 }}>{split.text}</text>}
+      {split.text && <text style={{ color: k.arg, fontSize: 12, lineHeight: 17.4, fontFamily: '.SystemUIFont', lineClamp: 3, minWidth: 0, ...truncatedDirectionStyle(split.text, false) }}>{split.text}</text>}
       {shown.map((item, i) => (
         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 9, marginTop: i === 0 && split.text ? 4 : 0 }}>
           <div style={{ width: 12, height: 12, borderRadius: 3.5, flexShrink: 0, boxShadow: rimShadow(k.c.ink(0.3), 1.25), backgroundColor: item.checked ? k.c.ink(0.3) : 'rgba(0, 0, 0, 0)' }} />
