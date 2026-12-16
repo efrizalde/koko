@@ -70,6 +70,7 @@ import { popAnimation, popTransform, usePopOnChange } from '../kit/Pop.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { SwapOnChange } from '../motion/kit.tsx'
 import { pressRow } from '../shell/motion.ts'
+import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
 
@@ -154,8 +155,10 @@ export interface RowKeyEvent {
   modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean; alt?: boolean }
 }
 
-/** A row's focus ring while the keyboard cursor sits on it. */
-const focusRing = (t: Theme) => [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }]
+/** A row's focus ring while the keyboard cursor sits on it: the shared 2 px
+ *  inset ring (kit/highlightRing.ts), distinct from the selected row's
+ *  background and unclippable by the virtualized list. */
+const focusRing = highlightRing
 
 /**
  * Roving focus for one row: only the cursor row is tabbable, focus leases the

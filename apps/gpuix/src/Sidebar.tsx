@@ -9,6 +9,7 @@ import { N } from './nav/glyphs.ts'
 import { newThread, openThread } from './nav/history.ts'
 import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
+import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
@@ -784,6 +785,7 @@ function PrimaryAction({
         borderRadius: 8,
         cursor: 'pointer',
         ...(active ? { backgroundColor: accentActive(t) } : hover || focused ? { backgroundColor: accent(t) } : {}),
+        ...(focused ? { boxShadow: highlightRing(t) } : {}),
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >
