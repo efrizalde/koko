@@ -1,5 +1,27 @@
 # Versions and what shipped
 
+### Stable 0.2.6 · 2026-12-16
+
+Background compaction now uses the agent's own where it has one instead of always paying for a second copy, and thread-open side-state reads are indexed so opening a thread stops walking its whole history. Mobile honors Increase Contrast and keeps menus opaque under Reduce Transparency, a thread restored by archive Undo returns to its old list place, each machine's agent catalog stays on the phone, holding the camera shutter records video with sound, and pending questions open as a half-sheet above the composer. Dictated text is spaced around guillemets and German quotes, right-to-left names keep their opening words when truncated, and well-known text files preview even when the platform reports no text type. Desktop chat speeds up tool previews and long work histories, and opening a search hit jumps to the matched message. Worktrees remember their base branch per project and start from its latest commit, running threads rise in recent order on live progress, an MCP server stopped during its start is no longer registered, and the update toast offers Download, Remind me tomorrow, and Install and restart.
+
+- [Use the agents' own background compaction where they have it](https://github.com/efrizalde/koko/pull/724)
+- [Index the thread-open side-state reads](https://github.com/efrizalde/koko/pull/725)
+- [Honor Increase Contrast and keep menus opaque under Reduce Transparency on mobile](https://github.com/efrizalde/koko/pull/750)
+- [Keep a restored thread in its old list place on mobile](https://github.com/efrizalde/koko/pull/751)
+- [Space dictated text around guillemets and German quotes](https://github.com/efrizalde/koko/pull/752)
+- [Keep each machine's agent catalog on the phone](https://github.com/efrizalde/koko/pull/753)
+- [Speed up tool previews and long work histories on desktop](https://github.com/efrizalde/koko/pull/754)
+- [Opening a search hit jumps to the matched message on desktop](https://github.com/efrizalde/koko/pull/755)
+- [Right-to-left names keep their opening words when truncated](https://github.com/efrizalde/koko/pull/756)
+- [Preview well-known text files that platforms report without a text type](https://github.com/efrizalde/koko/pull/757)
+- [Remember the worktree base branch per project and start from its latest commit](https://github.com/efrizalde/koko/pull/758)
+- [Hold the camera shutter to record video with sound on mobile](https://github.com/efrizalde/koko/pull/759)
+- [Raise running threads in recent order on live progress](https://github.com/efrizalde/koko/pull/760)
+- [Do not register an MCP server stopped during its start](https://github.com/efrizalde/koko/pull/761)
+- [Pending questions open as a half-sheet above the composer on mobile](https://github.com/efrizalde/koko/pull/762)
+- [Update toast offers Download, Remind me tomorrow, and Install and restart](https://github.com/efrizalde/koko/pull/763)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.6)
+
 ### Stable 0.2.5 · 2026-12-15
 
 Finished child threads now archive with their parent, MCP servers can be set up once in a gateway and scoped to threads, and agents can propose schedules that run only after approval. Manual settling is recorded in the daemon, one prompt can run on several models in parallel, side chats start read-only with a promote path, and threads can be snoozed until later with Undo for sidebar actions. Silent ACP turns fail for every agent under a configurable bound, math formulas render in replies and Markdown previews, and Plan and Debug interaction modes sit orthogonal to permission mode. The Markdown dialect remainders land on mobile and desktop, dictation gains a shared core behind a user-chosen destination gate, and settings recovery is offered when the daemon rejects settings.json. A turn recovers once when the login token expires, tables and SVG files preview safely in the file pane, and mobile gains thumbnail tiles with an attachment budget, diff palette and whitespace settings, large-paste folding, prompt stash, transcript density, and citation chips. Schedules auto-pause after unattended permission blocks, steer into a running turn when safe, settle no-reply checks quietly, and list across machines on mobile. Startup overlaps daemon setup and resumes unchanged cached chats, follow-up sends stop scanning whole thread history, and full thread history search arrives with results, dates and paging. Releases gain per-platform SBOMs with an integrity manifest, and a long tail of fixes covers clipboard on Windows, memory-pressure warnings, rewound replies, oversized requests, and pairing invitations.
