@@ -119,7 +119,7 @@ export function ComposerControls({
   const compactModel = modelLabel.replace(/^GPT[- ]?/i, "");
   const permissionLabel =
     permissionChoices(kind, thread?.provider_session_id).find((item) => item.value === mode)?.label ?? mode;
-  const { regular } = useLayout();
+  const { wide } = useLayout();
   function openOptions(section: "model" | "permissions" | "usage") {
     router.push({
       pathname: "/composer-options",
@@ -172,7 +172,7 @@ export function ComposerControls({
       )}
       {/* On tablet the model chip sits at the trailing edge next to Send; on the
           phone it fills the middle. */}
-      {regular && <View style={{ flex: 1 }} />}
+      {wide && <View style={{ flex: 1 }} />}
       <Tap
         label={`${modelLabel}${effort ? `, ${effort} effort` : ""}${traitLabel ? `, ${traitLabel}` : ""}. Change model and reasoning`}
         disabled={disabled}
@@ -183,7 +183,7 @@ export function ComposerControls({
             minWidth: 0,
             paddingHorizontal: 8,
             gap: 6,
-            ...(regular ? { flexShrink: 1 } : { flex: 1 }),
+            ...(wide ? { flexShrink: 1 } : { flex: 1 }),
           },
         ]}
       >

@@ -259,15 +259,15 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
  * thread is on screen on a wide layout, otherwise as a toast that opens it.
  */
 export function PreviewRequests() {
-  const { regular, openInspector } = useLayout();
+  const { wide, openInspector } = useLayout();
   const pathname = usePathname();
-  const here = useRef({ regular, pathname, openInspector });
-  here.current = { regular, pathname, openInspector };
+  const here = useRef({ wide, pathname, openInspector });
+  here.current = { wide, pathname, openInspector };
   useEffect(
     () =>
       onPreviewRequested((request) => {
-        const { regular, pathname, openInspector } = here.current;
-        if (regular && pathname === `/thread/${request.thread_id}`) return openInspector("preview");
+        const { wide, pathname, openInspector } = here.current;
+        if (wide && pathname === `/thread/${request.thread_id}`) return openInspector("preview");
         const thread = getState().threads.find((t) => t.id === request.thread_id);
         showToast(`${request.requested_by_agent ? "The agent" : "Koko"} opened a preview${thread?.title ? ` in “${thread.title}”` : ""}`, {
           title: "Open",
