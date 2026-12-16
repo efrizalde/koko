@@ -66,6 +66,7 @@ mod note_tidy;
 mod notes;
 mod older;
 mod omp_recovery;
+mod open_work;
 mod oversized;
 mod pick_request;
 mod picker_refusals;
@@ -2122,30 +2123,7 @@ impl Orchestrator {
     pub async fn recover_after_restart(&self) -> Result<()> {
         self.forget_retired_resend_markers();
         self.fail_all_subagent_messages("Not delivered — native session ended before delivery could be confirmed.")?;
-        let threads = self.inner.store.threads_list(None, true)?;
-        for t in &threads {
-            let tasks = self.inner.store.runtime_tasks_for_thread(t.id)?;
-            let mut checkpoint_turns = HashSet::new();
-            for mut task in tasks.into_iter().filter(|task| task.status.is_active()) {
-                task.status = RuntimeTaskStatus::Interrupted;
-                task.detail = Some("Daemon restarted before this work finished".into());
-                task.capabilities = RuntimeTaskCapabilities::default();
-                task.updated_at = Utc::now();
-                task.completed_at = Some(task.updated_at);
-                checkpoint_turns.insert(task.origin_turn_id);
-                self.emit(t.id, Some(task.origin_turn_id), EventPayload::RuntimeTaskCompleted { task: task.clone() })?;
-                if t.subagent.is_none()
-                    && let Err(error) = self.subagent_sync(t.id, &task, None)
-                {
-                    tracing::warn!(thread_id = %t.id, task_id = %task.id, %error, "could not settle the subagent thread");
-                }
-            }
-            for turn_id in checkpoint_turns {
-                if self.inner.store.checkpoint_get(t.id, turn_id)?.is_some_and(|checkpoint| checkpoint.after.is_none()) {
-                    self.checkpoint(t, turn_id, "after").await;
-                }
-            }
-        }
+        self.reconcile_open_work_after_restart().await?;
         for mut t in self.inner.store.threads_running()? {
             // Record threads rest at Idle with their turn open, so the running list misses them;
             // their own recovery pass below closes the turn without the "send a message" notice.
@@ -2197,6 +2175,7 @@ impl Orchestrator {
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
         self.rotation_recover_after_restart().await?;
+        self.checkpoint_open_work()?;
         Ok(())
     }
 
@@ -2212,6 +2191,10 @@ impl Orchestrator {
     }
 
     pub async fn shutdown(&self) {
+        // From here the settle path writes nothing guessed: work still open
+        // when the daemon stops is recorded at the next start as outcome
+        // unknown, not as a failure this shutdown invented.
+        self.begin_shutdown();
         self.shutdown_background_compactions().await;
         let mut sessions: Vec<_> = self.inner.sessions.lock().await.drain().collect();
         sessions.extend(self.inner.retained_sessions.lock().await.drain().map(|((thread_id, _), (_, live))| (thread_id, live)));
@@ -7140,6 +7123,10 @@ impl Orchestrator {
     }
 
     async fn interrupt_runtime_tasks(&self, thread_id: ThreadId, live: &Arc<LiveSession>, detail: &str) {
+        self.end_runtime_tasks(thread_id, live, RuntimeTaskStatus::Interrupted, detail).await;
+    }
+
+    async fn end_runtime_tasks(&self, thread_id: ThreadId, live: &Arc<LiveSession>, status: RuntimeTaskStatus, detail: &str) {
         let ids = live.tasks.lock().await.values().filter(|task| task.status.is_active()).map(|task| task.id.clone()).collect::<Vec<_>>();
         for id in ids {
             let _ = self
@@ -7148,7 +7135,7 @@ impl Orchestrator {
                     live,
                     DriverRuntimeTaskUpdate {
                         id,
-                        status: Some(RuntimeTaskStatus::Interrupted),
+                        status: Some(status),
                         detail: Some(detail.into()),
                         backgrounded: None,
                         last_tool_name: None,
@@ -7244,7 +7231,26 @@ impl Orchestrator {
         if let Err(error) = self.drain_pending_steers_on_exit(thread_id, &live, None, true) {
             tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
         }
-        self.interrupt_runtime_tasks(thread_id, &live, "Provider exited before this work finished").await;
+        let shutting_down = self.shutting_down();
+        if !shutting_down {
+            // The agent process is gone while the daemon stays up: its native
+            // subagents and tool calls end failed, with the exit wording. A
+            // session the daemon closed on purpose (archive, idle release)
+            // ends them interrupted instead: nobody crashed.
+            let (status, detail, tool_wording) = if live.is_released() {
+                (
+                    RuntimeTaskStatus::Interrupted,
+                    "The agent session ended before this work finished.",
+                    "The agent ended before finishing this tool call.",
+                )
+            } else {
+                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL)
+            };
+            if let Err(error) = self.close_open_tool_calls(thread_id, None, false, tool_wording) {
+                tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+            }
+            self.end_runtime_tasks(thread_id, &live, status, detail).await;
+        }
         let (turn, resend) = {
             let mut turn_guard = live.turn.lock().await;
             let turn = turn_guard.take();
@@ -7257,16 +7263,18 @@ impl Orchestrator {
             };
             (turn, resend)
         };
-        if let Some(plan) = resend {
+        if let Some(plan) = resend.filter(|_| !shutting_down) {
             self.run_resend(thread_id, &live, plan).await;
         } else if let Some(mut turn) = turn.filter(|t| !t.completed) {
             // A handoff turn is invisible: its rotation goes on without a handoff.
             if let Some(internal) = turn.internal.as_mut() {
                 internal.finish(Err("The session exited before it wrote a handoff.".into()));
+            } else if shutting_down {
+                self.interrupt_turn_for_shutdown(thread_id, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
                 self.fail_exited_turn(thread_id, &live, turn.id, exit_error.as_deref()).await;
             }
-        } else if let Some(error) = exit_error.as_deref() {
+        } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down) {
             // No turn was waiting, but the next one would resume the same missing conversation.
             self.forget_conversation_after_exit(thread_id, error);
         }
@@ -7297,6 +7305,50 @@ impl Orchestrator {
         }
         let kind = self.inner.store.thread_get(thread_id).ok().flatten()?.provider.kind;
         koko_drivers::failure::classify(kind, text)
+    }
+
+    /// The daemon is stopping in the middle of a turn: the turn ends as
+    /// interrupted (never a guessed failure), its root tool calls close as
+    /// failed, and its subagents are left for the next start to record as
+    /// outcome unknown.
+    async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
+        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.");
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::TurnCompleted {
+                stop_reason: StopReason::Interrupted,
+                usage: Usage::default(),
+                cost_usd: None,
+                duration_ms: 0,
+                terminal_message_id: None,
+                quiet: false,
+            },
+        );
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Warning,
+                text: format!(
+                    "Koko's daemon on {} stopped, so this turn was interrupted. Send a message to continue.",
+                    crate::rpc::hostname()
+                ),
+                data: None,
+                problem: None,
+            },
+        );
+        if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id)
+            && matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+        {
+            t.status = ThreadStatus::Idle;
+            let _ = self.update_thread(t);
+        }
+        self.delegation_turn_finished(
+            thread_id,
+            turn_id,
+            delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
+        );
     }
 
     /// The provider exited in the middle of a user's turn.
@@ -8021,6 +8073,15 @@ impl Orchestrator {
                 }
                 drop(turn_guard);
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
+                // A turn ending with root tool calls still open closes them in
+                // the same session; calls that launched background work still
+                // running are spared.
+                let tool_wording = match stop_reason {
+                    StopReason::Interrupted => "Stopped before this tool call finished.",
+                    StopReason::Completed => "The agent ended its turn before this tool call finished.",
+                    _ => "The turn ended before this tool call finished.",
+                };
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 self.inner.store.usage_insert(&TurnUsageRow {
                     turn_id,
@@ -8136,6 +8197,12 @@ impl Orchestrator {
                     self.retire_catalog_broken(thread_id, live).await;
                 }
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
+                let tool_wording = if self.shutting_down() {
+                    "The daemon stopped before this tool call finished."
+                } else {
+                    "The turn failed before this tool call finished."
+                };
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -8280,9 +8347,9 @@ impl Orchestrator {
                     && turn_guard.as_ref().is_some_and(|turn| !turn.completed && turn.internal.is_none());
                 // A conversation Claude Code no longer has is taken over when the pump ends (a fresh session,
                 // or the turn's failure); its exit is no row of its own.
-                if let Some(error) =
-                    error.filter(|error| !live.is_released() && !fails_turn && !self.is_missing_conversation(thread_id, error))
-                {
+                if let Some(error) = error.filter(|error| {
+                    !live.is_released() && !fails_turn && !self.shutting_down() && !self.is_missing_conversation(thread_id, error)
+                }) {
                     // The headline says what happened; the harness's own words
                     // (a stderr tail) and the exit code are only its details.
                     let problem = self.exited_problem(thread_id, Some(&exit_detail(code, &error)), false);
@@ -11379,7 +11446,7 @@ mod tests {
                 .expect("Exited must retire the session even while its sender is retained");
             assert!(!fixture.has_session(&thread).await);
             let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
-            assert!(tasks.iter().all(|task| task.status == RuntimeTaskStatus::Interrupted && task.completed_at.is_some()));
+            assert!(tasks.iter().all(|task| task.status == RuntimeTaskStatus::Failed && task.completed_at.is_some()));
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
             drop(tx);
         }
@@ -14855,6 +14922,266 @@ for line in sys.stdin:
         let kinds: Vec<_> = fixture.store.events_for_thread(child.id).unwrap().iter().map(|event| event.payload.kind()).collect();
         assert_eq!(kinds.iter().filter(|kind| **kind == "turn_completed").count(), 1);
         assert!(!kinds.contains(&"turn_failed"));
+    }
+
+    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool)> {
+        fixture
+            .store
+            .events_for_thread(thread_id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, .. } => {
+                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn subagent_with_open_tool() -> (Fixture, Thread, Arc<LiveSession>, Thread) {
+        let (fixture, thread, live) = subagent_fixture().await;
+        let o = &fixture.orchestrator;
+        o.handle_driver_event(
+            thread.id,
+            &live,
+            DriverEvent::ToolStarted(ToolCall { id: "launch-1".into(), name: "Agent".into(), input: json!({}), parent_id: None }),
+        )
+        .await
+        .unwrap();
+        o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(agent_task("task-1", Some("launch-1"), None)))
+            .await
+            .unwrap();
+        o.handle_driver_event(
+            thread.id,
+            &live,
+            DriverEvent::ToolStarted(ToolCall {
+                id: "child-read".into(),
+                name: "Read".into(),
+                input: json!({"file_path": "note.txt"}),
+                parent_id: Some("launch-1".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        let child = child_of(&fixture, thread.id, "task-1");
+        (fixture, thread, live, child)
+    }
+
+    #[tokio::test]
+    async fn a_daemon_restart_ends_open_tool_calls_as_unknown_and_checkpoints_unchanged_logs() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "root-read".into(), name: "Read".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+
+        let after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(after.status, ThreadStatus::Idle);
+        let info = after.subagent.unwrap();
+        assert_eq!(info.status, RuntimeTaskStatus::Interrupted);
+        assert_eq!(info.result.as_deref(), Some(open_work::RESTART_UNKNOWN));
+        assert!(info.progress.is_none() && info.completed_at.is_some());
+        let root_completions = tool_completions(&fixture, thread.id);
+        for id in ["launch-1", "child-read", "root-read"] {
+            assert!(
+                root_completions
+                    .iter()
+                    .any(|(call, output, is_error)| call == id && *is_error && output == open_work::RESTART_TOOL_UNKNOWN),
+                "{id}: {root_completions:?}"
+            );
+        }
+        assert!(
+            tool_completions(&fixture, child.id)
+                .iter()
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == open_work::RESTART_TOOL_UNKNOWN)
+        );
+        let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+        assert!(
+            tasks
+                .iter()
+                .all(|task| task.status == RuntimeTaskStatus::Interrupted && task.detail.as_deref() == Some(open_work::RESTART_UNKNOWN))
+        );
+
+        // A second start with unchanged logs appends nothing: the checkpoint
+        // covers every log the first start reconciled.
+        let counts = (fixture.store.events_for_thread(thread.id).unwrap().len(), fixture.store.events_for_thread(child.id).unwrap().len());
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        assert_eq!(
+            counts,
+            (fixture.store.events_for_thread(thread.id).unwrap().len(), fixture.store.events_for_thread(child.id).unwrap().len())
+        );
+
+        // A record that again claims live progress with no task behind it
+        // invalidates its checkpoint and ends as unknown, not failed.
+        let mut stale = child_of(&fixture, thread.id, "task-1");
+        stale.status = ThreadStatus::Running;
+        let info = stale.subagent.as_mut().unwrap();
+        info.status = RuntimeTaskStatus::Running;
+        info.progress = Some("Using Read".into());
+        info.result = None;
+        info.completed_at = None;
+        fixture.store.thread_upsert(&stale).unwrap();
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        let settled = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(settled.status, ThreadStatus::Idle);
+        let info = settled.subagent.unwrap();
+        assert_eq!(info.status, RuntimeTaskStatus::Interrupted);
+        assert_eq!(info.result.as_deref(), Some(open_work::RESTART_UNKNOWN));
+        assert!(info.progress.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_child_settling_with_open_tool_calls_closes_them_in_the_same_session() {
+        for (status, wording) in [
+            (RuntimeTaskStatus::Completed, "The subagent finished before this tool call reported a result."),
+            (RuntimeTaskStatus::Stopped, "Stopped before this tool call finished."),
+        ] {
+            let (fixture, thread, live, child) = subagent_with_open_tool().await;
+            fixture
+                .orchestrator
+                .handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("task-1", status)))
+                .await
+                .unwrap();
+            let events = fixture.store.events_for_thread(child.id).unwrap();
+            let completion = events.iter().position(|event| {
+                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, .. }
+                    if tool_call_id == "child-read" && output.as_str() == Some(wording))
+            });
+            let turn_end = events.iter().position(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }));
+            assert!(completion.is_some() && completion < turn_end, "{status:?}: {events:?}");
+            assert_eq!(child_of(&fixture, thread.id, "task-1").subagent.unwrap().status, status);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_ending_closes_its_open_root_tool_calls() {
+        let (fixture, thread, live, _child) = subagent_with_open_tool().await;
+        // The child settles first; a completed turn with the child still
+        // running is held open for its background work instead of ending.
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("task-1", RuntimeTaskStatus::Completed)),
+            )
+            .await
+            .unwrap();
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "root-read".into(), name: "Read".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
+        let completions = tool_completions(&fixture, thread.id);
+        assert!(
+            completions.iter().any(|(call, output, is_error)| call == "root-read"
+                && *is_error
+                && output == "The agent ended its turn before this tool call finished."),
+            "{completions:?}"
+        );
+        // The settled child's launch and nested copies close with the turn too.
+        for id in ["launch-1", "child-read"] {
+            assert!(completions.iter().any(|(call, _, is_error)| call == id && *is_error), "{id}: {completions:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_leaves_background_children_running() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "root-read".into(), name: "Read".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        // An auth error ends the turn; the process may still run its child.
+        fixture
+            .orchestrator
+            .handle_driver_event(thread.id, &live, DriverEvent::TurnFailed { error: "not signed in".into(), problem: None })
+            .await
+            .unwrap();
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
+        let child_after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(child_after.status, ThreadStatus::Running);
+        assert_eq!(child_after.subagent.unwrap().status, RuntimeTaskStatus::Running);
+        assert!(tool_completions(&fixture, child.id).is_empty());
+        let completions = tool_completions(&fixture, thread.id);
+        assert!(completions.iter().any(|(call, _, is_error)| call == "root-read" && *is_error), "{completions:?}");
+        assert!(!completions.iter().any(|(call, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_exit_fails_its_native_subagents_and_tool_calls() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(DriverEvent::Exited { code: Some(1), error: Some("process died".into()) }).await.unwrap();
+        drop(tx);
+        fixture.orchestrator.clone().pump(thread.id, live, rx).await;
+
+        let after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(after.status, ThreadStatus::Failed);
+        let info = after.subagent.unwrap();
+        assert_eq!(info.status, RuntimeTaskStatus::Failed);
+        assert_eq!(info.result.as_deref(), Some(open_work::AGENT_EXITED));
+        assert!(
+            tool_completions(&fixture, child.id)
+                .iter()
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == open_work::AGENT_EXITED_TOOL)
+        );
+        let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+        assert!(
+            tasks.iter().all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(open_work::AGENT_EXITED))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_shutdown_writes_no_guessed_settlement_for_the_next_start() {
+        let (fixture, thread, live, child) = subagent_with_open_tool().await;
+        fixture.orchestrator.begin_shutdown();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(DriverEvent::Exited { code: Some(1), error: Some("stopped with the daemon".into()) }).await.unwrap();
+        drop(tx);
+        fixture.orchestrator.clone().pump(thread.id, live, rx).await;
+
+        // The root turn ends as interrupted; the subagent record and its tool
+        // call are untouched, so the next start records the unknown outcome.
+        let root_events = fixture.store.events_for_thread(thread.id).unwrap();
+        assert!(!root_events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })));
+        assert!(
+            root_events
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. }))
+        );
+        let during = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(during.status, ThreadStatus::Running);
+        assert_eq!(during.subagent.unwrap().status, RuntimeTaskStatus::Running);
+        assert!(tool_completions(&fixture, child.id).is_empty());
+        assert!(fixture.store.runtime_tasks_for_thread(thread.id).unwrap().iter().all(|task| task.status.is_active()));
+
+        fixture.orchestrator.recover_after_restart().await.unwrap();
+        let after = child_of(&fixture, thread.id, "task-1");
+        assert_eq!(after.status, ThreadStatus::Idle);
+        assert_eq!(after.subagent.unwrap().status, RuntimeTaskStatus::Interrupted);
+        assert!(
+            tool_completions(&fixture, child.id)
+                .iter()
+                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == open_work::RESTART_TOOL_UNKNOWN)
+        );
     }
 
     include!("orchestrator/antigravity_tests.rs");
