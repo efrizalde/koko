@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { GROUP_COPY, outsideChangeText } from "../../../../packages/koko-client/src/groups";
@@ -51,6 +51,7 @@ import { showToast } from "../ui/Toast";
 import { useStreamedText } from "../ui/useStreamedText";
 import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
+import { HoistedQuestionsContext } from "./QuestionSheet";
 import { CoordinatorCardLine, IdleCompactionRow, RotationRow, SystemRowLine } from "./CoordinatorCards";
 import { ForkedRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
 import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
@@ -533,6 +534,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   signIn?: LoginRecipe;
 }) {
   const { colors } = useTheme();
+  const hoistedQuestions = useContext(HoistedQuestionsContext);
   const shareImage = useShareMessageAsImage();
   const expansionKey = `${block.kind}:${block.id}`;
   // Regenerate shows only on the last settled reply (#252).
@@ -604,6 +606,10 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       const ended = !block.decision && !threadLive(threadId) && !!requestRecord(block.approval, null, false);
       if (block.decision || ended)
         return <SettledApproval approval={block.approval} decision={block.decision} auto={block.auto} answeredBy={block.answeredBy} threadId={threadId} />;
+      // A pending question lives in the sheet above the composer (#599); its
+      // place in the transcript keeps one quiet line instead of a second card.
+      if (hoistedQuestions.has(block.approval.id))
+        return <SettledLine icon="text.bubble" text="Question waiting below." />;
       return <ApprovalPanel approval={block.approval} />;
     }
     case "notice": {
