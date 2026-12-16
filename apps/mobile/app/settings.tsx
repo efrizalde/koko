@@ -75,10 +75,10 @@ function Groups({
 
 export default function SettingsScreen() {
   const { colors } = useTheme();
-  const { regular, width } = useLayout();
+  const { wide, width } = useLayout();
   const insets = useSafeAreaInsets();
   const [selected, setSelected] = useState<CategoryId>("appearance");
-  if (!regular)
+  if (!wide)
     return (
       <Page grouped>
         <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />

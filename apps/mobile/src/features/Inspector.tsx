@@ -291,9 +291,9 @@ function Inspector({ threadId }: { threadId: string }) {
 // mounted on first open and then kept mounted so reopening (and any running
 // terminal) is instant.
 export function InspectorColumn({ threadId }: { threadId: string }) {
-  const { regular, inspectorOpen, inspectorWidth } = useLayout();
+  const { wide, inspectorOpen, inspectorWidth } = useLayout();
   const reduced = useReducedMotion();
-  const shown = regular && inspectorOpen;
+  const shown = wide && inspectorOpen;
   const opened = useRef(false);
   if (shown) opened.current = true;
   const [committed, setCommitted] = useState(shown);

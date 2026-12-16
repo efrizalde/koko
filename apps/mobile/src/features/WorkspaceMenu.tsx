@@ -71,7 +71,7 @@ function useWorkspaceState(thread?: Thread | null) {
 
 export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
   const { colors } = useTheme();
-  const { regular, openInspector } = useLayout();
+  const { wide, openInspector } = useLayout();
   const { git, diff, reload } = useWorkspaceState(thread);
   const menu = useMenuSurface();
   const anchor = useRef<View>(null);
@@ -84,7 +84,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
 
   function navigate(tab: string) {
     const inspectorTab = INSPECTOR_TAB[tab];
-    if (regular && inspectorTab) openInspector(inspectorTab);
+    if (wide && inspectorTab) openInspector(inspectorTab);
     else if (tab === "Preview") router.push({ pathname: "/preview", params: { threadId } });
     else router.push({ pathname: "/workspace", params: { threadId, tab } });
   }

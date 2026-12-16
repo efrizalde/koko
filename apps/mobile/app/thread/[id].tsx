@@ -151,7 +151,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
   // Every machine's projects and threads: the computer the phone is at may be away (#245).
   const lists = useLists(null);
   const { colors } = useTheme();
-  const { regular, sidebarOpen, toggleSidebar, inspectorOpen, inspectorTab, toggleInspector } = useLayout();
+  const { regular, wide, sidebarOpen, toggleSidebar, inspectorOpen, inspectorTab, toggleInspector } = useLayout();
   const main = thread?.parent_thread_id ? mainConversation(thread, lists.threads) : null;
   const subtitle = [thread ? lists.projectLabelOf(thread) : "Workspace", thread?.worktree?.branch].filter(Boolean).join(" · ");
   // With two or more machines the subtitle also says where the thread runs, the machine the phone is at included (ADE-99 §2.2).
@@ -224,7 +224,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
           }
         />
       )}
-      {regular && (
+      {wide && (
         <IconButton
           name="sidebar.right"
           label={inspectorOpen ? "Hide inspector" : "Show inspector"}
@@ -295,7 +295,7 @@ function ThreadScreenBody() {
   const outgoing =
     sendMotion.outgoing?.threadId === id ? sendMotion.outgoing : null;
   const { colors } = useTheme();
-  const { regular, openInspector } = useLayout();
+  const { wide, openInspector } = useLayout();
   const { width } = useWindowDimensions();
   const chrome = useChromeInsets();
   const scrollY = useSharedValue(0);
@@ -1091,7 +1091,7 @@ function ThreadScreenBody() {
                       label={capsule}
                       running={agents.runningAgents + agents.runningProcesses > 0}
                       waiting={held.length}
-                      onPress={() => (regular ? openInspector("tasks") : openAgents(id, held.length ? "agents" : undefined))}
+                      onPress={() => (wide ? openInspector("tasks") : openAgents(id, held.length ? "agents" : undefined))}
                     />
                   )}
                   <View style={{ flex: 1 }} />
