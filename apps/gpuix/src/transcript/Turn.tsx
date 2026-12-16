@@ -76,7 +76,8 @@ import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
 import { filePatch, hydrateToolOutput, loadFilePatch, regenerateReply, reportError, revertTo, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
 import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
-import { signInRows } from '../../../../packages/koko-client/src/signIn.ts'
+import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
+import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -87,6 +88,29 @@ function tasksOf(work: readonly Block[]): Map<string, RuntimeTask> {
   const map = new Map<string, RuntimeTask>()
   for (const block of work) if (block.kind === 'runtime_task' && block.task.tool_call_id) map.set(block.task.tool_call_id, block.task)
   return map
+}
+
+// Reuse sign-in detection across immutable command results. Only the last
+// signed-out command for a CLI gets the chip, including across nested calls.
+const recipes = new WeakMap<Block, LoginRecipe | null>()
+function cachedSignIns(work: readonly Block[]) {
+  const latest = new Map<string, string>()
+  const result = new Map<string, LoginRecipe>()
+  for (const block of work) {
+    if (block.kind !== 'tool' || !block.complete) continue
+    let recipe = recipes.get(block)
+    if (recipe === undefined) {
+      const command = commandOf(block.call.input)
+      recipe = command ? signedOutRecipe(command, printedText(block.output, block.stream)) : null
+      recipes.set(block, recipe)
+    }
+    if (!recipe) continue
+    const previous = latest.get(recipe.cli)
+    if (previous) result.delete(previous)
+    latest.set(recipe.cli, block.call.id)
+    result.set(block.call.id, recipe)
+  }
+  return result
 }
 
 export function DateSeparator({ at }: { at: string }) {
@@ -177,8 +201,17 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   )
   const children = useChildThreads(threadId, launches)
   const cards = useMemo(() => itemCards(group), [group.work, group.answer?.text])
-  const signIn = useMemo(() => signInRows(group.work), [group.work])
-  const ctx = useMemo<RowContext>(() => ({ threadId, tasksByToolCall, childrenByParent: hierarchy.childrenByParent, children, inlineItemIds: running ? undefined : cards.inlineCallIds, signIn }), [threadId, tasksByToolCall, hierarchy, children, cards, running, signIn])
+  const signIn = useMemo(() => cachedSignIns(group.work), [group.work])
+  const plain = useMemo<RowContext>(() => ({
+    threadId, tasksByToolCall: new Map(), childrenByParent: new Map(), children: [],
+    inlineItemIds: running ? undefined : new Set<string>(),
+  }), [threadId, running])
+  const ctx = useMemo<RowContext>(() => {
+    if (!tasksByToolCall.size && !hierarchy.childrenByParent.size && !children.length &&
+      !signIn.size && !cards.inlineCallIds.size) return plain
+    return { threadId, tasksByToolCall, childrenByParent: hierarchy.childrenByParent, children,
+      inlineItemIds: running ? undefined : cards.inlineCallIds, signIn }
+  }, [plain, threadId, tasksByToolCall, hierarchy, children, cards, running, signIn])
   const settled = useMemo(() => {
     const agentBlocks: Block[] = []
     const disclosureBlocks: Block[] = []
@@ -233,6 +266,11 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       (b.kind === 'approval' && !b.decision),
   )
   // Between calls the newest run says "thinking" in its tail, instead of a separate row blinking in under it.
+  const sourceSeq = send ? undefined : group.user?.seq
+  const source = useMemo(() => sourceSeq == null ? undefined : { threadId, seq: sourceSeq }, [threadId, sourceSeq])
+  const editable = !subagent && !send && !preparing
+  const disabled = threadRunning || running
+  const edit = useMemo(() => editable ? { threadId, turnId: group.turnId, disabled } : undefined, [editable, threadId, group.turnId, disabled])
   const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
 
   return (
@@ -240,7 +278,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={group.user.seq != null && !send ? { threadId, seq: group.user.seq } : undefined} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} threadId={threadId} interactionMode={group.user.interactionMode} />
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={source} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={edit} pinThreadId={subagent ? undefined : threadId} threadId={threadId} interactionMode={group.user.interactionMode} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} newChat={chat?.state === 'failed' && chat.messageId === send.id} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
@@ -302,7 +340,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
                 </Label>
                 <Chevron open={expanded || folding} color={muted(t, 0.65)} />
               </div>
-              <Collapse open={expanded || folding} testId={`worked-panel-${group.turnId}`}>
+              <Collapse instant={settled.disclosureBlocks.length >= 48} open={expanded || folding} testId={`worked-panel-${group.turnId}`}>
                 <div style={{ paddingTop: 2, marginLeft: 22 }}>
                   <TreeGroup {...GROUP_TREE} inset={2} gap={2} open={expanded || folding}>
                     <WorkRows compact blocks={settled.disclosureBlocks} ctx={ctx} />

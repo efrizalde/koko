@@ -143,12 +143,23 @@ function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
+type ScopedCache = { draft: DraftChoices; target: ComposerData['target']; catalog: ComposerData['catalog']; catalogLoading: ComposerData['catalogLoading']; result: ComposerData }
+const scopedCache = new WeakMap<ComposerData, Map<string, ScopedCache>>()
 function scopedData(paneId: string, threadId: string | null): ComposerData {
   if (!paneDrafts.has(paneId)) paneDrafts.set(paneId, data.draft)
-  return { ...data, draft: paneDrafts.get(paneId) ?? data.draft,
-    target: threadId ? targets.get(threadId) ?? (data.target?.threadId === threadId ? data.target : null) : null,
-    catalog: threadId ? catalogs.get(threadId) ?? null : null,
-    catalogLoading: threadId ? catalogLoads.get(threadId) ?? null : null }
+  const draft = paneDrafts.get(paneId) ?? data.draft
+  const target = threadId ? targets.get(threadId) ?? (data.target?.threadId === threadId ? data.target : null) : null
+  const catalog = threadId ? catalogs.get(threadId) ?? null : null
+  const catalogLoading = threadId ? catalogLoads.get(threadId) ?? null : null
+  const key = `${paneId}\0${threadId ?? ''}`
+  let byKey = scopedCache.get(data)
+  if (!byKey) scopedCache.set(data, byKey = new Map())
+  const hit = byKey.get(key)
+  if (hit && hit.draft === draft && hit.target === target && hit.catalog === catalog && hit.catalogLoading === catalogLoading) return hit.result
+  const result: ComposerData = { ...data, draft, target, catalog, catalogLoading }
+  if (byKey.size >= 64) byKey.clear()
+  byKey.set(key, { draft, target, catalog, catalogLoading, result })
+  return result
 }
 
 export function patch(next: Partial<ComposerData> | ((d: ComposerData) => Partial<ComposerData>)) {
@@ -183,11 +194,12 @@ export const getData = (paneId = getFocusedPaneId()) => scopedData(paneId, getPa
 export function useComposer<T>(select: (d: ComposerData) => T): T {
   const pane = usePaneAccess()
   const threadId = useApp(s => s.selectedId)
-  const frozen = useRef(scopedData(pane.id, threadId))
+  const frozen = useRef<ComposerData | null>(null)
   if (!pane.frozen) frozen.current = scopedData(pane.id, threadId)
+  else if (!frozen.current) frozen.current = scopedData(pane.id, threadId)
   return useSyncExternalStore(
     subscribe,
-    () => select(pane.frozen ? frozen.current : scopedData(pane.id, threadId)),
+    () => select(pane.frozen ? frozen.current! : scopedData(pane.id, threadId)),
   )
 }
 
