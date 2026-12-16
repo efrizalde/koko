@@ -11,6 +11,7 @@ import { attentionSignals, dismissAttention, setOlderOpen, useListState } from "
 import { providerDisplayName, type Thread } from "../src/state/protocol";
 import { errorText, loadMoreThreads, omittedThreads, prefetchThreads, refreshAll, threadHasActivity, useApp } from "../src/state/runtime";
 import { useLists } from "../src/state/useLists";
+import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
 import { useMachineMenuItems } from "../src/features/MachineFilter";
 import { currentSpaceId, useSpaces } from "../src/state/spaces";
 import {
@@ -73,6 +74,8 @@ const ShowMoreRow = memo(function ShowMoreRow({ remaining, onPress }: { remainin
 export default function Library() {
   const app = useApp();
   const lists = useLists();
+  const progressVersion = useLiveProgressVersion();
+  const progressOf = progressOfLists(lists);
   const machineMenu = useMachineMenuItems();
   const list = useListState();
   const spaces = useSpaces();
@@ -105,8 +108,8 @@ export default function Library() {
 
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking }),
-    [lists.threads, lists.projects, spaceId, filter, isWorking],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf }),
+    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion],
   );
   const children = useMemo(() => Object.values(list.children), [list.children]);
   // Unfiltered, the list is inbox shelves (#436): Pinned, Running and Needs you
@@ -126,7 +129,7 @@ export default function Library() {
       if (remaining > 0) out.push({ kind: "more", key: "m:flat", projectId: "", remaining });
       return out;
     }
-    const shelves = threadShelves(top, signals, isWorking);
+    const shelves = threadShelves(top, signals, isWorking, progressOf);
     const out: Item[] = [];
     const shelf = (key: string, title: string, threads: Thread[]) => {
       if (!threads.length) return;
@@ -139,7 +142,7 @@ export default function Library() {
     shelf("snoozed", "Snoozed", shelves.snoozed);
     if (shelves.recent.length)
       out.push({ kind: "header", key: "h:recent", title: "Recent", count: shelves.recent.length });
-    for (const group of groupByProject(shelves.recent, lists.projects, list.projectOrder)) {
+    for (const group of groupByProject(shelves.recent, lists.projects, list.projectOrder, progressOf)) {
       const open = !folded[group.projectId];
       out.push({
         kind: "header",
@@ -181,15 +184,15 @@ export default function Library() {
     return out;
     // `app.omitted` changes with every page the computer lists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [top, children, expanded, filter, folded, pages, lists.projects, list, app.omitted, isWorking]);
+  }, [top, children, expanded, filter, folded, pages, lists.projects, list, app.omitted, isWorking, progressVersion]);
   // The first rows' transcripts load ahead of a tap (#248).
   useEffect(() => {
     prefetchThreads(items.flatMap((item) => (item.kind === "row" ? [item.row.thread] : [])));
   }, [items]);
 
   const spaceThreads = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking }),
-    [lists.threads, lists.projects, spaceId, isWorking],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf }),
+    [lists.threads, lists.projects, spaceId, isWorking, progressVersion],
   );
   const attention = useMemo(() => attentionItems(spaceThreads, attentionSignals(list)), [spaceThreads, list]);
   const agents = useMemo(() => threadAgents(spaceThreads, filter.agent), [spaceThreads, filter.agent]);

@@ -27,6 +27,7 @@ import type { MachineHub } from '../machines/hub.ts'
 import type { MachineId, ThreadActivitySummary, ThreadEvent, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import type { NavState } from './store.ts'
 import type { RemoteChildStore } from './remoteChildren.ts'
+import { liveProgress } from '../liveProgress.ts'
 
 const ACTIVITY_DEBOUNCE_MS = 600
 
@@ -58,6 +59,8 @@ export interface RemoteLiveDeps {
   setUnread: (unread: NavState['unread']) => void
   /** The remote activity changed: `live.ts` publishes it with the local one. */
   publish: () => void
+  /** A live-progress timestamp advanced or cleared (#658): `live.ts` re-sorts the lists. */
+  onProgress?: () => void
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
 }
@@ -111,6 +114,8 @@ export class RemoteLive {
   private onEvent(machineId: MachineId, event: ThreadEvent) {
     notePendingAgentUpdateWait(event)
     if (this.idleCompactions.silent(event)) return
+    // Live progress ordering (#658), keyed by the owning machine.
+    if (liveProgress.note(machineId, event)) this.deps.onProgress?.()
     const { set } = this.deps.hub
     switch (event.kind) {
       case 'thread_created':
@@ -194,7 +199,11 @@ export class RemoteLive {
       // Delegated children are no runtime tasks of their parent: they count in `active_children` (ADE-74).
       for (const summary of summaries ?? []) if (summary.active_agents > 0 || (summary.active_children ?? 0) > 0) void this.loadChildren(id, summary.thread_id)
     }
-    for (const id of [...this.seen.keys()]) if (!live.has(id)) { this.seen.delete(id); changed = true }
+    for (const id of [...this.seen.keys()]) if (!live.has(id)) {
+      this.seen.delete(id); changed = true
+      // Disconnecting clears the machine's live values (#658).
+      if (liveProgress.clearMachine(id)) this.deps.onProgress?.()
+    }
     if (!changed) return
     const activity: NavState['activity'] = {}
     const pending: NavState['pending'] = {}

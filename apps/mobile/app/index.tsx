@@ -17,6 +17,8 @@ import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/p
 import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
+import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
+import { byRecentLive, type LiveProgressOf } from "../../../packages/koko-client/src/liveProgress";
 import { useMachineTarget, recordMachineUse } from "../src/state/machineTarget";
 import { useProviders } from "../src/state/machineProviders";
 import { queueNewChat } from "../src/state/outbox";
@@ -59,7 +61,7 @@ const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] 
 ];
 
 /** The project's most recent top-level threads (no subagents, delegated children or archived). */
-function continueThreads(threads: readonly Thread[], projectId: string | undefined) {
+function continueThreads(threads: readonly Thread[], projectId: string | undefined, progressOf?: LiveProgressOf) {
   if (!projectId) return [];
   return threads
     .filter(
@@ -70,7 +72,7 @@ function continueThreads(threads: readonly Thread[], projectId: string | undefin
         !t.delegation &&
         t.status !== "archived",
     )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .sort(byRecentLive(progressOf))
     .slice(0, PICKUP_ROWS);
 }
 
@@ -123,6 +125,9 @@ function FooterChip({
 function HomeScreen() {
   const app = useApp();
   const lists = useLists();
+  // Live progress ordering (#658): re-sort as running threads make progress.
+  const progressVersion = useLiveProgressVersion();
+  const progressOf = progressOfLists(lists);
   const draft = useDraft();
   const { colors } = useTheme();
   const { width, fontScale } = useWindowDimensions();
@@ -177,7 +182,7 @@ function HomeScreen() {
   const chosenMachine = target.remote || !target.reachable ? target.chosen : undefined;
   // The agents follow the machine: another machine's come from that machine.
   const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
-  const recent = useMemo(() => continueThreads(lists.threads, project?.id), [lists.threads, project?.id]);
+  const recent = useMemo(() => continueThreads(lists.threads, project?.id, progressOf), [lists.threads, project?.id, progressVersion]);
   // Home's overview (#436): the same shelves the thread list shows, counted
   // only from what the phone holds in this space. A count with none is
   // omitted, and the whole block hides when nothing runs or waits.
@@ -192,8 +197,9 @@ function HomeScreen() {
       spaceId: currentSpaceId(spaces),
       filter: DEFAULT_FILTER,
       isWorking,
+      progressOf,
     });
-    const shelves = threadShelves(spaceThreads, signals, isWorking);
+    const shelves = threadShelves(spaceThreads, signals, isWorking, progressOf);
     // The live line counts only this space's threads and their children.
     const inSpace = new Set(spaceThreads.map((t) => t.id));
     for (const child of Object.values(listState.children))
@@ -201,17 +207,17 @@ function HomeScreen() {
     return { ...shelves, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
     // `signals` is rebuilt each render from listState; its fields are the deps that matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking]);
+  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking, progressVersion]);
   // Pick-up order: what waits first, then running, then most recent.
   const pickupThreads = useMemo(
     () =>
       recent.filter((t) => t.id !== overview.newestNeedsYou?.id).sort(
         (a, b) =>
           BUCKET_RANK[threadBucket(a, signals, isWorking)] - BUCKET_RANK[threadBucket(b, signals, isWorking)] ||
-          b.updated_at.localeCompare(a.updated_at),
+          byRecentLive(progressOf)(a, b),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [recent, overview.newestNeedsYou, listState, isWorking],
+    [recent, overview.newestNeedsYou, listState, isWorking, progressVersion],
   );
   const liveLine = overview.liveLine;
   const overviewParts = [

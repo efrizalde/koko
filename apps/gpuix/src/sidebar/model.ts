@@ -24,6 +24,7 @@ import {
 } from '../../../../packages/koko-client/src/types.ts'
 import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
 import { activityRows, settlementKey } from './activity.ts'
+import { byRecentLiveDesktop } from '../liveProgress.ts'
 import { frameRows } from './cards.ts'
 
 export const MAX_PROJECT_THREADS = 8
@@ -361,7 +362,7 @@ export function buildRows(input: SidebarInput): Row[] {
     const open = shown ? true : !input.collapsed[FREE_CHAT_PROJECT_ID]
     rows.push({ kind: 'recents', key: '__recents', open })
     if (open)
-      for (const thread of [...free].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, MAX_PROJECT_THREADS))
+      for (const thread of [...free].sort(byRecentLiveDesktop).slice(0, MAX_PROJECT_THREADS))
         rows.push({
           kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false,
           settle: thread.older_at || nav.settled?.[settlementKey(thread as Thread & { machineId?: string })] ? 'reopen'

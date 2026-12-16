@@ -256,3 +256,24 @@ test("shelves: snoozed threads sit on their own shelf, out of counts, blocked st
   assert.deepEqual(shelves.recent.map((t) => t.id), ["plain"]);
   assert.deepEqual(shelves.counts, { running: 0, needsYou: 1, review: 0 });
 });
+
+test("live progress raises a running thread in filter and shelves order (#658)", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("old-running", { status: "running", updated_at: at(60 * 24) }),
+    thread("newer-idle", { updated_at: at(5) }),
+    thread("other-running", { status: "running", updated_at: at(30) }),
+  ];
+  const progressOf = (t) => (t.id === "old-running" ? now - 60_000 : undefined);
+  const top = filterThreads({
+    threads, projects, spaceId: "s1", filter: DEFAULT_FILTER, isWorking: working, progressOf,
+  });
+  assert.deepEqual(top.map((t) => t.id), ["old-running", "newer-idle", "other-running"]);
+  const shelves = threadShelves(top, { now }, working, progressOf);
+  assert.deepEqual(shelves.running.map((t) => t.id), ["old-running", "other-running"]);
+  // Without live progress the persisted order stands.
+  const plain = filterThreads({
+    threads, projects, spaceId: "s1", filter: DEFAULT_FILTER, isWorking: working,
+  });
+  assert.deepEqual(plain.map((t) => t.id), ["newer-idle", "other-running", "old-running"]);
+});

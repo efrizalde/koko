@@ -10,6 +10,12 @@ import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
 import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import { compareSnoozed, isSnoozed } from "../../../../packages/koko-client/src/snooze.ts";
 import {
+  byPinnedThenRecentLive,
+  byRecentLive,
+  effectiveUpdatedAt,
+  type LiveProgressOf,
+} from "../../../../packages/koko-client/src/liveProgress.ts";
+import {
   isFreeChatProject,
   providerDisplayName,
   type Project,
@@ -41,8 +47,9 @@ export const DEFAULT_FILTER: ThreadFilter = { scope: "all", archived: false, age
 export const isFiltering = (filter: ThreadFilter) =>
   filter.scope !== "all" || filter.archived || filter.agent !== null || filter.tag !== null || filter.query.trim() !== "";
 
-const byPinnedThenRecent = (a: Thread, b: Thread) =>
-  Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at);
+// Recent order reads the live progress time while a thread runs (#658);
+// without a resolver it is exactly the persisted order.
+const byPinnedThenRecent = (progressOf?: LiveProgressOf) => byPinnedThenRecentLive(progressOf);
 
 /** Top-level threads that pass the filter, pinned first then most recent. */
 export function filterThreads({
@@ -51,12 +58,15 @@ export function filterThreads({
   spaceId,
   filter,
   isWorking,
+  progressOf,
 }: {
   threads: readonly Thread[];
   projects: readonly Project[];
   spaceId: SpaceId | null;
   filter: ThreadFilter;
   isWorking: (thread: Thread) => boolean;
+  /** Live progress times (#658); absent, ordering is the persisted times. */
+  progressOf?: LiveProgressOf;
 }): Thread[] {
   const query = prepareSearchQuery(filter.query);
   const exactById = new Map<string, boolean>();
@@ -81,7 +91,7 @@ export function filterThreads({
     })
     // Exact-accent matches first; within a tier the pinned/recent order is
     // unchanged, so plain ASCII searches keep their previous order.
-    .sort((a, b) => Number(exactById.get(b.id) ?? true) - Number(exactById.get(a.id) ?? true) || byPinnedThenRecent(a, b));
+    .sort((a, b) => Number(exactById.get(b.id) ?? true) - Number(exactById.get(a.id) ?? true) || byPinnedThenRecent(progressOf)(a, b));
 }
 
 export type ThreadRow = {
@@ -173,6 +183,7 @@ export function groupByProject(
   threads: readonly Thread[],
   projects: readonly Project[],
   order: readonly string[],
+  progressOf?: LiveProgressOf,
 ): ProjectGroup[] {
   const byProject = new Map<string, Thread[]>();
   const recent: Record<string, string> = {};
@@ -180,7 +191,9 @@ export function groupByProject(
     const list = byProject.get(t.project_id) ?? [];
     list.push(t);
     byProject.set(t.project_id, list);
-    if ((recent[t.project_id] ?? "") < t.updated_at) recent[t.project_id] = t.updated_at;
+    // A project with a running thread is as recent as its live progress (#658).
+    const at = new Date(effectiveUpdatedAt(t, progressOf)).toISOString();
+    if ((recent[t.project_id] ?? "") < at) recent[t.project_id] = at;
   }
   const known = projects.filter((p) => byProject.has(p.id) && !isFreeChatProject(p.id));
   const groups: ProjectGroup[] = orderProjects(known, order, recent).map((p) => ({
@@ -323,8 +336,9 @@ export function threadShelves(
   threads: readonly Thread[],
   signals: AttentionSignals,
   isWorking: (thread: Thread) => boolean,
+  progressOf?: LiveProgressOf,
 ): ThreadShelves {
-  const byRecent = (a: Thread, b: Thread) => b.updated_at.localeCompare(a.updated_at);
+  const byRecent = byRecentLive(progressOf);
   const pinned: Thread[] = [];
   const running: Thread[] = [];
   const needs: { thread: Thread; bucket: ThreadBucket }[] = [];

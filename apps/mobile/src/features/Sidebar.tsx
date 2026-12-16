@@ -11,6 +11,7 @@ import { isFreeChatProject, providerDisplayName, type Thread } from "../state/pr
 import { setDraft } from "../state/draft";
 import { threadHasActivity, useApp } from "../state/runtime";
 import { useLists } from "../state/useLists";
+import { progressOfLists, useLiveProgressVersion } from "../state/liveProgress";
 import { currentSpaceId, useSpaces } from "../state/spaces";
 import { useTasks } from "../state/tasks";
 import { activitySummary } from "../state/tasksModel";
@@ -259,6 +260,8 @@ function SidebarNavRow({ title, icon, meta, selected, onPress }: { title: string
 export function Sidebar() {
   const app = useApp();
   const lists = useLists();
+  const progressVersion = useLiveProgressVersion();
+  const progressOf = progressOfLists(lists);
   const list = useListState();
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
@@ -285,24 +288,24 @@ export function Sidebar() {
   }, [pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking }),
-    [lists.threads, lists.projects, spaceId, filter, isWorking],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf }),
+    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion],
   );
   const filteringNow = isFiltering(filter);
   // Unfiltered, shelves (#436) sit above the project sections (Recent); search,
   // archive and filters stay flat. The same model Home's overview counts.
   const shelves = useMemo(
-    () => (filteringNow ? null : threadShelves(top, attentionSignals(list), isWorking)),
-    [filteringNow, top, list, isWorking],
+    () => (filteringNow ? null : threadShelves(top, attentionSignals(list), isWorking, progressOf)),
+    [filteringNow, top, list, isWorking, progressVersion],
   );
   const groups = useMemo(
-    () => (shelves ? groupByProject(shelves.recent, lists.projects, list.projectOrder) : []),
-    [shelves, lists.projects, list.projectOrder],
+    () => (shelves ? groupByProject(shelves.recent, lists.projects, list.projectOrder, progressOf) : []),
+    [shelves, lists.projects, list.projectOrder, progressVersion],
   );
   const children = useMemo(() => Object.values(list.children), [list.children]);
   const live = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking }),
-    [lists.threads, lists.projects, spaceId, isWorking],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf }),
+    [lists.threads, lists.projects, spaceId, isWorking, progressVersion],
   );
   const attention = useMemo(() => attentionItems(live, attentionSignals(list)), [live, list]);
   const agents = useMemo(() => threadAgents(live, filter.agent), [live, filter.agent]);
