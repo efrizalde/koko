@@ -8,7 +8,7 @@ Approval, question, password, secret, sign-in, permission, and pick requests sha
 | `shell.ts` | Splits plain command chains for display while preserving nested syntax and quoted or complex source. Rules use the original command, not the visible fragments. |
 | `actions.ts` and `ui.ts` | Route selections, note fields, cancellation, in-flight state, and expanded wells. Resolve the provider from the request’s thread. |
 | `Card.tsx` | Defines common wells, row layout, notes, and hints. Keep title and choice labels aligned, with rows bleeding slightly into the gutter. |
-| `ScheduleCard.tsx` and `scheduleProposal.ts` | Review, edit, approve or reject the proposing thread’s waiting schedule on its home daemon. |
+| `ScheduleCard.tsx` and `scheduleProposal.ts` | Review the proposing thread’s waiting schedule, edit timing and run settings in the tray, ask for changes, approve or reject on the home daemon. |
 | `Question.tsx` and `Secret.tsx` | Render normalized questions and masked fields. Questions use the first paragraph as their title and bound the remaining Markdown. |
 | `Pick.tsx` and `attach.ts` | Drive element crops, file and folder picks, image uploads, and window capture. Page content remains untrusted data. |
 | `Login.tsx`, `Prompt.tsx`, `Permission.tsx`, `Deadline.tsx` | Host summoned auth and permission flows. Only timed questions show a countdown. |

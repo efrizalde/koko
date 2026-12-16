@@ -5,7 +5,7 @@ import { launchFixture } from './harness.ts'
 
 const out = path.resolve(import.meta.dir, '../../../../.koko-artifacts/schedule')
 mkdirSync(out, { recursive: true })
-const modes = process.argv.length > 2 ? process.argv.slice(2) : ['default', 'revised', 'edit', 'expanded', 'error', 'busy', 'narrow', 'narrow-wrap', 'narrow-edit', 'note', 'tooltip', 'action-tooltip', 'settings']
+const modes = process.argv.length > 2 ? process.argv.slice(2) : ['default', 'revised', 'edit', 'expanded', 'error', 'busy', 'narrow', 'narrow-wrap', 'narrow-edit', 'note', 'tooltip', 'action-tooltip', 'settings', 'weekly-edit', 'once-edit', 'cron-edit', 'interval-edit', 'tiny', 'tiny-edit', 'permission-edit']
 for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) for (const mode of modes) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-schedule-'))
   const fixture = await launchFixture(path.join(import.meta.dir, 'schedule.fixture.tsx'), {
@@ -20,6 +20,17 @@ for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) fo
     if (mode.endsWith('edit')) {
       await app.getByTestId('schedule-choice-1').click()
       await app.getByTestId('schedule-preset').waitFor({ timeoutMs: 4000 })
+      if (mode === 'permission-edit') {
+        await app.getByTestId('schedule-permission').click()
+        await app.getByTestId('mode-auto').waitFor({ timeoutMs: 4000 })
+      }
+      const repeat = { 'weekly-edit': 'days', 'once-edit': 'once', 'cron-edit': 'cron', 'interval-edit': 'every_hours' }[mode]
+      if (repeat) {
+        await app.getByTestId('schedule-preset').click()
+        await app.getByTestId('schedule-preset-' + repeat).click()
+        const control = { days: 'day-1', once: 'date', cron: 'cron', every_hours: 'hours' }[repeat]
+        await app.getByTestId('schedule-' + control).waitFor({ timeoutMs: 4000 })
+      }
     } else if (mode === 'settings') {
       const card = app.getByTestId('schedule-card')
       await card.press('right')

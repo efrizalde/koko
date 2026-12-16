@@ -1,5 +1,6 @@
 import { useWindowSize } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
+import { findModel } from '../../../../packages/koko-client/src/models.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import type { ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
@@ -14,6 +15,7 @@ import { RADIUS, SPACE } from '../kit/controls.ts'
 import { Button } from '../kit/Button.tsx'
 import { withAlpha } from '../kit/Switch.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { machineHub } from '../machines/index.ts'
 import { N } from '../nav/glyphs.ts'
@@ -21,8 +23,9 @@ import { goPage } from '../nav/history.ts'
 import { getNav } from '../nav/store.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { PERMISSION_WORDS, presetOf } from '../schedules/format.ts'
+import { timingFor, onceAt, wallTime } from '../schedules/proposalTiming.ts'
 import { listKey, type ListedSchedule } from '../schedules/homes.ts'
-import { MenuChip, timingFor, useMinute, WhenCard } from '../schedules/ScheduleEditor.tsx'
+import { MenuChip, useMinute, WhenCard } from '../schedules/ScheduleEditor.tsx'
 import { approveSchedule, deleteSchedule, holderClient, openSchedule, refreshSchedules, saveSchedule, scheduleState } from '../schedules/store.ts'
 import { relativeTime } from '../shared/lib/format.ts'
 import { getFocusedPaneId, useApp, usePaneAccess } from '../state.ts'
@@ -31,7 +34,7 @@ import { T } from '../transcript/glyphs.ts'
 import { RG } from './glyphs.ts'
 import { Label, ProviderMark } from '../ui.tsx'
 import { CardShell, Hints, HintText, Kbd, StatusRow, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
-import { approvalHint, choices, editOrder, reviewOrder, facts, type InlineEdits, proposalDraft, retainedEdits, reviewedHash, reviewKey, scheduleKey, threadPolicies, validZone } from './scheduleProposal.ts'
+import { agentLabel, permissionLabels, approvalHint, choices, editOrder, reviewOrder, facts, type InlineEdits, proposalDraft, retainedEdits, reviewedHash, reviewKey, scheduleKey, threadPolicies, validZone } from './scheduleProposal.ts'
 import { focusCard } from './ui.ts'
 
 type Mode = 'review' | 'edit' | 'ask' | 'note'
@@ -84,7 +87,7 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
   const [width, setWidth] = useState(650)
   const { height } = useWindowSize({ intervalMs: 300 })
   // Leave room for the action bar, chat input and window controls when the pane is short.
-  const bodyHeight = Math.max(175, height - 356)
+  const bodyHeight = Math.max(175, height - 318)
   const [navigating, setNavigating] = useState(false)
   const pane = usePaneAccess()
   const tick = useMinute()
@@ -106,12 +109,22 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
   const editing = mode === 'edit'
   const order = editing ? editOrder : reviewOrder
   const shown = editing ? draft : s
-  const stackSettings = width < 406 || (width < 520 && shown.thread_policy !== 'new_each')
+  const [wall, setWall] = useState<{ date: string; time: string }>()
+  const [promptFocus, setPromptFocus] = useState(false)
   const { timing, time_zone } = shown
   const zoneValid = validZone(time_zone)
+  const zone = zoneValid ? time_zone : ''
+  const parts = editing && timing.kind === 'once' ? wall ?? wallTime(timing.at, zone) : undefined
+  const dateError = !wall || !zoneValid || onceAt(wall.date, wall.time, zone) ? ''
+    : /^\d{4}-\d{2}-\d{2}$/.test(wall.date) ? 'Check the date or choose another time in this zone.' : 'Enter a date as YYYY-MM-DD.'
+  function editOnce(date: string, time: string, newZone = time_zone) {
+    setWall({ date, time })
+    const at = validZone(newZone) && onceAt(date, time, newZone)
+    patch(at ? { time_zone: newZone, timing: { kind: 'once', at } } : { time_zone: newZone })
+  }
   const timingKey = JSON.stringify([s.holder, timing, time_zone])
   useEffect(() => {
-    if (preview || !zoneValid) return
+    if (preview || !zoneValid || dateError) return
     let live = true
     const timer = setTimeout(async () => {
       try {
@@ -120,8 +133,8 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
       } catch { if (live) setResult({ key: timingKey, value: { times: [], error: 'Next run unavailable' } }) }
     }, editing ? 200 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [s.holder, timing, time_zone, preview, now, editing, zoneValid, timingKey])
-  const times = preview ?? (result?.key === timingKey ? result.value : null)
+  }, [s.holder, timing, time_zone, preview, now, editing, zoneValid, timingKey, dateError])
+  const times = dateError || !zoneValid ? null : preview ?? (result?.key === timingKey ? result.value : null)
   const home = s.holder ? machineHub().set.displayName(s.holder) : 'This computer'
   const info = facts(shown, times?.times[0], now, home)
   const toggle = () => setExpanded(v => !v)
@@ -131,6 +144,8 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
   function change(next: Mode) {
     setNavigating(false)
     setNote('')
+    setWall(undefined)
+    setPromptFocus(false)
     setMode(next)
     setIndex(next === 'note' ? 3 : 0)
     if (next === 'ask') focusThreadComposer(pane.id)
@@ -146,9 +161,13 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
     else if (i === 2) change('ask')
     else decide('reject', undefined, mode === 'note' ? note.trim() : undefined)
   }
-  const revised = p.revision > 1
+  const age = relativeTime(p.proposed_at, now.getTime())
+  const heading = editing ? 'Edit schedule' : 'Schedule proposal'
+  const subtitle = p.revision > 1
+    ? `${heading} · Revision ${p.revision} · ${age === 'now' ? 'just now' : age + ' ago'}`
+    : p.approved_hash ? heading : width < 400 ? approvalHint(p) : heading + ' · ' + approvalHint(p)
   const nextRun = info.next || times?.error || (times ? 'No upcoming run' : 'Checking next run…')
-  const disabled = editing && (!zoneValid || !draft.prompt.trim() || !times?.times.length || !!times.error)
+  const disabled = editing && (!!dateError || !zoneValid || !draft.prompt.trim() || !times?.times.length || !!times.error)
   if (busy) return <CardShell testId="schedule-busy" stealFocus={false}><StatusRow label={busy} /></CardShell>
   return <CardShell testId="schedule-card" stealFocus={false} onWidth={setWidth}
     onPointerDown={() => setNavigating(false)} onFocusChange={active => { if (!active) setNavigating(false) }}
@@ -179,9 +198,13 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
         <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, gap: SPACE.xxs }}>
           {editing
             ? <TextField testId="schedule-name" label="Name" placeholder="Schedule name" value={draft.name} onChange={name => patch({ name })} />
-            : <Label color={t.text} size={18} lineHeight={24} weight={600} style={{ lineClamp: 2 }}>{s.name}</Label>}
+            : <Tip label={s.name} rootStyle={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
+                  <Label color={t.text} size={width < 400 ? 16 : 18} lineHeight={24} weight={600} truncate>{s.name}</Label>
+                </div>
+              </Tip>}
           <Label color={t.textSecondary} size={12} lineHeight={17}>
-            {(editing ? 'Edit schedule' : 'Schedule proposal') + (revised ? ` · Revised (rev ${p.revision}) · ${relativeTime(p.proposed_at, now.getTime())}` : '')}
+            {subtitle}
           </Label>
         </div>
         {editing && <Tip label="More options in Schedules" size={28}>
@@ -194,20 +217,18 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.lg, minWidth: 0, maxHeight: bodyHeight, overflowY: 'scroll' }}>
         {editing ? <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.md, flexShrink: 0, padding: SPACE.xxs }}>
-          <WhenCard compact preset={presetOf(timing)} timing={timing} preview={times} timingError={times?.error ?? null}
-            onPreset={preset => patch({ timing: timingFor(preset, timing) })}
+          <WhenCard preset={presetOf(timing)} timing={timing} preview={times}
+            panel={{ once: parts && { ...parts, set: editOnce }, zoneField:
+              <TextField width={width < 480 ? 142 : 176} label="Time zone" testId="schedule-zone" value={time_zone} invalid={!zoneValid}
+                leading={<Icon source={N.globe} size={14} color={t.iconSecondary} />} placeholder="Computer time zone"
+                onChange={value => parts ? editOnce(parts.date, parts.time, value) : patch({ time_zone: value })} /> }}
+            timingError={dateError || (!zoneValid ? 'Enter a time zone such as Asia/Jakarta.' : times?.error ?? null)}
+            onPreset={preset => {
+              setWall(undefined)
+              patch({ timing: timingFor(preset, timing, zone) })
+            }}
             onTiming={timing => patch({ timing })} />
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: SPACE.md, alignItems: 'center' }}>
-            <TextField width={176} label="Time zone" testId="schedule-zone" size="sm" value={time_zone} invalid={!zoneValid}
-              leading={<Icon source={N.globe} size={14} color={t.iconSecondary} />} placeholder="Computer time zone"
-              onChange={time_zone => patch({ time_zone })} />
-            <Button variant="ghost" size="sm" onClick={() => patch({ timing: timingFor(timing.kind === 'cron' ? 'weekdays' : 'cron', timing) })}>
-              {timing.kind === 'cron' ? 'Use weekdays' : 'Use cron'}
-            </Button>
-            <Label color={zoneValid ? t.textSecondary : t.red} size={12} lineHeight={17}>
-              {zoneValid ? info.next : 'Enter a time zone such as Asia/Jakarta.'}
-            </Label>
-          </div>
+          {zoneValid && !dateError && (!times || info.next) && <Label color={t.textSecondary} size={13} lineHeight={18}>{nextRun}</Label>}
         </div> : <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.md, flexShrink: 0 }}>
           <Icon source={RG.clock} color={t.iconSecondary} size={16} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xxs, minWidth: 0, flexShrink: 1 }}>
@@ -216,20 +237,11 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
           </div>
         </div>}
 
-        {editing ? <RunSettings stack={stackSettings} schedule={s} draft={draft} home={home} patch={patch} /> :
-        <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.sm, flexShrink: 0 }}>
-          <FactPair stacked={stackSettings}
-            left={<Fact provider={s.provider.kind} tip="Model and reasoning effort" value={info.agent} />}
-            right={<Fact icon={RG.shield} tip={'The agent ' + PERMISSION_WORDS[s.permission_mode ?? 'supervised'] + '.'}
-              value={info.permission} chip={info.elevated} danger={s.permission_mode === 'full-access'} />} />
-          <FactPair stacked={stackSettings}
-            left={<Fact icon={N.laptop} tip="Computer that runs the prompt" value={info.where} />}
-            right={<Fact icon={T.chatBubble} tip="Where each run appears" value={info.policy} />} />
-        </div>}
+        <RunSettings stack={width < 400} schedule={s} draft={shown} info={info} home={home} patch={editing ? patch : undefined} />
 
-        <Well style={{ marginTop: 0, paddingLeft: SPACE.lg, paddingRight: SPACE.lg, flexShrink: 0 }}>
+        <Well style={{ marginTop: 0, paddingLeft: SPACE.lg, paddingRight: SPACE.lg, flexShrink: 0, ...(editing ? { backgroundColor: t.surface, borderWidth: 1, borderColor: promptFocus ? c.focus : t.cardEdge } : {}) }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.sm, marginBottom: SPACE.xs, height: 24 }}>
-            <Icon source={T.note} size={14} color={t.textSecondary} />
+            <Icon source={editing ? N.pencil : T.note} size={14} color={t.textSecondary} />
             <Label color={t.textSecondary} size={12} weight={500}>Prompt</Label>
             <div style={{ flexGrow: 1 }} />
             {(editing || hidden > 0) && <Tip label={expanded ? 'Show less' : 'Show full prompt'} shortcut={['⌘', 'E']}>
@@ -243,7 +255,7 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
           </div>
           {editing
             ? <TextArea startAtTop testId="schedule-prompt" bare placeholder="What should the agent do each time?" label="Prompt" value={draft.prompt}
-                minRows={4} maxRows={expanded ? 10 : 4} onChange={prompt => patch({ prompt })} />
+                onFocus={() => setPromptFocus(true)} onBlur={() => setPromptFocus(false)} minRows={4} maxRows={expanded ? 10 : 4} onChange={prompt => patch({ prompt })} />
             : <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, maxHeight: expanded ? 190 : 76, overflowY: expanded ? 'scroll' : 'hidden' }}>
                 <div onLayout={e => { if (e.height) setLineCount(Math.round(e.height / 19)) }} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, minWidth: 0 }}>
                   <text style={{ fontSize: 13, lineHeight: 19, color: t.text, userSelect: 'text' }}>{s.prompt}</text>
@@ -257,23 +269,26 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
           interceptKeys={['enter', 'escape']} onKeyDown={e => {
             if (e.key === 'enter') { e.preventDefault(); choose(3) }
             if (e.key === 'escape') { e.preventDefault(); change('review') }
-          }} /> : <Label color={t.textSecondary} size={13} lineHeight={18}>{mode === 'ask'
-            ? 'Tell the agent what to change in your message below.'
-            : approvalHint(p)}</Label>}
+          }} /> : mode === 'ask' ? <Label color={t.textSecondary} size={13} lineHeight={18}>Tell the agent what to change in your message below.</Label>
+            : p.approved_hash ? <Label color={t.warning} size={13} lineHeight={18}>{approvalHint(p)}</Label> : null}
         <div role="group" aria-label="Schedule actions" style={{ display: 'flex', alignItems: 'center', gap: SPACE.sm }}>
           {order.map(i => {
             const label = rows[i]!
             const glyph = editing ? [N.check, T.close][i] : [N.check, N.pencil, T.chatBubble, T.close][i]
             const tip = editing ? label : ['Approve and enable this schedule', 'Edit this proposal here', 'Ask the agent to revise this schedule', 'Reject and delete this proposal'][i]!
-            const iconOnly = !editing && width < 400 && (i === 1 || i === 2)
+            const iconOnly = !editing && width < 380 && (i === 1 || i === 2)
             return <div key={label} style={{ display: 'flex', ...(i === order[0] ? { flexGrow: 1 } : {}) }}>
               <Tip label={tip} shortcut={[String(i + 1)]}>
                 <div style={{ display: 'flex', borderRadius: RADIUS.md, ...(navigating && index === i ? { outlineColor: c.focus, outlineWidth: 2 } : {}) }}>
                   <Button variant={i === 0 ? 'primary' : i === 3 || editing ? 'ghost' : 'secondary'} icon={glyph} danger={i === 3}
                     label={label} disabled={i === 0 && disabled} size={width < 480 ? 'sm' : 'md'}
-                    testId={`schedule-choice-${i}`} onClick={() => choose(i)}>{iconOnly ? undefined : label}</Button>
+                    testId={`schedule-choice-${i}`} onClick={() => choose(i)}>{iconOnly ? undefined : width < 436 && i === 2 ? 'Ask' : label}</Button>
                 </div>
               </Tip>
+              {i === 3 && <Tip label={mode === 'note' ? 'Cancel note' : 'Add a note to the agent before rejecting'} size={width < 480 ? 24 : 28}>
+                <IconButton icon={T.note} label={mode === 'note' ? 'Cancel note' : 'Add rejection note'} testId="schedule-note"
+                  active={mode === 'note'} size={width < 480 ? 'sm' : 'md'} onClick={() => change(mode === 'note' ? 'review' : 'note')} />
+              </Tip>}
             </div>
           })}
         </div>
@@ -282,64 +297,89 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
     <Hints error={error} right={mode === 'note'
       ? <><Kbd keys={['↵']} /><HintText>reject with note</HintText></>
       : <><Kbd keys={['←', '→']} /><HintText>move</HintText><Kbd keys={['↵']} /><HintText>choose</HintText></>}
-      left={!editing && <Button variant="ghost" size="sm" icon={T.note} testId="schedule-note"
-        onClick={() => change(mode === 'note' ? 'review' : 'note')}>
-        {mode === 'note' ? 'Cancel note' : 'Add rejection note'}
-      </Button>} />
+      left={(editing || hidden > 0) && <><Kbd keys={['⌘', 'E']} /><HintText>{expanded ? 'collapse' : 'expand'}</HintText></>} />
   </CardShell>
 }
 
 function FactPair({ stacked, left, right }: { stacked: boolean; left: React.ReactNode; right: React.ReactNode }) {
-  return <div style={{ display: 'flex', flexDirection: stacked ? 'column' : 'row', gap: SPACE.md }}>
-    <div style={{ display: 'flex', minWidth: 0, width: stacked ? '100%' : '51%' }}>{left}</div>
-    <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>{right}</div>
+  return <div style={{ display: 'flex', flexDirection: stacked ? 'column' : 'row', gap: SPACE.lg }}>
+    {[left, right].map((field, i) =>
+      <div key={i} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(!stacked && { flexBasis: 0, flexGrow: i === 0 ? 54 : 46 }) }}>{field}</div>)}
   </div>
 }
 
-function Fact({ icon, provider, value, tip, chip, danger }: { danger?: boolean; icon?: string; provider?: string; value: string; tip: string; chip?: boolean }) {
+function Setting({ stack, label, icon, provider, value, tip, chip, danger, control }: {
+  stack: boolean; label: string; icon?: string; provider?: string; value: string; tip: string; chip?: boolean; danger?: boolean
+  control?: (trigger: (open: boolean) => React.ReactNode) => React.ReactNode
+}) {
   const { t, c } = useCardTokens()
   const color = danger ? c.danger : chip ? c.accentFg : t.text
-  return <Tip label={tip} rootStyle={{ flexShrink: 1, minWidth: 0, alignSelf: 'flex-start' }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.md, minWidth: 0, flexShrink: 1 }}>
-      {provider ? <ProviderMark kind={provider} size={16} /> : <Icon source={icon} size={16} color={chip ? color : t.iconSecondary} />}
-      <div style={chip ? { backgroundColor: withAlpha(color, 0.13), borderRadius: RADIUS.xs, paddingLeft: SPACE.sm, paddingRight: SPACE.sm } : { flexShrink: 1 }}>
-        <Label size={13} lineHeight={18} weight={chip ? 600 : 400} color={color}>{value}</Label>
+  const content = <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.md, minWidth: 0, flexGrow: 1, flexShrink: 1 }}>
+    {provider ? <ProviderMark kind={provider} size={16} /> : <Icon source={icon} size={16} color={chip ? color : t.iconSecondary} />}
+    <div style={chip ? { backgroundColor: withAlpha(color, 0.13), borderRadius: RADIUS.xs, paddingLeft: SPACE.sm, paddingRight: SPACE.sm } : { minWidth: 0, flexShrink: 1 }}>
+      <Label size={13} lineHeight={18} weight={chip ? 600 : 500} color={color} truncate={!!control}>{value}</Label>
+    </div>
+  </div>
+  return <Tip label={tip} rootStyle={{ flexDirection: 'column', alignItems: 'stretch', minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: stack ? 'row' : 'column', gap: SPACE.xs, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', ...(stack && { width: 92 }) }}>
+        <Label color={t.textSecondary} size={12} lineHeight={16}>{label}</Label>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+        {control ? control(open =>
+          <PickerChip open={open} square label={label + ', ' + value} truncate style={{ width: '100%', paddingLeft: SPACE.md }}>{content}</PickerChip>
+        ) : content}
       </div>
     </div>
   </Tip>
 }
 
-function RunSettings({ stack, schedule, draft, home, patch }: {
-  stack: boolean
-  schedule: ListedSchedule; draft: ScheduleDraft; home: string; patch: (value: InlineEdits) => void
+const conversations = [
+  { value: 'new_each', label: threadPolicies.new_each, detail: 'Start a new thread for each run.' },
+  { value: 'continue', label: threadPolicies.continue, detail: 'Keep the conversation and its context across runs.' },
+  { value: 'fresh_session', label: threadPolicies.fresh_session, detail: 'Keep the thread but start each run without earlier context.' },
+]
+
+function RunSettings({ stack, schedule, draft, info, home, patch }: {
+  stack: boolean; schedule: ListedSchedule; draft: ScheduleDraft; info: ReturnType<typeof facts>; home: string; patch?: (value: InlineEdits) => void
 }) {
+  const { t } = useCardTokens()
   const { providers, accounts, loading } = useMachineLists(schedule.holder || undefined)
   const threadId = schedule.proposal!.thread_id
   const key = `${threadId}:${draft.provider.kind}:${draft.provider.instance}`
   const catalog = useComposer(state => state.catalog?.key === key ? state.catalog.status : null)
   const refreshing = useComposer(state => state.catalogLoading === key)
   const status = catalog ?? providers.find(p => p.kind === draft.provider.kind)
-  const agent = [draft.model || draft.provider.kind, draft.effort].filter(Boolean).join(' · ')
+  const model = draft.model && findModel(status?.models ?? [], draft.model)
+  const agent = model ? agentLabel(draft, model.display_name) : info.agent
   const fixed = schedule.machine.kind === 'fixed' ? schedule.machine : null
-  return <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xs, flexShrink: 0 }}>
+  const mode = draft.permission_mode ?? 'supervised'
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.lg, flexShrink: 0, borderTopWidth: 1, borderColor: t.cardEdge, paddingTop: SPACE.lg }}>
     <FactPair stacked={stack}
-      left={<ModelPicker provider={draft.provider} providers={catalog ? [catalog] : providers} model={draft.model} effort={draft.effort}
-        accounts={accounts} accountInstance={draft.provider.instance} canPickModel canPickProvider={false}
-        canReload={!!status?.supports_model_switch} loading={loading || refreshing} busy={false}
-        onReload={() => void loadCatalog(threadId, draft.provider, draft.project_id, true, schedule.holder || undefined)
-          .catch(error => reportError('Could not refresh models', error))}
-        onModelChange={async (model, effort) => { patch({ model: model || null, effort: effort ?? null }); return true }}
-        onEffortChange={async effort => { patch({ effort }); return true }}
-        onProviderChange={async () => false}
-        label={color => <Label color={color} size={13} truncate>{agent}</Label>} />}
-      right={<PermissionPicker mode={draft.permission_mode ?? 'supervised'} kind={draft.provider.kind} status={status}
-        onChange={permission_mode => patch({ permission_mode })} />} />
+      left={<Setting stack={stack} label="Model & effort" provider={draft.provider.kind} value={agent}
+        tip={[draft.model || draft.provider.kind, draft.effort && draft.effort + ' effort'].filter(Boolean).join(' · ')}
+        control={patch && (trigger => <ModelPicker provider={draft.provider} providers={catalog ? [catalog] : providers} model={draft.model} effort={draft.effort}
+          accounts={accounts} accountInstance={draft.provider.instance} canPickModel canPickProvider={false}
+          canReload={!!status?.supports_model_switch} loading={loading || refreshing} busy={false}
+          onReload={() => void loadCatalog(threadId, draft.provider, draft.project_id, true, schedule.holder || undefined)
+            .catch(error => reportError('Could not refresh models', error))}
+          onModelChange={async (model, effort) => { patch({ model: model || null, effort: effort ?? null }); return true }}
+          onEffortChange={async effort => { patch({ effort }); return true }}
+          onProviderChange={async () => false}
+          trigger={trigger} label={() => agent} />)} />}
+      right={<Setting stack={stack} label="Permissions" icon={RG.shield} value={info.permission} chip={info.elevated} danger={mode === 'full-access'}
+        tip={'The agent ' + PERMISSION_WORDS[mode] + '.'}
+        control={patch && (trigger => <PermissionPicker mode={mode} kind={draft.provider.kind} status={status}
+          labels={permissionLabels} trigger={trigger} onChange={permission_mode => patch({ permission_mode })} />)} />} />
     <FactPair stacked={stack}
-      left={<MenuChip icon={N.laptop} label="Runs on" testId="schedule-target" value={draft.machine.kind}
-        options={[{ value: 'home', label: home }, { value: 'any', label: 'Any available computer' }, ...(fixed ? [{ value: 'fixed', label: fixed.name }] : [])]}
-        onChange={value => patch({ machine: value === 'fixed' && fixed ? fixed : { kind: value === 'any' ? 'any' : 'home' } })} />}
-      right={<MenuChip icon={T.chatBubble} label="Each run" testId="schedule-thread" value={draft.thread_policy}
-        options={Object.entries(threadPolicies).map(([value, label]) => ({ value, label }))}
-        onChange={value => patch({ thread_policy: value as ScheduleDraft['thread_policy'] })} />} />
+      left={<Setting stack={stack} label="Runs on" icon={N.laptop} value={info.where}
+        tip={draft.machine.kind === 'any' ? 'Try the home computer first, then any online computer with this project.' : 'Runs on ' + (info.where === 'This computer' ? 'this computer' : info.where) + '.'}
+        control={patch && (trigger => <MenuChip trigger={trigger} label="Runs on" testId="schedule-target" value={draft.machine.kind}
+          options={[{ value: 'home', label: home }, { value: 'any', label: 'Any available computer' }, ...(fixed ? [{ value: 'fixed', label: fixed.name }] : [])]}
+          onChange={value => patch({ machine: value === 'fixed' && fixed ? fixed : { kind: value === 'any' ? 'any' : 'home' } })} />)} />}
+      right={<Setting stack={stack} label="Conversation" icon={T.chatBubble} value={info.policy}
+        tip={conversations.find(item => item.value === draft.thread_policy)!.detail}
+        control={patch && (trigger => <MenuChip trigger={trigger} label="Conversation" testId="schedule-thread" value={draft.thread_policy}
+          options={conversations} onChange={value => patch({ thread_policy: value as ScheduleDraft['thread_policy'] })} />)} />} />
   </div>
 }

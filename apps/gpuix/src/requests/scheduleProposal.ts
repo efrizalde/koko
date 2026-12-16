@@ -1,6 +1,7 @@
 import type { ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
 import type { ListedSchedule } from '../schedules/homes.ts'
-import { countdown, fullWhen, proposalReview, timingPhrase } from '../schedules/format.ts'
+import { formatEffort, PROVIDER_LABEL } from '../shared/lib/format.ts'
+import { clockLabel, countdown, fullWhen, proposalReview, timingPhrase } from '../schedules/format.ts'
 
 export const scheduleTitle = 'A schedule needs your approval'
 export const scheduleHoldId = (pane: string, thread: string) => `schedule:${pane}:${thread}`
@@ -50,10 +51,20 @@ export function validZone(zone: string) {
   }
 }
 
+export const permissionLabels = { supervised: 'Supervised', auto: 'Auto approval', 'accept-edits': 'Accept edits', 'full-access': 'Full access' }
+
+export function agentLabel(s: ScheduleDraft, display?: string) {
+  const id = s.model
+  const model = display || id?.replace(/^claude-(haiku|sonnet|opus)-(\d+)-(\d+)$/, (_, family, major, minor) =>
+    `Claude ${family[0].toUpperCase()}${family.slice(1)} ${major}.${minor}`) || PROVIDER_LABEL[s.provider.kind] || s.provider.kind
+  return [model, s.effort && formatEffort(s.effort)].filter(Boolean).join(' · ')
+}
+
 export function facts(s: ScheduleDraft, next: string | undefined, now: Date, home: string) {
   const zone = validZone(s.time_zone) ? s.time_zone : ''
   const parts = next ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: zone || undefined }).formatToParts(new Date(next)) : []
-  const when = s.timing.kind === 'once' ? 'Once on ' + fullWhen(s.timing.at, zone) : timingPhrase(s.timing)
+  const when = s.timing.kind === 'daily' ? 'Daily at ' + clockLabel(s.timing.time)
+    : s.timing.kind === 'once' ? 'Once on ' + fullWhen(s.timing.at, zone) : timingPhrase(s.timing)
   const where = s.machine.kind === 'fixed' ? s.machine.name : s.machine.kind === 'any' ? 'Any available computer' : home
   const mode = s.permission_mode ?? 'supervised'
   return {
@@ -62,17 +73,17 @@ export function facts(s: ScheduleDraft, next: string | undefined, now: Date, hom
     when: [when[0]!.toUpperCase() + when.slice(1), zone].filter(Boolean).join(' · '),
     next: next ? `Next run: ${fullWhen(next, zone)} (${countdown(next, now)})` : '',
     where,
-    agent: [s.model || s.provider.kind, s.effort && (s.effort + ' effort')].filter(Boolean).join(' · '),
+    agent: agentLabel(s),
     policy: threadPolicies[s.thread_policy],
-    permission: { supervised: 'Supervised', auto: 'Auto approval', 'accept-edits': 'Accept edits', 'full-access': 'Full access' }[mode],
+    permission: permissionLabels[mode],
     elevated: mode !== 'supervised',
   }
 }
 
 export const threadPolicies = {
-  new_each: 'New thread per run',
-  continue: 'Continue the same thread',
-  fresh_session: 'Fresh session in the same thread',
+  new_each: 'New thread',
+  continue: 'Same thread',
+  fresh_session: 'Fresh session',
 }
 
 export const choices = ['Approve', 'Edit', 'Ask for changes', 'Reject']
@@ -91,5 +102,5 @@ export function scheduleKey(key: string, index: number, order: readonly number[]
 
 export function approvalHint(proposal: NonNullable<ListedSchedule['proposal']>) {
   if (proposal.approved_hash && proposal.approved_hash !== proposal.content_hash) return 'Your previous approval doesn’t cover these changes.'
-  return proposal.revision > 1 ? 'This revision needs your approval before it can run.' : 'Won’t run until you approve.'
+  return 'Awaiting approval'
 }
