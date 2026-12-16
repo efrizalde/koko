@@ -265,3 +265,65 @@ describe('a copy of a project whose folder is gone on another machine', () => {
     expect(rows({ p: true }).some((row) => row.kind === 'gone-copy')).toBe(false)
   })
 })
+
+describe('hide empty projects (#744)', () => {
+  const project = (id: string) => ({ id, name: id, path: `/${id}`, is_git: false, brief_in_all_threads: false, space_id: null }) as unknown as Project
+  const thread = (id: string, project_id: string, extra: Partial<Thread> = {}) =>
+    ({ id, title: id, project_id, status: 'idle', pinned: false, updated_at: '2026-10-20T00:00:00Z', last_seq: 1, provider: { kind: 'claude-code', instance: 'default' }, ...extra }) as unknown as Thread
+  const nav = { children: {}, activity: {}, unread: {}, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: ['a', 'b', 'c'], composerDrafts: {}, attentionDismissals: {} }
+  const projects = [project('a'), project('b'), project('c')]
+  const build = (threads: Thread[], extra: Partial<Parameters<typeof buildRows>[0]> = {}) =>
+    buildRows({ projects, threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav: { ...nav, hideEmptyProjects: true }, now: 0, ...extra } as Parameters<typeof buildRows>[0])
+  const projectIds = (rows: Row[]) => rows.filter((row) => row.kind === 'project').map((row) => row.key)
+
+  test('off by default: an empty project keeps its row and empty state', () => {
+    const rows = buildRows({ projects, threads: [thread('ta', 'a')], selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav, now: 0 })
+    expect(projectIds(rows)).toEqual(['a', 'b', 'c'])
+    expect(rows.some((row) => row.key === 'b:empty')).toBe(true)
+  })
+
+  test('on: empty and archived-only projects leave, order of the rest is kept, off restores the exact list', () => {
+    const threads = [thread('ta', 'a'), thread('tc', 'c')]
+    const hidden = build(threads, { archivedCounts: { b: 3 } })
+    expect(projectIds(hidden)).toEqual(['a', 'c'])
+    expect(hidden.some((row) => row.key.startsWith('b'))).toBe(false)
+    const restored = buildRows({ projects, threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav, now: 0, archivedCounts: { b: 3 } })
+    expect(projectIds(restored)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('a new or restored thread brings the project back in its original place', () => {
+    expect(projectIds(build([thread('ta', 'a'), thread('tc', 'c')]))).toEqual(['a', 'c'])
+    expect(projectIds(build([thread('ta', 'a'), thread('tb', 'b'), thread('tc', 'c')]))).toEqual(['a', 'b', 'c'])
+  })
+
+  test('under the pinned filter, individually pinned threads remain and other projects stay hidden', () => {
+    const rows = build([thread('ta', 'a'), thread('pin', 'b', { pinned: true }), thread('tc', 'c')], {
+      nav: { ...nav, hideEmptyProjects: true, filter: { threads: 'pinned', agent: null, tag: null } },
+    })
+    expect(projectIds(rows)).toEqual(['b'])
+    expect(rows.some((row) => row.key === 'pin')).toBe(true)
+  })
+
+  test('threads left out by the bounded list, drafts, and gone copies keep the project visible', () => {
+    const threads = [thread('ta', 'a')]
+    expect(projectIds(build(threads, { omitted: { b: 4 } }))).toEqual(['a', 'b'])
+    expect(projectIds(build(threads, { draft: { projectId: 'b' } }))).toEqual(['a', 'b'])
+    expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, composerDrafts: { 'project:b:main': true } } }))).toEqual(['a', 'b'])
+    const copy = { machineId: 'vps', projectId: 'b-vps' }
+    const gone = build(threads, { goneCopies: (id) => (id === 'b' ? [copy] : []) })
+    expect(projectIds(gone)).toEqual(['a', 'b'])
+    expect(gone.some((row) => row.kind === 'gone-copy')).toBe(true)
+  })
+
+  test('a visible child thread keeps its project visible', () => {
+    const child = { ...delegated('kid', 'running'), project_id: 'b' } as unknown as Thread
+    const rows = build([thread('ta', 'a')], { nav: { ...nav, hideEmptyProjects: true, children: { kid: child } } })
+    expect(projectIds(rows)).toEqual(['a', 'b'])
+  })
+
+  test('everything hidden: a message offers showing empty projects again, Recents still list', () => {
+    const rows = build([thread('chat', FREE_CHAT_PROJECT_ID)])
+    expect(rows[0]).toMatchObject({ kind: 'message', key: '__empty-hidden', showEmptyProjects: true })
+    expect(rows.map((row) => row.kind)).toContain('recents')
+  })
+})
