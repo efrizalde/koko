@@ -5,6 +5,7 @@ import { useRef } from "react";
 import { Platform, TextInput, View } from "react-native";
 import { Icon, Tap } from "./primitives";
 import { maxScale, radius, space, useType, useTheme } from "./theme";
+import { isRightToLeftText } from "../../../../packages/koko-client/src/textDirection";
 
 /** An in-content search field: magnifier, text, clear button. */
 export function SearchField({
@@ -58,6 +59,9 @@ export function SearchField({
         style={[
           typography.body,
           { flex: 1, color: colors.ink, paddingVertical: 10, letterSpacing: 0 },
+          isRightToLeftText(value)
+            ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+            : null,
         ]}
       />
       {value ? (

@@ -7,6 +7,7 @@ import { createContext, useContext, type ReactNode } from 'react'
 import type { StyleDesc } from '@gpuix/react'
 import { useGpuix } from '@gpuix/react'
 import { TWIN_K_PATH } from '../../../packages/koko-client/src/brand.ts'
+import { firstStrongDirectionOf } from '../../../packages/koko-client/src/textDirection.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { installThemeFade } from './motion/themeFade.tsx'
 import { useSyncWindowAppearance, useSystemVariant } from './shell/appearance.ts'
@@ -68,6 +69,18 @@ export function ink(t: Theme, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
+/**
+ * A truncated name or title is laid out in its own direction: a right-to-left
+ * name aligns to its start (the right edge of its own box, never flipping the
+ * row around it) and a single-line cut takes the visual start, which is the
+ * logical end, so the opening words survive and the ellipsis falls where the
+ * name ends. Left-to-right and untruncated text get no style at all.
+ */
+export function truncatedDirectionStyle(children: unknown, singleLine = true): StyleDesc {
+  if (firstStrongDirectionOf(children) !== 'rtl') return {}
+  return singleLine ? { textAlign: 'right', textOverflow: 'ellipsis-start' } : { textAlign: 'right' }
+}
+
 export function Label({
   children,
   color,
@@ -92,6 +105,14 @@ export function Label({
   /** `shimmer` with `highlight`: a band of that colour sweeps across the text (`.t-shimmer`); without it, a brightness pulse. `hue`: a hue loop. */
   paintAnimation?: { kind: 'shimmer' | 'pop' | 'hue'; cycleMs: number; delayMs?: number; highlight?: string }
 }) {
+  // Clipped by the truncate prop, a line clamp, or an explicit ellipsis: the
+  // text then follows its own direction (see `truncatedDirectionStyle`). A
+  // caller's own alignment still wins; the ellipsis side does not, since
+  // "ellipsis" for a right-to-left name means its logical end.
+  const clipped = truncate || style?.lineClamp != null || style?.textOverflow === 'ellipsis'
+  const direction = clipped
+    ? truncatedDirectionStyle(children, truncate || style?.lineClamp === 1 || (style?.textOverflow === 'ellipsis' && style?.lineClamp == null))
+    : {}
   return (
     <text ref={ref}
       {...(paintAnimation ? { paintAnimation } : {})}
@@ -106,7 +127,9 @@ export function Label({
         ...(truncate
           ? { whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', minWidth: 0, flexShrink: 1 }
           : {}),
+        ...direction,
         ...style,
+        ...(direction.textOverflow ? { textOverflow: direction.textOverflow } : {}),
       }}
     >
       {children}
