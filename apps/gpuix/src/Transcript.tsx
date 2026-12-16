@@ -40,6 +40,7 @@ import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag } from '../
 import { MathBlock } from './transcript/MathBlock.tsx'
 import { isMathLanguage } from './transcript/mathText.ts'
 import { useMathEnabled } from './transcript/mathSetting.ts'
+import { STANDARD_COLUMN, useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { takeNotificationOpen, useOpenAtLastMessage } from './transcript/openAtLast.ts'
 import { openAnchor } from '../../../packages/koko-client/src/historyPaging.ts'
 import { MessageRail, type RailItem } from './transcript/rail.tsx'
@@ -69,7 +70,7 @@ import { listScrollTop } from './native/listScroll.ts'
 export { markdownTheme } from './transcript/kit.tsx'
 
 export const GUTTER = 56
-export const COLUMN = 736
+export const COLUMN = STANDARD_COLUMN
 /** Space kept between the last response and whatever floats over the bottom (`bottomInset + 64`, `Transcript.tsx:479`). */
 const OVERLAY_GAP = 64
 /** The overlay's height before its first measurement (a one-line composer in its gutter), and in hosts without one. */
@@ -802,9 +803,10 @@ const OverlayScrollButton = memo(function OverlayScrollButton({ visible, onClick
 /** The centred chat column (`ROW`: 736px, no inset of its own). `highlight` and `markRef`: the active find match is in it. */
 function Row({ children, highlight, markRef, onMouseUp, onMouseDown, onAuxClick }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void; onMouseUp?: (event: { x?: number; y?: number; button?: number }) => void; onMouseDown?: (event: { button?: number; isRightClick?: boolean }) => void; onAuxClick?: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number }) => void }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
+  const column = useMessageColumnWidth()
   return (
     <div style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingLeft: gutter, paddingRight: gutter }}>
-      <div ref={markRef} highlight={highlight} onMouseUp={onMouseUp} onMouseDown={onMouseDown} onAuxClick={onAuxClick} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
+      <div ref={markRef} highlight={highlight} onMouseUp={onMouseUp} onMouseDown={onMouseDown} onAuxClick={onAuxClick} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: column }}>{children}</div>
     </div>
   )
 }

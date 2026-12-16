@@ -26,7 +26,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 const DASH = 4, GAP = 3
 
-export function Slider({ value, min, max, onChange, onCommit, valueLabel, muted = false, 'aria-label': label, ariaValueText, disabled = false, testId, detents = false, limit }: {
+export function Slider({ value, min, max, onChange, onCommit, onCancel, valueLabel, muted = false, 'aria-label': label, ariaValueText, disabled = false, testId, detents = false, limit }: {
   value: number; min: number; max: number
   /** A tick under the rail at each integer stop. */
   detents?: boolean
@@ -36,6 +36,8 @@ export function Slider({ value, min, max, onChange, onCommit, valueLabel, muted 
   onChange: (value: number) => void
   /** Release, or the end of a run of key presses. */
   onCommit: (value: number) => void
+  /** Escape or leaving mid-drag abandons the preview instead of committing it. */
+  onCancel?: () => void
   valueLabel: string
   /** Auto: the fill and the value read as inactive. */
   muted?: boolean
@@ -105,11 +107,12 @@ export function Slider({ value, min, max, onChange, onCommit, valueLabel, muted 
         onMouseDown={(e) => { focus.handlers.onMouseDown(); if (!disabled) { flushKeys(); move(at(e.x)) } }}
         onMouseMove={(e) => { if (dragging.current !== null && e.pressedButton === 0) move(at(e.x)) }}
         onMouseUp={(e) => { if (dragging.current !== null) end(at(e.x)) }}
-        onMouseLeave={() => { if (dragging.current !== null) end(dragging.current) }}
+        onMouseLeave={() => { if (dragging.current !== null) { if (onCancel) { dragging.current = null; setDrag(null); onCancel() } else end(dragging.current) } }}
         onFocus={focus.handlers.onFocus}
         onBlur={() => { flushKeys(); focus.handlers.onBlur() }}
         onKeyDown={(e) => {
           if (disabled) return
+          if (e.key === 'escape' && onCancel) { e.preventDefault(); clearTimeout(keyTimer.current); keyed.current = null; dragging.current = null; setDrag(null); onCancel(); return }
           const step = (e.modifiers?.shift ? 10 : 1) * (e.key === 'right' || e.key === 'up' ? 1 : e.key === 'left' || e.key === 'down' ? -1 : 0)
           const from = keyed.current ?? value
           const next = e.key === 'home' ? min : e.key === 'end' ? top : step ? clamp(from + step, min, top) : null
