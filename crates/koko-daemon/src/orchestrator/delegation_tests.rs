@@ -1905,3 +1905,29 @@ async fn a_deterministic_start_failure_surfaces_without_retrying() {
     assert_eq!(attempts.load(Ordering::SeqCst), 1, "a missing binary is not retried");
     assert!(!fixture.has_session(&thread).await);
 }
+
+#[tokio::test]
+async fn retrying_a_delegate_after_a_cancelled_worktree_create_reuses_the_identity() {
+    let t = Delegating::new().await;
+    init_project_repo(&t.fixture.root);
+    let operation_id = Uuid::now_v7();
+    let child_id = derived_operation_id(operation_id, 0x7b);
+    // What a cancelled first attempt leaves behind: its worktree folder and
+    // branch, with no child thread committed.
+    let dir = t.fixture.orchestrator.worktree_dir(&t.fixture.project, &child_id.to_string());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    run_git(&t.fixture.root, &["worktree", "add", "-b", &format!("koko/{child_id}"), &dir.to_string_lossy()]);
+
+    let args = json!({"task": "Implement the feature", "workspace": "worktree", "operation_id": operation_id});
+    let result = t.delegate(args.clone()).await;
+    assert_eq!(result["thread_id"], json!(child_id), "the retry reuses the cancelled attempt's identity");
+    let child = t.delegation(&result["task_id"]);
+    assert_eq!(child.id, child_id);
+    assert_eq!(child.worktree.as_ref().map(|worktree| worktree.path.as_str()), Some(dir.to_string_lossy().as_ref()));
+    assert_eq!(t.fixture.store.delegation_children(t.parent.id).unwrap().len(), 1, "exactly one child");
+
+    let retry = t.delegate(args).await;
+    assert_eq!(retry["thread_id"], result["thread_id"]);
+    assert_eq!(retry["task_id"], result["task_id"]);
+    assert_eq!(t.fixture.store.delegation_children(t.parent.id).unwrap().len(), 1, "a further retry is the same child");
+}

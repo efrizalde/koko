@@ -1325,8 +1325,24 @@ impl Orchestrator {
         }
     }
 
-    /// `peer.delegate`.
+    /// `peer.delegate`. Concurrent deliveries of one operation coalesce on
+    /// the child id it derives, so a retry waits for the first attempt and
+    /// then finds its thread instead of racing it (#597).
     async fn accept_delegate(&self, from: &str, params: PeerDelegateParams) -> Result<PeerDelegateResult, RpcError> {
+        let operation = namespaced_operation(from, params.origin.thread_id, params.operation_id);
+        let child_id = super::derived_operation_id(operation, 0x7b);
+        self.with_client_thread_id(child_id, async { Ok(self.accept_delegate_locked(from, params, operation, child_id).await) })
+            .await
+            .map_err(internal)?
+    }
+
+    async fn accept_delegate_locked(
+        &self,
+        from: &str,
+        params: PeerDelegateParams,
+        operation: Uuid,
+        child_id: ThreadId,
+    ) -> Result<PeerDelegateResult, RpcError> {
         let hub = self.hub().map_err(internal)?;
         let from_name = hub.target(from).map(|target| target.name).unwrap_or_else(|| from.to_string());
         // The origin is the session's machine and nothing the caller wrote, and it travels one hop only.
@@ -1342,7 +1358,6 @@ impl Orchestrator {
             permission_cap: params.origin.permission_cap,
             hops: vec![from.to_string()],
         };
-        let operation = namespaced_operation(from, origin.thread_id, params.operation_id);
         if let Some(existing) = self.inner.store.delegation_find_by_operation(operation).map_err(internal)? {
             ensure_origin(&existing, from)?;
             return Ok(delegate_result(&existing));
@@ -1404,14 +1419,13 @@ impl Orchestrator {
         super::antigravity_rules::require_full_access_here(&self.inner.drivers, kind, permission_mode, &hub.self_name())?;
         self.validate_mode(&provider, None, permission_mode).map_err(|error| RpcError::new(codes::INVALID_PARAMS, format!("{error:#}")))?;
 
-        let child_id = Uuid::now_v7();
         let mut members = Vec::new();
-        let (cwd, worktree, base_commit, branch) = match params.workspace {
+        let (cwd, worktree, base_commit, branch, mut worktree_guard) = match params.workspace {
             DelegationWorkspace::Shared => {
                 if let Some(matched) = &matched {
                     members = Self::group_thread_members(&project, matched);
                 }
-                (project.path.clone(), None, None, None)
+                (project.path.clone(), None, None, None, None)
             }
             DelegationWorkspace::Worktree if matched.is_some() => {
                 let matched = matched.as_deref().unwrap_or_default();
@@ -1426,10 +1440,11 @@ impl Orchestrator {
                     .create_group_workspace(&project, child_id, template, &starts, None)
                     .await
                     .map_err(|error| RpcError::new(codes::CONFLICT, format!("Could not create the worktrees for this group: {error:#}")))?;
-                self.group_forget(matched, params.operation_id).await;
                 members = group_members;
+                let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members);
+                self.group_forget(matched, params.operation_id).await;
                 let base = params.base_commit.clone().or_else(|| matched.first().and_then(|member| member.work.commit.clone()));
-                (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch))
+                (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch), Some(guard))
             }
             DelegationWorkspace::Worktree => {
                 let base = params.base_commit.clone().ok_or_else(|| RpcError::invalid_params("base_commit is required for a worktree"))?;
@@ -1443,9 +1458,16 @@ impl Orchestrator {
                 if let Some(parent_dir) = dir.parent() {
                     std::fs::create_dir_all(parent_dir).map_err(internal)?;
                 }
+                self.reclaim_unreferenced_worktree(child_id, Path::new(&project.path), &dir, &branch).await;
+                let guard = super::worktree_create::WorktreeCreateGuard::arm(
+                    self,
+                    child_id,
+                    vec![(std::path::PathBuf::from(&project.path), Some(dir.clone()), Some(branch.clone()))],
+                    None,
+                );
                 repo.worktree_add(&dir, &branch, Some(&base)).await.map_err(internal)?;
                 let path = dir.to_string_lossy().into_owned();
-                (path.clone(), Some(WorktreeInfo { path, branch: branch.clone() }), Some(base), Some(branch))
+                (path.clone(), Some(WorktreeInfo { path, branch: branch.clone() }), Some(base), Some(branch), Some(guard))
             }
         };
 
@@ -1516,6 +1538,9 @@ impl Orchestrator {
             forked_from: None,
         };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
+        if let Some(guard) = &mut worktree_guard {
+            guard.disarm();
+        }
         let event = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
         let thread = Thread { last_seq: event.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
@@ -1524,7 +1549,7 @@ impl Orchestrator {
         }
 
         let brief = remote_brief(&params, &from_name, branch.as_deref(), &task);
-        let message_id = Uuid::now_v7();
+        let message_id = super::derived_operation_id(operation, 0x7d);
         let record = ThreadMessageRecord {
             id: message_id,
             operation_id: super::derived_operation_id(operation, 0x7a),

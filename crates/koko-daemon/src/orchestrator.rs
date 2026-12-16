@@ -92,6 +92,7 @@ pub(crate) mod subagents;
 mod tasks;
 mod thread_rename;
 mod visual_answer;
+mod worktree_create;
 mod worktrees;
 mod writing_style;
 
@@ -645,6 +646,9 @@ struct Inner {
     lead_commands: Mutex<()>,
     /// Creates that carry a client-chosen thread id, one at a time per id (`with_client_thread_id`).
     client_thread_ids: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// Cancelled worktree-backed creations still removing what they made, by
+    /// thread id: a retry waits for the entry to clear (`worktree_create`).
+    worktree_settling: std::sync::Mutex<HashMap<ThreadId, Arc<Notify>>>,
     thread_updates: std::sync::Mutex<()>,
     store: Store,
     drivers: DriverRegistry,
@@ -1721,6 +1725,7 @@ impl Orchestrator {
                 question_answers: Mutex::new(()),
                 lead_commands: Mutex::new(()),
                 client_thread_ids: std::sync::Mutex::new(HashMap::new()),
+                worktree_settling: std::sync::Mutex::new(HashMap::new()),
                 thread_updates: std::sync::Mutex::new(()),
                 store,
                 drivers,
@@ -2880,6 +2885,10 @@ impl Orchestrator {
             }
             None
         };
+        // Until the thread row below commits, a cancellation removes the
+        // worktree again instead of orphaning it (#597).
+        let mut worktree_guard =
+            worktree.as_ref().map(|worktree| self.guard_created_worktree(id, Path::new(&project.path), worktree, &members));
         // A free chat gets its own folder under the shared root, so its
         // files are invisible to every other free chat.
         let cwd = if free_chat {
@@ -2937,6 +2946,9 @@ impl Orchestrator {
             forked_from: None,
         };
         self.inner.store.thread_upsert(&thread)?;
+        if let Some(guard) = &mut worktree_guard {
+            guard.disarm();
+        }
         if params.pin_account || thread.provider.instance != "default" {
             self.inner.store.meta_set(&format!("account_override:{}", thread.id), &thread.provider.instance)?;
         }
@@ -3010,7 +3022,29 @@ impl Orchestrator {
         std::fs::create_dir_all(dir.parent().unwrap())?;
         self.send_workspace_progress(thread_id, 0, 1, None);
         let repo = Repo::new(&project.path);
+        // An explicitly requested base that cannot be resolved fails before
+        // anything is made, never by silently starting from another branch.
+        if let Some(base) = base
+            && repo.rev_parse(base).await.is_err()
+        {
+            self.send_workspace_progress(thread_id, 0, 1, None);
+            return Err(anyhow!(
+                "The base branch \"{base}\" could not be resolved in {}. Check the branch name, then start the chat again.",
+                project.name
+            ));
+        }
+        // A cancelled earlier attempt at this id may still be settling, or
+        // may have left its folder and branch behind; both are reclaimed so
+        // the retry creates exactly one worktree (#597).
+        self.reclaim_unreferenced_worktree(thread_id, Path::new(&project.path), &dir, &branch).await;
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
+        // Dropping this future from here on removes what it made.
+        let mut guard = worktree_create::WorktreeCreateGuard::arm(
+            self,
+            thread_id,
+            vec![(PathBuf::from(&project.path), (!had_dir).then(|| dir.clone()), (!had_branch).then(|| branch.clone()))],
+            None,
+        );
         let added = repo.worktree_add(&dir, &branch, base).await;
         if added.is_ok() {
             self.seed_worktree(
@@ -3034,8 +3068,10 @@ impl Orchestrator {
             if !had_branch {
                 let _ = repo.delete_branch(&branch, true).await;
             }
+            guard.disarm();
             return Err(error);
         }
+        guard.disarm();
         Ok(WorktreeInfo { path: dir.to_string_lossy().to_string(), branch })
     }
 
