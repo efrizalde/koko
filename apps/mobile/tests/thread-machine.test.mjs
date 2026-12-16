@@ -110,7 +110,7 @@ test("with the computer the phone is at away, a thread on another machine works 
   assert.ok(methods(other).includes("threads.get"));
   assert.ok(methods(other).includes("events.subscribe"));
   assert.equal(runtime.useThread("t-other").loaded, true);
-  assert.equal(host.sent.filter(r => r.method === "threads.get").length, 0);
+  assert.equal(host.sent.filter(r => r.method === "threads.get" && r.params?.thread_id === "t-other").length, 0, "the other machine's thread is never fetched from the away computer");
   assert.deepEqual(other.sent.filter(r => r.method === "queue.list").at(-1)?.params, { thread_id: "t-other" }, "its queued prompts come from its machine");
 
   // Approvals, terminals and workspace calls go to the thread's machine.

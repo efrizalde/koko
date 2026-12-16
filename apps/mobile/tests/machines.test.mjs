@@ -268,13 +268,13 @@ test("a member's identity document is checked with a real Ed25519 signature, and
   const bad = setup({ records: [vps], credentials: { vps: "tok" }, transport, clock });
   await bad.hub.set.ensureAll();
   assert.deepEqual(world.clients, [], "no token went to an address that could not sign");
-  assert.equal(bad.hub.set.connection("vps").error.code, "identity_mismatch");
+  assert.equal(bad.hub.set.connection("vps").error.code, "identity_unproven");
 
   signer = secret; tamper = true;
   const flipped = setup({ records: [vps], credentials: { vps: "tok" }, transport, clock });
   await flipped.hub.set.ensureAll();
   assert.deepEqual(world.clients, []);
-  assert.equal(flipped.hub.set.connection("vps").error.code, "identity_mismatch");
+  assert.equal(flipped.hub.set.connection("vps").error.code, "identity_unproven");
 });
 
 test("a machine can be paused, resumed and removed; removing forgets its token, cache and record", async () => {
