@@ -329,6 +329,8 @@ mod schedule_tests {
             outcome: ScheduleRunOutcome::Starting,
             queued: false,
             reason: None,
+            late_note: None,
+            after_sleep: false,
             ended_at: None,
             check_output: None,
             output: None,

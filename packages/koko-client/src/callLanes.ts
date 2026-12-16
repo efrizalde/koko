@@ -31,6 +31,7 @@ export const CONTROL_METHODS: readonly string[] = [
   "terminals.close",
   "terminals.subscribe",
   "terminals.unsubscribe",
+  "terminals.visibility",
   "terminals.activity.set",
   "previews.close",
   "ports.stop",
