@@ -307,6 +307,11 @@ test("a cached thread shows at once, resumes from its cursor with a gap snapshot
   assert.equal(runtime.omittedThreads("project"), 30);
   const before = runtime.getState().threads;
 
+  // Warming after the launch: p7's saved copy (the most recently used, and
+  // already past its listed seq) is in memory ahead of a tap, with no fetch.
+  assert.equal(runtime.isThreadCached("p7"), true, "the likely thread's saved copy is warm");
+  assert.equal(host.sent.some((r) => r.method === "threads.get" && r.params.thread_id === "p7"), false);
+
   // Prefetch: the top six rows at most, two at a time.
   runtime.prefetchThreads(before);
   await settle();
@@ -320,6 +325,15 @@ test("a cached thread shows at once, resumes from its cursor with a gap snapshot
   assert.equal(fetched.length, 6, "bounded to the top six rows");
   assert.equal(fetched.includes("p7"), false);
   assert.ok(runtime.isThreadCached(fetched[0]));
+
+  // A finger lands on a row past the top six: exactly that thread starts
+  // loading at once, before any press ends or screen mounts.
+  runtime.warmPressedThread("p3");
+  await settle();
+  const pressed = host.sent.filter((r) => r.method === "threads.get").map((r) => r.params.thread_id);
+  assert.deepEqual(pressed.slice(fetched.length), ["p3"]);
+  for (const request of gets.splice(0)) host.reply(request, page(request.params.thread_id, 3));
+  await settle();
 
   // Opening the cached thread: its copy is there before the machine answers, with no first-page read.
   runtime.useThread("p7");

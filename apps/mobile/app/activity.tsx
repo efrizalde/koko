@@ -3,7 +3,7 @@ import { ScrollView, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApprovalPanel } from "../src/features/Approvals";
 import { count } from "../src/state/format";
-import { useApp } from "../src/state/runtime";
+import { useApp, warmPressedThread } from "../src/state/runtime";
 import { ListRow, SectionHeader } from "../src/ui/List";
 import { Empty } from "../src/ui/primitives";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
@@ -71,6 +71,7 @@ export default function Activity() {
               menu={[
                 { title: "Dismiss mentions in this group", icon: "checkmark", onPress: () => dismissGroupMentionReminders(reminder.group_id) },
               ]}
+              onPressIn={() => warmPressedThread(reminder.group_id)}
               onPress={() => {
                 // Viewing the original settles exactly this reminder; the
                 // composer draft for the thread is untouched.
@@ -99,6 +100,7 @@ export default function Activity() {
                 leading={<StatusGlyph phase="waiting" size={16} />}
                 chevron
                 onPress={() => openThread(approval.thread_id)}
+                onPressIn={() => warmPressedThread(approval.thread_id)}
               />
               <View style={{ paddingHorizontal: gutter(width) }}>
                 <ApprovalPanel approval={approval} />
@@ -141,6 +143,7 @@ export default function Activity() {
                 chevron
                 separator={index < running.length - 1}
                 onPress={() => openThread(t.id)}
+                onPressIn={() => warmPressedThread(t.id)}
               />
             );
           })}

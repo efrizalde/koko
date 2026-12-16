@@ -1,4 +1,4 @@
-import { isThreadCached, prefetchThreads, threadHasActivity } from "../src/state/runtime";
+import { isThreadCached, prefetchThreads, threadHasActivity, warmPressedThread } from "../src/state/runtime";
 import { markThreadTap } from "../src/state/devTiming";
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -451,6 +451,7 @@ function HomeScreen() {
                 leading={<StatusGlyph phase="waiting" animated />}
                 separator={false}
                 onPress={() => open(overview.newestNeedsYou!)}
+                onPressIn={() => warmPressedThread(overview.newestNeedsYou!.id)}
               />
             ) : null}
           </View>
@@ -481,6 +482,7 @@ function HomeScreen() {
                       label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
                       separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
+                      onPressIn={() => warmPressedThread(thread.id)}
                     />
                   );
                 })}
