@@ -20,7 +20,17 @@ export function reviewedHash(seen: ListedSchedule, current?: ListedSchedule) {
 }
 
 // Send the holder's own project and machine references, without the list's display translations.
-export type InlineEdits = Partial<Pick<ScheduleDraft, 'name' | 'timing' | 'prompt'>>
+export type InlineEdits = Partial<Pick<ScheduleDraft, 'name' | 'timing' | 'prompt' | 'model' | 'effort' | 'permission_mode' | 'machine' | 'thread_policy' | 'time_zone'>>
+
+// A revision keeps the person's text and timing. Never carry an old permission or target into a new review.
+export function retainedEdits(edits: InlineEdits): InlineEdits {
+  const kept: InlineEdits = {}
+  if (edits.name !== undefined) kept.name = edits.name
+  if (edits.prompt !== undefined) kept.prompt = edits.prompt
+  if (edits.timing) kept.timing = edits.timing
+  if (edits.time_zone !== undefined) kept.time_zone = edits.time_zone
+  return kept
+}
 
 export function proposalDraft(s: ListedSchedule, edits: InlineEdits = {}): ScheduleDraft {
   const { name, prompt, project_id, provider, model, effort, permission_mode, machine, timing, time_zone,
@@ -29,24 +39,46 @@ export function proposalDraft(s: ListedSchedule, edits: InlineEdits = {}): Sched
     thread_policy, delivery, missed, pre_run_check, script, ...edits, enabled: false }
 }
 
+// While someone types a zone, never hand a partial IANA identifier to Intl.
+export function validZone(zone: string) {
+  if (!zone) return true
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: zone })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function facts(s: ScheduleDraft, next: string | undefined, now: Date, home: string) {
-  const zone = s.time_zone
+  const zone = validZone(s.time_zone) ? s.time_zone : ''
+  const parts = next ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: zone || undefined }).formatToParts(new Date(next)) : []
   const when = s.timing.kind === 'once' ? 'Once on ' + fullWhen(s.timing.at, zone) : timingPhrase(s.timing)
   const where = s.machine.kind === 'fixed' ? s.machine.name : s.machine.kind === 'any' ? 'Any available computer' : home
-  const policy = { new_each: 'New thread each run', continue: 'Continue the same thread', fresh_session: 'Fresh session in the same thread' }
   const mode = s.permission_mode ?? 'supervised'
   return {
+    month: parts.find(part => part.type === 'month')?.value,
+    day: parts.find(part => part.type === 'day')?.value,
     when: [when[0]!.toUpperCase() + when.slice(1), zone].filter(Boolean).join(' · '),
     next: next ? `Next run: ${fullWhen(next, zone)} (${countdown(next, now)})` : '',
-    how: [where, s.model || s.provider.kind, s.effort, policy[s.thread_policy]].filter(Boolean).join(' · '),
+    where,
+    agent: [s.model || s.provider.kind, s.effort && (s.effort + ' effort')].filter(Boolean).join(' · '),
+    policy: threadPolicies[s.thread_policy],
     permission: { supervised: 'Supervised', auto: 'Auto', 'accept-edits': 'Accept edits', 'full-access': 'Full access' }[mode],
     elevated: mode !== 'supervised',
   }
 }
 
+export const threadPolicies = {
+  new_each: 'New thread each run',
+  continue: 'Continue the same thread',
+  fresh_session: 'Fresh session in the same thread',
+}
+
 export const choices = ['Approve', 'Edit', 'Ask for changes', 'Reject']
 export function scheduleKey(key: string, index: number, count: number) {
-  if (key === 'up' || key === 'down') return { move: (index + (key === 'up' ? -1 : 1) + count) % count }
+  if (key === 'up' || key === 'left') return { move: (index + count - 1) % count }
+  if (key === 'down' || key === 'right') return { move: (index + 1) % count }
   if (key === 'enter') return { choose: index }
   if (/^[1-9]$/.test(key) && Number(key) <= count) return { choose: Number(key) - 1 }
   if (key === 'escape') return { back: true }

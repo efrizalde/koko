@@ -171,7 +171,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
       {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : proposal ? 1 : questions.length} onExpand={expand} /></PanelEnter>}
-      {collapsible && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
+      {collapsible && !proposal && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
       {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving.
           Folded away, the card stays mounted but unseen, so a half-typed answer is still there when it returns. */}
       {request && <div style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', width: '100%' }}><PanelEnter key={currentId} always={!!approval && !!promptRequestInput(approval)}>

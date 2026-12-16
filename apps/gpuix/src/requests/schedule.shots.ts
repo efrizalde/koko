@@ -5,26 +5,41 @@ import { launchFixture } from './harness.ts'
 
 const out = path.resolve(import.meta.dir, '../../../../.koko-artifacts/schedule')
 mkdirSync(out, { recursive: true })
-for (const theme of ['light', 'dark']) {
+const modes = process.argv.length > 2 ? process.argv.slice(2) : ['default', 'revised', 'edit', 'expanded', 'error', 'busy', 'narrow', 'narrow-edit', 'note', 'tooltip', 'action-tooltip', 'settings']
+for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) for (const mode of modes) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-schedule-'))
   const fixture = await launchFixture(path.join(import.meta.dir, 'schedule.fixture.tsx'), {
-    GPUIX_BACKGROUND: '1', KOKO_APPEARANCE: theme, KOKO_DATA_DIR: scratch, KOKO_CLIENT_CONFIG_DIR: scratch,
+    SCHEDULE_MODE: mode, GPUIX_BACKGROUND: '1', KOKO_APPEARANCE: theme, KOKO_DATA_DIR: scratch, KOKO_CLIENT_CONFIG_DIR: scratch,
     KOKO_GPUIX_CREDENTIALS_DIR: scratch, KOKO_URL: '', KOKO_TOKEN: '', KOKO_GPUIX_ENVIRONMENT: 'local',
     KOKO_REDUCED_MOTION: '1', KOKO_OPAQUE: '1',
   })
   const { app } = fixture
   try {
-    for (const mode of ['default', 'revised', 'edit', 'expanded', 'error', 'busy', 'narrow']) {
-      await app.getByTestId('fixture-' + mode).click()
-      await app.getByTestId('showing-' + mode).waitFor({ timeoutMs: 4000 })
-      if (mode === 'edit') await app.getByTestId('schedule-choice-1').click()
-      if (mode === 'expanded') await app.getByTestId('schedule-expand').click()
-      await app.clock.fastForward(300)
-      if (mode === 'edit') await app.getByTestId('schedule-preset').waitFor({ timeoutMs: 4000 })
-      if (mode === 'expanded') await app.getByTestId('schedule-less').waitFor({ timeoutMs: 4000 })
-      await app.clock.fastForward(300)
-      await app.screenshot({ path: out + '/' + mode + '-' + theme + '.png' })
+    await app.getByTestId(mode === 'busy' ? 'schedule-busy' : 'schedule-card').waitFor({ timeoutMs: 5000 })
+    await app.clock.fastForward(300)
+    if (mode.endsWith('edit')) {
+      await app.getByTestId('schedule-choice-1').click()
+      await app.getByTestId('schedule-preset').waitFor({ timeoutMs: 4000 })
+    } else if (mode === 'settings') {
+      const card = app.getByTestId('schedule-card')
+      await card.press('right')
+      await card.press('enter')
+      await app.getByTestId('schedule-target').waitFor({ timeoutMs: 4000 })
+      await app.getByTestId('schedule-target').click()
+      await app.getByTestId('schedule-target-any').waitFor({ timeoutMs: 4000 })
+    } else if (mode === 'expanded') {
+      await app.getByTestId('schedule-expand').click()
+      await app.getByTestId('schedule-less').waitFor({ timeoutMs: 4000 })
+    } else if (mode === 'note') {
+      await app.getByTestId('schedule-note').click()
+      await app.getByTestId('schedule-reason').waitFor({ timeoutMs: 4000 })
+    } else if (mode.endsWith('tooltip')) {
+      await app.mouse.move(await app.getByTestId(mode === 'tooltip' ? 'schedule-expand' : 'schedule-choice-1').center())
+      await app.getByTestId('tooltip').waitFor({ timeoutMs: 4000 })
     }
+    await app.clock.fastForward(300)
+    await app.screenshot({ path: out + '/' + mode + '-' + theme + '.png' })
+    console.log('Captured', mode, theme)
   } finally {
     await fixture.close()
     rmSync(scratch, { recursive: true, force: true })

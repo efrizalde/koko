@@ -4,7 +4,7 @@ export function sampleSchedule(revision = 1): ListedSchedule {
   return {
     id: 'clean', holder: '', name: 'Koko dev clean (dry run)', project_id: 'project',
     provider: { kind: 'claude-code', instance: 'default' }, model: 'claude-haiku-5-5',
-    permission_mode: 'auto', effort: 'low', machine: { kind: 'home' }, thread_policy: 'new_each',
+    missed: 'skip', permission_mode: 'auto', effort: 'low', machine: { kind: 'home' }, thread_policy: 'new_each',
     timing: { kind: 'daily', time: '11:59' }, time_zone: 'Asia/Jakarta',
     prompt: [
       'Check how much space the Koko checkout uses.',

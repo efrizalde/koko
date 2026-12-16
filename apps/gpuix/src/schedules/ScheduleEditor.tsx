@@ -687,7 +687,7 @@ function MoreOptions({ open: forced, children }: { open?: boolean; children: Rea
 
 /** A chip that opens a menu of choices, each with an optional line explaining it. */
 /** `shown` replaces the chip's text when the choice reads on into the control after it ("Every [4] hours"). */
-function MenuChip({ value, options, onChange, label, testId, shown }: { value: string; options: readonly { value: string; label: string; detail?: string }[]; onChange: (value: string) => void; label: string; testId?: string; shown?: string }) {
+export function MenuChip({ value, options, onChange, label, testId, shown }: { value: string; options: readonly { value: string; label: string; detail?: string }[]; onChange: (value: string) => void; label: string; testId?: string; shown?: string }) {
   const t = useTheme()
   const current = options.find((option) => option.value === value)
   const detailed = options.some((option) => option.detail)

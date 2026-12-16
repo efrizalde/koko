@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { sampleSchedule } from './scheduleSample.ts'
-import { choices, facts, proposalDraft, reviewedHash, reviewKey, scheduleHoldId, scheduleKey, scheduleTitle, waitingSchedule } from './scheduleProposal.ts'
+import { choices, facts, proposalDraft, reviewedHash, retainedEdits, reviewKey, scheduleHoldId, scheduleKey, scheduleTitle, validZone, waitingSchedule } from './scheduleProposal.ts'
 
 const s = sampleSchedule()
 const approved = { ...s, proposal: { ...s.proposal!, approved_hash: '1' } }
@@ -45,6 +45,8 @@ test('digits, arrows, Return and Escape follow the visible actions', () => {
     }
     expect(scheduleKey(String(count + 1), 0, count)).toBeNull()
     expect(scheduleKey('down', count - 1, count)).toEqual({ move: 0 })
+    expect(scheduleKey('left', 0, count)).toEqual({ move: count - 1 })
+    expect(scheduleKey('right', count - 1, count)).toEqual({ move: 0 })
     expect(scheduleKey('up', 0, count)).toEqual({ move: count - 1 })
     expect(scheduleKey('escape', 0, count)).toEqual({ back: true })
   }
@@ -62,11 +64,34 @@ test('timing and countdown use the proposal zone', () => {
   expect(row({ kind: 'every_hours', hours: 3, from: next }).when).toContain('Every 3 hours')
 })
 
+test('a date spanning midnight uses the proposal zone, and editing tolerates partial zones', () => {
+  const when = '2026-12-16T19:00:00Z'
+  const info = facts(s, when, new Date(when), 'This computer')
+  expect(info.day).toBe('17')
+  expect(validZone('Asia/')).toBe(false)
+  expect(validZone('Asia/Jakarta')).toBe(true)
+  expect(validZone('')).toBe(true)
+  expect(() => facts({ ...s, time_zone: 'Asia/' }, when, new Date(when), 'This computer')).not.toThrow()
+})
+
+test('inline execution changes apply only to the reviewed revision', () => {
+  const edits = { model: 'different', effort: 'high', permission_mode: 'full-access', machine: { kind: 'any' }, thread_policy: 'continue', prompt: 'Keep this' } as const
+  const draft = proposalDraft(s, edits)
+  expect(draft.permission_mode).toBe('full-access')
+  expect(facts(draft, undefined, new Date(), 'Local').where).toBe('Any available computer')
+  expect(retainedEdits(edits)).toEqual({ prompt: 'Keep this' })
+  const fixed = facts({ ...draft, machine: { kind: 'fixed', name: 'Desktop', machine_id: 'id' } }, undefined, new Date(), 'Local')
+  expect(fixed.where).toBe('Desktop')
+  expect(fixed.policy).toBe('Continue the same thread')
+})
+
 test('execution facts flag every elevated mode', () => {
   for (const [permission_mode, label] of [['supervised', 'Supervised'], ['auto', 'Auto'], ['accept-edits', 'Accept edits'], ['full-access', 'Full access']] as const) {
     const info = facts({ ...s, permission_mode }, undefined, new Date(), 'This computer')
     expect(info.permission).toBe(label)
     expect(info.elevated).toBe(permission_mode !== 'supervised')
-    expect(info.how).toBe('This computer · claude-haiku-5-5 · low · New thread each run')
+    expect(info.where).toBe('This computer')
+    expect(info.agent).toBe('claude-haiku-5-5 · low effort')
+    expect(info.policy).toBe('New thread each run')
   }
 })
