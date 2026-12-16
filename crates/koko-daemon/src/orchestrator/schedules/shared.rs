@@ -165,6 +165,8 @@ impl Orchestrator {
                 home_machine_id: String::new(),
                 paused_reason: None,
                 waiting_reason: None,
+                proposal: None,
+                unseen_failed_runs: 0,
                 moved_thread: None,
                 repo: Some(ScheduleRepoSource {
                     key: key.into(),
@@ -248,6 +250,9 @@ impl Orchestrator {
     pub fn schedule_approve(&self, params: SchedulesApproveParams) -> Result<Schedule> {
         let _sync = self.inner.schedules.repo_sync.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        if schedule.repo.is_none() && schedule.proposal.is_some() {
+            return self.approve_proposal(schedule, &params.content_hash);
+        }
         if schedule.repo.is_none() {
             return Err(ScheduleError::Invalid("This schedule isn’t from the repository, so it needs no approval.".into()).into());
         }

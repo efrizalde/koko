@@ -763,11 +763,17 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsArchive::NAME => {
             let p: ThreadsArchiveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            state.orchestrator.archive_thread(p.thread_id).await.map_err(bad)?;
+            let archived_child_thread_ids = state.orchestrator.archive_thread(p.thread_id).await.map_err(bad)?;
             // Clean up after it now rather than at the next maintenance pass.
             let state = state.clone();
             tokio::spawn(async move { crate::settle::sweep(&state).await });
-            ok(Empty {})
+            ok(ThreadsArchiveResult { archived_child_thread_ids })
+        }
+        ThreadsArchivePreview::NAME => {
+            let p: ThreadsArchivePreviewParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let archived_child_thread_ids = state.orchestrator.archive_preview(p.thread_id).map_err(bad)?;
+            ok(ThreadsArchiveResult { archived_child_thread_ids })
         }
         ThreadsUnarchive::NAME => {
             let p: ThreadsUnarchiveParams = parse(params)?;
@@ -1161,6 +1167,13 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             ok(state.orchestrator.schedule_approve(p).map_err(schedule_err)?)
         }
+        SchedulesMarkSeen::NAME => {
+            let p: ScheduleRef = parse(params)?;
+            if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
+                require_project(&ctx.principal, schedule.project_id)?;
+            }
+            ok(state.orchestrator.schedule_mark_seen(p).map_err(schedule_err)?)
+        }
         SchedulesShare::NAME => {
             let p: SchedulesShareParams = parse(params)?;
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
@@ -1447,6 +1460,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     snoozed_until: None,
                     snooze_indefinitely: None,
                     move_out_of_older: false,
+                    settle: false,
                     interaction_mode: None,
                 })
                 .map_err(bad)?;

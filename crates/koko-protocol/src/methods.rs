@@ -2327,11 +2327,16 @@ pub struct ThreadsUpdateParams {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// "Never move to Older" (`true`) or its reversal. Setting it takes the thread out of Older.
+    /// "Never auto-settle" (`true`) or its reversal. Setting it reopens a settled thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_out_of_older: Option<bool>,
-    /// "Move out of Older": the thread goes back to the top of its project's list and its inactivity
-    /// clock starts again. Ignored when the thread is not in Older.
+    /// Settle the thread now: it joins the Settled group until a new turn or reopening, whatever the
+    /// auto-settle setting says, and any "Never auto-settle" exemption is cleared. Running, waiting,
+    /// archived and Coordinator threads are refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settle: bool,
+    /// Reopen a settled thread: it goes back to the top of its project's list and its inactivity
+    /// clock starts again. Ignored when the thread is not settled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_out_of_older: bool,
     /// The thread's own diff layout. Absent leaves it as it is; `null` resets
@@ -2364,11 +2369,33 @@ method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), Thre
 pub struct ThreadsArchiveParams {
     pub thread_id: ThreadId,
 }
-method!(ThreadsArchive, "threads.archive", Some(Scope::OrchestrationOperate), ThreadsArchiveParams, Empty);
+/// What one archive took with it: the finished child threads archived in the
+/// same batch (#457), so a confirmation or Undo toast can name the count.
+/// Empty when only the named thread went (or it was already archived).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsArchiveResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_child_thread_ids: Vec<ThreadId>,
+}
+method!(ThreadsArchive, "threads.archive", Some(Scope::OrchestrationOperate), ThreadsArchiveParams, ThreadsArchiveResult);
+
+/// What archiving this thread would take with it (#457), without archiving
+/// anything: a confirmation names the count before the person commits.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsArchivePreviewParams {
+    pub thread_id: ThreadId,
+}
+method!(
+    ThreadsArchivePreview,
+    "threads.archive_preview",
+    Some(Scope::OrchestrationOperate),
+    ThreadsArchivePreviewParams,
+    ThreadsArchiveResult
+);
 
 /// Bring an archived thread back: it is idle again, at the top of its project's list, and can be continued.
-/// A worktree that cleanup removed comes back with the next message. Delegated agents and subagent threads it
-/// had stay archived.
+/// A worktree that cleanup removed comes back with the next message. Finished delegated children archived with it come back with it (#457); children archived
+/// separately, still-active children and subagent threads stay as they are.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsUnarchiveParams {
     pub thread_id: ThreadId,
@@ -7231,6 +7258,8 @@ method!(
 // Shared schedules (#300): approve a repository's schedule on this machine, or write one made here into the repository.
 method!(SchedulesApprove, "schedules.approve", Some(Scope::OrchestrationOperate), SchedulesApproveParams, Schedule);
 method!(SchedulesShare, "schedules.share", Some(Scope::OrchestrationOperate), SchedulesShareParams, Schedule);
+// Opening a schedule clears its count of failed runs nobody has seen yet (#106).
+method!(SchedulesMarkSeen, "schedules.mark_seen", Some(Scope::OrchestrationOperate), ScheduleRef, Schedule);
 
 // ---- user tasks ----
 
@@ -7979,6 +8008,7 @@ registry!(
     ThreadsRecoverOmpAnswer,
     ThreadsUpdate,
     ThreadsArchive,
+    ThreadsArchivePreview,
     ThreadsUnarchive,
     ThreadsSend,
     ThreadsSteer,
@@ -8234,6 +8264,7 @@ registry!(
     PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,
+    SchedulesMarkSeen,
     ThreadsForkNote,
     ThreadsForkToMachine,
     PeerFork,

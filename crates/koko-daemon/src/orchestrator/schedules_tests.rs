@@ -393,6 +393,7 @@ mod schedule_tests {
             move_out_of_older: false,
             diff_layout: None,
             tags: None,
+            settle: false,
             interaction_mode: None,
             snoozed_until: None,
             snooze_indefinitely: None,
@@ -1467,5 +1468,94 @@ mod schedule_tests {
         draft.pre_run_check = Some("exit 0".into());
         let error = t.fixture.orchestrator.schedule_create(draft).unwrap_err();
         assert!(format!("{error}").contains("or a script"), "{error}");
+    }
+
+    /// `koko_schedule_propose` (#106) by the agent of `thread`.
+    fn propose(t: &Scheduled, thread: &Thread, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        t.fixture.orchestrator.execute_schedule_propose(thread, args)
+    }
+
+    #[tokio::test]
+    async fn an_agent_only_proposes_and_nothing_runs_it_until_a_person_approves() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let daily = json!({"kind": "daily", "time": "09:00"});
+        let proposed = propose(&t, &thread, json!({"prompt": "Triage new issues", "timing": daily, "time_zone": "UTC"})).unwrap();
+        assert_eq!(proposed["status"], "waiting_for_approval");
+        let id: ScheduleId = serde_json::from_value(proposed["schedule_id"].clone()).unwrap();
+        let schedule = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        let proposal = schedule.proposal.clone().unwrap();
+        assert_eq!((proposal.thread_id, proposal.revision, proposal.approved()), (thread.id, 1, false));
+        assert_eq!((schedule.enabled, schedule.project_id, schedule.permission_mode), (false, thread.project_id, Some(PermissionMode::Supervised)));
+
+        // Nothing makes it run: not a row that says it is due, not Run now, not resuming it, not an edit that turns it on.
+        let due = utc("2026-12-01T09:00:00Z");
+        let mut forced = schedule.clone();
+        forced.enabled = true;
+        forced.next_run_at = Some(due);
+        t.fixture.store.schedule_save(&forced).unwrap();
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        assert!(t.runs(id).is_empty());
+        t.fixture.store.schedule_save(&schedule).unwrap();
+        assert!(refusal(t.fixture.orchestrator.schedule_run_now(id).await.unwrap_err()).contains("approve"));
+        let resume = SchedulesSetEnabledParams { id, enabled: true };
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).await.unwrap_err()).contains("approve"));
+
+        // One proposal waits per thread; the agent revises it by id, and the same schedule gets a new revision.
+        let again = propose(&t, &thread, json!({"prompt": "Something else", "timing": daily})).unwrap_err().to_string();
+        assert!(again.contains("schedule_id"), "{again}");
+        let revised = propose(&t, &thread, json!({"prompt": "Triage and label new issues", "timing": daily, "time_zone": "UTC", "schedule_id": id})).unwrap();
+        assert_eq!((revised["schedule_id"].clone(), revised["revision"].clone()), (json!(id), json!(2)));
+        let other = t.fixture.thread(ThreadStatus::Idle);
+        let foreign = propose(&t, &other, json!({"prompt": "x", "timing": daily, "schedule_id": id})).unwrap_err().to_string();
+        assert!(foreign.contains("wasn't proposed in this thread"), "{foreign}");
+
+        // An approval names the content the person reviewed: the first revision is no longer it.
+        let stale = SchedulesApproveParams { id, content_hash: proposal.content_hash.clone() };
+        assert!(refusal(t.fixture.orchestrator.schedule_approve(stale).unwrap_err()).contains("Review it again"));
+        let current = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        let hash = current.proposal.as_ref().unwrap().content_hash.clone();
+        let approved = t.fixture.orchestrator.schedule_approve(SchedulesApproveParams { id, content_hash: hash }).unwrap();
+        assert!(approved.enabled && approved.next_run_at.is_some() && approved.proposal.as_ref().unwrap().approved());
+        assert!(propose(&t, &thread, json!({"prompt": "y", "timing": daily, "schedule_id": id})).unwrap_err().to_string().contains("already approved"));
+
+        // A person's own edit of an approved schedule stays approved; the run goes.
+        let edit = SchedulesUpdateParams { id, draft: ScheduleDraft { prompt: "Triage, label and assign".into(), ..approved.draft() } };
+        let edited = t.fixture.orchestrator.schedule_update(edit).unwrap();
+        let after = edited.proposal.unwrap();
+        assert!(after.approved() && after.revision == 3, "{after:?}");
+        let run = t.fixture.orchestrator.schedule_run_now(id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Started, "{run:?}");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_proposal_declines_it_and_the_thread_proposes_no_more_unless_asked() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let weekly = json!({"kind": "weekly", "days": [1], "time": "08:00"});
+        let proposed = propose(&t, &thread, json!({"prompt": "Weekly summary", "timing": weekly})).unwrap();
+        let id: ScheduleId = serde_json::from_value(proposed["schedule_id"].clone()).unwrap();
+        t.fixture.orchestrator.schedule_delete(SchedulesDeleteParams { id, sessions: ScheduleSessionsOnDelete::Keep }).await.unwrap();
+        let refused = propose(&t, &thread, json!({"prompt": "Weekly summary", "timing": weekly})).unwrap_err().to_string();
+        assert!(refused.contains("declined"), "{refused}");
+        // Another thread may still offer one, and this one may when the user asks.
+        propose(&t, &t.fixture.thread(ThreadStatus::Idle), json!({"prompt": "Weekly summary", "timing": weekly})).unwrap();
+        propose(&t, &thread, json!({"prompt": "Weekly summary", "timing": weekly, "user_requested": true})).unwrap();
+        // The tool takes no script or project of its own.
+        let script = propose(&t, &thread, json!({"prompt": "x", "timing": weekly, "script": "rm -rf ~"})).unwrap_err().to_string();
+        assert!(script.contains("unknown field"), "{script}");
+    }
+
+    #[tokio::test]
+    async fn opening_a_schedule_clears_its_unseen_failures() {
+        let t = Scheduled::new();
+        let draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        let schedule = t.fixture.orchestrator.schedule_create(ScheduleDraft { prompt: String::new(), script: Some("exit 3".into()), ..draft }).unwrap();
+        t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().unseen_failed_runs, 2);
+        let seen = t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: schedule.id }).unwrap();
+        assert_eq!(seen.unseen_failed_runs, 0);
+        assert!(t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: Uuid::now_v7() }).is_err());
     }
 }

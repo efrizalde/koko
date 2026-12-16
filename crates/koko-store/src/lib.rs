@@ -256,6 +256,8 @@ pub struct OlderRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message, a held or queued thread message, or an unanswered request.
     pub waiting: bool,
+    /// The person settled it by hand: it stays settled whatever the auto-settle setting says.
+    pub settled_manually: bool,
     /// A scheduled check with no reply settled it quietly (`quiet_settled:` meta): it belongs in
     /// Older/Settled at once, not after the inactivity period, until a safeguard lifts it out.
     pub quiet_settled: bool,
@@ -1156,7 +1158,7 @@ impl Store {
     pub fn older_candidates(&self) -> Result<Vec<OlderRow>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at,
+                "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
@@ -1169,7 +1171,7 @@ impl Store {
             let rows = st.query_map([], |r| {
                 let status: String = r.get(2)?;
                 let created_at = parse_time(r.get(6)?)?;
-                let last_turn = r.get::<_, Option<String>>(7)?.map(parse_time).transpose()?;
+                let last_turn = r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?;
                 let reset = r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?;
                 Ok(OlderRow {
                     thread_id: parse_uuid(r.get::<_, String>(0)?)?,
@@ -1178,8 +1180,9 @@ impl Store {
                     keep_out_of_older: r.get(3)?,
                     older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
-                    waiting: r.get(8)?,
-                    quiet_settled: r.get(9)?,
+                    waiting: r.get(9)?,
+                    settled_manually: r.get(7)?,
+                    quiet_settled: r.get(10)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1220,13 +1223,14 @@ impl Store {
         })
     }
 
-    /// Archived top-level threads per project (of one project when given), the ones a person can bring back.
+    /// Archived threads per project (of one project when given): top-level threads a person can bring
+    /// back, plus finished children archived with a parent (#457), which fold into the parent's row.
     pub fn archived_thread_counts(&self, project_id: Option<ProjectId>) -> Result<Vec<(ProjectId, u32)>> {
         self.with(|c| {
             let mut st = c.prepare(
                 "SELECT project_id, COUNT(*) FROM threads
-                 WHERE status = 'archived' AND parent_thread_id IS NULL AND subagent IS NULL AND delegation IS NULL
-                   AND inbound IS NULL AND (?1 IS NULL OR project_id = ?1)
+                 WHERE status = 'archived' AND inbound IS NULL AND (?1 IS NULL OR project_id = ?1)
+                   AND ((parent_thread_id IS NULL AND subagent IS NULL AND delegation IS NULL) OR archived_with IS NOT NULL)
                  GROUP BY project_id ORDER BY project_id",
             )?;
             let rows = st.query_map([project_id.map(|id| id.to_string())], |r| Ok((parse_uuid(r.get::<_, String>(0)?)?, r.get(1)?)))?;
@@ -1234,28 +1238,46 @@ impl Store {
         })
     }
 
-    /// Move a thread into Older (`Some`) or out of it (`None`) without restarting its inactivity clock. Returns
-    /// the thread as it is afterwards.
+    /// Auto-settle a thread (`Some`) or reopen it (`None`) without restarting its inactivity clock.
+    /// Either way it is no longer settled by hand. Returns the thread as it is afterwards.
     pub fn thread_set_older(&self, id: ThreadId, older_at: Option<DateTime<Utc>>) -> Result<Option<Thread>> {
         self.with(|c| {
-            c.execute("UPDATE threads SET older_at = ?2 WHERE id = ?1", params![id.to_string(), older_at.map(|at| at.to_rfc3339())])?;
+            c.execute(
+                "UPDATE threads SET older_at = ?2, settled_manually = 0 WHERE id = ?1",
+                params![id.to_string(), older_at.map(|at| at.to_rfc3339())],
+            )?;
             Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
         })
     }
 
-    /// Take a thread out of Older and restart its inactivity clock at `now`, as a turn would ("Move out of Older").
-    pub fn thread_restart_older_clock(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
+    /// Settle a thread by hand at `now`: settled until a new turn or reopening, whatever the
+    /// auto-settle setting says, with any "Never auto-settle" exemption cleared.
+    pub fn thread_settle_manually(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
         self.with(|c| {
-            c.execute("UPDATE threads SET older_at = NULL, older_reset_at = ?2 WHERE id = ?1", params![id.to_string(), now.to_rfc3339()])?;
+            c.execute(
+                "UPDATE threads SET older_at = ?2, settled_manually = 1, keep_out_of_older = 0 WHERE id = ?1",
+                params![id.to_string(), now.to_rfc3339()],
+            )?;
             Ok(())
         })
     }
 
-    /// "Never move to Older" for one thread. Turning it on takes the thread out of Older.
+    /// Reopen a settled thread and restart its inactivity clock at `now`, as a turn would.
+    pub fn thread_restart_older_clock(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET older_at = NULL, settled_manually = 0, older_reset_at = ?2 WHERE id = ?1",
+                params![id.to_string(), now.to_rfc3339()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// "Never auto-settle" for one thread. Turning it on reopens a settled thread.
     pub fn thread_set_keep_out_of_older(&self, id: ThreadId, keep: bool) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE threads SET keep_out_of_older = ?2, older_at = CASE WHEN ?2 THEN NULL ELSE older_at END WHERE id = ?1",
+                "UPDATE threads SET keep_out_of_older = ?2, older_at = CASE WHEN ?2 THEN NULL ELSE older_at END, settled_manually = CASE WHEN ?2 THEN 0 ELSE settled_manually END WHERE id = ?1",
                 params![id.to_string(), keep],
             )?;
             Ok(())
@@ -1357,14 +1379,35 @@ impl Store {
         })
     }
 
-    /// Bring an archived thread back as idle, out of Older with its inactivity clock restarted at `now`. Returns
+    /// Bring an archived thread back as idle, reopened with its inactivity clock restarted at `now`. Returns
     /// whether it was archived.
     pub fn thread_unarchive(&self, id: ThreadId, now: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2 WHERE id = ?1 AND status = 'archived'",
+                "UPDATE threads SET status = 'idle', older_at = NULL, settled_manually = 0, older_reset_at = ?2, archived_with = NULL WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339()],
             )? > 0)
+        })
+    }
+
+    /// Mark (or clear) the thread this one was archived with (#457). Only the
+    /// archive cascade and a single-thread archive write it.
+    pub fn thread_set_archived_with(&self, id: ThreadId, archived_with: Option<ThreadId>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET archived_with = ?2 WHERE id = ?1",
+                params![id.to_string(), archived_with.map(|id| id.to_string())],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The archived children that went with `parent` in one archive batch
+    /// (#457), oldest first: exactly the set restoring it brings back.
+    pub fn threads_archived_with(&self, parent: ThreadId) -> Result<Vec<Thread>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE archived_with = ?1 AND status = 'archived' ORDER BY created_at, id"))?;
+            Ok(known_threads(st.query_map([parent.to_string()], row_to_thread)?)?)
         })
     }
 
@@ -1374,8 +1417,8 @@ impl Store {
     pub fn thread_unarchive_restoring_place(&self, id: ThreadId, now: DateTime<Utc>, updated_at: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2, updated_at = ?3,
-                    snoozed_until = NULL, snoozed_indefinitely = 0
+                "UPDATE threads SET status = 'idle', older_at = NULL, settled_manually = 0, older_reset_at = ?2, updated_at = ?3,
+                    snoozed_until = NULL, snoozed_indefinitely = 0, archived_with = NULL
                  WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339(), updated_at.to_rfc3339()],
             )? > 0)
@@ -2894,7 +2937,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3055,6 +3098,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         branch: r.get(31)?,
         comparison_group_id: r.get(36)?,
+        archived_with: r.get::<_, Option<String>>(37)?.map(parse_uuid).transpose()?,
         // A stored list this build cannot read is no tags, never a lost row.
         tags: r
             .get::<_, Option<String>>(30)?
@@ -3257,8 +3301,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode, comparison_group_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from, branch, interaction_mode, comparison_group_id, archived_with)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -3306,6 +3350,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.branch,
             (!t.interaction_mode.is_default()).then(|| t.interaction_mode.as_str()),
             t.comparison_group_id,
+            t.archived_with.map(|id| id.to_string()),
         ],
     )?;
     Ok(())
@@ -3724,6 +3769,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -3808,6 +3854,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -3954,6 +4001,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -4104,6 +4152,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -4944,6 +4993,7 @@ mod orchestration_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -5192,6 +5242,14 @@ mod orchestration_tests {
         assert_eq!(store.older_candidates().unwrap()[0].active_at, moved_at);
         store.thread_set_keep_out_of_older(id, true).unwrap();
         assert!(store.thread_get(id).unwrap().unwrap().keep_out_of_older);
+
+        // Settling by hand clears the exemption and is marked manual for the sweep; reopening clears both.
+        store.thread_settle_manually(id, Utc::now()).unwrap();
+        let settled = store.thread_get(id).unwrap().unwrap();
+        assert!(settled.older_at.is_some() && !settled.keep_out_of_older);
+        assert!(store.older_candidates().unwrap()[0].settled_manually);
+        store.thread_restart_older_clock(id, Utc::now()).unwrap();
+        assert!(!store.older_candidates().unwrap()[0].settled_manually);
 
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "no layout choice yet");
         store.thread_set_diff_layout(id, Some(DiffLayout::Split)).unwrap();
@@ -5715,6 +5773,7 @@ mod coordinator_upgrade_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,

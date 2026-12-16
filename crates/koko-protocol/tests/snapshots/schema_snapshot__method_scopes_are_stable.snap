@@ -180,6 +180,8 @@ expression: scopes
   - "orchestration:operate"
 - - threads.archive
   - "orchestration:operate"
+- - threads.archive_preview
+  - "orchestration:operate"
 - - threads.unarchive
   - "orchestration:operate"
 - - threads.send
@@ -689,6 +691,8 @@ expression: scopes
 - - schedules.approve
   - "orchestration:operate"
 - - schedules.share
+  - "orchestration:operate"
+- - schedules.mark_seen
   - "orchestration:operate"
 - - threads.fork_note
   - "orchestration:read"

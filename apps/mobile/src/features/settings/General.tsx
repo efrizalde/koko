@@ -78,11 +78,11 @@ function GeneralBody() {
           onChange={(value) => set({ automatic_worktree_cleanup: value })}
         />
       </Section>
-      {/* A computer older than 0.25 has no Older group and leaves the setting out. */}
+      {/* A computer older than 0.25 has no Settled group and leaves the setting out. */}
       {settings.older_after !== undefined ? (
         <Section title="Threads">
           <ListRow
-            title="Move inactive threads to Older"
+            title="Auto-settle inactive threads"
             value={OLDER_AFTER_CHOICES.find((choice) => choice.value === olderAfter(settings))?.label}
             valueMenu={OLDER_AFTER_CHOICES.map((choice) => ({
               title: choice.label,

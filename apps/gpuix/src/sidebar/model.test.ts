@@ -194,9 +194,16 @@ describe('the Older group and the Archived row', () => {
     expect(pinned[0]).toMatchObject({ hasCoordinator: true })
   })
 
-  test('inactive threads wait in a collapsed Older group below the rest', () => {
+  test('inactive threads wait in a collapsed Settled group below the rest', () => {
     expect(keys(buildRows(input([thread('a'), old('b'), thread('c'), old('d')])))).toEqual(['a', 'c', 'p:older'])
     expect(buildRows(input([old('b')])).find((row) => row.kind === 'older')).toMatchObject({ open: false })
+  })
+
+  test('Projects rows offer Settle, and settled rows offer Reopen', () => {
+    const rows = buildRows(input([thread('a'), thread('run', { status: 'running' }), old('b')], { nav: { ...nav, olderOpen: { p: true } } }))
+    expect(rows.find((row) => row.key === 'a')).toMatchObject({ settle: 'settle' })
+    expect(rows.find((row) => row.key === 'run')).toMatchObject({ settle: undefined })
+    expect(rows.find((row) => row.key === 'b')).toMatchObject({ settle: 'reopen' })
   })
 
   test('opening it lists them, and the project remembers', () => {

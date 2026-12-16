@@ -54,3 +54,34 @@ export function matchReason(hit: ThreadSearchHit, query: string): 'title' | 'mes
 /** Whether any filter narrows the plain archive list (the empty state says which kind of empty it is). */
 export const filtersActive = (filters: ArchiveFilters): boolean =>
   filters.query.trim() !== '' || filters.allProjects || filters.dateRange !== 'any' || filters.hasChanges
+
+/** One archived-list row: a hit, plus the finished children archived with it that folded in (#457). */
+export interface ArchivedRow {
+  hit: ThreadSearchHit
+  /** Titles of children archived with this thread, in hit order. */
+  childTitles: string[]
+}
+
+/**
+ * Fold children archived with a parent into the parent's row (#457). A child
+ * whose parent is not in these hits (a search matched only the child's title)
+ * keeps its own row, so the title stays findable; a child archived on its own
+ * (no `archived_with`) is left to the caller's filter. The caller counts
+ * results from the unfolded hits, so counts include children.
+ */
+export function foldArchivedHits(hits: readonly ThreadSearchHit[]): ArchivedRow[] {
+  const rows = new Map<string, ArchivedRow>()
+  const order: ArchivedRow[] = []
+  for (const hit of hits) {
+    if (hit.thread.archived_with) continue
+    const row = { hit, childTitles: [] as string[] }
+    rows.set(hit.thread.id, row)
+    order.push(row)
+  }
+  for (const hit of hits) {
+    const parent = hit.thread.archived_with ? rows.get(hit.thread.archived_with) : undefined
+    if (parent) parent.childTitles.push(hit.thread.title || 'Untitled')
+    else if (hit.thread.archived_with) order.push({ hit, childTitles: [] })
+  }
+  return order
+}

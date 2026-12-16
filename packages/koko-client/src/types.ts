@@ -468,9 +468,9 @@ export interface Thread {
   inbound?: InboundInfo | null;
   /** Set while "Continue on…" moves this thread (`departing`: it takes no messages) and after it moved (`departed`: read-only, with a link). */
   moved?: MoveInfo | null;
-  /** Set while the thread sits in its project's Older group (no turn for the `older_after` setting's time). Only the daemon sets it; group with `splitOlder`. */
+  /** Set while the thread is settled, by hand or after the `older_after` auto-settle time. Only the daemon sets it; group with `splitOlder`. */
   older_at?: string | null;
-  /** The person chose "Never move to Older" for this thread. */
+  /** The person chose "Never auto-settle" for this thread. */
   keep_out_of_older?: boolean;
   /** Set while snoozed until a deadline (#47): out of the active and needs-attention lists until it wakes. */
   snoozed_until?: string | null;
@@ -505,6 +505,12 @@ export interface Thread {
    * non-git checkout, and threads that have not run since this was recorded.
    */
   branch?: string | null;
+  /**
+   * Set while this thread is archived because the thread named here was
+   * archived and this finished child went with it (#457). Restoring that
+   * thread brings back exactly the children carrying its id.
+   */
+  archived_with?: ThreadId | null;
   /**
    * The person's own labels for organizing the sidebar (#307). Absent when
    * untagged; only `threads.update` writes them and they never reach the
@@ -3284,6 +3290,30 @@ export interface Schedule extends ScheduleDraft {
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
    * only while approved on this machine. */
   repo?: ScheduleRepoSource | null;
+  /** Set when an agent proposed it (#106). It runs only while a person approved its current content; an agent's
+   * revision or an edit of what it runs or when changes that content, so it waits for approval again. */
+  proposal?: ScheduleProposal | null;
+  /** Failed runs since a person last opened it (#106); `schedules.mark_seen` clears the count. Absent: none. */
+  unseen_failed_runs?: number;
+}
+
+/** An agent's proposal behind a schedule (#106), and whether a person approved its current content. */
+export interface ScheduleProposal {
+  /** The thread whose agent proposed it. */
+  thread_id: ThreadId;
+  /** When the latest revision was proposed. */
+  proposed_at: string;
+  /** 1 for the first proposal; each change to what it runs or when adds one. */
+  revision: number;
+  /** SHA-256 (hex) of what it runs and when, as it is now. Pass it to `schedules.approve`. */
+  content_hash: string;
+  /** The content hash a person approved. It runs only while this equals `content_hash`. */
+  approved_hash?: string | null;
+}
+
+/** Approved for exactly what it runs now (#106). */
+export function proposalApproved(proposal: ScheduleProposal): boolean {
+  return proposal.content_hash !== "" && proposal.approved_hash === proposal.content_hash;
 }
 
 /** Where a repository keeps its shared schedules, relative to the project folder (#300). */
@@ -3352,9 +3382,11 @@ export interface ThreadsUpdateParams {
   permission_mode?: PermissionMode;
   model?: string;
   effort?: string;
-  /** "Never move to Older" (`true`) or its reversal. Setting it takes the thread out of Older. */
+  /** "Never auto-settle" (`true`) or its reversal. Setting it reopens a settled thread. */
   keep_out_of_older?: boolean;
-  /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
+  /** Settle the thread now, whatever the auto-settle setting says; clears any exemption. */
+  settle?: boolean;
+  /** Reopen a settled thread: back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
   /**
    * The thread's own diff layout. Absent leaves it as it is; null resets the
@@ -3375,7 +3407,16 @@ export interface ThreadsArchiveParams {
   thread_id: ThreadId;
 }
 
-/** Bring an archived thread back as idle; its worktree returns with the next message. Children stay archived. */
+/** The finished child threads archived in the same batch (#457), for naming the count. */
+export interface ThreadsArchiveResult {
+  archived_child_thread_ids?: ThreadId[];
+}
+
+export interface ThreadsArchivePreviewParams {
+  thread_id: ThreadId;
+}
+
+/** Bring an archived thread back as idle; its worktree returns with the next message. Children archived with it return too; separately archived children stay. */
 export interface ThreadsUnarchiveParams {
   thread_id: ThreadId;
   /** Archive Undo: restore this pre-archive `updated_at` so the thread keeps its exact place. */
@@ -3882,7 +3923,7 @@ export interface Settings {
   network?: NetworkSettings;
   /** When long threads are compacted. Absent from a daemon older than 0.24 (When you return, harness thresholds). */
   compaction?: CompactionSettings;
-  /** "Move inactive threads to Older". Absent from a daemon older than 0.25 (no Older group). */
+  /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
   /** How long an ACP agent may go without turn progress before its turn fails as stopped
    * responding. Absent: each agent's own default bound. Applies to new turns only. */
@@ -3928,8 +3969,8 @@ export interface UsageSettings {
   model_mappings?: ModelMapping[];
 }
 
-/** How long a top-level thread goes without a turn before it moves to its project's Older group. */
-export type OlderAfter = "never" | "three_days" | "seven_days" | "thirty_days";
+/** How long a top-level thread goes without a turn before it auto-settles. */
+export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
 
 /** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
  * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
@@ -6768,6 +6809,7 @@ export interface Methods {
   "schedules.approve": [{ id: ScheduleId; content_hash: string }, Schedule];
   /** Write a schedule made on this machine into its project's `.koko/schedules.json`; it stays approved here. */
   "schedules.share": [{ id: ScheduleId; key?: string }, Schedule];
+  "schedules.mark_seen": [{ id: ScheduleId }, Schedule];
   "schedules.preview": [{ timing: ScheduleTiming; time_zone?: string; count?: number | null }, SchedulesPreviewResult];
   "tasks.items.list": [TaskItemsListParams, { tasks: TaskItem[]; federation?: Federation | null }];
   "tasks.items.get": [{ id?: TaskItemId | null; key?: string | null }, { task?: TaskItem | null }];
@@ -6944,7 +6986,8 @@ export interface Methods {
   "threads.find": [ThreadsFindParams, ThreadsFindResult];
   "threads.export": [ThreadsExportParams, ThreadsExportResult];
   "threads.update": [ThreadsUpdateParams, Thread];
-  "threads.archive": [ThreadsArchiveParams, Empty];
+  "threads.archive": [ThreadsArchiveParams, ThreadsArchiveResult];
+  "threads.archive_preview": [ThreadsArchivePreviewParams, ThreadsArchiveResult];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
   "threads.send": [ThreadsSendParams, ThreadsSendResult];
   "threads.release": [ThreadsInterruptParams, Empty];

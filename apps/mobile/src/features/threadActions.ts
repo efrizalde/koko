@@ -17,13 +17,14 @@ import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type Sno
 
 /** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
 export async function archiveThread(threadId: string, updatedAt?: string) {
-  await mutate("threads.archive", { thread_id: threadId });
-  showArchivedToast(threadId, updatedAt);
+  const result = await mutate("threads.archive", { thread_id: threadId });
+  showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
 }
 
-/** "Thread archived · Undo": Undo brings the thread back to its exact prior place. */
-export function showArchivedToast(threadId: string, updatedAt?: string) {
-  showToast("Thread archived", { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
+/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place. */
+export function showArchivedToast(threadId: string, updatedAt?: string, archivedChildren = 0) {
+  const label = archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? "" : "s"}` : "Thread archived";
+  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId, updatedAt) }, 5000);
 }
 
 /** Bring an archived thread back as idle. With `updatedAt` (the archive Undo) it keeps its prior place. */
@@ -118,12 +119,12 @@ export function threadMenuItems(
   options: {
     refresh: () => unknown;
     onError?: (message: string) => void;
-    /** The computer groups inactive threads in Older (a 0.25 daemon), so "Never move to Older" means something. */
+    /** The computer groups settled threads (a 0.25 daemon), so settling and "Never auto-settle" mean something. */
     older?: boolean;
   },
 ): MenuItem[] {
   const fail = (e: unknown) => options.onError?.(errorText(e, "change the thread"));
-  const update = (patch: { pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; snoozed_until?: string | null; snooze_indefinitely?: boolean }) => {
+  const update = (patch: { pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; snoozed_until?: string | null; snooze_indefinitely?: boolean }) => {
     void rpc("threads.update", { thread_id: thread.id, ...patch })
       .then(options.refresh)
       .catch(fail);
@@ -138,11 +139,31 @@ export function threadMenuItems(
   ];
   if (!archived) items.push(...snoozeMenuItems(thread, options.refresh, fail));
   if (!archived && thread.older_at)
-    items.push({ title: "Move out of Older", icon: "arrow.up", onPress: () => update({ move_out_of_older: true }) });
+    items.push({ title: "Reopen thread", icon: "arrow.up", onPress: () => update({ move_out_of_older: true }) });
+  else if (
+    !archived &&
+    options.older &&
+    !thread.coordinator_project_id &&
+    thread.status !== "running" &&
+    thread.status !== "awaiting-approval"
+  )
+    items.push({
+      title: "Settle thread",
+      icon: "checkmark.circle",
+      onPress: () => {
+        void rpc("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) })
+          .then((updated) => {
+            // A computer too old to record a settle answers without it; say so instead of pretending.
+            if (!updated.older_at) throw Error("Update Koko on that computer to settle threads from your phone.");
+            options.refresh();
+          })
+          .catch(fail);
+      },
+    });
   if (!archived && thread.keep_out_of_older)
-    items.push({ title: "Allow moving to Older", icon: "clock", onPress: () => update({ keep_out_of_older: false }) });
-  else if (!archived && options.older && !thread.pinned)
-    items.push({ title: "Never move to Older", icon: "clock.badge.xmark", onPress: () => update({ keep_out_of_older: true }) });
+    items.push({ title: "Allow auto-settling", icon: "clock", onPress: () => update({ keep_out_of_older: false }) });
+  else if (!archived && options.older && !thread.pinned && !thread.coordinator_project_id)
+    items.push({ title: "Never auto-settle", icon: "clock.badge.xmark", onPress: () => update({ keep_out_of_older: true }) });
   if (!archived)
     items.push({
       title: "Tags…",

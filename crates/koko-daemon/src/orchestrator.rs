@@ -27,6 +27,7 @@ mod account_switch;
 mod accounts;
 mod agent_items;
 mod antigravity_rules;
+mod archive_cascade;
 mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
@@ -512,6 +513,9 @@ impl Orchestrator {
             }
             if name == thread_rename::TOOL {
                 return self.execute_thread_rename(thread, arguments);
+            }
+            if name == schedules::SCHEDULE_PROPOSE_TOOL {
+                return self.execute_schedule_propose(thread, arguments);
             }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
@@ -2661,6 +2665,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -2912,6 +2917,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch,
@@ -3056,6 +3062,7 @@ impl Orchestrator {
             && params.model.is_none()
             && params.effort.is_none()
             && params.keep_out_of_older.is_none()
+            && !params.settle
             && !params.move_out_of_older;
         let title_set = params.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         if let Some(title) = params.title {
@@ -3069,7 +3076,7 @@ impl Orchestrator {
                 self.inner.store.thread_upsert(&t)?;
             }
         }
-        self.update_older_fields(&t, params.keep_out_of_older, params.move_out_of_older)?;
+        self.update_older_fields(&t, params.keep_out_of_older, params.settle, params.move_out_of_older, t.pinned)?;
         if let Some(m) = params.permission_mode {
             t.permission_mode = m;
         }
@@ -3115,9 +3122,12 @@ impl Orchestrator {
         Ok(thread)
     }
 
-    /// Archive a thread and, with it, every agent it delegated work to. Running
-    /// children are stopped first; delegated worktrees are removed when safe.
-    pub async fn archive_thread(&self, thread_id: ThreadId) -> Result<()> {
+    /// Archive a thread for cleanup (a schedule's sessions being deleted, a
+    /// run that never started rolled back): every agent it delegated work to
+    /// goes with it, running children stopped first, delegated worktrees
+    /// removed when safe. A person's archive is `archive_thread`
+    /// (`archive_cascade.rs`), which leaves active children alone.
+    pub async fn archive_thread_for_cleanup(&self, thread_id: ThreadId) -> Result<()> {
         self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         // The parent goes first (flagged, then archived with its session closed) so
         // it cannot delegate more; then the cascade, rescanned until nothing runs.
@@ -3155,7 +3165,11 @@ impl Orchestrator {
             // Archiving a project's Coordinator frees its slot: a new one can be created.
             t.coordinator_project_id = None;
             t.status = ThreadStatus::Archived;
+            t.archived_with = None;
             self.update_thread(t)?;
+            // A single archive is not part of a parent's batch (#457); the
+            // cascade re-marks the children it takes after this returns.
+            self.inner.store.thread_set_archived_with(thread_id, None)?;
             self.inner.previews.revoke_thread(thread_id);
             self.emit(thread_id, None, EventPayload::ThreadArchived)?;
             self.subagents_archive_below(thread_id)?;
@@ -9930,6 +9944,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -10373,6 +10388,7 @@ mod tests {
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
                 branch: None,
@@ -14597,6 +14613,7 @@ for line in sys.stdin:
                 snoozed_until: None,
                 snooze_indefinitely: None,
                 move_out_of_older: false,
+                settle: false,
                 interaction_mode: None,
             })
             .is_err()
@@ -14875,6 +14892,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");

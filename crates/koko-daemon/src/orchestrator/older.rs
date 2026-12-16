@@ -1,14 +1,16 @@
-//! Older threads and unarchive. A scheduled check that finds nothing also lands here at once
-//! (`quiet_settled:` meta, set in `schedules.rs`): the same Settled/Older place, without waiting
+//! Settled threads and unarchive. A scheduled check that finds nothing also lands here at once
+//! (`quiet_settled:` meta, set in `schedules.rs`): the same Settled place, without waiting
 //! out the inactivity period, until a new turn or a safeguard (pin, opt-out, waiting work) lifts
 //! it out; lifting a safeguard afterwards does not settle it again for that check.
 //!
-//! A top-level thread with no turn for the `older_after` setting's time moves to its project's Older group
-//! (`threads.older_at`). It is only a place in the list: nothing is archived, stopped or removed, and its worktree is
-//! left alone. Pinned, busy, waiting and opted-out threads never move; a new turn, "Move out of Older" and unarchive
-//! take a thread back out. [`plan`] is the pure rule; the background sweep applies it at most every
-//! [`SWEEP_EVERY`], or at once after the setting changed. Whether a thread is unread is the client's to know: clients
-//! keep an unread thread out of the Older group until it is read (`packages/koko-client/src/older.ts`).
+//! A top-level thread settles when the person settles it, or when it has had no turn for the `older_after`
+//! auto-settle setting's time (`threads.older_at`; `settled_manually` marks the person's own settle, which the
+//! sweep keeps whatever the setting says). It is only a place in the list: nothing is archived, stopped or
+//! removed, and its worktree is left alone. Pinned, busy, waiting and opted-out threads never auto-settle; a
+//! new turn, reopening and unarchive take a thread back out. [`plan`] is the pure rule; the background sweep
+//! applies it at most every [`SWEEP_EVERY`], or at once after the setting changed. Whether a thread is unread
+//! is the client's to know: clients keep an unread thread out of the Settled group until it is read
+//! (`packages/koko-client/src/older.ts`).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -39,18 +41,22 @@ impl OlderSweeps {
     }
 }
 
-/// Whether a thread belongs in Older under `after`.
+/// Whether a thread belongs in Settled under `after`: settled by hand (until something needs it again),
+/// or idle past the auto-settle time.
 fn belongs_in_older(row: &OlderRow, after: Option<chrono::Duration>, now: DateTime<Utc>) -> bool {
     if row.pinned || row.keep_out_of_older || row.waiting || !matches!(row.status, ThreadStatus::Idle | ThreadStatus::Failed) {
         return false;
     }
-    // A quiet scheduled check settles at once, even when Older itself is set to Never: the
+    if row.settled_manually {
+        // A turn or reopening after the settle starts the clock again; that activity wins.
+        return row.older_at.is_some_and(|settled_at| row.active_at <= settled_at);
+    }
+    // A quiet scheduled check settles at once, even when auto-settle itself is set to Never: the
     // setting governs inactivity, not a check that had nothing to report.
     if row.quiet_settled {
         return true;
     }
-    let Some(after) = after else { return false };
-    now.signed_duration_since(row.active_at) >= after
+    after.is_some_and(|after| now.signed_duration_since(row.active_at) >= after)
 }
 
 /// The moves one sweep makes: each thread whose place changes, with its new `older_at` (`None`: out of Older).
@@ -106,7 +112,7 @@ impl Orchestrator {
         Ok(thread)
     }
 
-    /// A turn is starting: the thread leaves Older. The caller then writes the thread, which publishes it.
+    /// A turn is starting: the thread reopens. The caller then writes the thread, which publishes it.
     pub(super) fn older_turn_started(&self, thread: &mut Thread) -> Result<()> {
         // A new turn un-settles normally, quiet check or not.
         self.inner.store.meta_delete_prefix(&format!("quiet_settled:{}", thread.id))?;
@@ -116,14 +122,39 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// "Never move to Older" and "Move out of Older" (`threads.update`). The caller then writes the thread, which
-    /// publishes it and brings it to the top of its list.
-    pub(super) fn update_older_fields(&self, thread: &Thread, keep_out: Option<bool>, move_out: bool) -> Result<()> {
-        if thread.pinned || keep_out == Some(true) {
+    /// Settle, "Never auto-settle" and reopening (`threads.update`). The caller then writes the thread, which
+    /// publishes it and brings it to the top of its list. `pinned` is the pin state after this update, so
+    /// unpinning and settling in one call works.
+    pub(super) fn update_older_fields(
+        &self,
+        thread: &Thread,
+        keep_out: Option<bool>,
+        settle: bool,
+        move_out: bool,
+        pinned: bool,
+    ) -> Result<()> {
+        if settle {
+            if thread.coordinator_project_id.is_some() {
+                return Err(anyhow!("A Coordinator thread cannot be settled."));
+            }
+            if !matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed) {
+                return Err(anyhow!("A thread that is working or waiting for you cannot be settled."));
+            }
+            if pinned {
+                return Err(anyhow!("Unpin the thread before settling it."));
+            }
+            let waiting = self.inner.store.older_candidates()?.iter().any(|row| row.thread_id == thread.id && row.waiting);
+            if waiting {
+                return Err(anyhow!("A thread with work waiting on it cannot be settled."));
+            }
+            self.inner.store.thread_settle_manually(thread.id, Utc::now())?;
+            return Ok(());
+        }
+        if pinned || keep_out == Some(true) {
             // Pinning or opting out lifts a quiet settlement for good: undoing it later does
             // not settle the thread again for that check.
             self.inner.store.meta_delete_prefix(&format!("quiet_settled:{}", thread.id))?;
-            if thread.pinned && thread.older_at.is_some() {
+            if pinned && thread.older_at.is_some() {
                 self.inner.store.thread_set_older(thread.id, None)?;
             }
         }
@@ -137,9 +168,10 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// `threads.unarchive`: the thread is idle again, at the top of its project's list, out of Older with its
+    /// `threads.unarchive`: the thread is idle again, at the top of its project's list, reopened with its
     /// inactivity clock restarted. A worktree that cleanup removed comes back with the next message
-    /// (`restore_worktree_if_cleaned`). Delegated agents and subagent threads it had stay archived.
+    /// (`restore_worktree_if_cleaned`). Finished children archived with it come back with it, exactly
+    /// that set (#457); children archived separately and subagent threads stay archived.
     #[cfg(test)]
     pub fn unarchive_thread(&self, thread_id: ThreadId) -> Result<Thread> {
         self.unarchive_thread_restoring(thread_id, None)
@@ -161,17 +193,27 @@ impl Orchestrator {
             return Ok(current);
         }
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
-        match restore_updated_at {
+        let restored = match restore_updated_at {
             Some(updated_at) => {
                 self.inner.store.thread_unarchive_restoring_place(thread_id, Utc::now(), updated_at)?;
                 // Publish as stored, keeping the restored time (and place).
-                self.publish_thread_quietly(thread_id)
+                self.publish_thread_quietly(thread_id)?
             }
             None => {
                 self.inner.store.thread_unarchive(thread_id, Utc::now())?;
-                self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)
+                self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)?
+            }
+        };
+        // Exactly the batch that went with it (#457): each carries this
+        // thread's id in `archived_with`; a child archived on its own, before
+        // or after, does not and stays archived.
+        for child in self.inner.store.threads_archived_with(thread_id)? {
+            if self.inner.store.thread_unarchive(child.id, Utc::now())? {
+                let child = self.inner.store.thread_get(child.id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+                self.update_thread(child)?;
             }
         }
+        Ok(restored)
     }
 }
 
@@ -189,6 +231,7 @@ mod tests {
             older_at: None,
             active_at: now - chrono::Duration::days(days_idle),
             waiting: false,
+            settled_manually: false,
             quiet_settled: false,
         }
     }
@@ -243,6 +286,27 @@ mod tests {
         assert_eq!(plan(&[pinned.clone(), turned.clone()], WEEK, now), vec![(pinned.thread_id, None), (turned.thread_id, None)]);
         assert_eq!(plan(std::slice::from_ref(&settled), None, now), vec![(settled.thread_id, None)], "turning it off empties Older");
         assert_eq!(plan(std::slice::from_ref(&settled), Some(chrono::Duration::days(30)), now), vec![(settled.thread_id, None)]);
+    }
+
+    #[test]
+    fn a_thread_settled_by_hand_stays_settled_whatever_the_setting_says() {
+        let now = Utc::now();
+        let mut manual = row(0, now);
+        manual.older_at = Some(now);
+        manual.settled_manually = true;
+        assert!(plan(std::slice::from_ref(&manual), None, now).is_empty(), "auto-settle off keeps a manual settle");
+        assert!(plan(std::slice::from_ref(&manual), WEEK, now).is_empty(), "not idle long enough, still settled");
+        let mut pinned = manual.clone();
+        pinned.pinned = true;
+        let mut waiting = manual.clone();
+        waiting.waiting = true;
+        let mut turned = manual.clone();
+        turned.active_at = now + chrono::Duration::minutes(1);
+        assert_eq!(
+            plan(&[pinned.clone(), waiting.clone(), turned.clone()], None, now),
+            vec![(pinned.thread_id, None), (waiting.thread_id, None), (turned.thread_id, None)],
+            "pinning, waiting work and new activity reopen it"
+        );
     }
 
     #[test]

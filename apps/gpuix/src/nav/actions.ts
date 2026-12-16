@@ -4,7 +4,7 @@
 import { RpcCallError, type KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { seedFromGet } from '../../../../packages/koko-client/src/transcript.ts'
-import { codes, type DiffLayout, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { codes, isFreeChatProject, type DiffLayout, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
@@ -37,17 +37,22 @@ function replaceThread(thread: Thread) {
   set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
 }
 
-/** Rename, pin, move out of Older, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean }) {
+/** Rename, pin, settle, reopen, snooze, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean }) {
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.
   set({ threads: [...getState().threads].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)) })
+  return thread
 }
 
 const byPinnedThenRecent = (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
 
-/** A sidebar settlement never archives the conversation or stops its processes. */
+/**
+ * Settle or reopen a thread. The daemon records the settle, so every client groups it the same way and it
+ * survives restarts; a daemon too old to know the field answers without `older_at`, and the local mark this
+ * window kept before carries the settle instead. Settling never archives or stops anything.
+ */
 export async function setThreadSettled(thread: StateThread, settle: boolean) {
   const key = settlementKey(thread)
   if (!settle) {
@@ -59,21 +64,35 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   }
   const before = getState().threads.find(t => settlementKey(t) === key)
   if (!before || before.last_seq !== thread.last_seq || before.pinned !== thread.pinned || before.status !== thread.status) return
-  if (thread.pinned) await updateThread(thread.id, { pinned: false })
+  if (before.coordinator_project_id || before.status === 'running' || before.status === 'awaiting-approval' || before.status === 'archived' || getNav().pending[before.id] || getNav().activity[before.id]) return
+  // Settling the open thread moves selection to the next active one, so keyboard flow never lands on a settled row.
+  const listed = getState().threads
+  const at = listed.findIndex(t => settlementKey(t) === key)
+  const active = (t: StateThread) => settlementKey(t) !== key && t.status !== 'archived' && !t.older_at && !getNav().settled[settlementKey(t)]
+  const next = getState().selectedId === thread.id ? (listed.slice(at + 1).find(active) ?? listed.slice(0, at).reverse().find(active)) : undefined
+  const updated = await updateThread(thread.id, { settle: true, ...(thread.pinned ? { pinned: false } : {}) })
   const current = getState().threads.find(t => settlementKey(t) === key)
-  if (!current || current.pinned || current.status !== thread.status || current.status === 'running' || current.status === 'awaiting-approval' || getNav().pending[current.id] || getNav().activity[current.id]) return
+  if (!current) return
+  const daemonSettled = !!updated.older_at
   const mark = { seq: current.last_seq, at: Date.now() }
   const nav = getNav()
   const unread = { ...nav.automaticUnread }
   delete unread[thread.id]
+  const settled = { ...nav.settled }
+  if (daemonSettled) delete settled[key]
+  else settled[key] = mark
   setNav({
-    settled: { ...nav.settled, [key]: mark },
+    settled,
     automaticUnread: unread,
     ...(current.status === 'failed' ? { attentionDismissals: { ...nav.attentionDismissals, [thread.id]: mark.seq } } : {}),
   })
+  if (getState().selectedId === thread.id) {
+    if (next) void selectThread(next.id, next.machineId)
+    else selectDraft(isFreeChatProject(thread.project_id) ? undefined : thread.project_id)
+  }
   undoToast('Thread settled', () => {
       const live = getNav()
-      if (live.settled[key] !== mark) return
+      if (!daemonSettled && live.settled[key] !== mark) return
       const settled = { ...live.settled }
       delete settled[key]
       const attentionDismissals = { ...live.attentionDismissals }
@@ -83,12 +102,15 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
         else attentionDismissals[thread.id] = previous
       }
       setNav({ settled, attentionDismissals, ...(nav.automaticUnread[thread.id] ? { automaticUnread: { ...live.automaticUnread, [thread.id]: true } } : {}) })
-      if (thread.pinned) void updateThread(thread.id, { pinned: true }).catch(e => toastProblem(e, { action: 'pin the thread', projectId: thread.project_id }))
+      const reopen = daemonSettled && getState().threads.find(t => settlementKey(t) === key)?.older_at
+        ? updateThread(thread.id, { move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) })
+        : thread.pinned ? updateThread(thread.id, { pinned: true }) : Promise.resolve()
+      void reopen.catch(e => toastProblem(e, { action: 'reopen the thread', projectId: thread.project_id }))
   })
 }
 
 /** The sidebar's Archived row counts this machine's archived threads; it moves at once, and the next list read corrects it. */
-function countArchived(projectId: string, by: 1 | -1) {
+function countArchived(projectId: string, by: number) {
   const counts = { ...getState().archivedCounts }
   const next = (counts[projectId] ?? 0) + by
   if (next > 0) counts[projectId] = next
@@ -101,8 +123,11 @@ export async function archiveThread(threadId: ThreadId) {
   const attempt = newChats.get(threadId)
   const owner = rpc({ thread: threadId })
   const listed = getState().threads.find((t) => t.id === threadId) as StateThread | undefined
+  let archivedChildren = 0
   try {
-    await owner.call('threads.archive', { thread_id: threadId })
+    // Finished children archived with it (#457): the Undo toast names them.
+    const result = await owner.call('threads.archive', { thread_id: threadId })
+    archivedChildren = result.archived_child_thread_ids?.length ?? 0
   } catch (error) {
     // A failed create may have saved its row before failing. Dismiss only when its owner confirms it is missing.
     if (!(error instanceof RpcCallError) || error.code !== codes.NOT_FOUND ||
@@ -116,11 +141,11 @@ export async function archiveThread(threadId: ThreadId) {
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
-  if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1)
+  if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1 + archivedChildren)
   if (!listed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
     // place in the lists instead of jumping to the top.
-    undoToast('Thread archived', () =>
+    undoToast(archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived', () =>
       void unarchiveThread(threadId, owner, listed?.updated_at).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
     )
   }
