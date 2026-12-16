@@ -7,7 +7,7 @@ import path from 'node:path'
 import { appImageName } from './linuxPackage.ts'
 import { verifyMinisign } from './minisign.ts'
 import { relaunchEnv } from '../shell/daemon.ts'
-import { assertBundleVersion, assertSignedRelease, assertWindowsInstaller, feed, manualUpdate, PLATFORM_KEY, platformKey, readFeed, readTrack, removeStaleInstallers, replaceAppImage, replaceBundle, stageWindowsInstaller, windowsInstall, windowsInstallerCommand } from './update.ts'
+import { assertBundleVersion, assertSignedRelease, assertWindowsInstaller, feed, manualUpdate, PLATFORM_KEY, platformKey, readFeed, readTrack, remindUntil, reminderSuppresses, removeStaleInstallers, replaceAppImage, replaceBundle, stageWindowsInstaller, windowsInstall, windowsInstallerCommand } from './update.ts'
 import { archive, fakeBundle, testKey } from './verify.feed.ts'
 
 let root = ''
@@ -245,4 +245,17 @@ test('a signed AppImage must be this release’s GPUIX AppImage and newer than t
   for (const file of ['koko_0.16.0_amd64.AppImage', 'koko-gpuix_0.15.0_x86_64.AppImage', 'koko-gpuix_0.16.0_x64-setup.exe'])
     expect(() => assertSignedRelease(comment(file), appImageName('0.16.0', 'x64'), '0.16.0', '0.15.1')).toThrow('Download it from the release page.')
   expect(() => assertSignedRelease(comment('koko-gpuix_0.15.1_x86_64.AppImage'), appImageName('0.15.1', 'x64'), '0.15.1', '0.15.1')).toThrow('not newer')
+})
+
+test('remind me tomorrow silences one version for one day and never a newer one', () => {
+  const now = Date.parse('2026-12-15T20:00:00Z')
+  const reminder = { version: '0.9.2', until: remindUntil(now) }
+  expect(reminder.until - now).toBe(24 * 60 * 60 * 1000)
+  expect(reminderSuppresses(reminder, '0.9.2', now)).toBe(true)
+  expect(reminderSuppresses(reminder, '0.9.2', reminder.until - 1)).toBe(true)
+  expect(reminderSuppresses(reminder, '0.9.2', reminder.until)).toBe(false)
+  // A newer version surfaces at once, and no reminder silences nothing.
+  expect(reminderSuppresses(reminder, '0.9.3', now)).toBe(false)
+  expect(reminderSuppresses(null, '0.9.2', now)).toBe(false)
+  expect(reminderSuppresses({ version: '0.9.2', until: Number.NaN }, '0.9.2', now)).toBe(false)
 })

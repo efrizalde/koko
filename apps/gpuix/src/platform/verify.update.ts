@@ -39,6 +39,10 @@ async function run(tampered: boolean) {
     await app.getByTestId('update-announcement').waitFor({ timeoutMs: 20_000 })
     if (!tampered) {
       await Bun.sleep(500)
+      // The toast itself offers Download (or the finished background download), Remind me tomorrow and Install and restart.
+      for (const id of ['update-announcement-remind', 'update-announcement-install'])
+        assert.equal(await app.getByTestId(id).count(), 1, id)
+      assert.ok(await app.getByTestId('update-announcement-download').count() || await app.getByText('Downloaded and verified. Install it whenever you can restart.').count(), 'download action or downloaded note')
       await app.screenshot({ path: path.join(out, `announcement-${theme}.png`) })
       await app.getByTestId('update-announcement-details').click()
       await app.getByTestId('update-details').waitFor({ timeoutMs: 5000 })
@@ -55,11 +59,12 @@ async function run(tampered: boolean) {
     if (!tampered) await app.screenshot({ path: path.join(out, `rail-card-${theme}.png`) })
     await app.getByTestId('rail-update-install').click()
     if (!tampered) {
-      // Mid-download: the Koko row's capsule shows a spinner and "N%".
+      // The background download may already be cached, so progress is a sighting, not a requirement.
       const label = await until(async () => {
+        if (version() === '0.9.2') return 'cached'
         for (let n = 1; n < 100; n++) if (await app.getByText(`${n}%`).count()) return `${n}%`
         return null
-      }, 'download progress', 10_000)
+      }, 'download progress or cached install', 10_000)
       console.log('progress label:', label)
       await app.screenshot({ path: path.join(out, `rail-progress-${theme}.png`) })
       // The app quits after installing (KOKO_UPDATE_NO_RELAUNCH).
