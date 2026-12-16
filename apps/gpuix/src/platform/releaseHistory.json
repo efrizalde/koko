@@ -1,5 +1,157 @@
 [
   {
+    "version": "0.2.7",
+    "channel": "Stable",
+    "date": "2026-12-16",
+    "summary": "Approving a plan in the same turn now lets that turn implement it, schedule proposals can be reviewed and edited in chat, and schedules can be created, edited, and deleted from the phone, with late runs saying when they were due and how late they ran. Mobile gains a reorderable bottom bar with hidden and overflow sections, warmer thread opens that start on finger-down, optimistic pin and archive with rollback, a transcript that holds still while a send settles, queued follow-ups held while edited, and a two-pane split derived from widths that fit. Desktop sorts a thread's linked pull requests, can hide empty projects behind a default-off toggle, keeps concurrent running threads in stable sidebar order, rings the keyboard-highlighted palette row in the focus colour, keeps table checkbox states when copying, keeps long command output inside its card, ignores cancelled checks from superseded workflow runs, and adds Light background sync for other computers, pausing terminal polling only when every connected client is hidden. Underneath, cancelled worktree creation leaves no duplicate or orphan, a hung checkout times out with its process tree stopped, provider credentials stay out of MCP gateway stdio environments, a server's stderr stays out of the agent and the journal, stale mention searches cancel with directory listings cached, compaction scales keep-recent down on small context windows, and a steer naming an ended turn is refused. Search matches accents stored as combining marks without matching part of a character, Escape in the composer stops the running turn when nothing else claims it, PowerShell background labels read clearly across providers, a retried message supersedes its intervening errors, rows and tool calls a dead host left running are ended, timeouts and grace count in awake time only, only confirmed revocation removes a device, and a real .cmd MCP server is tested through cmd.exe on Windows.",
+    "links": [
+      {
+        "label": "Test a real .cmd MCP server through cmd.exe on Windows",
+        "url": "https://github.com/efrizalde/koko/pull/791"
+      },
+      {
+        "label": "Show readable PowerShell background labels across providers",
+        "url": "https://github.com/efrizalde/koko/pull/795"
+      },
+      {
+        "label": "Find matches accents stored as combining marks, without matching part of a character",
+        "url": "https://github.com/efrizalde/koko/pull/796"
+      },
+      {
+        "label": "Say when a late scheduled run was due and how late it ran",
+        "url": "https://github.com/efrizalde/koko/pull/797"
+      },
+      {
+        "label": "Supersede a retried message and its intervening errors in the transcript",
+        "url": "https://github.com/efrizalde/koko/pull/798"
+      },
+      {
+        "label": "End subagent rows and tool calls a dead host left running",
+        "url": "https://github.com/efrizalde/koko/pull/799"
+      },
+      {
+        "label": "Cancelled worktree creation leaves no duplicate or orphan thread",
+        "url": "https://github.com/efrizalde/koko/pull/800"
+      },
+      {
+        "label": "Count timeouts and grace in awake time only",
+        "url": "https://github.com/efrizalde/koko/pull/801"
+      },
+      {
+        "label": "Escape in the composer stops the running turn when nothing else claims it",
+        "url": "https://github.com/efrizalde/koko/pull/802"
+      },
+      {
+        "label": "Sort the pull requests linked to a thread on desktop",
+        "url": "https://github.com/efrizalde/koko/pull/805"
+      },
+      {
+        "label": "Hide empty projects behind a default-off toggle in the desktop sidebar",
+        "url": "https://github.com/efrizalde/koko/pull/806"
+      },
+      {
+        "label": "Reorder, hide and overflow phone sections in the mobile bottom bar",
+        "url": "https://github.com/efrizalde/koko/pull/807"
+      },
+      {
+        "label": "Ring the keyboard-highlighted palette row in the focus colour",
+        "url": "https://github.com/efrizalde/koko/pull/808"
+      },
+      {
+        "label": "Only confirmed revocation removes a device",
+        "url": "https://github.com/efrizalde/koko/pull/809"
+      },
+      {
+        "label": "Keep concurrent running threads in stable sidebar order",
+        "url": "https://github.com/efrizalde/koko/pull/810"
+      },
+      {
+        "label": "Create, edit, and delete schedules from the phone",
+        "url": "https://github.com/efrizalde/koko/pull/811"
+      },
+      {
+        "label": "Ignore cancelled checks from superseded workflow runs",
+        "url": "https://github.com/efrizalde/koko/pull/812"
+      },
+      {
+        "label": "Warm likely threads on mobile and start on finger-down",
+        "url": "https://github.com/efrizalde/koko/pull/813"
+      },
+      {
+        "label": "Refuse a steer that names an ended turn",
+        "url": "https://github.com/efrizalde/koko/pull/814"
+      },
+      {
+        "label": "Mobile pin and archive show at once, and roll back if the machine refuses",
+        "url": "https://github.com/efrizalde/koko/pull/815"
+      },
+      {
+        "label": "Time out a hung worktree checkout and stop its process tree",
+        "url": "https://github.com/efrizalde/koko/pull/816"
+      },
+      {
+        "label": "Keep provider credentials out of MCP gateway stdio server environments",
+        "url": "https://github.com/efrizalde/koko/pull/817"
+      },
+      {
+        "label": "Hold a queued follow-up on mobile while it is edited",
+        "url": "https://github.com/efrizalde/koko/pull/818"
+      },
+      {
+        "label": "Hold the mobile transcript still while a send settles",
+        "url": "https://github.com/efrizalde/koko/pull/819"
+      },
+      {
+        "label": "Approving a plan in-turn lets the same turn implement it",
+        "url": "https://github.com/efrizalde/koko/pull/820"
+      },
+      {
+        "label": "Keep checkbox states when copying a table on desktop",
+        "url": "https://github.com/efrizalde/koko/pull/821"
+      },
+      {
+        "label": "Keep a server's stderr out of the agent and the journal",
+        "url": "https://github.com/efrizalde/koko/pull/822"
+      },
+      {
+        "label": "Derive the mobile two-pane split from widths that fit",
+        "url": "https://github.com/efrizalde/koko/pull/823"
+      },
+      {
+        "label": "Add Light background sync for other computers on desktop",
+        "url": "https://github.com/efrizalde/koko/pull/824"
+      },
+      {
+        "label": "Pause terminal polling only when every connected client is hidden",
+        "url": "https://github.com/efrizalde/koko/pull/825"
+      },
+      {
+        "label": "Scale compaction keep-recent down on small context windows",
+        "url": "https://github.com/efrizalde/koko/pull/826"
+      },
+      {
+        "label": "Cancel stale mention searches and cache directory listings",
+        "url": "https://github.com/efrizalde/koko/pull/827"
+      },
+      {
+        "label": "Settle a scheduled run whose reply finishes before launch is recorded",
+        "url": "https://github.com/efrizalde/koko/pull/828"
+      },
+      {
+        "label": "Keep long command output inside its card on desktop",
+        "url": "https://github.com/efrizalde/koko/pull/846"
+      },
+      {
+        "label": "Review and edit schedule proposals in chat on desktop",
+        "url": "https://github.com/efrizalde/koko/pull/847"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.7"
+      }
+    ]
+  },
+  {
     "version": "0.2.6",
     "channel": "Stable",
     "date": "2026-12-16",

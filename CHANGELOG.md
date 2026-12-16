@@ -1,5 +1,46 @@
 # Versions and what shipped
 
+### Stable 0.2.7 · 2026-12-16
+
+Approving a plan in the same turn now lets that turn implement it, schedule proposals can be reviewed and edited in chat, and schedules can be created, edited, and deleted from the phone, with late runs saying when they were due and how late they ran. Mobile gains a reorderable bottom bar with hidden and overflow sections, warmer thread opens that start on finger-down, optimistic pin and archive with rollback, a transcript that holds still while a send settles, queued follow-ups held while edited, and a two-pane split derived from widths that fit. Desktop sorts a thread's linked pull requests, can hide empty projects behind a default-off toggle, keeps concurrent running threads in stable sidebar order, rings the keyboard-highlighted palette row in the focus colour, keeps table checkbox states when copying, keeps long command output inside its card, ignores cancelled checks from superseded workflow runs, and adds Light background sync for other computers, pausing terminal polling only when every connected client is hidden. Underneath, cancelled worktree creation leaves no duplicate or orphan, a hung checkout times out with its process tree stopped, provider credentials stay out of MCP gateway stdio environments, a server's stderr stays out of the agent and the journal, stale mention searches cancel with directory listings cached, compaction scales keep-recent down on small context windows, and a steer naming an ended turn is refused. Search matches accents stored as combining marks without matching part of a character, Escape in the composer stops the running turn when nothing else claims it, PowerShell background labels read clearly across providers, a retried message supersedes its intervening errors, rows and tool calls a dead host left running are ended, timeouts and grace count in awake time only, only confirmed revocation removes a device, and a real .cmd MCP server is tested through cmd.exe on Windows.
+
+- [Test a real .cmd MCP server through cmd.exe on Windows](https://github.com/efrizalde/koko/pull/791)
+- [Show readable PowerShell background labels across providers](https://github.com/efrizalde/koko/pull/795)
+- [Find matches accents stored as combining marks, without matching part of a character](https://github.com/efrizalde/koko/pull/796)
+- [Say when a late scheduled run was due and how late it ran](https://github.com/efrizalde/koko/pull/797)
+- [Supersede a retried message and its intervening errors in the transcript](https://github.com/efrizalde/koko/pull/798)
+- [End subagent rows and tool calls a dead host left running](https://github.com/efrizalde/koko/pull/799)
+- [Cancelled worktree creation leaves no duplicate or orphan thread](https://github.com/efrizalde/koko/pull/800)
+- [Count timeouts and grace in awake time only](https://github.com/efrizalde/koko/pull/801)
+- [Escape in the composer stops the running turn when nothing else claims it](https://github.com/efrizalde/koko/pull/802)
+- [Sort the pull requests linked to a thread on desktop](https://github.com/efrizalde/koko/pull/805)
+- [Hide empty projects behind a default-off toggle in the desktop sidebar](https://github.com/efrizalde/koko/pull/806)
+- [Reorder, hide and overflow phone sections in the mobile bottom bar](https://github.com/efrizalde/koko/pull/807)
+- [Ring the keyboard-highlighted palette row in the focus colour](https://github.com/efrizalde/koko/pull/808)
+- [Only confirmed revocation removes a device](https://github.com/efrizalde/koko/pull/809)
+- [Keep concurrent running threads in stable sidebar order](https://github.com/efrizalde/koko/pull/810)
+- [Create, edit, and delete schedules from the phone](https://github.com/efrizalde/koko/pull/811)
+- [Ignore cancelled checks from superseded workflow runs](https://github.com/efrizalde/koko/pull/812)
+- [Warm likely threads on mobile and start on finger-down](https://github.com/efrizalde/koko/pull/813)
+- [Refuse a steer that names an ended turn](https://github.com/efrizalde/koko/pull/814)
+- [Mobile pin and archive show at once, and roll back if the machine refuses](https://github.com/efrizalde/koko/pull/815)
+- [Time out a hung worktree checkout and stop its process tree](https://github.com/efrizalde/koko/pull/816)
+- [Keep provider credentials out of MCP gateway stdio server environments](https://github.com/efrizalde/koko/pull/817)
+- [Hold a queued follow-up on mobile while it is edited](https://github.com/efrizalde/koko/pull/818)
+- [Hold the mobile transcript still while a send settles](https://github.com/efrizalde/koko/pull/819)
+- [Approving a plan in-turn lets the same turn implement it](https://github.com/efrizalde/koko/pull/820)
+- [Keep checkbox states when copying a table on desktop](https://github.com/efrizalde/koko/pull/821)
+- [Keep a server's stderr out of the agent and the journal](https://github.com/efrizalde/koko/pull/822)
+- [Derive the mobile two-pane split from widths that fit](https://github.com/efrizalde/koko/pull/823)
+- [Add Light background sync for other computers on desktop](https://github.com/efrizalde/koko/pull/824)
+- [Pause terminal polling only when every connected client is hidden](https://github.com/efrizalde/koko/pull/825)
+- [Scale compaction keep-recent down on small context windows](https://github.com/efrizalde/koko/pull/826)
+- [Cancel stale mention searches and cache directory listings](https://github.com/efrizalde/koko/pull/827)
+- [Settle a scheduled run whose reply finishes before launch is recorded](https://github.com/efrizalde/koko/pull/828)
+- [Keep long command output inside its card on desktop](https://github.com/efrizalde/koko/pull/846)
+- [Review and edit schedule proposals in chat on desktop](https://github.com/efrizalde/koko/pull/847)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.7)
+
 ### Stable 0.2.6 · 2026-12-16
 
 Background compaction now uses the agent's own where it has one instead of always paying for a second copy, and thread-open side-state reads are indexed so opening a thread stops walking its whole history. Mobile honors Increase Contrast and keeps menus opaque under Reduce Transparency, a thread restored by archive Undo returns to its old list place, each machine's agent catalog stays on the phone, holding the camera shutter records video with sound, and pending questions open as a half-sheet above the composer. Dictated text is spaced around guillemets and German quotes, right-to-left names keep their opening words when truncated, and well-known text files preview even when the platform reports no text type. Desktop chat speeds up tool previews and long work histories, and opening a search hit jumps to the matched message. Worktrees remember their base branch per project and start from its latest commit, running threads rise in recent order on live progress, an MCP server stopped during its start is no longer registered, and the update toast offers Download, Remind me tomorrow, and Install and restart.
