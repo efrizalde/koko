@@ -876,3 +876,92 @@ async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
     assert!(stopped_on_windows(second).await, "removing the server left it running");
     gateway.shutdown().await;
 }
+
+/// A server whose tools change mid-run: `grow` adds a tool and announces it three times, `shrink`
+/// removes the first tool and announces it, `break` announces a change whose re-list then fails.
+/// Every `tools/list` appends to the file named by `LISTS`, so a burst can be counted.
+const DYNAMIC_SERVER: &str = r#"
+import json, os, sys
+tools = ["echo", "grow", "shrink", "break"]
+broken = False
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "dyn", "version": "1"}}
+    elif method == "tools/list":
+        with open(os.environ["LISTS"], "a") as f: f.write("list\n")
+        if broken:
+            send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "cannot list now"}}); continue
+        result = {"tools": [{"name": t, "description": t, "inputSchema": {"type": "object"}} for t in tools]}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "grow":
+            tools.append("added")
+            for _ in range(3): send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        elif name == "shrink":
+            tools.remove("echo")
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        elif name == "break":
+            broken = True
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        result = {"content": [{"type": "text", "text": name}]}
+    else:
+        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}); continue
+    send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+"#;
+
+#[tokio::test]
+async fn a_tool_list_change_refreshes_the_cached_tools_once() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let script = dir.path().join("dynamic_server.py");
+    std::fs::write(&script, DYNAMIC_SERVER).unwrap();
+    let lists = dir.path().join("lists.txt");
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "dyn".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env: BTreeMap::from([("LISTS".into(), McpGatewayValue::plain(lists.to_string_lossy().into_owned()))]),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+    let names = |tools: Vec<NativeToolDefinition>| tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await), ["dyn__echo", "dyn__grow", "dyn__shrink", "dyn__break"]);
+    let session = Uuid::now_v7().to_string();
+    gateway.call(&thread, &session, "c1", "dyn__grow", json!({})).await.unwrap();
+    // The burst of three announcements causes one re-list, and the added tool is offered and callable.
+    assert_eq!(
+        names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await),
+        ["dyn__echo", "dyn__grow", "dyn__shrink", "dyn__break", "dyn__added"]
+    );
+    gateway.call(&thread, &session, "c2", "dyn__added", json!({})).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&lists).unwrap().lines().count(), 2, "initial list plus one coalesced re-list");
+    // A removed tool is no longer offered or sent.
+    gateway.call(&thread, &session, "c3", "dyn__shrink", json!({})).await.unwrap();
+    assert!(!names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await).contains(&"dyn__echo".to_owned()));
+    let refused = gateway.call(&thread, &session, "c4", "dyn__echo", json!({})).await.unwrap_err();
+    assert!(refused.to_string().contains("no longer offers"), "{refused}");
+    // A failed re-list keeps the previous list and records the failure in status.
+    gateway.call(&thread, &session, "c5", "dyn__break", json!({})).await.unwrap();
+    assert!(names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await).contains(&"dyn__added".to_owned()));
+    let status = &gateway.view().servers[0].status;
+    assert_eq!(status.state, McpGatewayServerState::Connected);
+    assert!(status.problem.as_deref().is_some_and(|p| p.contains("previous list stays in use")), "{status:?}");
+    gateway.shutdown().await;
+}

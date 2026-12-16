@@ -21,7 +21,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -90,7 +90,19 @@ struct GatewayFile {
 struct Running {
     fingerprint: String,
     connection: Connection,
-    tools: Vec<ServerTool>,
+    /// The cached tool list, swapped whole when the server announces a change and the re-list
+    /// succeeds, so a call in flight never sees a half-updated list.
+    tools: std::sync::RwLock<Vec<ServerTool>>,
+    /// The tool-list-changed generation `tools` was read at.
+    listed_generation: AtomicU64,
+    /// One re-list at a time; a burst of notifications coalesces behind it.
+    relisting: tokio::sync::Mutex<()>,
+}
+
+impl Running {
+    fn tools(&self) -> Vec<ServerTool> {
+        self.tools.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 #[derive(Clone)]
@@ -385,7 +397,7 @@ impl McpGateway {
                 tracing::info!(server = %server.name, thread_id = %thread.id, "an MCP gateway server did not start; the session starts without it");
                 continue;
             };
-            for tool in &running.tools {
+            for tool in &running.tools() {
                 let Some(definition) = agent_tool(&server.name, tool) else { continue };
                 if tools.len() >= room {
                     tracing::info!(server = %server.name, tool = %tool.name, "left out of a session: the session lists as many tools as it can");
@@ -424,6 +436,10 @@ impl McpGateway {
             let still_registered = self.inner.running.lock().await.get(server_name).is_some_and(|current| Arc::ptr_eq(current, &running));
             if !still_allowed || !still_registered {
                 bail!("The {server_name} server is no longer available to this thread.");
+            }
+            // A tool the server removed (and announced) is no longer offered, so it is not sent.
+            if !running.tools().iter().any(|listed| listed.name == tool && agent_tool(server_name, listed).is_some()) {
+                bail!("The {server_name} server no longer offers the {tool} tool.");
             }
             match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments)).await {
                 Ok(Ok(result)) => Ok(result),
@@ -504,6 +520,7 @@ impl McpGateway {
         let existing = self.inner.running.lock().await.get(&server.name).cloned();
         if let Some(running) = existing {
             if running.fingerprint == fingerprint && running.connection.alive() {
+                self.refresh_tools(server, &running, timeout).await;
                 return Ok(running);
             }
             // Replacing a dead or changed registration is this start's own work, not a stop
@@ -525,17 +542,24 @@ impl McpGateway {
                 return Err(Self::stale_start(&server.name));
             }
             let connection = Connection::open(endpoint, timeout).await?;
+            let generation = connection.tools_changed_generation();
             match tokio::time::timeout(timeout, connection.list_tools()).await {
-                Ok(Ok(tools)) => Ok((connection, tools)),
+                Ok(Ok(tools)) => Ok((connection, tools, generation)),
                 Ok(Err(error)) => Err(connection.explain(error).await),
                 Err(_) => Err(connection.explain(anyhow!("The server didn't list its tools within {} seconds.", timeout.as_secs())).await),
             }
         }
         .await;
         match opened {
-            Ok((connection, tools)) => {
+            Ok((connection, tools, generation)) => {
                 let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
-                let running = Arc::new(Running { fingerprint: fingerprint.clone(), connection, tools });
+                let running = Arc::new(Running {
+                    fingerprint: fingerprint.clone(),
+                    connection,
+                    tools: std::sync::RwLock::new(tools),
+                    listed_generation: AtomicU64::new(generation),
+                    relisting: tokio::sync::Mutex::new(()),
+                });
                 // Currency and registration are one step under the running lock: a stop bumps the
                 // generation before taking that lock, so it either runs first (this start sees the
                 // bump and never registers) or after (it removes what was just registered). The
@@ -552,7 +576,7 @@ impl McpGateway {
                     &server.name,
                     McpGatewayServerStatus {
                         state: McpGatewayServerState::Connected,
-                        tools: running.tools.iter().map(|t| t.name.clone()).collect(),
+                        tools: running.tools().iter().map(|t| t.name.clone()).collect(),
                         omitted_tools: omitted,
                         checked_at: Some(Utc::now()),
                         ..Default::default()
@@ -572,6 +596,84 @@ impl McpGateway {
                     self.set_status(&server.name, failed(state, problem_of(&error)));
                 }
                 Err(shared_error(&server.name, error))
+            }
+        }
+    }
+
+    /// Re-list a running server's tools when it announced a change since the cached list was
+    /// read. Coalesced: one re-list at a time, and a burst that arrived during it is covered by
+    /// at most one more. A failed re-list keeps the previous list working and records the failure
+    /// in status; the next announcement tries again.
+    async fn refresh_tools(&self, server: &McpGatewayServer, running: &Arc<Running>, timeout: Duration) {
+        if running.connection.tools_changed_generation() == running.listed_generation.load(Ordering::Relaxed) {
+            return;
+        }
+        let _relisting = running.relisting.lock().await;
+        let generation = running.connection.tools_changed_generation();
+        if generation == running.listed_generation.load(Ordering::Relaxed) {
+            return;
+        }
+        let listed = tokio::time::timeout(timeout, running.connection.list_tools()).await;
+        // Only the still-registered server owns the status; a stop or newer start has said its own.
+        let still_registered = self.inner.running.lock().await.get(&server.name).is_some_and(|current| Arc::ptr_eq(current, running));
+        match listed {
+            Ok(Ok(tools)) => {
+                let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
+                let names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
+                *running.tools.write().unwrap_or_else(|e| e.into_inner()) = tools;
+                running.listed_generation.store(generation, Ordering::Relaxed);
+                if still_registered {
+                    self.set_status(
+                        &server.name,
+                        McpGatewayServerStatus {
+                            state: McpGatewayServerState::Connected,
+                            tools: names,
+                            omitted_tools: omitted,
+                            checked_at: Some(Utc::now()),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            Ok(Err(error)) => {
+                running.listed_generation.store(generation, Ordering::Relaxed);
+                if still_registered {
+                    let tools = running.tools();
+                    self.set_status(
+                        &server.name,
+                        McpGatewayServerStatus {
+                            state: McpGatewayServerState::Connected,
+                            tools: tools.iter().map(|t| t.name.clone()).collect(),
+                            omitted_tools: tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect(),
+                            problem: Some(client::bounded(
+                                &format!("The server said its tools changed, but listing them again failed: {error} The previous list stays in use."),
+                                600,
+                            )),
+                            checked_at: Some(Utc::now()),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            Err(_) => {
+                running.listed_generation.store(generation, Ordering::Relaxed);
+                if still_registered {
+                    let tools = running.tools();
+                    self.set_status(
+                        &server.name,
+                        McpGatewayServerStatus {
+                            state: McpGatewayServerState::Connected,
+                            tools: tools.iter().map(|t| t.name.clone()).collect(),
+                            omitted_tools: tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect(),
+                            problem: Some(format!(
+                                "The server said its tools changed, but listing them again did not finish within {} seconds. The previous list stays in use.",
+                                timeout.as_secs()
+                            )),
+                            checked_at: Some(Utc::now()),
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
     }
