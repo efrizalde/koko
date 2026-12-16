@@ -242,6 +242,10 @@ impl TranscriptFold {
 
     pub fn apply(&mut self, ev: &ThreadEvent) {
         let start = self.out.len();
+        // A retried message written again supersedes its old copy in place
+        // in the row list, shifting indices the lookup holds.
+        let superseding = matches!(&ev.payload, EventPayload::TurnStarted { message_id, .. }
+            if self.out.iter().any(|row| matches!(row, TranscriptEntry::User { id, .. } if id == message_id)));
         apply_transcript_event(
             &mut self.out,
             &mut self.turn_started_at,
@@ -253,7 +257,7 @@ impl TranscriptFold {
         );
         // Recovery can replace rows without changing length; resume/binding
         // only remove rows. Repeated root bindings need no full reindex.
-        if self.out.len() < start || matches!(ev.payload, EventPayload::AssistantMessageBlocksRecovered { .. }) {
+        if superseding || self.out.len() < start || matches!(ev.payload, EventPayload::AssistantMessageBlocksRecovered { .. }) {
             self.lookup.rebuild(&self.out);
         } else {
             self.lookup.extend(&self.out, start);
@@ -579,8 +583,33 @@ fn apply_transcript_event(
             }
         }
         match &ev.payload {
-            EventPayload::TurnStarted { message_id, message, .. }
-            | EventPayload::MessageSteered { message_id, message }
+            EventPayload::TurnStarted { message_id, message, .. } => {
+                let Some(turn_id) = turn_id else { continue };
+                // A retried user message that was already written, written
+                // again under its own id: the new copy supersedes the old
+                // one and the errors between them, so exactly one question
+                // and the latest error show, even when this send then
+                // fails. Only the current turn is touched: a copy behind a
+                // newer question (a split batch reaching back) and a copy
+                // already drained out of the fold stay as they are.
+                if let Some(old) = out.iter().position(|row| matches!(row, TranscriptEntry::User { id, .. } if id == message_id)) {
+                    if out[old + 1..].iter().any(|row| matches!(row, TranscriptEntry::User { .. })) { continue; }
+                    let mut index = old;
+                    out.retain(|row| {
+                        let keep = !(index == old
+                            || (index > old && matches!(row, TranscriptEntry::TurnSummary { error: Some(_), .. })));
+                        index += 1;
+                        keep
+                    });
+                } else if lookup.users.contains(message_id) {
+                    continue;
+                }
+                last_turn_id_value = Some(turn_id);
+                unscoped_assistant_message_value = None;
+                turn_started_at.entry(turn_id).or_insert(ev.at);
+                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at });
+            }
+            EventPayload::MessageSteered { message_id, message }
             | EventPayload::AsyncQuestionsAnswered { message_id, message, .. } => {
                 if lookup.users.contains(message_id) { continue; }
                 let Some(turn_id) = turn_id else { continue };
@@ -846,7 +875,10 @@ fn apply_transcript_event(
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
-                out.push(TranscriptEntry::TurnSummary {
+                // A turn settles once in the transcript: a repeated
+                // settlement replaces its summary instead of stacking a
+                // second ending under the same question.
+                let summary = TranscriptEntry::TurnSummary {
                     turn_id,
                     seq: ev.seq,
                     stop_reason: *stop_reason,
@@ -857,14 +889,20 @@ fn apply_transcript_event(
                     at: ev.at,
                     error: None,
                     problem: None,
-                });
+                };
+                match out.iter_mut().find(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id)) {
+                    Some(existing) => *existing = summary,
+                    None => out.push(summary),
+                }
             }
             EventPayload::TurnFailed { error, problem } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
                 let duration_ms = turn_started_at.get(&turn_id).map(|s| (ev.at - *s).num_milliseconds().max(0) as u64).unwrap_or(0);
-                out.push(TranscriptEntry::TurnSummary {
+                // The latest error is the one that shows: a repeated
+                // failure of the same turn replaces its summary.
+                let summary = TranscriptEntry::TurnSummary {
                     turn_id,
                     seq: ev.seq,
                     stop_reason: StopReason::Error,
@@ -875,7 +913,11 @@ fn apply_transcript_event(
                     at: ev.at,
                     error: Some(error.clone()),
                     problem: problem.clone(),
-                });
+                };
+                match out.iter_mut().find(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id)) {
+                    Some(existing) => *existing = summary,
+                    None => out.push(summary),
+                }
             }
             EventPayload::ApprovalRequested { approval } | EventPayload::UserInputRequested { approval } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -1657,6 +1699,64 @@ mod tests {
         let Some(TranscriptEntry::OutsideRepoChanged { turn_id: row_turn, seq: 2, repos, .. }) = rows.last() else { panic!("{rows:?}") };
         assert_eq!(*row_turn, turn_id);
         assert_eq!(repos, &vec![change]);
+    }
+
+    #[test]
+    fn a_retried_message_supersedes_its_old_copy_and_intervening_errors() {
+        let thread_id = Uuid::new_v4();
+        let (first, retry, later) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let message_id = Uuid::new_v4();
+        let started =
+            |id| EventPayload::TurnStarted { message_id: id, message: UserMessage::text("look"), interaction_mode: Default::default() };
+        let failed = |error: &str| EventPayload::TurnFailed { error: error.into(), problem: None };
+        let project = |events: &[(Uuid, EventPayload)]| {
+            let events: Vec<_> = events
+                .iter()
+                .enumerate()
+                .map(|(seq, (turn, payload))| ThreadEvent {
+                    seq: seq as EventSeq + 1,
+                    thread_id,
+                    turn_id: Some(*turn),
+                    at: Utc::now(),
+                    payload: payload.clone(),
+                })
+                .collect();
+            project_transcript(&events)
+                .iter()
+                .map(|row| match row {
+                    TranscriptEntry::User { turn_id, .. } => format!("user:{turn_id}"),
+                    TranscriptEntry::TurnSummary { error, .. } => format!("error:{}", error.as_deref().unwrap_or("")),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Written, refused as too large, written again on the retry, and the
+        // retry fails too: one question, the latest error.
+        assert_eq!(
+            project(&[
+                (first, started(message_id)),
+                (first, failed("too large")),
+                (retry, started(message_id)),
+                (retry, failed("compaction failed"))
+            ]),
+            [format!("user:{retry}"), "error:compaction failed".to_string()]
+        );
+        // A repeated failure of one turn keeps only its latest error.
+        assert_eq!(
+            project(&[(first, started(message_id)), (first, failed("one")), (first, failed("two"))]),
+            [format!("user:{first}"), "error:two".to_string()]
+        );
+        // A split batch reaching back behind a newer question touches
+        // nothing: the older copy and its error stay.
+        assert_eq!(
+            project(&[
+                (first, started(message_id)),
+                (first, failed("too large")),
+                (later, started(Uuid::new_v4())),
+                (retry, started(message_id)),
+            ]),
+            [format!("user:{first}"), "error:too large".to_string(), format!("user:{later}")]
+        );
     }
 
     #[test]
