@@ -186,7 +186,7 @@ function InterfaceSize() {
   const shown = live ?? index
   const tooSmall = largest < UI_ZOOM_STEPS.length - 1
   return <Section id="size" title="Size">
-    <Row title="Interface size" description={`Scales text and controls in every Koko window ${osLabels().onThisComputer}.`} status={tooSmall ? 'Larger sizes don’t fit this display.' : undefined}>
+    <Row searchId="interface-size" title="Interface size" description={`Scales text and controls in every Koko window ${osLabels().onThisComputer}.`} status={tooSmall ? 'Larger sizes don’t fit this display.' : undefined}>
       {zoom !== 1 && <Button variant="ghost" size="sm" testId="settings-ui-zoom-reset" onClick={() => setUiZoom(1)}>Actual size</Button>}
       <Slider testId="settings-ui-zoom" aria-label="Interface size" ariaValueText={`${Math.round(UI_ZOOM_STEPS[shown] * 100)} percent`} value={index} min={0} max={UI_ZOOM_STEPS.length - 1} limit={largest} detents
         valueLabel={formatZoom(UI_ZOOM_STEPS[shown])} onChange={setLive} onCommit={(next) => { setLive(null); setUiZoom(UI_ZOOM_STEPS[next]) }} />
@@ -208,7 +208,7 @@ function PanelMotionSetting() {
   const shown = live.live ?? ms
   const [previewOpen, setPreviewOpen] = useState(false)
   return <Section id="motion" title="Motion">
-    <Row title="Panel animation" description="How long the sidebar, dock, and sheets take to open and close on this device. 0 is instant." status={a11y.reduceMotion ? 'Reduce Motion is on in system settings, so panels open instantly regardless.' : undefined}>
+    <Row searchId="panel-animation" title="Panel animation" description="How long the sidebar, dock, and sheets take to open and close on this device. 0 is instant." status={a11y.reduceMotion ? 'Reduce Motion is on in system settings, so panels open instantly regardless.' : undefined}>
       {ms !== PANEL_DURATION_DEFAULT_MS && <Button variant="ghost" size="sm" testId="settings-panel-duration-reset" onClick={() => setPanelDurationMs(PANEL_DURATION_DEFAULT_MS)}>Default</Button>}
       <Button variant="ghost" size="sm" testId="settings-panel-duration-preview" onClick={() => setPreviewOpen(true)}>Preview</Button>
       <Slider testId="settings-panel-duration" aria-label="Panel animation duration" ariaValueText={shown === 0 ? 'Instant' : `${shown} milliseconds`} value={ms} min={0} max={PANEL_DURATION_MAX_MS}
@@ -246,7 +246,7 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 function TranscriptDensitySetting() {
   const density = useTranscriptDensity()
   return <Section id="transcript" title="Transcript">
-    <Row title="Tool calls" description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
+    <Row searchId="tool-calls-density" title="Tool calls" description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
   </Section>
@@ -257,10 +257,10 @@ function MathSection() {
   const mathOn = useMathEnabled()
   const openAtLast = useOpenAtLastMessage()
   return <Section id="reading" title="Reading">
-    <Row title="Typeset math" description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
+    <Row searchId="typeset-math" title="Typeset math" description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
       <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
     </Row>
-    <Row title="Open at your last message" description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
+    <Row searchId="open-last-message" title="Open at your last message" description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
       <Switch aria-label="Open at your last message" testId="settings-open-at-last" checked={openAtLast} onCheckedChange={setOpenAtLastMessage} />
     </Row>
   </Section>
@@ -271,7 +271,7 @@ function MathSection() {
 function PanelsSection() {
   const on = useProactivePanels()
   return <Section id="panels" title="Panels">
-    <Row title="Open panels as work finishes" description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
+    <Row searchId="open-panels" title="Open panels as work finishes" description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
       <Switch aria-label="Open panels as work finishes" testId="settings-proactive-panels" checked={on} onCheckedChange={setProactivePanels} />
     </Row>
   </Section>
@@ -285,10 +285,10 @@ function EditorSection() {
   const shown = normalizeAutosaveDelay(live.live ?? ms)
   const seconds = (value: number) => `${value / 1000}`.replace(/\.0$/, '')
   return <Section id="editor" title="Editor">
-    <Row title="Autosave" description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
+    <Row searchId="autosave" title="Autosave" description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
       <Switch aria-label="Autosave" testId="settings-autosave" checked={on} onCheckedChange={setAutosaveEnabled} />
     </Row>
-    <Row title="Delay" description="How long typing must pause before autosave writes.">
+    <Row searchId="autosave-delay" title="Delay" description="How long typing must pause before autosave writes.">
       <Slider testId="settings-autosave-delay" aria-label="Autosave delay" ariaValueText={`${seconds(shown)} seconds`} value={ms} min={AUTOSAVE_MIN_MS} max={AUTOSAVE_MAX_MS}
         valueLabel={`${seconds(shown)} s`} disabled={!on} onChange={live.onChange} onCommit={live.onCommit} />
     </Row>
@@ -299,7 +299,7 @@ function EditorSection() {
 function DiffSection() {
   const settings = useDiffSettings()
   return <Section id="diffs" title="Diffs">
-    <Row title="Default layout" description="How diffs open in a thread that has no layout of its own. Picking a layout inside a thread remembers it for that thread only.">
+    <Row searchId="diff-layout" title="Default layout" description="How diffs open in a thread that has no layout of its own. Picking a layout inside a thread remembers it for that thread only.">
       <Segmented testId="settings-diff-layout" aria-label="Default diff layout" options={[{ value: 'unified', label: 'Unified' }, { value: 'split', label: 'Side by side' }]} value={settings.layout} onChange={(value) => setDiffSettings({ layout: value as DiffLayout })} />
     </Row>
   </Section>

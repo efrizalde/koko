@@ -115,9 +115,59 @@ export interface SettingsTabEntry {
   keywords: string
 }
 
+export interface SettingsControlEntry {
+  /** Stable landing target, carried by the row's `searchId`. */
+  id: string
+  tab: SettingsTabId
+  /** The section holding the control; also the fallback landing when the row is hidden. */
+  section: SettingsSectionId
+  title: string
+  /** Description, option labels, aliases, and former names, space separated. */
+  keywords: string
+}
+
+const control = (id: string, tab: SettingsTabId, section: SettingsSectionId, title: string, keywords: string): SettingsControlEntry => ({ id, tab, section, title, keywords })
+
+/**
+ * Per-control search entries: a query for one control, one of its options, or
+ * a former name lands on the row itself (scroll, tint, focus), not the section
+ * top. Adding a row here means giving it the same `searchId`; the test scans
+ * the source so an entry can never aim at a row that does not exist, and a
+ * conditionally hidden row falls back to its section.
+ */
+export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
+  control('default-agent', 'general', 'general-new-threads', 'Default agent', 'new thread project agent provider'),
+  control('default-permissions', 'general', 'general-new-threads', 'Default permissions', 'permission mode supervised accept edits automatic full access ask before acting'),
+  control('worktree-default', 'general', 'general-new-threads', 'Use a worktree for new threads', 'branch folder isolated checkout'),
+  control('fetch-base-branch', 'general', 'general-worktrees', 'Fetch the base branch for new worktrees', 'remote newest commit behind'),
+  control('archived-worktree-cleanup', 'general', 'general-worktrees', 'Remove eligible archived worktrees', 'cleanup clean merged archive automatic'),
+  control('generate-titles', 'general', 'general-threads', 'Generate thread titles', 'names first message rename'),
+  control('title-agent', 'general', 'general-threads', 'Title agent', 'thread agent recaps summaries'),
+  control('tell-agents', 'general', 'general-threads', 'Tell agents about Koko', 'guide sessions images notes tasks'),
+  control('ask-before-closing', 'general', 'general-threads', 'Ask before closing while threads work', 'quit confirmation close window stop agents'),
+  control('wrap-lines', 'general', 'files', 'Wrap lines', 'file tabs editor sideways scroll soft wrap'),
+  control('interface-size', 'appearance', 'size', 'Interface size', 'zoom scale text bigger smaller actual size'),
+  control('panel-animation', 'appearance', 'motion', 'Panel animation', 'duration sidebar dock sheets instant reduce motion'),
+  control('tool-calls-density', 'appearance', 'transcript', 'Tool calls', 'density hide successful failed compact detailed'),
+  control('typeset-math', 'appearance', 'reading', 'Typeset math', 'latex tex formulas render source'),
+  control('open-last-message', 'appearance', 'reading', 'Open at your last message', 'thread start long reply scroll position'),
+  control('open-panels', 'appearance', 'panels', 'Open panels as work finishes', 'changes pull request tab dock proactive subagent'),
+  control('autosave', 'appearance', 'editor', 'Autosave', 'save file typing editor automatic'),
+  control('autosave-delay', 'appearance', 'editor', 'Delay', 'autosave pause typing writes milliseconds'),
+  control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),
+  control('agent-notifications', 'notifications', 'agent-activity', 'Show agent notifications', 'finishes fails input alerts'),
+  control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
+  control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
+  control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
+  control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
+]
+
+export type SettingsControlId = typeof SETTINGS_CONTROLS[number]['id']
+
 export type SettingsSearchResult =
   | { kind: 'tab'; tab: SettingsTabId; tabLabel: string }
   | { kind: 'section'; tab: SettingsTabId; tabLabel: string; section: SettingsSectionId; title: string }
+  | { kind: 'control'; tab: SettingsTabId; tabLabel: string; section: SettingsSectionId; sectionTitle: string; control: string; title: string }
 
 /** How many results the sidebar lists; Enter always picks the first. */
 export const SETTINGS_RESULT_LIMIT = 16
@@ -145,6 +195,12 @@ export function searchSettings(query: string, tabs: readonly SettingsTabEntry[])
     if (description && matches(description)) return 5
     return -1
   }
+  SETTINGS_CONTROLS.forEach((entry, order) => {
+    const score = tier(entry.title, entry.keywords)
+    const tab = tabById.get(entry.tab)
+    const section = SETTINGS_SECTIONS.find((item) => item.id === entry.section)
+    if (score >= 0 && tab && section) scored.push({ result: { kind: 'control', tab: entry.tab, tabLabel: tab.label, section: entry.section, sectionTitle: section.title, control: entry.id, title: entry.title }, score, group: 0, order: order - SETTINGS_CONTROLS.length })
+  })
   SETTINGS_SECTIONS.forEach((entry, order) => {
     const score = tier(entry.title, entry.keywords)
     const tab = tabById.get(entry.tab)
