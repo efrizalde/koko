@@ -3128,6 +3128,18 @@ fn default_true() -> bool {
 method!(TerminalsSubscribe, "terminals.subscribe", Some(Scope::TerminalOperate), TerminalsSubscribeParams, Empty);
 method!(TerminalsUnsubscribe, "terminals.unsubscribe", Some(Scope::TerminalOperate), TerminalsCloseParams, Empty);
 
+/// Whether this connection wants `terminal.activity` reports (#655). A desktop
+/// in Light background sync turns them off for a computer nobody has opened
+/// yet, so its terminals cost nothing until it is shown; turning them back on
+/// resumes reports from then on (nothing missed is replayed). Per connection:
+/// a reconnect starts enabled again, as every client did before. Daemons that
+/// have it list `terminals.activity.v1` in `daemon.info` features.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsActivitySetParams {
+    pub enabled: bool,
+}
+method!(TerminalsActivitySet, "terminals.activity.set", Some(Scope::TerminalOperate), TerminalsActivitySetParams, Empty);
+
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
 /// lists show when `secret_like` is set; `command` is the text as typed, for
@@ -3227,7 +3239,8 @@ pub enum TerminalActivityKind {
 
 /// Params of the `terminal.activity` notification: sent to every client that
 /// may operate terminals, subscribed or not, so a background terminal can
-/// still announce that it finished. Name and exit code only, never output.
+/// still announce that it finished, unless the connection turned reports off
+/// with `terminals.activity.set` (#655). Name and exit code only, never output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalActivityNotification {
     pub terminal_id: TerminalId,
@@ -8096,6 +8109,7 @@ registry!(
     TerminalsClose,
     TerminalsSubscribe,
     TerminalsUnsubscribe,
+    TerminalsActivitySet,
     SettingsGet,
     SettingsUpdate,
     ComputerStatusGet,

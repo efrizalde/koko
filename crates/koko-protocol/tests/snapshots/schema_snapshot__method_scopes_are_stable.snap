@@ -330,6 +330,8 @@ expression: scopes
   - "terminal:operate"
 - - terminals.unsubscribe
   - "terminal:operate"
+- - terminals.activity.set
+  - "terminal:operate"
 - - settings.get
   - "orchestration:read"
 - - settings.update
