@@ -275,6 +275,7 @@ export function applyBackgroundEvent(state: ThreadState, event: ThreadEvent): Th
     case "approval_requested": case "user_input_requested": case "approval_resolved":
     case "async_questions_requested": case "async_questions_answered":
     case "provider_commands_updated": case "provider_usage_updated": case "session_transitioned": case "context_rotated": case "session_cleared":
+    case "interaction_mode_changed":
     case "subagent_message_updated":
       return compactThreadState(applyEvent(compact, event))
     default:
@@ -456,6 +457,12 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     case "thread_archived":
       if (thread) thread = { ...thread, status: "archived" }
+      break
+    case "interaction_mode_changed":
+      // The daemon approved-plan flip: a Plan composer leaves Plan only
+      // for this server-issued reason, never for an ordinary toggle.
+      if (thread && ev.reason === "plan_approved" && (thread.interaction_mode ?? "default") === "plan")
+        thread = { ...thread, interaction_mode: ev.mode }
       break
     case "async_questions_requested":
       if (!pendingQuestions.some((request) => request.id === ev.request.id)) pendingQuestions = [...pendingQuestions, ev.request]

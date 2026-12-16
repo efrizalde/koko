@@ -134,3 +134,127 @@ async fn debug_mode_does_not_refuse_mutations_or_grant_permission() {
     assert_eq!(live.pending.lock().await.len(), 1);
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::AwaitingApproval);
 }
+
+async fn plan_turn(fixture: &Fixture) -> (Thread, Arc<LiveSession>, Arc<Mutex<Vec<ApprovalDecision>>>) {
+    let (thread, live, responses) = full_access_turn(fixture, ProviderKind::ClaudeCode, PermissionMode::FullAccess).await;
+    fixture.store.thread_set_interaction_mode(thread.id, InteractionMode::Plan).unwrap();
+    let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+    fixture.store.meta_set(&format!("turn_interaction:{turn_id}"), InteractionMode::Plan.as_str()).unwrap();
+    (thread, live, responses)
+}
+
+fn plan_exit_question() -> DriverEvent {
+    DriverEvent::PermissionRequest {
+        request_id: "exit1".into(),
+        tool_call_id: Some("interaction_exit".into()),
+        tool_name: "AskUserQuestion".into(),
+        input: serde_json::json!({
+            "questions": [{ "question": "Start implementing this plan?", "options": [{ "label": "Proceed" }, { "label": "Keep planning" }], "multiSelect": false }],
+            "koko_plan_exit": {
+                "approve_option_id": "proceed",
+                "options": [{ "id": "proceed", "label": "Proceed" }, { "id": "keep_planning", "label": "Keep planning" }]
+            }
+        }),
+        summary: "Start implementing this plan?".into(),
+        suggestions: vec![],
+    }
+}
+
+#[tokio::test]
+async fn approving_the_plan_prompt_lets_the_same_turn_implement() {
+    let fixture = Fixture::new();
+    let (thread, live, _responses) = plan_turn(&fixture).await;
+    fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("plan1", "ExitPlanMode")).await.unwrap();
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap()[0].id;
+    fixture.orchestrator.respond_approval(card, ApprovalDecision::AllowOnce).await.unwrap();
+
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().interaction_mode, InteractionMode::Default);
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(events.iter().any(|event| matches!(&event.payload,
+        EventPayload::InteractionModeChanged { mode: InteractionMode::Default, reason: InteractionModeChangeReason::PlanApproved })),
+        "the daemon issues the flip with its reason");
+    // The same turn may now write: Full access allows without asking,
+    // where the Plan gate refused before the approval.
+    fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("w1", "Bash")).await.unwrap();
+    assert!(live.pending.lock().await.is_empty());
+    assert!(fixture.store.events_for_thread(thread.id).unwrap().iter()
+        .any(|event| matches!(event.payload, EventPayload::ApprovalAutoAllowed { .. })));
+}
+
+#[tokio::test]
+async fn refining_or_cancelling_the_plan_prompt_keeps_plan() {
+    for decision in [ApprovalDecision::Deny { reason: Some("Add tests first".into()) }, ApprovalDecision::Deny { reason: None }] {
+        let fixture = Fixture::new();
+        let (thread, live, _responses) = plan_turn(&fixture).await;
+        fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("plan1", "ExitPlanMode")).await.unwrap();
+        let card = fixture.store.approvals_pending(Some(thread.id)).unwrap()[0].id;
+        fixture.orchestrator.respond_approval(card, decision).await.unwrap();
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().interaction_mode, InteractionMode::Plan);
+        assert!(!fixture.store.events_for_thread(thread.id).unwrap().iter()
+            .any(|event| matches!(event.payload, EventPayload::InteractionModeChanged { .. })));
+        fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("w1", "Bash")).await.unwrap();
+        assert!(!fixture.store.events_for_thread(thread.id).unwrap().iter()
+            .any(|event| matches!(event.payload, EventPayload::ApprovalAutoAllowed { .. })), "still refused in Plan");
+    }
+}
+
+#[tokio::test]
+async fn a_structured_exit_plan_question_flips_only_on_its_approval_option() {
+    for (answer, flips) in [("Proceed", true), ("Keep planning", false)] {
+        let fixture = Fixture::new();
+        let (thread, live, _responses) = plan_turn(&fixture).await;
+        fixture.orchestrator.handle_driver_event(thread.id, &live, plan_exit_question()).await.unwrap();
+        let card = fixture.store.approvals_pending(Some(thread.id)).unwrap()[0].id;
+        fixture
+            .orchestrator
+            .respond_approval(
+                card,
+                ApprovalDecision::Submit {
+                    response: serde_json::json!({ "answers": { "Start implementing this plan?": answer } }),
+                },
+            )
+            .await
+            .unwrap();
+        let mode = fixture.store.thread_get(thread.id).unwrap().unwrap().interaction_mode;
+        assert_eq!(mode, if flips { InteractionMode::Default } else { InteractionMode::Plan }, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_stale_or_unmarked_question_never_flips_plan() {
+    // An ordinary question answered with an approving word is not the
+    // provider's plan form.
+    let fixture = Fixture::new();
+    let (thread, live, _responses) = plan_turn(&fixture).await;
+    let mut event = plan_exit_question();
+    if let DriverEvent::PermissionRequest { input, .. } = &mut event {
+        input.as_object_mut().unwrap().remove("koko_plan_exit");
+    }
+    fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap()[0].id;
+    fixture
+        .orchestrator
+        .respond_approval(
+            card,
+            ApprovalDecision::Submit { response: serde_json::json!({ "answers": { "Start implementing this plan?": "Proceed" } }) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().interaction_mode, InteractionMode::Plan);
+
+    // The exact form, but the turn that asked it has ended.
+    let fixture = Fixture::new();
+    let (thread, live, _responses) = plan_turn(&fixture).await;
+    fixture.orchestrator.handle_driver_event(thread.id, &live, plan_exit_question()).await.unwrap();
+    let card = fixture.store.approvals_pending(Some(thread.id)).unwrap()[0].id;
+    live.turn.lock().await.as_mut().unwrap().completed = true;
+    fixture
+        .orchestrator
+        .respond_approval(
+            card,
+            ApprovalDecision::Submit { response: serde_json::json!({ "answers": { "Start implementing this plan?": "Proceed" } }) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().interaction_mode, InteractionMode::Plan);
+}

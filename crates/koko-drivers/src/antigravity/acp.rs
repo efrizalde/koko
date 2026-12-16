@@ -424,7 +424,17 @@ impl AcpFlavor for AgyAcp {
     }
 
     fn permission_question(&self, request: &RequestPermissionRequest) -> Option<Box<dyn ExtensionAsk>> {
+        // A structured exit-plan request inside native Plan goes through
+        // the same user-question path as any other plan approval, in the
+        // exact form presented; other interaction requests are questions.
+        if let Some(exit) = acp::PlanExitAsk::parse(request) {
+            return Some(Box::new(exit) as Box<dyn ExtensionAsk>);
+        }
         AgyQuestion::parse(request).map(|question| Box::new(question) as Box<dyn ExtensionAsk>)
+    }
+
+    fn native_plan_mode(&self, modes: Option<&SessionModeState>) -> Option<&'static str> {
+        native_plan_mode(modes)
     }
 
     fn tool_outlives_prompt(&self, call: &AcpToolCall) -> bool {
@@ -519,6 +529,12 @@ impl AgyAcp {
 fn appends_system_prompt(init: &InitializeResponse) -> bool {
     init.agent_capabilities.meta.as_ref().and_then(|meta| meta.get("antigravity")).and_then(|agy| agy.pointer("/systemPrompt/append"))
         == Some(&Value::Bool(true))
+}
+
+/// agy's native Plan, selected for a Plan turn only when the session
+/// advertises it.
+pub(crate) fn native_plan_mode(modes: Option<&SessionModeState>) -> Option<&'static str> {
+    modes.is_some_and(|modes| modes.available_modes.iter().any(|offered| offered.id.0.as_ref() == "plan")).then_some("plan")
 }
 
 /// The ACP mode a Koko mode runs agy in. agy asks before acting in `default`, and Koko answers from
@@ -618,6 +634,22 @@ fn rewrite(message: &mut Value, hidden: &std::sync::Mutex<HashSet<String>>, refu
                 return;
             }
             let id = update.get("toolCallId").and_then(Value::as_str).unwrap_or_default().to_string();
+            // An initial located file call keeps the title agy sent; one
+            // sent without a title would fail ACP validation and the read
+            // would never appear, so name it from its location.
+            if kind == Some("tool_call")
+                && update.get("locations").and_then(Value::as_array).is_some_and(|locations| !locations.is_empty())
+                && update.get("title").and_then(Value::as_str).is_none_or(|title| title.trim().is_empty())
+            {
+                let title = update
+                    .pointer("/locations/0/path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or("Read file")
+                    .to_string();
+                update["title"] = json!(title);
+            }
             if keep_tool_name(update) {
                 lock().insert(id.clone());
             }

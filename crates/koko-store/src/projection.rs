@@ -1212,7 +1212,9 @@ fn apply_transcript_event(
             // A send's wait for its agent's update is pending-bubble state,
             // never a transcript entry: history shows nothing for it.
             | EventPayload::SendWaitingForAgentUpdate { .. }
-            | EventPayload::SendAgentUpdateWaitEnded { .. } => {}
+            | EventPayload::SendAgentUpdateWaitEnded { .. }
+            // A mode flip is composer state, not a transcript row.
+            | EventPayload::InteractionModeChanged { .. } => {}
         }
     }
     *last_turn_id = last_turn_id_value;

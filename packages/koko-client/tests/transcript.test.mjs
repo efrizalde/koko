@@ -1270,6 +1270,14 @@ test("tail merge guards keep root tools, explicit terminal ids, and post-turn co
   );
 });
 
+test("a plan-approved mode change leaves Plan only from a Plan composer", () => {
+  const thread = (interaction_mode) => ({ kind: "thread_updated", thread: { id: "t", interaction_mode } })
+  const flip = { kind: "interaction_mode_changed", mode: "default", reason: "plan_approved" }
+  assert.equal(fold([thread("plan"), flip]).thread.interaction_mode, "default")
+  assert.equal(fold([thread("debug"), flip]).thread.interaction_mode, "debug", "a non-Plan selection is untouched")
+  assert.equal(fold([thread("plan")]).thread.interaction_mode, "plan", "no flip without the daemon's reason")
+})
+
 test("a retried message supersedes its old copy and intervening errors", () => {
   const shape = (state) =>
     state.blocks.map((block) =>

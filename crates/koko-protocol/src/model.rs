@@ -416,13 +416,24 @@ impl InteractionMode {
         match self {
             InteractionMode::Default => None,
             InteractionMode::Plan => Some(
-                "[Koko interaction mode: plan] This turn is for planning only. Inspect the relevant code and state,                  and ask questions when something is genuinely ambiguous, but do not edit, create, or delete files,                  and do not run commands that change files, git state, installed packages, or external systems.                  Read-only inspection is welcome. Approval-gated mutations are refused automatically in this mode,                  so do not attempt them. End the turn with a concrete proposed plan: the goal, the steps in order,                  the files or areas each step touches, how each step is verified, and the risks or open questions.                  Do not start implementing the plan in this turn.",
+                "[Koko interaction mode: plan] This turn is for planning only. Inspect the relevant code and state,                  and ask questions when something is genuinely ambiguous, but do not edit, create, or delete files,                  and do not run commands that change files, git state, installed packages, or external systems.                  Read-only inspection is welcome. Approval-gated mutations are refused automatically in this mode,                  so do not attempt them. Present a concrete proposed plan: the goal, the steps in order, the files                  or areas each step touches, how each step is verified, and the risks or open questions. If your                  provider presents its own plan-approval prompt, do not implement until that prompt returns an                  approval; a chat message, and a question you compose yourself, are not an approval. If it returns                  an approval, implement the approved plan in this same turn. If there is no such prompt, end the                  turn with the proposed plan and do not start implementing it.",
             ),
             InteractionMode::Debug => Some(
                 "[Koko interaction mode: debug] Debug evidence-first. First inspect the current state and reproduce                  the problem, or state plainly why it cannot be reproduced here. Form testable hypotheses and check                  them against evidence before changing anything. Fix the smallest root cause the evidence supports,                  then verify against the original symptom, not only against a new test. End with what you inspected,                  the evidence you found, what you changed (if anything), how the original symptom was verified, and                  any remaining uncertainty. If you are blocked, report the evidence so far and the exact next step                  instead of guessing. This mode grants no extra permission.",
             ),
         }
     }
+}
+
+/// Why the daemon itself changed a thread's interaction mode. Only the
+/// daemon issues these (on `interaction_mode_changed`); no client request
+/// carries one, so a client cannot forge the change or its reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionModeChangeReason {
+    /// The person approved the provider's own plan-approval prompt inside
+    /// the plan turn that asked it, so the turn implements the plan.
+    PlanApproved,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2479,6 +2490,68 @@ pub fn is_user_input_tool(tool_name: &str) -> bool {
 }
 
 impl ApprovalRequest {
+    /// Whether `decision` approves this request as the provider's own
+    /// plan-approval prompt, in the exact form the provider presented:
+    /// an `ExitPlanMode` card allowed, or a structured exit-plan question
+    /// (marked `koko_plan_exit` by the driver that read the provider's
+    /// form) answered with its approval option and nothing else. Refining,
+    /// cancelling, a malformed form (duplicate option ids or labels), or
+    /// any other question is not a plan approval.
+    pub fn is_plan_approval(&self, decision: &ApprovalDecision) -> bool {
+        match self.tool_name.as_str() {
+            "ExitPlanMode" => matches!(decision, ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways),
+            "AskUserQuestion" => {
+                let ApprovalDecision::Submit { response } = decision else { return false };
+                let Some(exit) = self.input.get("koko_plan_exit") else { return false };
+                let Some(approve_id) = exit.get("approve_option_id").and_then(Value::as_str) else { return false };
+                let Some(options) = exit.get("options").and_then(Value::as_array) else { return false };
+                let mut ids = std::collections::HashSet::new();
+                let mut labels = std::collections::HashSet::new();
+                let mut approve_label = None;
+                for option in options {
+                    let (Some(id), Some(label)) = (option.get("id").and_then(Value::as_str), option.get("label").and_then(Value::as_str))
+                    else {
+                        return false;
+                    };
+                    if !ids.insert(id) || !labels.insert(label) {
+                        return false;
+                    }
+                    if id == approve_id {
+                        approve_label = Some(label);
+                    }
+                }
+                let Some(approve_label) = approve_label else { return false };
+                if options.len() < 2 {
+                    return false;
+                }
+                // The question the person saw must be the marked form: one
+                // question whose option labels are the provider's, in order.
+                let Some(questions) = self.input.get("questions").and_then(Value::as_array) else { return false };
+                let [question] = questions.as_slice() else { return false };
+                let Some(text) = question.get("question").and_then(Value::as_str) else { return false };
+                let shown: Vec<Option<&str>> = question
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|options| options.iter().map(|option| option.get("label").and_then(Value::as_str)).collect())
+                    .unwrap_or_default();
+                let presented: Vec<Option<&str>> = options.iter().map(|option| option.get("label").and_then(Value::as_str)).collect();
+                if shown != presented {
+                    return false;
+                }
+                // The answer is the approval option alone, by label or id.
+                let answer = response.get("answers").and_then(|answers| answers.get(text));
+                match answer {
+                    Some(Value::String(answer)) => answer == approve_label || answer == approve_id,
+                    Some(Value::Array(answers)) => {
+                        answers.len() == 1 && answers[0].as_str().is_some_and(|answer| answer == approve_label || answer == approve_id)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_user_input(&self) -> bool {
         is_user_input_tool(&self.tool_name)
     }
@@ -5651,6 +5724,8 @@ mod compaction_settings_tests {
         assert!(!InteractionMode::Plan.allows_mutation(), "only Plan forbids mutation");
         let plan = InteractionMode::Plan.instruction().unwrap();
         assert!(plan.contains("planning only") && plan.contains("proposed plan"));
+        assert!(plan.contains("plan-approval prompt") && plan.contains("a chat message"), "only the provider's prompt approves: {plan}");
+        assert!(plan.contains("same turn"), "an approval implements in the same turn");
         let debug = InteractionMode::Debug.instruction().unwrap();
         assert!(debug.contains("reproduce") && debug.contains("original symptom") && debug.contains("no extra permission"));
         for mode in InteractionMode::ALL {
@@ -5659,6 +5734,43 @@ mod compaction_settings_tests {
         }
         assert_eq!(InteractionMode::from_stored(None), InteractionMode::Default);
         assert_eq!(InteractionMode::from_stored(Some("from-a-newer-koko")), InteractionMode::Default, "unknown reads as default");
+    }
+
+    #[test]
+    fn only_the_exact_plan_approval_form_counts() {
+        let card = |tool: &str, input: serde_json::Value| ApprovalRequest {
+            id: Uuid::nil(),
+            thread_id: Uuid::nil(),
+            turn_id: Uuid::nil(),
+            tool_call_id: None,
+            tool_name: tool.into(),
+            input,
+            summary: String::new(),
+            suggestions: vec![],
+            created_at: Utc::now(),
+            questions: vec![],
+        };
+        let exit = |options: serde_json::Value| {
+            card(
+                "AskUserQuestion",
+                serde_json::json!({
+                    "questions": [{ "question": "Proceed?", "options": [{ "label": "Proceed" }, { "label": "Refine" }] }],
+                    "koko_plan_exit": { "approve_option_id": "proceed", "options": options }
+                }),
+            )
+        };
+        let answer = |value: &str| ApprovalDecision::Submit { response: serde_json::json!({ "answers": { "Proceed?": value } }) };
+        let good = exit(serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }]));
+        assert!(good.is_plan_approval(&answer("Proceed")));
+        assert!(!good.is_plan_approval(&answer("Refine")), "refining keeps Plan");
+        assert!(!good.is_plan_approval(&ApprovalDecision::Deny { reason: None }), "cancelling keeps Plan");
+        let duplicate = exit(serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "proceed", "label": "Refine" }]));
+        assert!(!duplicate.is_plan_approval(&answer("Proceed")), "duplicate option ids are malformed, never guessed");
+        let unmarked = card("AskUserQuestion", serde_json::json!({ "questions": [] }));
+        assert!(!unmarked.is_plan_approval(&answer("Proceed")), "an ordinary question never flips Plan");
+        let plan_card = card("ExitPlanMode", serde_json::json!({ "plan": "1. Do it" }));
+        assert!(plan_card.is_plan_approval(&ApprovalDecision::AllowOnce));
+        assert!(!plan_card.is_plan_approval(&ApprovalDecision::Deny { reason: Some("Refine".into()) }));
     }
 
     #[test]

@@ -130,6 +130,41 @@ mod model_catalog_tests {
     }
 }
 
+/// Cursor extension `cursor/create_plan`: the agent proposes a plan and
+/// waits. Shown as the plan-approval card; approving lets the same turn
+/// implement, declining keeps planning. Never accepted on the person's
+/// behalf.
+struct CursorCreatePlan {
+    plan: Option<String>,
+}
+
+impl ExtensionAsk for CursorCreatePlan {
+    fn kind(&self) -> Ask {
+        Ask::Plan
+    }
+    fn card(&self, request_id: String) -> DriverEvent {
+        DriverEvent::PermissionRequest {
+            request_id,
+            tool_call_id: None,
+            tool_name: "ExitPlanMode".into(),
+            input: self.plan.as_ref().map(|plan| json!({ "plan": plan })).unwrap_or_else(|| json!({})),
+            summary: "Start implementing this plan?".into(),
+            suggestions: vec![],
+        }
+    }
+    fn response(&self, decision: Option<ApprovalDecision>) -> Value {
+        match decision {
+            Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways) => {
+                json!({ "outcome": { "outcome": "accepted" } })
+            }
+            Some(ApprovalDecision::Deny { reason }) => {
+                json!({ "outcome": { "outcome": "rejected", "reason": reason.unwrap_or_else(|| "Keep planning.".into()) } })
+            }
+            _ => json!({ "outcome": { "outcome": "cancelled" } }),
+        }
+    }
+}
+
 /// Cursor extension `cursor/ask_question`: the agent asks the user a question.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -364,8 +399,16 @@ impl AcpFlavor for Cursor {
                 let question: CursorAskQuestionRequest = serde_json::from_value(params.clone()).ok()?;
                 Some(Extension::Ask(Box::new(question)))
             }
-            // The agent proposes a plan: accepted as it stands.
-            "cursor/create_plan" => Some(Extension::Answer(json!({ "outcome": { "outcome": "accepted" } }))),
+            "cursor/create_plan" => {
+                let plan = params
+                    .get("plan")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|plan| !plan.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| params.get("plan").filter(|plan| !plan.is_null()).map(|plan| plan.to_string()));
+                Some(Extension::Ask(Box::new(CursorCreatePlan { plan })))
+            }
             _ => None,
         }
     }

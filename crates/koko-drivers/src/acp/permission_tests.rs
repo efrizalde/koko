@@ -347,3 +347,43 @@ fn card_summary_masks_secrets_and_truncates_on_grapheme_boundaries() {
     assert!(summary.ends_with("e\u{301}…") || summary.ends_with('…'));
     assert!(!summary.trim_end_matches('…').ends_with('e'));
 }
+
+#[test]
+fn a_switch_mode_request_is_a_plan_exit_question_in_the_presented_form() {
+    let request = |options: Value| {
+        serde_json::from_value::<agent_client_protocol::schema::v1::RequestPermissionRequest>(json!({
+            "sessionId": "s1",
+            "toolCall": { "toolCallId": "interaction_exit", "title": "Proceed with this plan?", "kind": "switch_mode" },
+            "options": options
+        }))
+        .unwrap()
+    };
+    let ask = PlanExitAsk::parse(&request(json!([
+        { "optionId": "proceed", "name": "Proceed", "kind": "allow_once" },
+        { "optionId": "keep_planning", "name": "Keep planning", "kind": "reject_once" }
+    ])))
+    .unwrap();
+    let crate::DriverEvent::PermissionRequest { tool_name, input, summary, .. } = ask.card("r1".into()) else { panic!("a card") };
+    assert_eq!(tool_name, "AskUserQuestion");
+    assert_eq!(summary, "Proceed with this plan?", "the provider's title is kept");
+    assert_eq!(input["koko_plan_exit"]["approve_option_id"], "proceed");
+    let answer =
+        |label: &str| ask.response(Some(ApprovalDecision::Submit { response: json!({ "answers": { "Proceed with this plan?": label } }) }));
+    assert_eq!(answer("Proceed"), json!({ "outcome": { "outcome": "selected", "optionId": "proceed" } }));
+    assert_eq!(answer("Keep planning"), json!({ "outcome": { "outcome": "selected", "optionId": "keep_planning" } }));
+    assert_eq!(ask.response(None), json!({ "outcome": { "outcome": "cancelled" } }));
+
+    // Duplicate option ids are malformed: unmarked, and always cancelled
+    // rather than guessing which option was approval.
+    let malformed = PlanExitAsk::parse(&request(json!([
+        { "optionId": "proceed", "name": "Proceed", "kind": "allow_once" },
+        { "optionId": "proceed", "name": "Keep planning", "kind": "reject_once" }
+    ])))
+    .unwrap();
+    let crate::DriverEvent::PermissionRequest { input, .. } = malformed.card("r2".into()) else { panic!("a card") };
+    assert!(input.get("koko_plan_exit").is_none());
+    assert_eq!(
+        malformed.response(Some(ApprovalDecision::Submit { response: json!({ "answers": { "Proceed with this plan?": "Proceed" } }) })),
+        json!({ "outcome": { "outcome": "cancelled" } })
+    );
+}
