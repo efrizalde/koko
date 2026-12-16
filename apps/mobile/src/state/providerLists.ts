@@ -1,28 +1,25 @@
-// Each machine's provider list as last read (`providers.list` there), kept apart from the hooks
-// that present them so the machine target can weigh candidates without an import cycle.
+// Reading each machine's provider list (`providers.list` there) into the catalog store
+// (`providerCatalog.ts`), kept apart from the hooks that present them so the machine target can
+// weigh candidates without an import cycle. A failed read keeps the last list, fresh or cached.
 import { useSyncExternalStore } from "react";
-import type { MachineId, ProviderStatus } from "../../../../packages/koko-client/src/types";
+import type { MachineId } from "../../../../packages/koko-client/src/types";
+import { providersToken, providersVersion, rememberProviders, subscribeProviders } from "./providerCatalog";
 import { machineHub } from "./runtime";
 
-const lists = new Map<MachineId, ProviderStatus[]>();
+export { hasFreshProviders, providersList, rememberProviders } from "./providerCatalog";
+
 const loading = new Map<MachineId, Promise<void>>();
-const listeners = new Set<() => void>();
-let version = 0;
-export function providersChanged() {
-  version++;
-  listeners.forEach((fn) => fn());
-}
 
 export function loadProviders(machineId: MachineId, force = false): Promise<void> {
   const running = loading.get(machineId);
   if (running && !force) return running;
+  const token = providersToken(machineId);
   const request = (async () => {
     try {
       const result = await machineHub().clientFor(machineId).call("providers.list", force ? { force_refresh: true } : {});
-      lists.set(machineId, result.providers);
-      providersChanged();
+      rememberProviders(machineId, result.providers, token);
     } catch {
-      // An away machine keeps the list it last answered.
+      // An away machine keeps the list it last answered, on disk if not this launch.
     }
   })().finally(() => {
     if (loading.get(machineId) === request) loading.delete(machineId);
@@ -31,24 +28,7 @@ export function loadProviders(machineId: MachineId, force = false): Promise<void
   return request;
 }
 
-/** A machine's provider list as last read, or `undefined` when it has not answered this launch. */
-export const providersList = (machineId: MachineId): ProviderStatus[] | undefined => lists.get(machineId);
-
-/** Remember a list read elsewhere (the primary's own refresh) as that machine's. */
-export function rememberProviders(machineId: MachineId, providers: ProviderStatus[]) {
-  if (lists.get(machineId) === providers) return;
-  lists.set(machineId, providers);
-  providersChanged();
-}
-
-const subscribe = (fn: () => void) => {
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
-};
-
-/** Bumped whenever a machine's provider list lands. */
+/** Bumped whenever a machine's provider list lands or is forgotten. */
 export function useProvidersVersion(): number {
-  return useSyncExternalStore(subscribe, () => version, () => version);
+  return useSyncExternalStore(subscribeProviders, providersVersion, providersVersion);
 }
