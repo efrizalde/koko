@@ -1499,7 +1499,7 @@ impl PiSession {
             if let (Some(id), Some(command)) = (tool_call_id, frame.pointer("/args/command").and_then(Value::as_str))
                 && (st.bash_commands.contains_key(id) || st.bash_commands.len() < MAX_ACTIVE_TOOLS)
             {
-                st.bash_commands.insert(id.to_string(), first_line(command));
+                st.bash_commands.insert(id.to_string(), first_line(crate::background_command_label(command.trim_start())));
             }
             let known_command = tool_call_id.and_then(|id| st.bash_commands.get(id)).map(String::as_str);
             let Some(task) = omp_background_process(frame, known_command) else { return };
@@ -2074,7 +2074,7 @@ fn omp_background_process(frame: &Value, known_command: Option<&str>) -> Option<
     let command = args
         .get("command")
         .and_then(Value::as_str)
-        .map(first_line)
+        .map(|command| first_line(crate::background_command_label(command.trim_start())))
         .filter(|value| !value.is_empty())
         .or_else(|| known_command.filter(|value| !value.is_empty()).map(str::to_string));
     let detail_root = frame.pointer("/partialResult/details").or_else(|| frame.pointer("/result/details")).or_else(|| frame.get("details"));
@@ -2929,6 +2929,16 @@ pub(crate) mod tests {
         assert_eq!(progress.stats.tool_uses, Some(7));
         assert_eq!(progress.stats.token_count, Some(1234));
         assert_eq!(progress.stats.duration_ms, Some(2500));
+    }
+
+    #[test]
+    fn labels_omp_background_here_strings() {
+        let frame = json!({
+            "type": "tool_execution_update", "toolCallId": "shell", "toolName": "bash",
+            "args": { "command": "@'\ninput\n'@ | python -" },
+            "partialResult": { "details": { "async": { "state": "running", "jobId": "42", "type": "bash" } } }
+        });
+        assert_eq!(omp_background_process(&frame, None).unwrap().title, "python -");
     }
 
     #[test]

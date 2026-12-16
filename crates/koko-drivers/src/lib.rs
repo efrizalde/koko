@@ -424,6 +424,22 @@ pub struct DriverRuntimeTask {
     pub capabilities: RuntimeTaskCapabilities,
 }
 
+pub(crate) fn background_command_label(command: &str) -> &str {
+    let mut lines = command.lines();
+    let first = lines.next().unwrap_or_default();
+    let delimiter = match first.trim() {
+        "@'" => "'@",
+        "@\"" => "\"@",
+        _ => return first,
+    };
+    lines
+        .find_map(|line| line.strip_prefix(delimiter))
+        .and_then(|tail| tail.trim_start().strip_prefix('|'))
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or("PowerShell here-string")
+}
+
 #[derive(Debug, Clone)]
 pub struct DriverRuntimeTaskUpdate {
     pub id: String,
