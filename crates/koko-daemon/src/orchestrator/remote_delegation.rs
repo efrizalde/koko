@@ -1504,7 +1504,10 @@ impl Orchestrator {
                     vec![(std::path::PathBuf::from(&project.path), Some(dir.clone()), Some(branch.clone()))],
                     None,
                 );
-                repo.worktree_add(&dir, &branch, Some(&base)).await.map_err(internal)?;
+                let progress = self.workspace_progress(child_id, 1);
+                progress.announce(0, None, Some(project.name.clone()), "preparing");
+                self.worktree_add_reported(&progress, &repo, &dir, &branch, Some(&base)).await.map_err(internal)?;
+                progress.finish(1);
                 let path = dir.to_string_lossy().into_owned();
                 (path.clone(), Some(WorktreeInfo { path, branch: branch.clone() }), Some(base), Some(branch), Some(guard))
             }

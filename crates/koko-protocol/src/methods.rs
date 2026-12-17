@@ -2054,8 +2054,11 @@ method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), Thre
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
 /// Params of the transient `threads.workspace_progress` notification, sent while
-/// `threads.create` prepares worktrees: before each repository and once at the
-/// end. Single-repo worktree threads send it too (`total: 1`). Not an event.
+/// a thread's worktrees are prepared: before creation starts, throttled while
+/// git reports checkout or fetch progress, and once at the end with
+/// `finished`. Single-repo worktree threads send it too (`total: 1`). Not an
+/// event; clients keep only the newest value per thread and clear it on
+/// `finished`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsWorkspaceProgress {
     pub thread_id: ThreadId,
@@ -2070,6 +2073,29 @@ pub struct ThreadsWorkspaceProgress {
     /// of `total` while it runs; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// Display name of the repository being prepared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What is happening now: `"preparing"`, `"fetching"`, `"checking-out"`,
+    /// or `"seeding"`. Absent on the final update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Percent of the current phase git has reported (0-100), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// Files or objects handled in the current phase, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_done: Option<u64>,
+    /// Files or objects the current phase will handle, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_total: Option<u64>,
+    /// Bytes transferred in the current phase, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    /// The preparation ended (success, failure, or cancellation): clear any
+    /// progress shown for this thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// Skip the rest of a thread's workspace preparation seeding

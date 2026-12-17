@@ -5,7 +5,7 @@ expression: schema_for!(ThreadsWorkspaceProgress)
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ThreadsWorkspaceProgress",
-  "description": "Params of the transient `threads.workspace_progress` notification, sent while\n`threads.create` prepares worktrees: before each repository and once at the\nend. Single-repo worktree threads send it too (`total: 1`). Not an event.",
+  "description": "Params of the transient `threads.workspace_progress` notification, sent while\na thread's worktrees are prepared: before creation starts, throttled while\ngit reports checkout or fetch progress, and once at the end with\n`finished`. Single-repo worktree threads send it too (`total: 1`). Not an\nevent; clients keep only the newest value per thread and clear it on\n`finished`.",
   "type": "object",
   "properties": {
     "thread_id": {
@@ -36,6 +36,61 @@ expression: schema_for!(ThreadsWorkspaceProgress)
         "string",
         "null"
       ]
+    },
+    "name": {
+      "description": "Display name of the repository being prepared.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phase": {
+      "description": "What is happening now: `\"preparing\"`, `\"fetching\"`, `\"checking-out\"`,\nor `\"seeding\"`. Absent on the final update.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "percent": {
+      "description": "Percent of the current phase git has reported (0-100), when known.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint8",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "items_done": {
+      "description": "Files or objects handled in the current phase, when git reports them.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "items_total": {
+      "description": "Files or objects the current phase will handle, when git reports them.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "bytes_done": {
+      "description": "Bytes transferred in the current phase, when git reports them.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+        "minimum": 0
+    },
+    "finished": {
+      "description": "The preparation ended (success, failure, or cancellation): clear any\nprogress shown for this thread.",
+      "type": "boolean"
     }
   },
   "required": [
