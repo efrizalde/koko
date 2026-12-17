@@ -695,7 +695,10 @@ notes on demand. Before an update, the announcement toast offers
 Download, Remind me tomorrow, and Install and restart behind an
 in-card confirmation; a package install shows its download and
 install command instead of a dead Download. Download progress and
-completion update that same card in place, never a second toast.
+completion update that same card in place, never a second toast. Installing
+first drains this machine's daemon: in-flight work gets a bounded wait, and
+a deferred drain reports what is still running in that same card, with the
+same Install control retrying once it finishes; no separate drain surface.
 Remind me tomorrow silences that version for one day across
 restarts and never a newer version; dismissing without choosing
 hides the card for the session only, and Settings always shows
