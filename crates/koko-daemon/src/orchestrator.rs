@@ -8451,6 +8451,13 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ToolCallOutputDelta { tool_call_id, delta })?;
             }
             DriverEvent::ToolCompleted { tool_call_id, output, is_error } => {
+                let name = self.inner.store.tool_call_name(thread_id, &tool_call_id)?;
+                let output = if name.as_deref().is_some_and(crate::visuals::is_preview_tool) {
+                    let media = self.inner.store.media_dir().cloned();
+                    tokio::task::spawn_blocking(move || crate::visuals::preview_output(output, media.as_ref())).await?
+                } else {
+                    output
+                };
                 if self.subagent_holds_call(thread_id, &tool_call_id) {
                     self.subagent_mirror_tool_event(
                         thread_id,
@@ -8463,10 +8470,7 @@ impl Orchestrator {
                     turn_id,
                     EventPayload::ToolCallCompleted {
                         tool_call_id: tool_call_id.clone(),
-                        output: crate::visuals::persisted_output(
-                            self.inner.store.tool_call_name(thread_id, &tool_call_id)?.as_deref(),
-                            output.clone(),
-                        ),
+                        output: output.clone(),
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error,
