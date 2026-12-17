@@ -92,6 +92,8 @@ struct GatewayFile {
 
 struct Running {
     fingerprint: String,
+    /// The configured transport alone, so a restart on resolved values alone can say so.
+    template: String,
     connection: Connection,
     /// The cached tool list, swapped whole when the server announces a change and the re-list
     /// succeeds, so a call in flight never sees a half-updated list.
@@ -373,7 +375,7 @@ impl McpGateway {
         if servers.is_empty() {
             return None;
         }
-        let parts: Vec<(String, String)> = servers.iter().map(|s| (s.name.clone(), fingerprint(s))).collect();
+        let parts: Vec<(String, String)> = servers.iter().map(|s| (s.name.clone(), self.fingerprint(s))).collect();
         let digest = Sha256::digest(serde_json::to_vec(&parts).unwrap_or_default());
         Some(digest.iter().map(|b| format!("{b:02x}")).collect())
     }
@@ -393,7 +395,7 @@ impl McpGateway {
         }))
         .await;
         // A server removed, disabled or narrowed away while it was starting is not listed either.
-        let current: HashMap<String, String> = self.servers_for(thread).iter().map(|s| (s.name.clone(), fingerprint(s))).collect();
+        let current: HashMap<String, String> = self.servers_for(thread).iter().map(|s| (s.name.clone(), self.fingerprint(s))).collect();
         let mut tools = Vec::new();
         for (server, running) in servers.iter().zip(started) {
             let Some(running) = running.filter(|running| current.get(&server.name) == Some(&running.fingerprint)) else {
@@ -435,7 +437,8 @@ impl McpGateway {
             // Authorization is read again after the start (and any secret fetch inside it): a scope
             // revoked, a server removed or disabled, or a registration a stop already took away
             // while the server was starting blocks the call instead of sending it.
-            let still_allowed = self.servers_for(thread).iter().any(|s| s.name == server_name && fingerprint(s) == running.fingerprint);
+            let still_allowed =
+                self.servers_for(thread).iter().any(|s| s.name == server_name && self.fingerprint(s) == running.fingerprint);
             let still_registered = self.inner.running.lock().await.get(server_name).is_some_and(|current| Arc::ptr_eq(current, &running));
             if !still_allowed || !still_registered {
                 bail!("The {server_name} server is no longer available to this thread.");
@@ -504,7 +507,7 @@ impl McpGateway {
             return false;
         }
         let config = self.config();
-        config.enabled && config.servers.iter().any(|s| s.name == name && s.enabled && self::fingerprint(s) == fingerprint)
+        config.enabled && config.servers.iter().any(|s| s.name == name && s.enabled && self.fingerprint(s) == fingerprint)
     }
 
     fn stale_start(name: &str) -> anyhow::Error {
@@ -514,18 +517,21 @@ impl McpGateway {
     async fn ensure(&self, server: &McpGatewayServer, timeout: Duration) -> Result<Arc<Running>> {
         let lock = self.start_lock(&server.name);
         let _starting = lock.lock().await;
-        let fingerprint = fingerprint(server);
+        let fingerprint = self.fingerprint(server);
+        let template = template_fingerprint(server);
         let generation = self.generation(&server.name);
         // A snapshot taken before a remove, disable or save must not start the server at all.
         if !self.slot_current(&server.name, &fingerprint, generation) {
             return Err(Self::stale_start(&server.name));
         }
         let existing = self.inner.running.lock().await.get(&server.name).cloned();
+        let mut credential_restart = false;
         if let Some(running) = existing {
             if running.fingerprint == fingerprint && running.connection.alive() {
                 self.refresh_tools(server, &running, timeout).await;
                 return Ok(running);
             }
+            credential_restart = running.connection.alive() && running.template == template;
             // Replacing a dead or changed registration is this start's own work, not a stop
             // asked for from outside, so it does not bump the generation.
             self.stop_running(&server.name).await;
@@ -558,6 +564,7 @@ impl McpGateway {
                 let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
                 let running = Arc::new(Running {
                     fingerprint: fingerprint.clone(),
+                    template: template.clone(),
                     connection,
                     tools: std::sync::RwLock::new(tools),
                     listed_generation: AtomicU64::new(listed_generation),
@@ -579,6 +586,7 @@ impl McpGateway {
                     &server.name,
                     McpGatewayServerStatus {
                         state: McpGatewayServerState::Connected,
+                        problem: credential_restart.then(|| "Restarted after a credential change.".to_string()),
                         tools: running.tools().iter().map(|t| t.name.clone()).collect(),
                         omitted_tools: omitted,
                         checked_at: Some(Utc::now()),
@@ -601,6 +609,55 @@ impl McpGateway {
                 Err(shared_error(&server.name, error))
             }
         }
+    }
+
+    /// What a server is, for "did it change": its transport plus the values it resolves to
+    /// right now, through a keyed, memory-only digest. Rotating a stored secret or changing
+    /// a daemon environment value a template reads therefore restarts the server on next
+    /// use, while no value or reversible form of it is stored or logged: the key never
+    /// leaves this process and the digest is all that is kept.
+    fn fingerprint(&self, server: &McpGatewayServer) -> String {
+        static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        let key = KEY.get_or_init(|| {
+            let mut key = [0u8; 32];
+            key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            key
+        });
+        let mut hasher = Sha256::new();
+        hasher.update(key);
+        let mut part = |bytes: &[u8]| {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        };
+        part(template_fingerprint(server).as_bytes());
+        let (kind, values) = match &server.transport {
+            McpGatewayTransport::Stdio { command, args, cwd, env } => {
+                part(expand(command).as_bytes());
+                for arg in args {
+                    part(expand(arg).as_bytes());
+                }
+                part(cwd.as_deref().map(expand).unwrap_or_default().as_bytes());
+                (ValueKind::Env, env)
+            }
+            McpGatewayTransport::Http { url, headers } => {
+                part(expand(url).as_bytes());
+                (ValueKind::Header, headers)
+            }
+        };
+        for (name, value) in values {
+            part(name.as_bytes());
+            if value.secret {
+                match self.inner.secrets.get(&secret_name(&server.name, kind.label(), name)) {
+                    Ok(Some(secret)) => part(secret.as_bytes()),
+                    Ok(None) => part(b"\0missing"),
+                    Err(_) => part(b"\0unavailable"),
+                }
+            } else {
+                part(expand(value.value.as_deref().unwrap_or_default()).as_bytes());
+            }
+        }
+        hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// Re-list a running server's tools when it announced a change since the cached list was
@@ -957,8 +1014,8 @@ fn secret_name(server: &str, kind: &str, key: &str) -> String {
     format!("mcp-gateway.{server}.{kind}.{key}")
 }
 
-/// What a server is, for "did it change": its transport and nothing else.
-fn fingerprint(server: &McpGatewayServer) -> String {
+/// The configured transport alone, before any value is resolved.
+fn template_fingerprint(server: &McpGatewayServer) -> String {
     let digest = Sha256::digest(serde_json::to_vec(&server.transport).unwrap_or_default());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
