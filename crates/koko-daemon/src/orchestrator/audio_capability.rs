@@ -369,6 +369,7 @@ mod tests {
             description: None,
             provider: None,
             efforts: Vec::new(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),

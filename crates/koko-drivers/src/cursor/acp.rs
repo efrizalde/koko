@@ -64,6 +64,7 @@ fn parse_cursor_models(output: &[u8]) -> Vec<ProviderModel> {
                 description: None,
                 provider: None,
                 efforts: Vec::new(),
+                efforts_reported: false,
                 default_effort: None,
                 is_default,
                 parameters: Vec::new(),

@@ -396,6 +396,7 @@ mod tests {
             description: None,
             provider: None,
             efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),
