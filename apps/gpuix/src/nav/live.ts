@@ -35,7 +35,7 @@ import {
   type ThreadsUnreadChangedNotification,
   type UsageLimitsResult,
 } from '../../../../packages/koko-client/src/types.ts'
-import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
+import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteConfirmedArchive, noteConfirmedThread, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
 import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './store.ts'
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
@@ -159,6 +159,9 @@ export function upsertThread(thread: Thread) {
     setNav({ settled: next })
   }
   noteSnoozeWake(thread)
+  // A list read in flight may predate this row: replay its position over the
+  // snapshot and read once more after it, instead of being put back.
+  noteConfirmedThread(thread)
   // An update that changes nothing the lists show keeps the same array: no commit, no layout.
   if (index >= 0 && threadKey(threads[index]!) === threadKey(thread)) return
   if (thread.status === 'archived') {
@@ -200,6 +203,7 @@ function onEvent(event: ThreadEvent) {
     }
     case 'thread_archived': {
       archived.set(event.thread_id, event.seq)
+      noteConfirmedArchive(event.thread_id)
       // Its busy and needs-attention state clears at once, not on the
       // debounced activity re-read; an unread dot it already had stays
       // until the thread is read.
