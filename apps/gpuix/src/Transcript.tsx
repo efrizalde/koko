@@ -838,27 +838,6 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
       </div>
     )
 
-  if (!loaded || syncing)
-    return (
-      <div testId="transcript-loading" style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
-        {/* The loader is the delayed sync state (`transcript/warm.ts`): only after 400 ms without anything to draw, then
-            at least 400 ms, so a quick load never flashes it and a cached copy never shows it. */}
-        {syncing && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: REDUCED_MOTION ? 0 : 0.2, ease: 'easeOut' }} style={{ display: 'flex' }}>
-            <MatrixLoader />
-          </motion.div>
-        )}
-      </div>
-    )
-
-  if (turns.length === 0 && !marker)
-    return (
-      <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
-        {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
-        <Label color={muted(t, 0.3)}>{thread?.subagent ? 'Waiting for the first message.' : 'Send a message to start the conversation.'}</Label>
-      </div>
-    )
-
   return (
     <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
       onScroll={(event: { deltaY?: number }) => {
