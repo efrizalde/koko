@@ -2087,8 +2087,28 @@ export interface UnrecognizedEventEntry {
   samples?: unknown[];
 }
 
+export type ProviderPumpState = "starting" | "healthy" | "degraded" | "recovering";
+
+/** Health of one live provider session's event pump: evidence about Koko's event path, not provider availability. */
+export interface ProviderPumpHealth {
+  thread_id: ThreadId;
+  thread_title?: string | null;
+  state: ProviderPumpState;
+  consecutive_failures: number;
+  accepted: number;
+  /** Events that failed after write retries and were set aside. */
+  quarantined: number;
+  last_event_at?: DateTime | null;
+  last_error_at?: DateTime | null;
+  last_error?: string | null;
+  last_quarantined_id?: string | null;
+  last_quarantined_at?: DateTime | null;
+}
+
 export interface UnrecognizedEvents {
   entries?: UnrecognizedEventEntry[];
+  /** Live provider event pumps, worst first. Absent from older daemons. */
+  pumps?: ProviderPumpHealth[];
 }
 
 /** What the daemon is holding open right now. */

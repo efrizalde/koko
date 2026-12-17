@@ -1916,6 +1916,30 @@ impl Orchestrator {
         &self.inner.helper_health
     }
 
+    /// Live provider event-pump health for diagnostics (#149), worst first.
+    /// Retained sessions count too: their pumps still write background work
+    /// into the thread, so a failing one is the same evidence. One session
+    /// instance is reported once even if both maps hold it.
+    pub async fn pump_health_diagnostics(&self) -> Vec<methods::ProviderPumpHealth> {
+        let mut sessions: Vec<(ThreadId, Arc<LiveSession>)> =
+            self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();
+        sessions.extend(self.inner.retained_sessions.lock().await.iter().map(|((id, _), (_, live))| (*id, live.clone())));
+        let mut seen = HashSet::new();
+        let mut pumps: Vec<(u8, std::cmp::Reverse<u64>, methods::ProviderPumpHealth)> = sessions
+            .into_iter()
+            .filter(|(_, live)| seen.insert(live.session_instance_id))
+            .map(|(thread_id, live)| {
+                let snapshot = live.pump_health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).snapshot();
+                let rank = snapshot.diagnostic_rank();
+                let quarantined = snapshot.quarantined;
+                let title = self.inner.store.thread_get(thread_id).ok().flatten().map(|thread| thread.title);
+                (rank, std::cmp::Reverse(quarantined), snapshot.into_protocol(thread_id, title))
+            })
+            .collect();
+        pumps.sort_by_key(|a| (a.0, a.1, a.2.thread_id));
+        pumps.into_iter().map(|(_, _, pump)| pump).collect()
+    }
+
     /// Agent requests to show a page, for forwarding to connected clients.
     pub fn subscribe_preview_requests(&self) -> tokio::sync::broadcast::Receiver<methods::PreviewOpenRequestedNotification> {
         self.inner.preview_requests.subscribe()
