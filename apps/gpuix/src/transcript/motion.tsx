@@ -2,12 +2,11 @@ import { useLoopRunning, useLoopVisibility } from '../native/loop-visibility.ts'
 import { useTranscriptEntranceLease, useTranscriptFirstMount } from './Window.tsx'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { streamWordCount } from './streamPerf.ts'
-import { revealBoundary } from './reveal.ts'
+import { advanceReveal, revealBoundary, type RevealState } from './reveal.ts'
 // The existing port's live-state brightness pulse follows native display time.
 // Simple native glyph tint avoids React and layout work on every pulse frame.
 // Reduce Motion holds the plain muted label.
 import { useEffect, useReducer, useRef, useState } from 'react'
-import { smoothAdvance, type SmoothState } from '../shared/lib/smoothStream.ts'
 import type { StyleDesc } from '@gpuix/react'
 import { useLoaderTime, easeInOut, NATIVE_PAINT_ANIMATIONS, NATIVE_TEXT_PAINT } from '../MatrixLoader.tsx'
 import { REDUCED_MOTION, Label } from '../ui.tsx'
@@ -80,21 +79,10 @@ export { SwapOnChange } from '../motion/kit.tsx'
  */
 export function useSmoothText(target: string, live: boolean, complete: boolean): string {
   const [, tick] = useReducer((n: number) => n + 1, 0)
-  const loop = useRef<{ live: boolean; state: SmoothState; at: number }>({ live: false, state: { shown: target.length, vel: 0 }, at: 0 })
-  const l = loop.current
-  const now = performance.now()
-  if (!live || complete || REDUCED_MOTION || !isWindowVisible()) {
-    l.live = false
-    l.state = { shown: target.length, vel: 0 }
-  } else {
-    // A row that mounts mid-stream starts at the received prefix.
-    if (!l.live) l.state = { shown: target.length, vel: 0 }
-    else if (l.state.shown > target.length) l.state = { shown: 0, vel: 0 }
-    else l.state = smoothAdvance(l.state, target.length, now - l.at, complete)
-    l.live = true
-    l.at = now
-  }
-  const shown = !live || complete || REDUCED_MOTION || !isWindowVisible() ? target.length : revealBoundary(target, l.state.shown)
+  const loop = useRef<RevealState | null>(null)
+  const active = live && !complete && !REDUCED_MOTION && isWindowVisible()
+  loop.current = active ? advanceReveal(loop.current, target, performance.now()) : null
+  const shown = loop.current ? revealBoundary(target, loop.current.shown) : target.length
   const behind = live && shown < target.length
   // Cleared by the next render, so a paced commit within PACE_MS cancels it.
   useEffect(() => {

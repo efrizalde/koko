@@ -68,3 +68,30 @@ Changes cover daemon rpc.rs and orchestrator/worktree_tests.rs, shared client cl
 - FAIL `orchestrator::tests::schedule_tests::removing_the_file_retires_its_schedules_and_keeps_their_history`
 - FAIL `policy::tests::a_restricted_caller_may_use_the_threads_own_folder_but_no_other`
 - FAIL `provider_assets::tests::codex_accounts_share_history_and_keep_auth_private`
+
+## Windows display and live text follow-up
+
+The 70 submissions/s cited above did not establish visible FPS. With PresentMon 2.6.1, the focused baseline recorded **8.4 FPS** over 46 valid display intervals. The final build recorded **13.0 FPS** over 74 intervals spanning 5.69 seconds. The p95 stayed near 150 ms. The change takes effect after a 450 ms pause, outside most of the six-second display sample. Treat FPS variance as noise until a controlled native experiment isolates it. No stable 60 FPS or 10× app speedup was demonstrated.
+
+| 1280 × 800, production React, local native addon | Before | Final |
+| --- | ---: | ---: |
+| Shell ready, ms | 3,197 | 3,773 |
+| Last delta to painted marker, ms | 1,291 | 686 |
+| Native submissions/s | 63.7 | 80.5 |
+| Native submission interval p95, ms | 41.64 | 40.15 |
+| Render / layout p95, ms | 28.23 / 20.38 | 32.10 / 24.27 |
+| Display interval median / p95 / max, ms | 133.5 / 150.3 / 183.6 | 58.4 / 150.2 / 200.3 |
+| Process CPU delta, seconds | 4.56 | 5.09 |
+| End working set, MB | 289.6 | 292.8 |
+
+These are single runs with variable system load. The first baseline used default GPU tracking. With GPU tracking off as in the final script, another baseline yielded 9.3 FPS and 150.2 ms p95, with a 1,295 ms tail. A separate alternating six-run test without PresentMon showed median tail **1,289 → 667 ms** and median tail renders **17 → 11**. The marker check polls painted text, so its timing includes automation. No CPU or memory win is established.
+
+The reveal previously used its live rate until the very last character even after arrivals stopped. It now switches to the existing fast drain rate after one silent buffer window. Normal bursts retain the original easing. A long provider pause may expose the waiting state sooner. Completion, hidden windows and reduced motion still show the full target immediately. A deterministic 25 Hz regression covers ordinary gaps, a paused stream and resumption.
+
+Controls rejected during profiling include caching the transcript wrapper and composer together, which left 72 submission gaps over 33 ms versus 38 in an initial baseline. A 33 ms text cadence drove 239–252 renders versus 130 at 66 ms with display p95 still near 150 ms. Disabling stream effects, switching to opaque material and bypassing transcript geometry caching each left display p95 at 150–167 ms. None of these controls shipped.
+
+From apps/gpuix run `bun perf/audit-stream.ts`. Set KOKO_PRESENTMON to the absolute path of the [PresentMon 2.6.1 console executable](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1) for a focused Windows run. It writes a PID-filtered CSV under the temporary directory. The [console metrics](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md) distinguish submissions and display changes. FPS uses positive MsBetweenDisplayChange samples divided by their total duration in seconds. NA rows contribute no display interval. The capture covers the active stream while native telemetry continues through the last marker. The capture cannot establish physical input-to-photon latency. Inspect compositor and GPU queue timing against the pinned GPUIX and Zed sources next. The available sibling checkout differs from the recorded pin.
+
+The [pinned Windows renderer](https://github.com/efrizalde/zed/blob/ef86db875e3de55858fa2725b0e56fc6aaeb441d/crates/gpui_windows/src/directx_renderer.rs) calls Present(0). [Microsoft documents](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present) that a newer queued flip can supersede an earlier one at this interval. The CSV records Composed Flip and sync interval zero. This is a reason to test native queue pacing in the fork, without assuming that sync interval alone caused the gaps.
+
+Verification after the desktop change scored 25/100 T1 Surgical over 16 working files including 11 unrelated edits. Typecheck passed in 9.8 s and Bun passed in 82.7 s (3,002 passed, 31 skipped). Local confidence was 85% with GPUIX and release checks left to CI. Both native reveal modes passed. The earlier daemon failures remain separate.
