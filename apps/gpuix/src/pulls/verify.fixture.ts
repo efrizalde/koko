@@ -24,7 +24,11 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
   if (options.prCards) writeFileSync(path.join(scratch, 'gpuix-ui.json'), JSON.stringify({ 'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId: thread.id }, focusedPaneId: 'main', groups: { main: { threadId: thread.id, tabs: [{ kind: 'chat' }], active: 'chat', preview: null } } } }))
   const subscribers = new Map<string, (event: object) => void>()
   let streamSeq=0
-  const emit = (payload: object) => { for(const send of subscribers.values())send({thread_id:thread.id,turn_id:'stream-turn',seq:++streamSeq,at:new Date().toISOString(),...payload}) }
+  let turn = 0
+  const emit = (payload: object) => {
+    const event = { thread_id: thread.id, turn_id: 'stream-turn-' + turn, seq: ++streamSeq, at: new Date().toISOString(), ...payload }
+    for (const send of subscribers.values()) send(event)
+  }
   const params: { method: string; params: Record<string, unknown> }[] = []
   const pr: PullRequest = { number: 108, title: 'Preserve reading position while streaming', url: options.checkLinks ? 'https://github.com/acme/api/pull/108' : 'https://example.com/pull/108', state: 'OPEN', head: 'fix/reading-position', base: 'main', is_draft: false, author: 'reviewer', updated_at: now, created_at: now, additions: 240, deletions: 28, mergeable: 'MERGEABLE', review_decision: 'APPROVED', checks_summary: { total: 3, passed: 2, failed: 0, pending: 1, skipped: 0 }, labels: [{ name: 'performance', color: '4285f4' }] }
   const detail: PrDetailResult = { pull_request: pr, body: '## Summary\n\nPreserve the reader’s position while a turn streams.\n\n- Stable rows keep their identity.\n- A bounded native list keeps old messages reachable.\n- Keyboard navigation remains immediate.\n\n### Verification\n\nChecked selection, wrapping, and follow behavior.', head_sha: '1234567890abcdef', reviewers: ['teammate'], checks: [{ name: 'Typecheck', status: 'COMPLETED', conclusion: 'SUCCESS', url: options.checkLinks ? 'https://github.com/acme/api/actions/runs/60/job/6005' : '' }, { name: 'Tests', status: 'COMPLETED', conclusion: 'SUCCESS', url: options.checkLinks ? 'https://vercel.com/acme/api/deployments/1' : '' }, { name: 'Native visual verification', status: 'IN_PROGRESS', conclusion: '', url: '' }, ...Array.from({ length: options.running ?? 0 }, (_, i) => ({ name: `Running job ${i + 2}`, status: 'IN_PROGRESS', conclusion: '', url: '' }))], changed_files: 65, merge_state_status: 'CLEAN', reviews: [{ login: 'teammate', state: 'APPROVED' }], comment_count: 45, ...(options.readiness ? { timeline_counts: TIMELINE_COUNTS } : {}) }
@@ -98,7 +102,19 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
           case 'providers.list': result = { providers: [] }; break
           case 'providers.accounts.list': result = { accounts: [] }; break
           case 'settings.get': result = { default_provider: 'claude-code', default_permission_mode: 'supervised', providers: {} }; break
-          case 'events.subscribe': { const id=`fixture-${message.id}`; result = { subscription_id:id,head_seq:0,replay_ready:true }; if(message.params.thread_id)subscribers.set(id,event=>ws.send(JSON.stringify({jsonrpc:'2.0',method:'event',params:{subscription_id:id,event}}))); break }
+          case 'events.subscribe': {
+            const id = `fixture-${message.id}`
+            const ready = { subscription_id: id, head_seq: streamSeq }
+            if (message.params.thread_id === thread.id) {
+              subscribers.set(id, event => ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { subscription_id: id, event } })))
+            }
+            // The client starts a replay deadline when resuming from a cursor.
+            // This fixture has no backlog, so finish replay immediately after the acknowledgement.
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { ...ready, replay_ready: true } }))
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'events.ready', params: ready }))
+            return
+          }
+          case 'events.unsubscribe': subscribers.delete(String(message.params.subscription_id)); break
           case 'usage.limits': result = { providers: [], accounts: [], refreshing: [] }; break
           case 'usage.summary': {
             const rows = message.params.group_by === 'day' ? Array.from({ length: 30 }, (_, i) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 29 + i); return usage(d.toISOString().slice(0, 10), 5 + (i * 17) % 50) }) : [usage(message.params.group_by === 'model' ? 'claude-opus-5-5' : 'claude-code', 420), usage(message.params.group_by === 'model' ? 'gpt-6' : 'codex', 260)]
@@ -155,7 +171,7 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
             break
           case 'threads.create': result = { ...thread, id: 'issue-thread', title: String(message.params.title ?? 'New thread') }; break
           case 'threads.send': result = {}; break
-          default: if (!['events.unsubscribe', 'ping'].includes(message.method)) error = `Fixture rejects ${message.method}`
+          default: if (message.method !== 'ping') error = `Fixture rejects ${message.method}`
         }
         const response=JSON.stringify(error ? { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error, ...(errorData ? { data: errorData } : {}) } } : { jsonrpc: '2.0', id: message.id, result })
         if(options.slowFiles && message.method==='github.pr.page' && message.params.kind==='files' && Number(message.params.page)>1)setTimeout(()=>{try{ws.send(response)}catch{}},300)
@@ -171,12 +187,21 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
   ].map(file => ({ file, before: existsSync(file) ? readFileSync(file) : null }))
   return {
     env: { KOKO_URL: url, KOKO_TOKEN: 'local-fixture', GPUIX_BACKGROUND: '1', KOKO_DATA_DIR: scratch, KOKO_CLIENT_CONFIG_DIR: scratch, KOKO_GPUIX_CREDENTIALS_DIR: scratch },
-    stream: (delta: string) => emit({kind:'assistant_text_delta',message_id:'stream-message',origin:{kind:'root'},delta}), startStream: () => emit({kind:'turn_started',message_id:'stream-user',message:{parts:[{type:'text',text:'Keep reading the pull request while I stream.'}]}}),
+    stream: (delta: string) => emit({kind:'assistant_text_delta',message_id:'stream-message-'+turn,origin:{kind:'root'},delta}),
+    startStream: () => {
+      turn++
+      emit({kind:'turn_started',message_id:'stream-user-'+turn,message:{parts:[{type:'text',text:'Keep reading the pull request while I stream.'}]}})
+    },
+    finishStream: (text: string, duration_ms: number) => {
+      const message_id = 'stream-message-'+turn
+      emit({kind:'assistant_message_completed',message_id,origin:{kind:'root'},text,thinking:null})
+      emit({kind:'turn_completed',stop_reason:'completed',duration_ms,terminal_message_id:message_id})
+    },
     calls, params, actions, fail: (value:boolean)=>{failAction=value}, empty:(value:boolean)=>{empty=value},
     problem: (kind: typeof problem) => { problem = kind },
     close: () => {
       server.stop(true)
-      rmSync(scratch, { recursive: true, force: true })
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
       // Call after closing the app so its deferred preferences cannot recreate files.
       for (const { file, before } of artifacts) {
         if (before) writeFileSync(file, before)

@@ -2,6 +2,88 @@
 
 Base 5b94fa01 with concurrent packaging, Mermaid and transcript edits left in place. Node 24.22.1, Bun 1.4.4. The installed CLI reports 0.2.8, the checkout 0.2.7. Installed daemon measurements cannot establish a checkout speedup. No production daemon was restarted. All times below are milliseconds unless stated otherwise.
 
+## Foreground, DirectX and memory follow-up on 70c9077b
+
+**Foreground streaming missed 60 FPS.** Two of five packaged captures passed the focus and duration checks. The other three lost focus and are excluded. This supersedes the earlier uncertainty about foreground FPS for these two captures only. Neither establishes performance for other screens, machines or devices.
+
+### First reply and sustained streaming
+
+The empty and loading branches in `src/Transcript.tsx` skipped two callbacks. Development React reported hook 175 changing from absent to useCallback, and production React reported error 310. The error boundary could recover, so checking only for visible text missed it. Moved both callbacks before either return. With the same corrected mock server, the old packaged executable failed the new hook check on first reply and the rebuilt executable passed. This is a correctness fix. The measurements do not isolate a frame-rate gain from it.
+
+The scratch server in `src/pulls/verify.fixture.ts` advertised replay support but omitted the completion notification. It now sends events.ready, releases subscriptions on unsubscribe, shares an event sequence across listeners and gives successive turns distinct IDs. The production transport and its deadlines are unchanged. Runs with the old fixture missed markers at turns 61 and 66 and a hook-only rebuild missed one at turn 89. The latter disproves a consistent five-minute cutoff. The corrected run below completed, but the exact cause of the intermittent missed markers remains unproven.
+
+### Windows DXGI, one composed flip swap chain
+
+Each test started a new standalone Windows client with an empty profile, 1280 × 800, the local native addon, and a loopback fixture instead of a daemon. Packaging used the working tree including concurrent desktop changes. Debug sidecars were included but unused. No installer, updater or live account was involved. Each capture covered a six-second stream of 150 formatted deltas at 25 Hz. The benchmark sampled the foreground window at the boundaries and every delta. Very short focus changes between samples may escape detection. Other builds ran on the machine.
+
+| Measurement | Capture A | Capture B |
+|---|---:|---:|
+| Displayed FPS | 45.74 | 47.79 |
+| Display intervals / measured seconds | 268 / 5.859 | 284 / 5.942 |
+| Display interval p50 / p95 / p99, ms | 16.71 / 33.42 / 33.45 | 16.71 / 33.42 / 33.46 |
+| Display intervals over 33 ms | 83 | 72 |
+| Native submissions/s including final reveal | 59.78 | 59.83 |
+| Native render / layout p95, ms | 17.73 / 14.31 | 16.75 / 12.50 |
+| Present calls / interval p95, ms | 351 / 33.66 | 356 / 30.38 |
+| Time in Present p95, ms | 1.26 | 1.22 |
+| Present to GPU completion p95, ms | 3.27 | 3.16 |
+| GPU busy / GPU wait p95, ms | 2.11 / 0.55 | 2.12 / 0.70 |
+| Present to display p95, ms | 30.46 | 30.62 |
+| Last delta to painted marker, ms | 646 | 641 |
+| Process CPU delta, seconds | 3.81 | 3.70 |
+
+The most frequent delay was uneven submission. Of 194 gaps over 20 ms, 137 were followed by a second Present within 6 ms. A slow layout followed by a quick draw is consistent with these data. Establishing causality needs per-frame synchronization between native layout and DXGI traces. The render and layout measurements overlap and should not be summed.
+
+Using [PresentMon's metric definitions](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#csv-columns), the overlap estimate counts earlier calls whose TimeInMs plus MsRenderPresentLatency exceeds the next Present timestamp. It reached one outstanding frame at most, with overlap on 60 of 707 calls. All 28 gaps longer than 33 ms ended with zero earlier GPU completions outstanding. This cannot reveal exact driver queue depth or exclude waits earlier in an interval. A sustained GPU backlog looks unlikely. Prioritize profiling the layout and callback phases before changing the native swap chain. No change to synchronization, visual quality or animation rate shipped.
+
+### Process startup and memory
+
+Across all five fresh processes in the rebuilt foreground series the shell took 3,060 / 1,945 / 1,681 / 2,357 / 6,362 ms and the linked conversation took 3,512 / 2,562 / 1,850 / 3,066 / 6,577 ms. Medians were 2,357 and 3,066 ms. Focus is requested after startup so all five launches count here. In the fastest run the first module appeared at 577 ms, rendering began at 799 ms, fonts took 32 ms and render returned at 1,504 ms. These are new-process launches with unflushed OS caches. Host contention also produced launches over 10 seconds in separate regression checks. The fixture excludes actual history, real network and daemon startup.
+
+The background packaged run sent 100 deltas at 25 Hz per turn, verified the last painted marker, then completed the message and turn. It completed 101 turns in 482 seconds after warmup. Windows process counters use decimal MB.
+
+| Point | Working set | Private bytes | Handles | Cumulative CPU seconds |
+|---|---:|---:|---:|---:|
+| After warmup | 198.8 | 400.4 | 1,245 | 5.45 |
+| Turn 13 | 225.1 | 449.2 | 1,240 | 38.48 |
+| Turn 51 | 257.3 | 452.7 | 1,223 | 139.09 |
+| Turn 101 | 240.7 | 466.3 | 1,230 | 281.95 |
+| After 60 seconds idle | 230.0 | 450.6 | 1,230 | 283.70 |
+
+The process used about 57% of one logical core while streaming and 2.9% during the idle minute, including automation. Private bytes remained 50.2 MB above warmup with the entire conversation still open. The samples fluctuate with host memory pressure. A longer repeated open / close test with heap attribution is needed to separate retained history from a leak.
+
+### Android release on an isolated emulator
+
+The x86_64 release APK was 51,244,937 bytes with a 7,841,404 byte embedded bundle. A separate Expo production export produced 9,327,478 bytes of Hermes bytecode from 2,503 modules in 457 seconds under compilation load. These outputs have different packaging steps. The size difference does not establish a saving.
+
+Gradle assembled a scratch copy with the default local debug signature for the release variant in 22m16s on the successful attempt. Windows-specific build workarounds in the temporary copy normalized Expo's Android package glob, shortened the CMake staging path, set CMAKE_OBJECT_PATH_MAX to 200 and used Ninja 1.12.1 from Visual Studio with a private CMake copy. The original Expo prebuild looped in fdir and the SDK Ninja failed on long paths. The repository build configuration and installed SDK were left alone.
+
+On a fresh API 37 x86_64 emulator with two virtual CPUs, 2 GB RAM, 1080 × 2400 and software graphics, Android reported COLD for all three measured launches. After each `am start -W -S -n dev.koko.mobile/.MainActivity`, a unique accessibility dump confirmed the disconnected home screen and window focus. An earlier series was excluded because Android System UI had stopped responding. The host was compiling Rust during the final series.
+
+| Launch | Activity TotalTime | PSS / RSS in KiB | Janky / rendered frames | gfxinfo p50 / p95, ms |
+|---|---:|---:|---:|---:|
+| 1 | 2,603 ms | 111,587 / 245,972 | 13 / 19 | 57 / 2,150 |
+| 2 | 3,501 ms | 111,640 / 245,868 | 17 / 17 | 73 / 3,050 |
+| 3 | 3,055 ms | 111,403 / 245,732 | 13 / 16 | 65 / 2,350 |
+
+The startup sample includes initial draws and very few frames. It cannot predict sustained scrolling FPS or real phone performance. The median activity launch was 3,055 ms and median proportional memory was 109 MiB. The emulator was stopped after testing. No paired-device chat, iOS or physical Android measurements were available.
+
+The separate `node --experimental-strip-types perf/stream-replay.mjs` mobile simulation used 120 characters every 250 ms for 15 seconds. Existing pacing changed the synthetic p95 characters per update from 120 to 27, with 444 updates versus 61 and 160 characters pending before completion. This measures batching on a synthetic clock only.
+
+### Reproduction
+
+Run from `apps/gpuix` with the patched Windows addon. Set `KOKO_AUDIT_EXE` to the packaged Koko.exe for a standalone test or omit it for the source app. The scratch launcher in `src/requests/harness.ts` retains the profile and endpoint checks for both paths.
+
+- Set `KOKO_PRESENTMON` to PresentMon 2.6.1 and run `bun perf/audit-stream.ts --foreground --gpu`. This brings the test window forward once. Keep it visible. Discard any sample without displayedFps. Raw CSV files are in the temporary directory.
+- Unset `KOKO_PRESENTMON` and run `bun perf/audit-stream.ts --minutes=8` to repeat the memory test without taking focus.
+- Run `bun test perf/bench/present.test.ts perf/bench/telemetry.test.ts` for overlap, gap and existing telemetry tests. Missing GPU measurements fail the GPU check.
+
+### Verification for the foreground and memory follow-up
+
+- **Risk** 25/100, T1 Surgical for the seven performance files and for the final 23-file checkout. Only the hook ordering in `578766c5` changes production behavior. It adds two callback registrations while empty or loading. The remaining changes are test fixtures, profiling and documentation.
+- **Checks** Ran `node scripts/dev-verify.mjs` and `node scripts/dev-verify.mjs --run`. Final checkout typecheck passed in 8.8 seconds and Bun in 61.6 seconds with 3,015 passes, 31 skips and zero failures. The seven-file T1 run passed in 9.2 and 97.0 seconds respectively. A separate TypeScript check including the audit entry point passed, as did all six telemetry and overlap tests. Earlier runs during compilation had timeouts, a transient Windows lock error and recorder failures. Both final runs used the default test timeouts.
+- **Confidence** 85% local for desktop. The earlier 47-file T3 run included concurrent Rust changes. Formatting passed in 40.6 seconds. Workspace Clippy stopped after 444.3 seconds on unused Windows test helpers in `crates/koko-drivers/src/login_refresh.rs`, leaving that receipt at 0%. The final scorer selected desktop only after concurrent commits. Workspace nextest, cross-platform and release CI remain unverified.
+
 ## Windows follow-up on 813c424a
 
 The 19 Windows failures reproduced in a 22-test selection in 41.303 s. After the fixes, all 22 and a new loopback test passed in 36.026 s. The separate security profile passed 16/16 in 3.788 s. The original full-suite failure list below is historical. Other changes in the checkout continued during this work.
