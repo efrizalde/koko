@@ -110,7 +110,7 @@ function Title({ detail, compact, onRename, renameError }: { detail: PrDetailRes
             <Label color={t.text} size={size} lineHeight={lineHeight} weight={600} style={{ flexGrow: 1, minWidth: 0 }}>{p.title}</Label>
             {onRename && canRenameTitle(detail) && (
               <div style={{ paddingTop: 2 }}>
-                <IconButton ref={pencil} icon={N.pencil} label={`Rename ${noun} title`} testId="pr-title-rename" size="sm" onClick={begin} />
+                <IconButton ref={pencil} icon={N.pencil} motion="renameTitle" label={`Rename ${noun} title`} testId="pr-title-rename" size="sm" onClick={begin} />
               </div>
             )}
           </>

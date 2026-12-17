@@ -14,6 +14,7 @@ import { useState, type ReactNode } from 'react'
 import { Icon, ICONS, type IconName } from '../icons.tsx'
 import { SCALE, SwapOnChange } from '../motion/kit.tsx'
 import { pressTransform } from '../motion/press.ts'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import { N } from '../nav/glyphs.ts'
 import { shortcutLabel } from '../platform/keys.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -38,6 +39,8 @@ export interface ButtonProps {
   icon?: string
   /** Trailing glyph. */
   iconAfter?: string
+  /** Bespoke glyph micro-motion on hover/focus (`motion/iconMotion.ts`); rest is still. */
+  motion?: IconMotion
   /** A menu trigger: a trailing 12 px chevron (`open` turns it, as `PickerChip` does not need to). */
   chevron?: boolean
   /** A shortcut hint after the label, in the label's colour at 55% (`⌘↵`; `Ctrl+Enter` off macOS). The primary owns ⌘↵. */
@@ -62,11 +65,12 @@ export interface ButtonProps {
   style?: StyleDesc
 }
 
-export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
+export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
   const t = useTheme()
   const c = useControls()
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   const off = disabled || busy
   const filled = variant !== 'ghost'
   const v = variant === 'primary' ? c.primary : variant === 'destructive' ? c.destructive : variant === 'secondary' ? c.secondary : null
@@ -97,10 +101,10 @@ export function Button({ children, variant = 'secondary', danger = false, accent
       aria-disabled={off || undefined}
       onClick={onClick ? run : undefined}
       onKeyDown={onClick ? (e) => { if (e.key === 'enter' || e.key === 'space') { onKeyboard?.(); run() } } : undefined}
-      onFocus={onFocus}
-      onBlur={onBlur}
-      onMouseEnter={variant === 'ghost' ? () => setHover(true) : undefined}
-      onMouseLeave={variant === 'ghost' ? () => setHover(false) : undefined}
+      onFocus={() => { setFocused(true); onFocus?.() }}
+      onBlur={() => { setFocused(false); onBlur?.() }}
+      onMouseEnter={variant === 'ghost' || motion ? () => setHover(true) : undefined}
+      onMouseLeave={variant === 'ghost' || motion ? () => setHover(false) : undefined}
       paintTransform={pressTransform(!off && !!onClick && !block, SCALE.press)}
       style={{
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: g.gap, flexShrink: 0,
@@ -115,11 +119,11 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...style,
       }}
     >
-      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon source={glyphSource(icon)} size={g.glyph} color={fg} style={{ pointerEvents: 'none' }} /> : null}
+      {busy ? <Spinner size={12} color={fg} /> : icon ? <div paintTransform={iconMotionTransform(motion, !off && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={g.glyph} color={fg} /></div> : null}
       {labelNode}
       {kbd && <Label color={fg} size={g.font - 1} lineHeight={g.line} weight={500} style={{ opacity: 0.55, marginLeft: 2, pointerEvents: 'none' }}>{shortcutLabel(kbd)}</Label>}
       {trailing}
-      {iconAfter && <Icon source={glyphSource(iconAfter)} size={13} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
+      {iconAfter && <div paintTransform={icon ? undefined : iconMotionTransform(motion, !off && (hover || focused))} style={{ display: 'flex', flexShrink: 0, opacity: 0.7, pointerEvents: 'none' }}><Icon source={glyphSource(iconAfter)} size={13} color={fg} /></div>}
       {chevron && <Icon source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
     </div>
   )

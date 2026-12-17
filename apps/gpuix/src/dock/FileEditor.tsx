@@ -167,9 +167,9 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
         onKeyDown={(event) => { if (event.key === 'escape') { event.preventDefault(); closeFind() } }} />
       <Label color={t.textSecondary} size={12} style={{ minWidth: 72 }}>{!find.query ? '' : find.count ? `${find.index + 1} of ${find.count}${find.count >= MAX_MATCHES ? '+' : ''}` : 'No results'}</Label>
       <div style={{ flexGrow: 1 }} />
-      <IconButton testId="file-find-previous" icon={N.arrowUp} label="Previous match" disabled={!find.count} onClick={() => select(find.query, true)} />
-      <IconButton testId="file-find-next" icon={N.arrowDown} label="Next match" disabled={!find.count} onClick={() => select(find.query, false)} />
-      <IconButton testId="file-find-close" icon={N.x} label="Close find" onClick={closeFind} />
+      <IconButton testId="file-find-previous" icon={N.arrowUp} motion="findPrev" label="Previous match" disabled={!find.count} onClick={() => select(find.query, true)} />
+      <IconButton testId="file-find-next" icon={N.arrowDown} motion="findNext" label="Next match" disabled={!find.count} onClick={() => select(find.query, false)} />
+      <IconButton testId="file-find-close" icon={N.x} motion="closeFind" label="Close find" onClick={closeFind} />
     </div>}
     <CodeEditorInput
       ref={(element) => { node.current = element; ownerRef(element) }}

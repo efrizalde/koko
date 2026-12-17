@@ -202,7 +202,7 @@ function AppNotes() {
       </div>
       : <Row key={noteKey(note)} title={note.app} description={<Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>{note.text.split('\n').slice(0, 4).join('\n')}</Label>}>
         <Button testId={`computer-note-edit-${noteKey(note)}`} disabled={busy} onClick={() => setEditing({ bundleId: noteKey(note), text: note.text })}>Edit</Button>
-        <IconButton testId={`computer-note-delete-${noteKey(note)}`} icon={N.x} label={`Delete the notes on ${note.app}`} size="sm" disabled={busy} onClick={() => void save(note, '')} />
+        <IconButton testId={`computer-note-delete-${noteKey(note)}`} icon={N.trash} motion="deleteComputerNote" label={`Delete the notes on ${note.app}`} size="sm" disabled={busy} onClick={() => void save(note, '')} />
       </Row>)}
   </Section>
 }

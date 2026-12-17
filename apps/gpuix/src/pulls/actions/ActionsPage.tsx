@@ -202,8 +202,8 @@ function ActionsTab() {
     {showList && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
       <PullsHeader>
         <RepoPicker choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ACTIONS} />
-        <IconButton testId="actions-dispatch-open" icon={PLAY} glyph={PLAY_SIZE} style={PLAY_NUDGE} label={gitlab ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
-        <IconButton testId="actions-refresh" icon={N.refresh} label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="actions-dispatch-open" icon={PLAY} motion="runWorkflow" glyph={PLAY_SIZE} style={PLAY_NUDGE} label={gitlab ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
+        <IconButton testId="actions-refresh" icon={N.refresh} motion="refreshActions" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <Segmented size="sm" fill aria-label="Status" testId="actions-status" value={status} options={STATUSES.map(([value, label]) => ({ value, label }))} onChange={v => { setStatus(v as Status); setLimit(PAGE) }} />
@@ -253,7 +253,7 @@ export function RepoPicker({ choices, current, onPick, compact = false, testId =
   const t = useTheme()
   const groups = [...new Set(choices.filter(c => c.repo).map(c => c.projectId))]
   return <Menu testId={testId} align="end" width={264} {...(compact ? { rootStyle: { flexShrink: 0 } } : {})} trigger={open => compact
-    ? <IconButton icon={FOLDER} label={`Repository: ${current.name}`} active={open} />
+    ? <IconButton icon={FOLDER} motion="repoFilter" label={`Repository: ${current.name}`} active={open} />
     : <PickerChip size="sm" open={open} truncate maxWidth={150} label={`Repository: ${current.name}`}>{current.repo ? current.name.split(' / ').pop()! : current.name}</PickerChip>}>
     {choices.filter(c => !c.repo).map(c => <MenuItem key={repoKey(c)} id={repoKey(c)} testId={`${testId}-${c.projectId}`} label={c.name} iconNode={<Lead on={repoKey(c) === repoKey(current)} color={t.link} />} onSelect={() => onPick(c)} />)}
     {groups.map(id => <div key={id} style={column}>

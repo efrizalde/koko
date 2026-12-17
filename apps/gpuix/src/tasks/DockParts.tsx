@@ -22,7 +22,7 @@ export function TrayHide({ onClick, testId }: { onClick: () => void; testId?: st
   return (
     <Tip label="Hide (Esc). Your draft stays.">
       <div style={{ display: 'flex', flexShrink: 0 }}>
-        <IconButton testId={testId} icon="chevronDown" label="Hide" glyph={14} onClick={onClick} />
+        <IconButton testId={testId} icon="chevronDown" motion="hideTasksDock" label="Hide" glyph={14} onClick={onClick} />
       </div>
     </Tip>
   )

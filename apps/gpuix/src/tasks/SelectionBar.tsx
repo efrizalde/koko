@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNav } from '../nav/store.ts'
-import { Delete02Icon } from '@hugeicons/core-free-icons'
+import { Delete02Icon, Eraser01Icon } from '@hugeicons/core-free-icons'
 import { Icon, glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { over } from '../theme.ts'
@@ -16,6 +16,7 @@ import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 
 const TRASH = glyph(Delete02Icon)
+const CLEAR = glyph(Eraser01Icon)
 
 export function SelectionBar({ ids, show, hints }: { ids: string[]; show: boolean; hints: boolean }) {
   const t = useTheme()
@@ -41,8 +42,8 @@ export function SelectionBar({ ids, show, hints }: { ids: string[]; show: boolea
         <Button testId="task-batch-open" variant="primary" size="lg" label="Send to agent" style={{ marginRight: 6 }} onClick={() => setTasks({ composer: last })}>Send to agent</Button>
         <TaskMenus ids={last} property="status" label="Status" bar />
         <TaskMenus ids={last} property="priority" label="Priority" bar />
-        <Button testId="task-selection-delete" variant="ghost" danger size="lg" icon={TRASH} onClick={() => void deleteTasks(last)}>Delete</Button>
-        <IconButton testId="task-selection-clear" size="lg" label="Clear selection" icon={N.x} glyph={15} style={{ marginLeft: 4 }} onClick={() => setTasks({ selected: new Set() })} />
+        <Button testId="task-selection-delete" variant="ghost" danger size="lg" icon={TRASH} motion="deleteTasks" onClick={() => void deleteTasks(last)}>Delete</Button>
+        <IconButton testId="task-selection-clear" size="lg" label="Clear selection" icon={CLEAR} motion="clearSelection" glyph={15} style={{ marginLeft: 4 }} onClick={() => setTasks({ selected: new Set() })} />
       </div>
     </Presence>
   </div>

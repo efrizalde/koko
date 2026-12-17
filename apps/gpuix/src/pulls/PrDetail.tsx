@@ -1,7 +1,8 @@
 import { Icon, glyph } from '../icons.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
 import { N } from '../nav/glyphs.ts'
-import { Link01Icon, LinkSquare02Icon, Robot01Icon } from '@hugeicons/core-free-icons'
+import { Link01Icon, LinkSquare02Icon, MessageSquareQuoteIcon, Robot01Icon } from '@hugeicons/core-free-icons'
+const REVIEW_ICON = glyph(MessageSquareQuoteIcon)
 import { useEffect, useMemo, useState } from 'react'
 import { clearReviewDraft, reuseReviewDraftText, reviewDraftIsStale } from '@/state/prReviewModel'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
@@ -132,7 +133,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     onOpenActions={pr && !bitbucket && !gitlab ? () => { goPage('pulls'); focusActions({ projectId: project.id, ...(repo ? { repo } : {}), branch: pr.head }) } : undefined} />
   return <div testId="pr-detail" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 6, minHeight: 46, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} label="Back to pull requests" testId="pr-back" onClick={onBack} />}
+      {showBack && <IconButton icon={N.arrowLeft} motion="backPulls" label="Back to pull requests" testId="pr-back" onClick={onBack} />}
       {/* Summary, Changes and Timeline are tabs (ADE-55 §2.7), not a segmented control. */}
       <div style={{ ...row, height: 38, flexShrink: 1, minWidth: 0 }}>
         <Tabs testId="pr-tab" minWidth={0} overflow={false} animate={false} underlineGap={9} active={tab} onSelect={(key) => go(key as Tab)}
@@ -144,9 +145,9 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
       </div>
       <div style={{ flexGrow: 1 }} />
       {loading && <SpinIcon testId="pr-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
-      {pr && <IconButton icon={N.external} label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
+      {pr && <IconButton icon={N.external} motion="openBrowser" label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
       <div style={{ position: 'relative', display: 'flex' }}>
-        <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={N.ellipsis} label="More actions" testId="pr-more-trigger" />}>
+        <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={N.ellipsis} motion="menuPull" label="More actions" testId="pr-more-trigger" />}>
           <MenuItem id="refresh" testId="pr-refresh-detail" label="Refresh" disabled={loading} onSelect={review.refresh} />
           <MenuItem id="copy" testId="pr-copy-link" label="Copy link" disabled={!pr} onSelect={() => pr && copy(pr.url)} />
           <MenuItem id="github" testId="pr-open-github" label={`Open on ${forge}`} disabled={!pr} onSelect={() => pr && openUrl(pr.url)} />
@@ -165,7 +166,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
         {!gitlab && !bitbucket && approve.kind === 'approved' && <StatusChip tone="success" icon={G.reviewOk} testId="pr-approved">Approved</StatusChip>}
         {!gitlab && !bitbucket && approve.kind === 'you-approved' && <Tip label={approve.note} side="bottom"><div testId="pr-you-approved" tabIndex={0} role="status" aria-label={`You approved. ${approve.note}`} style={{ display: 'flex', borderRadius: 6 }}><StatusChip tone="neutral" icon={G.reviewOk}>You approved</StatusChip></div></Tip>}
         {approveFailed && review.actionError && <div testId="pr-approve-error"><Label color={t.red} size={12}>{actionFailure(review.actionError)}</Label></div>}
-        <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={N.pencil} chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
+        <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={REVIEW_ICON} motion="reviewPull" chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
         {merged && <div testId="pr-merged" style={{ ...row, gap: 6, height: 28, paddingLeft: 10, paddingRight: 10 }}><SuccessCheck size={16} color={t.green} /><Label color={t.green} size={14}>Merged</Label></div>}
       </>}
     </div>

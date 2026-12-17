@@ -98,7 +98,7 @@ export function MoreMenu({ task, sequence, onOpenChange, icon }: { task: TaskIte
     <Menu
       onOpenChange={onOpenChange}
       testId={`task-more-${task.id}`}
-      trigger={() => (icon ? <IconButton icon={icon} label="More actions" glyph={16} /> : <IconButton icon={ICONS.ellipsis} label="More actions" />)}
+      trigger={() => (icon ? <IconButton icon={icon} motion="menuTask" label="More actions" glyph={16} /> : <IconButton icon={ICONS.ellipsis} motion="menuTask" label="More actions" />)}
     >
       <MenuItem id="status" label="Change status…" shortcut="S" onSelect={() => setTasks({ focused: task.id, menu: 'status' })} />
       <MenuItem id="priority" label="Change priority…" shortcut="P" onSelect={() => setTasks({ focused: task.id, menu: 'priority' })} />

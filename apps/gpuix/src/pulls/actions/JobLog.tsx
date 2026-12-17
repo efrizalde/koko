@@ -100,7 +100,7 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
     <Icon source={CLOCK} size={24} color={t.textSecondary} />
     <Label color={t.text} size={15} lineHeight={20} weight={600}>{job.status === 'in_progress' ? 'The log arrives when this job finishes' : 'This job is waiting for a runner'}</Label>
     <Label color={t.textSecondary} size={13} lineHeight={20} style={{ maxWidth: 400, textAlign: 'center' }}>GitHub publishes a job’s log once it ends. The step list keeps time until then, and the log opens here on its own.</Label>
-    {job.url && <Button size="sm" icon={N.external} testId="actions-log-live" style={{ marginTop: 4 }} onClick={() => openUrl(job.url)}>Open live log on GitHub</Button>}
+    {job.url && <Button size="sm" icon={N.external} motion="openLiveLog" testId="actions-log-live" style={{ marginTop: 4 }} onClick={() => openUrl(job.url)}>Open live log on GitHub</Button>}
   </div>
   return <div testId="actions-log" style={{ ...column, flexGrow: 1, flexShrink: 1, minWidth: 0, minHeight: 0 }}>
     <div style={{ ...row, gap: 8, minHeight: 44, flexShrink: 0, paddingLeft: 20, paddingRight: 10 }}>
@@ -113,7 +113,7 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
         {fixOpen && <FixPopover target={target} run={run} job={job} close={() => setFixOpen(false)} />}
       </div>}
       {canRetry && <Button size="sm" variant="ghost" testId="actions-rerun-job" busy={rerunBusy} onClick={onRerun}>{gitlab ? 'Retry job' : 'Rerun job'}</Button>}
-      {job.url && <IconButton icon={N.external} size="sm" label={`Open job on ${provider}`} onClick={() => openUrl(job.url)} />}
+      {job.url && <IconButton icon={N.external} motion="openJob" size="sm" label={`Open job on ${provider}`} onClick={() => openUrl(job.url)} />}
     </div>
     {!canRead ? <div style={{ ...column, alignItems: 'flex-start', gap: 10, padding: 20 }}>
       <Label color={t.textSecondary} size={13} lineHeight={20}>{job.trigger ? 'This job triggers a downstream pipeline.'
@@ -121,8 +121,8 @@ export function JobLog({ target, run, job, visible, onRerun, rerunBusy }: { targ
         : job.status === 'manual' ? 'Start this job manually on GitLab.'
         : done ? 'This job has no trace.' : 'The trace will appear when the job starts.'}</Label>
       {job.downstream_url
-        ? <Button size="sm" icon={N.external} onClick={() => openUrl(job.downstream_url!)}>Open downstream pipeline</Button>
-        : job.status === 'manual' && job.url && <Button size="sm" icon={N.external} onClick={() => openUrl(job.url)}>Open job on GitLab</Button>}
+        ? <Button size="sm" icon={N.external} motion="openDownstream" onClick={() => openUrl(job.downstream_url!)}>Open downstream pipeline</Button>
+        : job.status === 'manual' && job.url && <Button size="sm" icon={N.external} motion="openJob" onClick={() => openUrl(job.url)}>Open job on GitLab</Button>}
     </div>
       : error && !window ? <div style={{ padding: 20 }}><Problem error={error} projectId={target.projectId} noun="this log" refresh={() => retry(n => n + 1)} /></div>
       : !window ? <div style={{ padding: 20 }}><PrLoading label="Loading log…" rows={6} /></div>

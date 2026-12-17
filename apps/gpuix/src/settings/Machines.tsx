@@ -290,7 +290,7 @@ export function MachineCardRow({ card, busy, infoPending = false, onRemove }: { 
           ? <TextField testId={`machine-name-${card.machineId}`} label="Machine name" size="md" width={240} autoFocus value={name} onChange={setName} onSubmit={save} onBlur={save} />
           : card.tsName ? <Tip label={card.tsName} side="bottom" size={Math.min(240, [...card.name].length * 8)}><div style={{ display: 'flex', flexShrink: 1, minWidth: 0 }}>{nameLabel}</div></Tip> : nameLabel}
         {row.isLocal && <Label color={t.textSecondary} size={12} lineHeight={18} style={{ flexShrink: 0 }}>This computer</Label>}
-        {card.canRename && !renaming && <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={`machine-rename-${card.machineId}`} label={`Rename ${card.name}`} icon={N.pencil} size="sm" onClick={() => { setName(card.name); setRenaming(true) }} /></div>}
+        {card.canRename && !renaming && <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={`machine-rename-${card.machineId}`} label={`Rename ${card.name}`} icon={N.pencil} motion="renameMachine" size="sm" onClick={() => { setName(card.name); setRenaming(true) }} /></div>}
       </div>
       {actions}
     </div>
@@ -333,10 +333,10 @@ function TailscaleSetup({ status, failed, hasOther }: { status: NetworkStatus | 
     : !status?.enabled ? 'Turn on the Koko network to find your other computers.'
     : !hasOther ? 'On your other computer, sign in to Tailscale with the same account and turn on the Koko network.' : undefined
   return <Row key={note} testId={`machines-tailscale-${note}`} lead={<TailscaleMark />} title={guide.title} description={description}>
-    {note === 'missing' && <Button testId="machines-tailscale" variant="primary" size="sm" iconAfter={S.externalLink} onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
+    {note === 'missing' && <Button testId="machines-tailscale" variant="primary" size="sm" iconAfter={S.externalLink} motion="getTailscale" onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
     {note === 'missing' || connected
-      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={S.refresh} size="sm" disabled={checking} onClick={() => void check()} />
-      : <Button testId="machines-tailscale-check" size="sm" icon={S.refresh} busy={checking} onClick={() => void check()}>Check status</Button>}
+      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={S.shieldCheck} motion="checkTailscale" size="sm" disabled={checking} onClick={() => void check()} />
+      : <Button testId="machines-tailscale-check" size="sm" icon={S.shieldCheck} motion="checkTailscale" busy={checking} onClick={() => void check()}>Check status</Button>}
   </Row>
 }
 
