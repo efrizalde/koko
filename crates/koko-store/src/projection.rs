@@ -19,6 +19,17 @@ fn is_root_task(task: &RuntimeTask, roots: &std::collections::HashSet<(ThreadId,
     task.kind == RuntimeTaskKind::Agent && task.provider_thread_id.as_ref().is_some_and(|id| roots.contains(&(task.thread_id, id.clone())))
 }
 
+/// The stable identity a retry or reconnect warning merges under
+/// (`kind` + failure `key` in its data), when it carries one.
+fn retry_identity(data: Option<&Value>) -> Option<(&str, &str)> {
+    let data = data?;
+    let kind = data.get("kind")?.as_str()?;
+    if !matches!(kind, "provider_retry" | "stream_reconnect") {
+        return None;
+    }
+    Some((kind, data.get("key")?.as_str()?))
+}
+
 /// Settled tool results larger than this stay in SQLite until a client asks
 /// for the specific call. The cached projection keeps a flag, not the bytes.
 pub const LARGE_TOOL_OUTPUT_BYTES: usize = 2048;
@@ -1008,6 +1019,14 @@ fn apply_transcript_event(
                 out.push(TranscriptEntry::Notice { turn_id, seq: ev.seq, level: NoticeLevel::Info, text: text.clone(), at: ev.at, data: Some(data), problem: None });
             }
             EventPayload::ProviderNotice { level, text, data, problem } => {
+                // A recovered stream clears its reconnect warning: no leftover entry.
+                if data.as_ref().and_then(|data| data.get("kind")).and_then(|kind| kind.as_str()) == Some("stream_reconnect_cleared") {
+                    out.retain(|entry| {
+                        !matches!(entry, TranscriptEntry::Notice { data: Some(data), .. }
+                            if data.get("kind").and_then(|kind| kind.as_str()) == Some("stream_reconnect"))
+                    });
+                    continue;
+                }
                 // A fork or move notice is written to an idle source thread, between turns: it belongs to the last one.
                 let fork = data
                     .as_ref()
@@ -1015,6 +1034,21 @@ fn apply_transcript_event(
                     .and_then(|kind| kind.as_str())
                     .is_some_and(|kind| kind.starts_with("fork") || kind.starts_with("move"));
                 let Some(turn_id) = turn_id.or(if fork { last_turn_id_value } else { None }) else { continue };
+                // Retry and reconnect repeats merge into the entry before them
+                // under their stable identity, showing the latest attempt and
+                // reason; a changed reason (a different key) starts a new entry.
+                let identity = retry_identity(data.as_ref());
+                if let Some(identity) = identity
+                    && let Some(TranscriptEntry::Notice { turn_id: last_turn, level: last_level, text: last_text, at: last_at, data: last_data, .. }) = out.last_mut()
+                    && *last_turn == turn_id
+                    && retry_identity(last_data.as_ref()) == Some(identity)
+                {
+                    *last_level = *level;
+                    *last_text = text.clone();
+                    *last_at = ev.at;
+                    *last_data = data.clone();
+                    continue;
+                }
                 out.push(TranscriptEntry::Notice { turn_id, seq: ev.seq, level: *level, text: text.clone(), at: ev.at, data: data.clone(), problem: problem.clone() });
             }
             EventPayload::IdleCompactionStarted { context_tokens, cache_expires_at, cache_ttl_seconds } => {
@@ -2535,6 +2569,68 @@ mod rotation_tests {
         let pending: Vec<bool> =
             rows.iter().filter_map(|row| if let TranscriptEntry::Rotation { pending, .. } = row { Some(*pending) } else { None }).collect();
         assert_eq!(pending, vec![false, true]);
+    }
+
+    #[test]
+    fn retry_warnings_merge_under_their_identity_and_a_recovered_reconnect_clears() {
+        let turn = TurnId::from_u128(11);
+        let notice = |seq: i64, text: &str, kind: &str, key: &str| {
+            event(
+                seq,
+                Some(turn),
+                EventPayload::ProviderNotice {
+                    level: NoticeLevel::Warning,
+                    text: text.into(),
+                    data: Some(serde_json::json!({ "kind": kind, "key": key })),
+                    problem: None,
+                },
+            )
+        };
+        let started = event(
+            1,
+            Some(turn),
+            EventPayload::TurnStarted {
+                message_id: MessageId::from_u128(1),
+                message: UserMessage::text("hi"),
+                interaction_mode: Default::default(),
+            },
+        );
+        // Three consecutive retries are one entry showing the latest attempt;
+        // a changed reason starts a new entry.
+        let rows = project_transcript(&[
+            started.clone(),
+            notice(2, "Retrying in 1 s (attempt 1 of 10).", "provider_retry", "overloaded_error"),
+            notice(3, "Retrying in 2 s (attempt 2 of 10).", "provider_retry", "overloaded_error"),
+            notice(4, "Retrying in 4 s (attempt 3 of 10).", "provider_retry", "overloaded_error"),
+            notice(5, "Retrying in 1 s (attempt 1 of 10).", "provider_retry", "ECONNRESET"),
+        ]);
+        let texts: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                TranscriptEntry::Notice { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Retrying in 4 s (attempt 3 of 10).", "Retrying in 1 s (attempt 1 of 10)."], "{rows:?}");
+        // A reconnect warning merges the same way, then recovery clears it
+        // with no leftover entry.
+        let cleared = event(
+            5,
+            Some(turn),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Info,
+                text: String::new(),
+                data: Some(serde_json::json!({ "kind": "stream_reconnect_cleared" })),
+                problem: None,
+            },
+        );
+        let rows = project_transcript(&[
+            started,
+            notice(2, "Reconnecting... 2/5 (retrying)", "stream_reconnect", "responseStreamDisconnected"),
+            notice(3, "Reconnecting... 3/5 (retrying)", "stream_reconnect", "responseStreamDisconnected"),
+            cleared,
+        ]);
+        assert!(!rows.iter().any(|row| matches!(row, TranscriptEntry::Notice { .. })), "recovery leaves no reconnect entry: {rows:?}");
     }
 
     #[test]
