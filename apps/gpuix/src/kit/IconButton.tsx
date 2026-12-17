@@ -7,6 +7,7 @@ import { useState, type ReactNode, type Ref } from 'react'
 import { Icon } from '../icons.tsx'
 import { SCALE } from '../motion/kit.tsx'
 import { pressTransform } from '../motion/press.ts'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import type { KeyMods } from '../platform/keys.ts'
 import { useTheme } from '../ui.tsx'
 import { glyphSource } from './Button.tsx'
@@ -43,16 +44,19 @@ export interface IconButtonProps {
   /** Overrides the focus stop (-1 inside a trigger that is the stop itself, a `Menu`'s). */
   tabIndex?: number
   testId?: string
+  /** Bespoke glyph micro-motion on hover/focus/active (`motion/iconMotion.ts`); rest is still. */
+  motion?: IconMotion
   style?: StyleDesc
   /** The button's element (a view that asks whether focus is still inside it). */
   ref?: Ref<PublicInstance>
 }
 
-export function IconButton({ icon, label, size = 'md', active = false, secondary = false, disabled = false, onClick, onKeyboard, glyph, color, children, onFocus, onBlur, onMouseEnter, onMouseLeave, onMouseDown, tabIndex, testId, style, ref }: IconButtonProps) {
+export function IconButton({ icon, label, size = 'md', active = false, secondary = false, disabled = false, onClick, onKeyboard, glyph, color, children, onFocus, onBlur, onMouseEnter, onMouseLeave, onMouseDown, tabIndex, testId, motion, style, ref }: IconButtonProps) {
   const t = useTheme()
   const c = useControls()
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   const lit = (hover || false) && !disabled
   const fg = disabled ? c.disabled.fg : active ? c.iconButton.activeFg : color ? color : lit || secondary ? t.text : t.iconSecondary
   const rest = active ? c.iconButton.activeBg : secondary ? c.secondary.bg : 'rgba(0, 0, 0, 0)'
@@ -67,8 +71,8 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
       onKeyDown={onClick ? (e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) { onKeyboard?.(); onClick() } } : undefined}
-      onFocus={onFocus}
-      onBlur={onBlur}
+      onFocus={() => { setFocused(true); onFocus?.() }}
+      onBlur={() => { setFocused(false); onBlur?.() }}
       onMouseEnter={() => { setHover(true); onMouseEnter?.() }}
       onMouseLeave={() => { setHover(false); onMouseLeave?.() }}
       onMouseDown={onMouseDown}
@@ -85,7 +89,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
         ...style,
       }}
     >
-      {children ?? <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} style={{ pointerEvents: 'none' }} />}
+      {children ?? <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} /></div>}
     </div>
   )
 }

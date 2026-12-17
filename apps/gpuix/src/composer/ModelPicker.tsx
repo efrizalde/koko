@@ -1635,14 +1635,14 @@ export function EffortSlider({
         </Tip>
         <div style={{ flexGrow: 1 }} />
         <Tip label={fastTip} side="top" size={24} priority={tipPriority}>
-          <IconButton testId="fast-toggle" label={fastTip} size="sm" icon={G.boltOutline}
+          <IconButton testId="fast-toggle" label={fastTip} size="sm" icon={G.boltOutline} motion="bolt"
             disabled={disabled || !fast || fast.disabled} active={fast?.active} onClick={fast?.onToggle}
             style={fast?.active ? { backgroundColor: fastColors.bg } : undefined}>
             {fast?.active ? <Icon source={G.bolt} size={14} color={fastColors.accent} style={{ pointerEvents: 'none' }} /> : null}
           </IconButton>
         </Tip>
         <Tip label={boostTip} side="top" size={24} priority={tipPriority}>
-          <IconButton testId="effort-ultracode" label={boostTip} size="sm" icon={G.spark} disabled={disabled || !onToggleUltra} active={ultra}
+          <IconButton testId="effort-ultracode" label={boostTip} size="sm" icon={G.spark} motion="spark" disabled={disabled || !onToggleUltra} active={ultra}
             onClick={onToggleUltra} style={ultra ? { backgroundColor: ultraStyle.pillBg } : undefined}>
             {ultra ? <Icon source={G.spark} size={14} color={ultraStyle.accent} style={{ pointerEvents: 'none' }} /> : null}
           </IconButton>
