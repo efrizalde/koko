@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -156,8 +156,33 @@ test('conflicts are named, a replace moves the chord, and reset restores default
 
 test('search finds unassigned commands, not only bound ones', () => {
   resetAllBindings()
-  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note'])
+  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(4)
+  expect(searchCommands('')).toHaveLength(6)
+})
+
+test('previous and next turn ship unbound and are searchable in settings', () => {
+  expect(TURN_COMMANDS.map(command => command.id)).toEqual(['previous-turn', 'next-turn'])
+  for (const command of TURN_COMMANDS) {
+    expect(command.defaultChord).toBeNull()
+    expect(commandChord(command.id)).toBeNull()
+  }
+  expect(searchCommands('previous turn').map(command => command.id)).toContain('previous-turn')
+  expect(searchCommands('next turn').map(command => command.id)).toContain('next-turn')
+})
+
+test('press-to-find names the owner, custom or default, built-in, or nobody', () => {
+  resetAllBindings()
+  expect(chordOwners(parseChord('mod+o')!)).toEqual({
+    commands: [{ command: expect.objectContaining({ id: 'recent-thread-switcher' }), custom: false }],
+    builtins: [],
+  })
+  expect(chordOwners(parseChord('mod+k')!)).toEqual({ commands: [], builtins: ['Search'] })
+  expect(chordOwners(parseChord('mod+shift+q')!)).toEqual({ commands: [], builtins: [] })
+  setCommandBinding('cite-selection', 'mod+k')
+  const shadow = chordOwners(parseChord('mod+k')!)
+  expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
+  expect(shadow.builtins).toEqual(['Search'])
+  resetAllBindings()
 })

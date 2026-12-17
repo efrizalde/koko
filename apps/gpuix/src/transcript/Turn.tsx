@@ -1,23 +1,11 @@
-import { actOnThreadFile } from './threadFiles.ts'
-import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
-import { Menu, MenuItem } from '../nav/overlay.tsx'
-import { osLabels } from '../platform/os.ts'
 import { useWorkspaceProgress } from '../groups/store.ts'
-import { editedFilesTitle, groupFilesByRepo, includedMembers, stripRepoPrefix, workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
-import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
+import { workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { OutsideChange } from './OutsideChange.tsx'
 import { PageRow } from './PageRow.tsx'
 import { PrCard } from './PrCard.tsx'
-import { openTab } from '../tabs/open.ts'
 import { expiredQuestion } from '../../../../packages/koko-client/src/requestCards.ts'
 import type { PublicInstance } from '@gpuix/react'
-import { chooseTab, setDock } from '../dock/store.ts'
-import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
-import { diffFileIcons } from '../native/diff-file-icons.ts'
-import { desktopDiffTheme } from '../native/diff.ts'
-import { GlassEdge } from '../kit/GlassEdge.tsx'
-import { raisedRim, useGlass } from '../platform/glass.ts'
 import { McpAppCard } from './McpAppCard.tsx'
 import { VisualCard } from './Visual.tsx'
 import { agentItemTool, agentItemWriteResult, parseAgentItemResult, placeItemCards } from '../../../../packages/koko-client/src/agentItemTools.ts'
@@ -27,17 +15,16 @@ import { AgentItemCard } from '../coordinator/AgentItem.tsx'
 // folded under "Worked for"), then its visuals, MCP apps and page rows, then
 // the answer with its error/stopped lines, the "Edited N files" card and the footer.
 import { SubagentDivider } from '../subagents/Page.tsx'
-import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { anyVisible, useTranscriptDensity } from './density.ts'
-import { N } from '../nav/glyphs.ts'
-import { calendarDateKey, calendarDateLabel, elapsedSince, plural } from '../shared/lib/format.ts'
+import { calendarDateKey, calendarDateLabel, elapsedSince } from '../shared/lib/format.ts'
 import { clockTime } from './clock.ts'
 import { isImageGenerationTool } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { responseImages } from '../../../../packages/koko-client/src/responseImages.ts'
 import { chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, isOrchestrationBlock } from '../shared/lib/workChunks.ts'
 import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
-import type { ContentPart, Diff, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import type { ContentPart, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { removePending, updatePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
 import { updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
@@ -58,14 +45,10 @@ import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { T } from './glyphs.ts'
-import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from '../dock/DiffComments.tsx'
-import { staleDiffComments } from '../dock/diffCommentQueue.ts'
-import { firstChangedLine } from '../dock/diffComments.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
-import { alpha, cachedMarkdownTheme, Chevron, fg, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
-import { over } from '../theme.ts'
+import { alpha, Chevron, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
 import { Shimmer } from './motion.tsx'
 import { agentName } from '../requests/model.ts'
@@ -74,14 +57,15 @@ import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
 import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
 import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
-import { filePatch, hydrateToolOutput, loadFilePatch, regenerateReply, reportError, revertTo, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
+import { hydrateToolOutput, regenerateReply, reportError, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
+import { EditedFilesCard } from './EditedFiles.tsx'
 import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
 import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
-export const turnTimestamp = (group: TurnGroup) => group.user?.at ?? group.work[0]?.at ?? group.end?.at ?? ''
+export const turnTimestamp = (group: TurnGroup) => group.startedAt || group.user?.at || group.work[0]?.at || group.end?.at || ''
 
 /** Runtime tasks this turn launched, keyed by the tool call that started them. */
 function tasksOf(work: readonly Block[]): Map<string, RuntimeTask> {
@@ -230,7 +214,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     }
     return { agentBlocks, disclosureBlocks }
   }, [roots, tasksByToolCall, group.answer])
-  const [expanded, setExpanded] = useRowState(`work:${group.turnId}`, false)
+  const [expanded, setExpanded] = useRowState(`work:${group.key}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
   const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)
   useOpenForFind(foldFindInside, expanded, setExpanded)
@@ -286,7 +270,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {running && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-          <WorkingHeader since={group.user?.at ?? group.work[0]?.at ?? ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
+          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
           {roots.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <WorkRows compact blocks={roots} ctx={ctx} tone="bright" liveTextId={group.liveTextId} liveThinkingId={group.liveThinkingId} waiting={endsInRun} />
@@ -317,7 +301,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {foldVisible && (
             <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
               <div
-                testId={`worked-${group.turnId}`}
+                testId={`worked-${group.key}`}
                 role="button"
                 tabIndex={0}
                 aria-expanded={expanded || folding}
@@ -340,7 +324,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
                 </Label>
                 <Chevron open={expanded || folding} color={muted(t, 0.65)} />
               </div>
-              <Collapse instant={settled.disclosureBlocks.length >= 48} open={expanded || folding} testId={`worked-panel-${group.turnId}`}>
+              <Collapse instant={settled.disclosureBlocks.length >= 48} open={expanded || folding} testId={`worked-panel-${group.key}`}>
                 <div style={{ paddingTop: 2, marginLeft: 22 }}>
                   <TreeGroup {...GROUP_TREE} inset={2} gap={2} open={expanded || folding}>
                     <WorkRows compact blocks={settled.disclosureBlocks} ctx={ctx} />
@@ -426,7 +410,54 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   )
 }
 
-export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: { group: TurnGroup; threadId: ThreadId; isLast: boolean }) {
+/** Whether a settled turn has footer items or errors above its EditedFiles card. */
+export const hasTurnFooterPre = (group: TurnGroup) =>
+  !!group.end?.error ||
+  group.end?.stopReason === 'interrupted' ||
+  group.work.some((b) => b.kind === 'tool' && b.complete && !b.isError && !!agentItemTool(b.call.name)?.write)
+
+/** Items and failure notices placed immediately above a turn's EditedFiles card. */
+export const TurnFooterPre = memo(function TurnFooterPre({ group, threadId, lastOfTurn = true }: { group: TurnGroup; threadId: ThreadId; lastOfTurn?: boolean }) {
+  const t = useTheme()
+  const projectId = useApp(s => s.open.thread?.project_id)
+  const cards = useMemo(() => itemCards(group), [group.work, group.answer?.text])
+  useEffect(() => {
+    if (!group.end) return
+    for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && agentItemTool(block.call.name)?.write) void hydrateToolOutput(threadId, block)
+  }, [threadId, group.work, group.end])
+  void lastOfTurn
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column' }}>
+      {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
+      {group.end?.error && (
+        <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
+      )}
+      {group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
+    </div>
+  )
+})
+
+export const TurnFooter = memo(function TurnFooter({
+  group,
+  threadId,
+  isLast,
+  lastOfTurn = true,
+  hideEditedFiles = false,
+  filesExpanded,
+  filesShowAll,
+  onToggleFilesExpanded,
+  onToggleFilesShowAll,
+}: {
+  group: TurnGroup
+  threadId: ThreadId
+  isLast: boolean
+  lastOfTurn?: boolean
+  hideEditedFiles?: boolean
+  filesExpanded?: boolean
+  filesShowAll?: boolean
+  onToggleFilesExpanded?: () => void
+  onToggleFilesShowAll?: () => void
+}) {
   const t = useTheme()
   const projectId = useApp(s => s.open.thread?.project_id)
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
@@ -436,19 +467,33 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
     if (!group.end) return
     for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && agentItemTool(block.call.name)?.write) void hydrateToolOutput(threadId, block)
   }, [threadId, group.work, group.end])
-  const diff = useTurnDiff(threadId, group.turnId, !!group.end)
+  // The edited-files card and fork act on the whole turn, so they show once,
+  // under its last segment, never repeated under a late report's segment.
+  const diff = useTurnDiff(threadId, group.turnId, !!group.end && lastOfTurn)
   // Regenerate (#252): the last settled turn can be re-asked as-is. A failed
   // turn keeps its own retry (`FailedTurn`); a rewound turn is history.
-  const canRegenerate = isLast && !!group.user && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
+  const canRegenerate = isLast && lastOfTurn && (!!group.user || group.continuation) && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
   // Fork from here (#277): any settled assistant turn still in the conversation.
-  const canFork = !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
+  const canFork = lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
-          {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
-          {group.end?.error && (
+          {!hideEditedFiles && group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
+          {!hideEditedFiles && group.end?.error && (
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
           )}
-          {group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
-          {diff && diff.files.length > 0 && <EditedFilesCard diff={diff} threadId={threadId} turnId={group.turnId} canUndo={isLast && !group.discarded && !group.rewound} discarded={group.discarded} />}
+          {!hideEditedFiles && group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
+          {!hideEditedFiles && diff && diff.files.length > 0 && (
+            <EditedFilesCard
+              diff={diff}
+              threadId={threadId}
+              turnId={group.turnId}
+              canUndo={isLast && !group.discarded && !group.rewound}
+              discarded={group.discarded}
+              expanded={filesExpanded}
+              showAll={filesShowAll}
+              onToggleExpanded={onToggleFilesExpanded}
+              onToggleShowAll={onToggleFilesShowAll}
+            />
+          )}
           {group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
           {group.pulls?.map((block) => <PrCard key={block.id} link={block.link} />)}
           {group.reverted ? (
@@ -485,303 +530,6 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
           {isLast && subagentThread && <SubagentDivider thread={subagentThread} end />}
         </div>
 })
-
-const MAX_VISIBLE_CHANGED_FILES = 5
-
-function DiffStat({ additions, deletions, discarded }: { additions: number; deletions: number; discarded?: boolean }) {
-  const t = useTheme()
-  return (
-    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-      <Label color={discarded ? muted(t, 0.7) : t.v('--color-decoration-added')} lineHeight={TEXT.lineHeight}>{`+${additions}`}</Label>
-      <Label color={discarded ? muted(t, 0.7) : t.v('--color-decoration-deleted')} lineHeight={TEXT.lineHeight}>{`-${deletions}`}</Label>
-    </div>
-  )
-}
-
-/** "Edited N files": totals, Undo on the last turn, and per-file rows that unfold
- *  their patch in a native `<diff>`. A discarded turn's card (its changes were
- *  reverted away) starts collapsed and says so on the card itself; expanding it
- *  still shows the historical patch, labeled as the discarded version. */
-function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff: Diff; threadId: ThreadId; turnId: string; canUndo: boolean; discarded: boolean }) {
-  const t = useTheme()
-  const g = useGlass()
-  const [liveExpanded, setLiveExpanded] = useRowState(`files:${turnId}`, true)
-  const [discardedExpanded, setDiscardedExpanded] = useRowState(`files-discarded:${turnId}`, false)
-  const expanded = discarded ? discardedExpanded : liveExpanded
-  const setExpanded = discarded ? setDiscardedExpanded : setLiveExpanded
-  const [showAll, setShowAll] = useRowState(`files-all:${turnId}`, false)
-  const [reverting, setReverting] = useState(false)
-  const adds = diff.files.reduce((n, f) => n + f.additions, 0)
-  const dels = diff.files.reduce((n, f) => n + f.deletions, 0)
-  // A group thread lists the files under their repository (paths stay relative to the group folder, so links resolve).
-  const members = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread.members : undefined))
-  const groups = members?.length ? groupFilesByRepo(diff, includedMembers(members)).filter((g) => g.files.length > 0) : null
-  // Hand-written files first, generated files last (grouped files order within their repository).
-  const files = groups ? groups.flatMap((g) => g.files) : orderFilesGeneratedLast(diff.files)
-  const head = files.slice(0, MAX_VISIBLE_CHANGED_FILES)
-  const rest = files.slice(MAX_VISIBLE_CHANGED_FILES)
-  const repoOf = (file: Diff['files'][number]) => groups?.find((g) => g.files.includes(file))
-  // The repository's caption goes before its first file, in the part of the list that shows that file.
-  const rowsFor = (part: Diff['files'], offset: number) => part.map((f, i) => {
-    const repo = repoOf(f)
-    const first = repo && repo.files[0] === f
-    return (
-      <Fragment key={f.path}>
-        {first && <RepoCaption name={repo.repo.name} border={offset + i > 0 ? border : undefined} />}
-        <EditedFileRow file={f} threadId={threadId} turnId={turnId} first={offset + i === 0 || !!first} border={border} repo={repo?.repo.path} discarded={discarded} />
-      </Fragment>
-    )
-  })
-  const border = t.variant === 'dark' ? alpha(t.borderLight, 0.55) : t.borderLight
-  const radius = 10.4
-  // A reverted turn's queued comments refer to code that is gone: stale, not silently current (#105).
-  useEffect(() => { if (discarded) staleDiffComments(threadId, `turn:${turnId}`) }, [discarded, threadId, turnId])
-  const undo = async () => {
-    setReverting(true)
-    try {
-      await revertTo(threadId, turnId)
-    } catch (e) {
-      reportError('Unable to revert', e)
-    } finally {
-      setReverting(false)
-    }
-  }
-  return (
-    <div testId="edited-files" style={{ position: 'relative', display: 'flex', flexDirection: 'column', marginTop: 8, marginBottom: 4, borderRadius: radius, overflow: 'hidden', borderWidth: 1, borderColor: raisedRim(g, border), backgroundColor: g.on ? g.raised : undefined }}>
-      <GlassEdge radius={radius} color={g.highlight} />
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          paddingLeft: 12,
-          paddingRight: 12,
-          paddingTop: 6,
-          paddingBottom: 6,
-          backgroundColor: g.on ? g.band : over(alpha(t.codeSurface, 0.4), t.surface),
-          borderTopLeftRadius: radius - 1,
-          borderTopRightRadius: radius - 1,
-          borderBottomLeftRadius: expanded ? 0 : radius - 1,
-          borderBottomRightRadius: expanded ? 0 : radius - 1,
-          ...(expanded ? { borderBottomWidth: 1, borderColor: raisedRim(g, border) } : {}),
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          <Icon source={T.changes} size={14} color={muted(t, 0.7)} />
-          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <Label color={discarded ? muted(t) : fg(t, 0.92)} lineHeight={TEXT.lineHeight} truncate>
-                {groups ? editedFilesTitle(files.length, groups.map((g) => g.repo.name)) : `Edited ${plural(diff.files.length, 'file')}`}
-              </Label>
-              {discarded && (
-                <div testId="edited-files-discarded" style={{ display: 'flex', flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 1, paddingBottom: 1, borderRadius: 999, borderWidth: 1, borderColor: border }}>
-                  <Label color={muted(t)} size={11} lineHeight={16} weight={500}>Discarded</Label>
-                </div>
-              )}
-            </div>
-            {discarded
-              ? <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Reverted — these changes are not in the workspace</Label>
-              : (adds > 0 || dels > 0) && <DiffStat additions={adds} deletions={dels} />}
-          </div>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          {canUndo && (
-            <Button variant="ghost" size="sm" testId="edited-undo" busy={reverting} iconAfter={T.undo} onClick={() => void undo()}>Undo</Button>
-          )}
-          <Button testId="edited-review" size="sm" onClick={() => openTab(threadId, { kind: 'diff' })}>Review</Button>
-          <IconButton testId="edited-files-toggle" label={discarded ? (expanded ? 'Hide discarded files' : 'Show discarded files') : expanded ? 'Hide edited files' : 'Show edited files'} icon={T.chevronDown} size="sm" onClick={() => setExpanded(!expanded)}>
-            <Chevron open={expanded} color={muted(t, t.variant === 'dark' ? 0.5 : 0.7)} />
-          </IconButton>
-        </div>
-      </div>
-      {/* `DisclosureRegion`s: the file list, and the files past the first five inside it. */}
-      <Collapse open={expanded} testId="edited-files-panel">
-          {rowsFor(head, 0)}
-          {rest.length > 0 && (
-            <Collapse open={showAll}>
-              {rowsFor(rest, head.length)}
-            </Collapse>
-          )}
-          {rest.length > 0 && (
-            <div
-              role="button"
-              tabIndex={0}
-              aria-expanded={showAll}
-              aria-label={showAll ? 'Show fewer edited files' : `Show ${plural(rest.length, 'more file')}`}
-              onClick={() => setShowAll(!showAll)}
-              onKeyDown={(e) => {
-                const k = e.key?.toLowerCase()
-                if (k === 'enter' || k === 'space' || e.key === ' ') {
-                  e.preventDefault?.()
-                  setShowAll(!showAll)
-                }
-              }}
-              style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderTopWidth: 1, borderColor: border, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}
-            >
-              <Chevron open={showAll} color={muted(t)} />
-              <Label color={muted(t)}>{showAll ? 'Show less' : `Show ${plural(rest.length, 'more file')}`}</Label>
-            </div>
-          )}
-      </Collapse>
-      <DiffCommentBar threadId={threadId} />
-    </div>
-  )
-}
-
-/** A repository's caption over its files in a group thread's card: the glyph and name, quiet. */
-function RepoCaption({ name, border }: { name: string; border?: string }) {
-  const t = useTheme()
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 2, ...(border ? { borderTopWidth: 1, borderColor: border } : {}) }}>
-      <Icon source={N.repo} size={12} color={muted(t, 0.55)} />
-      <Label color={muted(t, 0.7)} size={12} lineHeight={16}>{name}</Label>
-    </div>
-  )
-}
-
-function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded }: { file: Diff['files'][number]; threadId: ThreadId; turnId: string; first?: boolean; border: string; /** The member it belongs to: its path prefix is drawn muted. */ repo?: string; /** The turn was reverted: the row stays inspectable as history, labeled discarded, with no live file actions. */ discarded?: boolean }) {
-  const t = useTheme()
-  const g = useGlass()
-  const [hover, setHover] = useState(false)
-  const [actionFocus, setActionFocus] = useState(false)
-  // Every row starts collapsed (generated files included) and the reader's toggle persists per turn and file.
-  const [open, setOpen] = useRowState(`file:${turnId}:${file.path}`, false)
-  // The patch is cached outside the row: the virtual list and the card's
-  // disclosure both remount rows, and an open row must not come back empty.
-  const [patch, setPatch] = useState(() => filePatch(threadId, turnId, file.path))
-  const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
-  const load = () => {
-    if (patch || state === 'loading' || file.binary) return
-    setState('loading')
-    loadFilePatch(threadId, file.path, turnId)
-      .then((result) => {
-        setPatch(result)
-        setState('idle')
-      })
-      .catch(() => setState('failed'))
-  }
-  useEffect(() => {
-    if (open) load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
-  const toggle = () => setOpen(!open)
-  // Open once the patch is here, so the tween runs to the diff's real height
-  // instead of the loading line's; a slow load shows "Loading changes…" first.
-  const [slow, setSlow] = useState(false)
-  useEffect(() => {
-    if (state !== 'loading') return setSlow(false)
-    const id = setTimeout(() => setSlow(true), 150)
-    return () => clearTimeout(id)
-  }, [state])
-  const ready = !!patch || !!file.binary || state === 'failed' || slow
-  // Line comments on the turn diff (#105), sharing the thread queue with the diff panel.
-  const [draft, setDraft] = useState<CommentDraft | null>(null)
-  const pickLine = (side: 'new' | 'old', line: number) => {
-    if (!line || line < 1) return
-    setDraft((current) => current && current.side === side
-      ? { ...current, endLine: line }
-      : { path: file.path, side, startLine: line, endLine: line })
-  }
-  const startComment = () => {
-    if (!patch) return
-    const first = firstChangedLine(patch.text, file.path)
-    if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
-  }
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', ...(first ? {} : { borderTopWidth: 1, borderColor: border }) }}>
-      <div
-        onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 10, paddingBottom: 10, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.variant === 'dark' ? 'rgba(0, 0, 0, 0)' : t.buttonSecondaryHover } }}
-      >
-        <div
-          testId={`edited-file-${file.path}`}
-          role="button"
-          tabIndex={0}
-          aria-expanded={open}
-          aria-label={`Toggle changes for ${file.path}`}
-          onClick={toggle}
-          onKeyDown={(e) => {
-            const k = e.key?.toLowerCase()
-            if (k === 'enter' || k === 'space' || e.key === ' ') {
-              e.preventDefault?.()
-              toggle()
-            }
-          }}
-          style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}
-        >
-        <Chevron open={open} color={muted(t, 0.6)} />
-        <Icon source={diffFileIcons[getFileIconName(file.path)] ?? T.file} size={16} color={t.text} style={{ opacity: discarded ? 0.45 : t.variant === 'dark' ? 0.8 : 0.7 }} />
-        {repo && repo !== '.' && file.path.startsWith(`${repo}/`) ? (
-          <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
-            <Label color={muted(t, 0.6)} lineHeight={TEXT.lineHeight} style={{ flexShrink: 0 }}>{`${repo}/`}</Label>
-            <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>{stripRepoPrefix(file.path, repo)}</Label>
-          </div>
-        ) : (
-          <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>
-            {file.path}
-          </Label>
-        )}
-        {isGeneratedFile(file) && <Label color={muted(t, 0.7)} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
-        <div style={{ flexGrow: 1 }} />
-        {discarded && <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Discarded</Label>}
-        <DiffStat additions={file.additions} deletions={file.deletions} discarded={discarded} />
-        </div>
-        {!discarded && <>
-        <div style={{ display: 'flex', opacity: hover || actionFocus ? 1 : 0, pointerEvents: hover || actionFocus ? undefined : 'none' }}>
-        <IconButton onFocus={() => setActionFocus(true)} onBlur={() => setActionFocus(false)} label="Open" icon={N.external} size="sm" onClick={() => void actOnThreadFile(threadId, file.path, 'open')} />
-        <IconButton onFocus={() => setActionFocus(true)} onBlur={() => setActionFocus(false)} label={osLabels().reveal} icon={N.folder} size="sm" onClick={() => void actOnThreadFile(threadId, file.path, 'reveal')} />
-        </div>
-        <Menu testId={`edited-actions-${file.path}`} align="end" trigger={() => <IconButton icon={N.ellipsis} label="File actions" size="sm" />}>
-          <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, file.path, 'reveal')} />
-          <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, file.path, 'open')} />
-          <ShowInExplorerItem threadId={threadId} file={file.path} />
-        </Menu>
-        <IconButton testId={`edited-review-${file.path}`} label={`Open the changes in ${file.path} in a tab`} icon={T.panelRight} size="sm" onClick={() => openTab(threadId, { kind: 'diff', path: file.path })} />
-        </>}
-      </div>
-      <Collapse open={open && ready}>
-        <div style={{ display: 'flex', flexDirection: 'column', borderTopWidth: 1, borderColor: raisedRim(g, border), backgroundColor: g.on ? 'rgba(0, 0, 0, 0)' : t.v('--background') }}>
-          {discarded && (
-            <div testId={`edited-discarded-${file.path}`} style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderBottomWidth: 1, borderColor: raisedRim(g, border) }}>
-              <Icon source={T.undo} size={12} color={muted(t)} />
-              <Para color={muted(t)} size={11}>Discarded version — this change was reverted and is not in the workspace.</Para>
-            </div>
-          )}
-          {file.binary ? (
-            <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Binary file</Para>
-          ) : state === 'loading' ? (
-            <div style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>
-              <Shimmer text="Loading changes…" color={muted(t, 0.75)} size={11} lineHeight={16} />
-            </div>
-          ) : state === 'failed' ? (
-            <Para color={t.red} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Unable to load this file’s changes.</Para>
-          ) : patch ? (
-            <>
-              <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-                <diff patch={patch.text} onLineClick={(e: { oldLine?: number; newLine?: number }) => { if (e.newLine && e.newLine > 0) pickLine('new', e.newLine); else if (e.oldLine) pickLine('old', e.oldLine) }} scroll={file.additions + file.deletions > 200} theme={desktopDiffTheme(t, false, 13, { glass: g.on })} style={{ userSelect: 'text', minWidth: 0, ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} />
-              </div>
-              {patch.truncated && <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 6, paddingBottom: 8 }}>The patch was truncated.</Para>}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 10 }}>
-                <DiffCommentCards threadId={threadId} path={file.path} />
-                {draft
-                  ? <DiffCommentEditor threadId={threadId} source={`turn:${turnId}`} patch={patch.text} draft={draft} onDraft={setDraft} onClose={() => setDraft(null)} />
-                  : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Para color={muted(t, 0.75)} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Para>
-                    <Button size="sm" variant="ghost" testId={`turn-diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
-                  </div>}
-              </div>
-            </>
-          ) : null}
-        </div>
-      </Collapse>
-    </div>
-  )
-}
-
-
-
-/** A known file-header height for the native diff, so it can be clipped exactly. */
 
 /** A failed turn as a Problem row: the cause the daemon named (signed out, usage limit, offline, ...), else the agent's text sorted by its words. */
 function FailedTurn({ threadId, error, problem, parts, projectId }: { threadId: ThreadId; error: string; problem?: Problem; parts?: ContentPart[]; projectId?: string }) {

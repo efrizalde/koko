@@ -848,6 +848,7 @@ mod schedule_tests {
     struct Members {
         online: std::sync::Mutex<Vec<&'static str>>,
         calls: std::sync::Mutex<Vec<String>>,
+        adopted: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
     #[async_trait::async_trait]
@@ -867,13 +868,18 @@ mod schedule_tests {
                 name: format!("Box {}", id.to_uppercase()),
                 online: self.online.lock().unwrap().contains(&id),
                 paused: false,
-                features: None,
+                features: Some(vec![features::SCHEDULES_HOME_V1.to_string()]),
+                time_zone: Some("Europe/Berlin".into()),
             })
         }
         fn targets(&self) -> Vec<RemoteTarget> {
             ["c", "b"].iter().filter_map(|id| self.target(id)).collect()
         }
-        async fn call(&self, target: &str, method: &str, _params: serde_json::Value) -> Result<serde_json::Value, CallFailure> {
+        async fn call(&self, target: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, CallFailure> {
+            if method == methods::PeerSchedulesAdopt::NAME {
+                self.adopted.lock().unwrap().push(params.clone());
+                return Ok(params["schedule"].clone());
+            }
             assert_eq!(method, methods::PeerSchedulesStart::NAME);
             self.calls.lock().unwrap().push(target.to_string());
             if !self.online.lock().unwrap().contains(&target) {
@@ -893,7 +899,7 @@ mod schedule_tests {
 
     #[tokio::test]
     async fn a_run_goes_to_an_online_machine_and_is_skipped_when_none_is() {
-        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["c"]), calls: Default::default() });
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["c"]), calls: Default::default(), adopted: Default::default() });
         let t = Scheduled::with_hub(Some(hub.clone()));
         // The project is a repository whose folder is gone here, so "any machine" has to look elsewhere.
         let mut project = t.fixture.project.clone();
@@ -924,6 +930,32 @@ mod schedule_tests {
         assert_eq!(run.outcome, ScheduleRunOutcome::Skipped);
         assert_eq!(run.reason.as_deref(), Some("Box B was offline, so the run was skipped."));
         assert!(t.threads().is_empty(), "nothing ran here");
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_create_carries_the_keepers_zone_not_the_forwarders() {
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), adopted: Default::default() });
+        let t = Scheduled::with_hub(Some(hub.clone()));
+        let mut project = t.fixture.project.clone();
+        project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
+        t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
+        let mut draft = t.draft(
+            ScheduleTiming::Daily { time: "09:00".into() },
+            ScheduleThreadPolicy::NewEach,
+            ScheduleMissed::Skip,
+        );
+        draft.machine = ScheduleMachine::Fixed { machine_id: "b".into(), name: "Box B".into() };
+        draft.time_zone = String::new();
+        let created = t.fixture.orchestrator.schedule_create_routed(draft).await.unwrap();
+        assert_eq!(created.time_zone, "Europe/Berlin", "#732: an empty zone follows the keeper");
+        let adopted = hub.adopted.lock().unwrap();
+        assert_eq!(adopted.len(), 1);
+        assert_eq!(adopted[0]["schedule"]["time_zone"], "Europe/Berlin");
+        // 09:00 in Berlin is 07:00 or 08:00 UTC, never 09:00 UTC read in the forwarder's zone.
+        let next = created.next_run_at.unwrap();
+        assert!(matches!(next.format("%H:%M").to_string().as_str(), "07:00" | "08:00"), "{next}");
     }
 
     // ---- shared schedules (#300) ----

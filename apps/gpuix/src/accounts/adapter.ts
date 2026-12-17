@@ -134,6 +134,36 @@ export function sharingFrom(status: LoginBrokerStatus | null | undefined, member
   }
 }
 
+/** What the offers and the Accounts page derive from the member list and the broker: kept whole, so a refresh
+ * that fails partway never re-derives a member's state from an empty list. */
+export interface OfferInputs {
+  members: Members
+  ratios: Readonly<Record<MachineId, number | null | undefined>>
+  sharing: Sharing | null
+  lenders: Partial<Record<ProviderKind, Sharing | null>> | null
+  lenderOptions: LenderOption[] | null
+}
+
+export const EMPTY_OFFER_INPUTS: OfferInputs = { members: [], ratios: {}, sharing: null, lenders: null, lenderOptions: null }
+
+/**
+ * One background refresh of the offer inputs (#786). A read that failed (`undefined`) keeps the last good list it
+ * feeds, so an online lender never flashes a warning because `network.status` hiccuped; a read that landed
+ * replaces it whole, so a machine that truly went offline or stopped lending warns from that refresh on.
+ * One machine collapses to empty: nothing is shared with nobody.
+ */
+export function mergeOfferInputs(prev: OfferInputs, next: { many: boolean; members: Members | undefined; broker: LoginBrokerStatus | null | undefined }): OfferInputs {
+  if (!next.many) return EMPTY_OFFER_INPUTS
+  const members = next.members ?? prev.members
+  return {
+    members,
+    ratios: Object.fromEntries(members.map((member) => [member.machine_id, member.online_ratio_7d])),
+    sharing: next.broker === undefined ? prev.sharing : sharingFrom(next.broker, members),
+    lenders: next.broker === undefined ? prev.lenders : lendersByKind(next.broker, members),
+    lenderOptions: next.broker === undefined ? prev.lenderOptions : lenderOptions(next.broker),
+  }
+}
+
 // ── Shared preferences ───────────────────────────────────────────────────────
 
 const localFile = () => path.join(configDir(), 'accounts-shared.json')

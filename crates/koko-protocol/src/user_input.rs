@@ -75,7 +75,8 @@ pub struct UserInputOption {
 pub struct UserInputAnswer {
     /// [`UserInputQuestion::id`].
     pub id: String,
-    /// Option labels, or the user's own text.
+    /// Option labels, or the user's own text. A single choice that accepts a written
+    /// answer may carry `[option, note]`.
     #[serde(default)]
     pub answers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -331,7 +332,15 @@ pub fn encode_answers(
         if texts.is_empty() {
             return Err("Answer every question before sending.".into());
         }
-        if !question.multi_select && texts.len() > 1 {
+        // A single choice may carry a short note after the picked option, where a
+        // written answer is already accepted: exactly [option, note], in that order.
+        // Exact questions (no written answer, or a secret) stay one value.
+        let option_note = !question.multi_select
+            && texts.len() == 2
+            && question.allow_custom
+            && !question.secret
+            && question.options.iter().any(|option| option.label == texts[0]);
+        if !question.multi_select && texts.len() > 1 && !option_note {
             return Err("Choose one answer for this question.".into());
         }
         if !question.allow_custom
@@ -353,6 +362,11 @@ pub fn encode_answers(
             for (question, texts, paths) in &chosen {
                 answers.insert(question.id.clone(), if question.multi_select { json!(texts) } else { json!(texts[0]) });
                 let mut notes = Vec::new();
+                // The note after a single picked option rides in `notes`, so the answer
+                // itself stays the exact option label.
+                if !question.multi_select && texts.len() == 2 {
+                    notes.push(texts[1].clone());
+                }
                 // Claude shows a multi-select answer joined with ", ": spell out labels that hold a comma.
                 if question.multi_select && texts.iter().any(|text| text.contains(',')) {
                     notes.push(format!(
@@ -514,6 +528,57 @@ mod tests {
         assert_eq!(response["answers"]["Which?"], "A");
         assert_eq!(response["annotations"]["Which?"], json!({"preview":"<a/>","notes":"Attached image: /assets/shot"}));
         assert_eq!(response["attachments"]["Which?"][0]["path"], "/assets/shot");
+    }
+
+    #[test]
+    fn a_single_choice_may_carry_a_note_after_the_option() {
+        // The option stays the exact answer; the note rides beside it, in that order.
+        let claude = request(
+            "AskUserQuestion",
+            json!({"questions":[{"question":"Which?","options":[{"label":"A","preview":"<a/>"},{"label":"B"}]}]}),
+        );
+        let response = encode_answers(&claude, &[answer("Which?", &["A", "but smaller"])], no_files).unwrap();
+        assert_eq!(response["answers"]["Which?"], "A");
+        assert_eq!(response["annotations"]["Which?"], json!({"preview":"<a/>","notes":"but smaller"}));
+        assert!(claude.validate_decision(&ApprovalDecision::Submit { response }).is_ok());
+        // Pick only and note only are unchanged.
+        assert_eq!(encode_answers(&claude, &[answer("Which?", &["B"])], no_files).unwrap()["answers"]["Which?"], "B");
+        assert_eq!(
+            encode_answers(&claude, &[answer("Which?", &["neither, do C"])], no_files).unwrap()["answers"]["Which?"],
+            "neither, do C"
+        );
+        // Two written answers, or a third part, are not an option plus a note.
+        assert!(encode_answers(&claude, &[answer("Which?", &["do C", "or D"])], no_files).is_err());
+        assert!(encode_answers(&claude, &[answer("Which?", &["A", "note", "more"])], no_files).is_err());
+
+        // List-shaped answers keep both parts in order.
+        let codex = request("request_user_input", json!({"questions":[{"id":"c","question":"Which?","options":[{"label":"Blue"}]}]}));
+        assert_eq!(
+            encode_answers(&codex, &[answer("c", &["Blue", "darker"])], no_files).unwrap(),
+            json!({"answers":{"c":{"answers":["Blue","darker"]}}})
+        );
+        let opencode = request("opencode_question", json!({"questions":[{"question":"A?","options":[{"label":"x"}]}]}));
+        assert_eq!(
+            encode_answers(&opencode, &[answer("0", &["x", "with care"])], no_files).unwrap(),
+            json!({"answers":[["x","with care"]]})
+        );
+
+        // Exact questions take no note: no written answer, or a secret.
+        let exact = request(
+            "request_user_input",
+            json!({"questions":[{"id":"c","question":"Which?","isOther":false,"options":[{"label":"Blue"}]}]}),
+        );
+        assert!(encode_answers(&exact, &[answer("c", &["Blue", "darker"])], no_files).is_err());
+        let secret = request(
+            "request_user_input",
+            json!({"questions":[{"id":"c","question":"Which?","isSecret":true,"options":[{"label":"Blue"}]}]}),
+        );
+        assert!(encode_answers(&secret, &[answer("c", &["Blue", "darker"])], no_files).is_err());
+        let cursor = request(
+            CURSOR_QUESTION_TOOL,
+            json!({"questions":[{"id":"scope","prompt":"Which?","options":[{"id":"w","label":"Workspace"}]}]}),
+        );
+        assert!(encode_answers(&cursor, &[answer("scope", &["Workspace", "only here"])], no_files).is_err());
     }
 
     #[test]

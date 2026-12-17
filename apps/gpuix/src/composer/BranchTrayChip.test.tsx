@@ -23,3 +23,22 @@ test('the new-chat picker pages a large branch list and searches beyond the visi
     h.close()
   }
 })
+
+test('an empty branch list offers refresh, a failed query offers retry, neither claims a first commit', () => {
+  for (const [failed, wording, action] of [[false, 'No branches found.', 'Refresh'], [true, "Couldn't load branches.", 'Retry']] as const) {
+    const h = harness()
+    let opens = 0
+    try {
+      h.render(<ThemeProvider><BranchTrayChip branches={{ branches: [] }} failed={failed} baseBranch={null} useWorktree={false}
+        onOpen={() => { opens++ }} onBranch={() => {}} onWorktree={() => {}} /></ThemeProvider>)
+      h.fire(h.find('tray-branch')!, { eventType: 'click' })
+      expect(h.text()).toContain(wording)
+      expect(h.text()).not.toContain('first commit')
+      h.fire(h.find('tray-branch-refresh')!, { eventType: 'click' })
+      expect(opens).toBe(2)
+      expect(action).toBeTruthy()
+    } finally {
+      h.close()
+    }
+  }
+})

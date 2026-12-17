@@ -61,6 +61,16 @@ describe('composed and decomposed spellings', () => {
     expect(findRanges('가', '\u1100\u1161', false)).toEqual([[0, 1]])
     expect(findRanges('\u1100\u1161\u11a8', '각', false)).toEqual([[0, 3]])
   })
+  test('a highlight range widens to the whole grapheme cluster, match count unchanged', () => {
+    // क़ि is one cluster: matching क़ must not leave the vowel sign ि outside.
+    expect(findRanges('क़िताब', 'क़', false)).toEqual([[0, 3]])
+    // A base emoji query covers its skin-tone modifier; a flag and a
+    // zero-width-joiner family highlight whole, never half.
+    expect(findRanges('👍🏽 ok 👍🏽', '👍', false)).toEqual([[0, 4], [8, 12]])
+    expect(findRanges('🇮🇳 flag', '🇮', false)).toEqual([[0, 4]])
+    expect(findRanges('👨‍👩‍👧‍👦 family', '👨', false)).toEqual([[0, 11]])
+    expect(nthMatch('x 👍🏽', '👍', false, 0)).toBe(2)
+  })
 })
 
 describe('jumping to a match in unloaded history', () => {

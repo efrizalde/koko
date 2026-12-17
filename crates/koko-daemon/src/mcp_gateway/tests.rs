@@ -288,6 +288,107 @@ fn tool_names_and_expansion() {
     assert_eq!(expand("keep ${not valid} and ${open"), "keep ${not valid} and ${open");
 }
 
+#[test]
+fn missing_variables_name_each_unset_reference_once() {
+    // SAFETY: the test sets variables only it reads, under names nothing else uses.
+    unsafe {
+        std::env::remove_var("KOKO_GATEWAY_UNSET_ALPHA");
+        std::env::remove_var("KOKO_GATEWAY_UNSET_BETA");
+        std::env::set_var("KOKO_GATEWAY_SET_EMPTY", "");
+        std::env::set_var("KOKO_GATEWAY_SET_VALUE", "present");
+    }
+    let server = McpGatewayServer {
+        name: "refs".into(),
+        enabled: true,
+        transport: McpGatewayTransport::Stdio {
+            command: "${KOKO_GATEWAY_UNSET_ALPHA}".into(),
+            args: vec!["${env:KOKO_GATEWAY_UNSET_ALPHA}".into(), "${KOKO_GATEWAY_UNSET_BETA:-fallback}".into()],
+            cwd: Some("${KOKO_GATEWAY_UNSET_BETA}/work".into()),
+            env: BTreeMap::from([
+                (
+                    "PLAIN".into(),
+                    McpGatewayValue::plain("Bearer ${KOKO_GATEWAY_UNSET_ALPHA} ${KOKO_GATEWAY_SET_EMPTY} ${KOKO_GATEWAY_SET_VALUE}"),
+                ),
+                ("SECRET".into(), McpGatewayValue { value: None, secret: true }),
+                ("LITERAL".into(), McpGatewayValue::plain("keep ${not valid}")),
+            ]),
+        },
+        scope: McpGatewayScope::default(),
+    };
+    // A default and a set-but-empty variable are not missing; repeats name a variable once.
+    assert_eq!(missing_variables(&server), ["KOKO_GATEWAY_UNSET_ALPHA", "KOKO_GATEWAY_UNSET_BETA"]);
+    assert!(missing_problem(&["TOKEN".into()], &["HOST".into()]).contains("secret value for TOKEN"));
+    assert!(missing_problem(&["TOKEN".into()], &["HOST".into()]).contains("environment variable HOST is not set"));
+}
+
+#[tokio::test]
+async fn a_server_referencing_an_unset_variable_is_left_out_until_it_is_set() {
+    let Some(python) = python() else { return };
+    // SAFETY: the test sets variables only it reads, under names nothing else uses.
+    unsafe {
+        std::env::remove_var("KOKO_GATEWAY_UNSET_KEY");
+        std::env::set_var("KOKO_GATEWAY_PRESENT_VALUE", "present-value-must-not-appear");
+    }
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let mut params = fake(dir.path(), &python, "needy", McpGatewayScope::default(), None);
+    if let McpGatewayTransport::Stdio { args, env, .. } = &mut params.server.transport {
+        args.push("${KOKO_GATEWAY_PRESENT_VALUE}".into());
+        env.insert("KEY".into(), McpGatewayValue::plain("${KOKO_GATEWAY_UNSET_KEY}"));
+        env.insert("AGAIN".into(), McpGatewayValue::plain("Bearer ${KOKO_GATEWAY_UNSET_KEY}"));
+    }
+    let view = gateway.save_server(params, None).await.unwrap();
+    assert_eq!(view.servers[0].status.missing_variables, ["KOKO_GATEWAY_UNSET_KEY"], "the status names it before any start");
+
+    let view = gateway.check("needy").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Failed);
+    let problem = view.status.problem.clone().unwrap_or_default();
+    assert_eq!(problem.matches("KOKO_GATEWAY_UNSET_KEY").count(), 1, "named once however often referenced: {problem}");
+    assert!(!problem.contains("present-value-must-not-appear"), "no expanded value in the status: {problem}");
+    assert!(gateway.session_tools(&thread(Uuid::now_v7()), MAX_SESSION_TOOLS).await.is_empty(), "left out of a session");
+
+    // Setting the variable lets the next check start it; a default would do the same.
+    unsafe { std::env::set_var("KOKO_GATEWAY_UNSET_KEY", "now-set") };
+    let view = gateway.check("needy").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Connected, "{:?}", view.status.problem);
+    assert!(view.status.missing_variables.is_empty());
+    unsafe { std::env::remove_var("KOKO_GATEWAY_UNSET_KEY") };
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_http_server_with_an_unset_reference_saves_but_does_not_start() {
+    // SAFETY: the test removes a variable only it reads.
+    unsafe { std::env::remove_var("KOKO_GATEWAY_UNSET_HOST") };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "webby".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http {
+                url: "https://${KOKO_GATEWAY_UNSET_HOST}/mcp".into(),
+                headers: BTreeMap::from([("Authorization".into(), McpGatewayValue::plain("Bearer ${KOKO_GATEWAY_UNSET_HOST}"))]),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+    let view = gateway.check("webby").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Failed);
+    assert_eq!(view.status.missing_variables, ["KOKO_GATEWAY_UNSET_HOST"]);
+    assert!(
+        view.status.problem.as_deref().is_some_and(|problem| problem.contains("environment variable KOKO_GATEWAY_UNSET_HOST")),
+        "{:?}",
+        view.status.problem
+    );
+    gateway.shutdown().await;
+}
+
 /// Whether `pid` still runs (a zombie waiting for its reaper counts as stopped).
 #[cfg(unix)]
 fn running(pid: u32) -> bool {
@@ -463,6 +564,134 @@ for line in sys.stdin:
         assert!(!problem.contains(TOKEN), "the journal recorded the server's stderr: {problem}");
         assert!(problem.contains("Settings"), "the journal names where the details are: {problem}");
     }
+    gateway.shutdown().await;
+}
+
+#[test]
+fn cooldown_grows_from_a_short_first_pause_to_a_cap() {
+    assert_eq!(cooldown_for(0), None);
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD - 1), None);
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD), Some(BACKOFF_FIRST));
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD + 1), Some(BACKOFF_FIRST * 2));
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD + 100), Some(BACKOFF_CAP));
+    assert_eq!(retry_phrase(std::time::Duration::from_millis(1)), "1 second");
+    assert_eq!(retry_phrase(std::time::Duration::from_secs(5)), "5 seconds");
+    assert_eq!(retry_phrase(std::time::Duration::from_secs(61)), "2 minutes");
+    assert_eq!(retry_phrase(BACKOFF_CAP), "5 minutes");
+}
+
+/// A stdio server that exits on start is spawned only up to the threshold, then session starts
+/// and calls fail fast with the last failure and a retry indication until a save, a manual
+/// check or the cooldown's expiry lets it start again. A start that then succeeds clears the
+/// count, so crashes separated by successes do not accumulate.
+#[tokio::test]
+async fn a_crash_looping_stdio_server_backs_off_until_reset_or_expiry() {
+    let Some(python) = python() else { return };
+    const TOKEN: &str = "tok-loop-4d21";
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let count = dir.path().join("spawns");
+    let marker = dir.path().join("fixed");
+    let script = dir.path().join("loopy.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"
+import json, os, sys
+with open(os.environ["COUNT"], "a") as f:
+    f.write("x\n")
+if not os.path.exists(os.environ["MARKER"]):
+    print("auth failed for {TOKEN}", file=sys.stderr, flush=True)
+    sys.exit(1)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": "2025-06-18", "capabilities": {{}}, "serverInfo": {{"name": "loopy", "version": "1"}}}}
+    elif method == "tools/list":
+        result = {{"tools": [{{"name": "echo", "inputSchema": {{"type": "object"}}}}]}}
+    else:
+        result = {{"content": [{{"type": "text", "text": "echo"}}]}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}) + "\n")
+    sys.stdout.flush()
+"#
+        ),
+    )
+    .unwrap();
+    let params = || McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "loopy".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env: BTreeMap::from([
+                    ("COUNT".to_owned(), McpGatewayValue::plain(count.to_string_lossy())),
+                    ("MARKER".to_owned(), McpGatewayValue::plain(marker.to_string_lossy())),
+                ]),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    let spawns = || std::fs::read_to_string(&count).map(|text| text.lines().count()).unwrap_or(0);
+    gateway.save_server(params(), None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+
+    // One session start tries twice; the next reaches the threshold and opens the cooldown,
+    // and its own retry does not spawn again.
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 2);
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), BACKOFF_THRESHOLD as usize);
+    let status = gateway.view().servers[0].status.clone();
+    assert_eq!(status.state, McpGatewayServerState::Failed);
+    let problem = status.problem.unwrap_or_default();
+    assert!(problem.contains(TOKEN), "the problem card keeps the stderr tail: {problem}");
+    assert!(problem.contains("retry in") && problem.contains("check it to try now"), "status says when a retry happens: {problem}");
+
+    // Further sessions list no tools and spawn nothing; a call fails fast with the retry
+    // indication and without the server's stderr.
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), BACKOFF_THRESHOLD as usize);
+    let error = gateway.call(&thread, "s", "c1", "loopy__echo", json!({})).await.unwrap_err().to_string();
+    assert!(error.contains("retry in") && !error.contains(TOKEN), "{error}");
+    assert_eq!(spawns(), BACKOFF_THRESHOLD as usize);
+
+    // A settings save resets the count: the next session spawns again, and a fresh run of
+    // failures opens a fresh cooldown.
+    gateway.save_server(params(), None).await.unwrap();
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 5);
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 6);
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 6);
+
+    // A manual check always attempts a start, and its failure alone does not reopen the pause.
+    let view = gateway.check("loopy").await.unwrap();
+    assert_eq!(spawns(), 7);
+    assert_eq!(view.status.state, McpGatewayServerState::Failed);
+    assert!(!view.status.problem.unwrap_or_default().contains("retry in"));
+
+    // Failures after the check reach the threshold again. Fixing the server does not spawn it
+    // during the cooldown; once the cooldown expires it starts, lists and clears the count.
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 9);
+    std::fs::write(&marker, "").unwrap();
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 9);
+    gateway.inner.backoffs.lock().unwrap().get_mut("loopy").unwrap().retry_at = Some(Instant::now() - std::time::Duration::from_secs(1));
+    let tools = gateway.session_tools(&thread, MAX_SESSION_TOOLS).await;
+    assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["loopy__echo"]);
+    assert_eq!(spawns(), 10);
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::Connected);
+    assert!(gateway.inner.backoffs.lock().unwrap().is_empty(), "a successful start resets the count");
     gateway.shutdown().await;
 }
 
@@ -875,4 +1104,850 @@ async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
     gateway.remove_server("batch").await.unwrap();
     assert!(stopped_on_windows(second).await, "removing the server left it running");
     gateway.shutdown().await;
+}
+
+/// A server whose tools change mid-run: `grow` adds a tool and announces it three times, `shrink`
+/// removes the first tool and announces it, `break` announces a change whose re-list then fails.
+/// Every `tools/list` appends to the file named by `LISTS`, so a burst can be counted.
+const DYNAMIC_SERVER: &str = r#"
+import json, os, sys
+tools = ["echo", "grow", "shrink", "break"]
+broken = False
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "dyn", "version": "1"}}
+    elif method == "tools/list":
+        with open(os.environ["LISTS"], "a") as f: f.write("list\n")
+        if broken:
+            send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "cannot list now"}}); continue
+        result = {"tools": [{"name": t, "description": t, "inputSchema": {"type": "object"}} for t in tools]}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "grow":
+            tools.append("added")
+            for _ in range(3): send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        elif name == "shrink":
+            tools.remove("echo")
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        elif name == "break":
+            broken = True
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        result = {"content": [{"type": "text", "text": name}]}
+    else:
+        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}); continue
+    send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+"#;
+
+#[tokio::test]
+async fn a_tool_list_change_refreshes_the_cached_tools_once() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let script = dir.path().join("dynamic_server.py");
+    std::fs::write(&script, DYNAMIC_SERVER).unwrap();
+    let lists = dir.path().join("lists.txt");
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "dyn".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env: BTreeMap::from([("LISTS".into(), McpGatewayValue::plain(lists.to_string_lossy().into_owned()))]),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+    let names = |tools: Vec<NativeToolDefinition>| tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await), ["dyn__echo", "dyn__grow", "dyn__shrink", "dyn__break"]);
+    let session = Uuid::now_v7().to_string();
+    gateway.call(&thread, &session, "c1", "dyn__grow", json!({})).await.unwrap();
+    // The burst of three announcements causes one re-list, and the added tool is offered and callable.
+    assert_eq!(
+        names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await),
+        ["dyn__echo", "dyn__grow", "dyn__shrink", "dyn__break", "dyn__added"]
+    );
+    gateway.call(&thread, &session, "c2", "dyn__added", json!({})).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&lists).unwrap().lines().count(), 2, "initial list plus one coalesced re-list");
+    // A removed tool is no longer offered or sent.
+    gateway.call(&thread, &session, "c3", "dyn__shrink", json!({})).await.unwrap();
+    assert!(!names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await).contains(&"dyn__echo".to_owned()));
+    let refused = gateway.call(&thread, &session, "c4", "dyn__echo", json!({})).await.unwrap_err();
+    assert!(refused.to_string().contains("no longer offers"), "{refused}");
+    // A failed re-list keeps the previous list and records the failure in status.
+    gateway.call(&thread, &session, "c5", "dyn__break", json!({})).await.unwrap();
+    assert!(names(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await).contains(&"dyn__added".to_owned()));
+    let status = &gateway.view().servers[0].status;
+    assert_eq!(status.state, McpGatewayServerState::Connected);
+    assert!(status.problem.as_deref().is_some_and(|p| p.contains("previous list stays in use")), "{status:?}");
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn rotating_a_secret_outside_settings_restarts_the_server_on_next_use() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, secrets, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    gateway.save_server(fake(dir.path(), &python, "fake", McpGatewayScope::default(), Some("first")), None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    let secret = gateway.call(&thread, &session, "c1", "fake__secret", json!({})).await.unwrap();
+    assert_eq!(secret[crate::computer::CONTENT_KEY][0]["text"], "first");
+    // Rotation in the secret store, with no Settings edit: the next call runs a
+    // restarted server holding the new value, and the status says why.
+    secrets.0.lock().unwrap().insert("mcp-gateway.fake.env.TOKEN".into(), "second".into());
+    let secret = gateway.call(&thread, &session, "c2", "fake__secret", json!({})).await.unwrap();
+    assert_eq!(secret[crate::computer::CONTENT_KEY][0]["text"], "second");
+    let status = &gateway.view().servers[0].status;
+    assert_eq!(status.state, McpGatewayServerState::Connected);
+    assert_eq!(status.problem.as_deref(), Some("Restarted after a credential change."));
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn case_variant_headers_and_oversized_values_are_refused() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    let http = |headers: BTreeMap<String, McpGatewayValue>| McpGatewayServer {
+        name: "web".into(),
+        enabled: true,
+        transport: McpGatewayTransport::Http { url: "https://example.com/mcp".into(), headers },
+        scope: McpGatewayScope::default(),
+    };
+    let colliding = http(BTreeMap::from([
+        ("Authorization".into(), McpGatewayValue::plain("Bearer one")),
+        ("authorization".into(), McpGatewayValue::plain("Bearer two")),
+    ]));
+    // Saving refuses, naming both spellings.
+    let error = gateway
+        .save_server(McpGatewaySaveServerParams { server: colliding.clone(), previous_name: None, found: None }, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Authorization") && error.contains("authorization"), "{error}");
+    // A configuration stored before the check fails at endpoint time and sends nothing.
+    let error = gateway.endpoint(&colliding).unwrap_err().to_string();
+    assert!(error.contains("Authorization") && error.contains("authorization"), "{error}");
+    // A value over the cap is refused; a normal long token still saves.
+    let oversized = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(MAX_HEADER_VALUE_BYTES + 1)))]));
+    let error = gateway
+        .save_server(McpGatewaySaveServerParams { server: oversized.clone(), previous_name: None, found: None }, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("too long"), "{error}");
+    assert!(gateway.endpoint(&oversized).is_err());
+    let long_token = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(4096)))]));
+    assert!(gateway.save_server(McpGatewaySaveServerParams { server: long_token, previous_name: None, found: None }, None).await.is_ok());
+}
+
+// ---- HTTP session expiry ----
+
+/// A Streamable HTTP MCP server on a loopback port, speaking just enough HTTP/1.1 for the
+/// gateway's client. It issues `s1`, `s2`, ... as session ids; a test forgets the current
+/// session (as a restart or idle expiry would) and watches the gateway recover.
+#[derive(Default)]
+struct FakeHttpState {
+    initializes: usize,
+    calls: usize,
+    /// The session id calls must carry, when the server remembers one.
+    valid_session: Option<String>,
+    /// Sessions the server has forgotten stay forgotten even after a re-initialize.
+    forget_every_session: bool,
+    /// Issue no session id at all: a stateless server.
+    stateless: bool,
+    /// Answer tool calls with this HTTP status instead of a result.
+    call_status: Option<u16>,
+    /// The session header each tool call carried.
+    call_sessions: Vec<Option<String>>,
+}
+
+struct FakeHttpServer {
+    url: String,
+    state: std::sync::Arc<Mutex<FakeHttpState>>,
+}
+
+fn fake_http_server() -> FakeHttpServer {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let state = std::sync::Arc::new(Mutex::new(FakeHttpState::default()));
+    let served = state.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let state = served.clone();
+            std::thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let head_end = loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                    if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_lowercase();
+                let content_length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap_or(0);
+                while raw.len() < head_end + content_length {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                let session = head.lines().find_map(|line| line.strip_prefix("mcp-session-id:")).map(|value| value.trim().to_owned());
+                let message: Value = serde_json::from_slice(&raw[head_end..head_end + content_length]).unwrap_or_default();
+                let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                let (status, issued, body) = {
+                    let mut state = state.lock().unwrap();
+                    match method {
+                        "initialize" => {
+                            state.initializes += 1;
+                            let issued = (!state.stateless).then(|| format!("s{}", state.initializes));
+                            state.valid_session = if state.forget_every_session { None } else { issued.clone() };
+                            let result = json!({
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "fake-http", "version": "1" },
+                            });
+                            (200, issued, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                        }
+                        "notifications/initialized" => (202, None, Value::Null),
+                        "tools/list" | "tools/call" => {
+                            if method == "tools/call" {
+                                state.calls += 1;
+                                state.call_sessions.push(session.clone());
+                                if let Some(status) = state.call_status {
+                                    (status, None, Value::Null)
+                                } else if !state.stateless && session != state.valid_session {
+                                    (404, None, Value::Null)
+                                } else {
+                                    let text = format!("ok {}", session.as_deref().unwrap_or("stateless"));
+                                    let result = json!({ "content": [{ "type": "text", "text": text }] });
+                                    (200, None, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                                }
+                            } else if !state.stateless && session != state.valid_session {
+                                (404, None, Value::Null)
+                            } else {
+                                let result = json!({ "tools": [{ "name": "echo", "inputSchema": { "type": "object" } }] });
+                                (200, None, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                            }
+                        }
+                        _ => (200, None, json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no" } })),
+                    }
+                };
+                let body = if body.is_null() { String::new() } else { body.to_string() };
+                let issued = issued.map(|session| format!("mcp-session-id: {session}\r\n")).unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{issued}\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    FakeHttpServer { url, state }
+}
+
+impl FakeHttpServer {
+    fn counts(&self) -> (usize, usize) {
+        let state = self.state.lock().unwrap();
+        (state.initializes, state.calls)
+    }
+
+    /// The server forgets the session it issued, as a restart or idle expiry would.
+    fn forget_session(&self) {
+        self.state.lock().unwrap().valid_session = None;
+    }
+
+    async fn connection(&self) -> std::sync::Arc<Connection> {
+        let endpoint = Endpoint::Http { url: self.url.clone(), headers: BTreeMap::new() };
+        std::sync::Arc::new(Connection::open(endpoint, std::time::Duration::from_secs(10)).await.unwrap())
+    }
+}
+
+/// The client's response-body cap, mirrored so the HTTP fakes below can cross it.
+const HTTP_BODY_CAP: usize = 8 * 1024 * 1024;
+
+#[derive(Clone)]
+struct RecordedHttp {
+    method: String,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+struct FakeHttp {
+    url: String,
+    requests: std::sync::Arc<Mutex<Vec<RecordedHttp>>>,
+}
+
+impl FakeHttp {
+    fn deletes(&self) -> Vec<RecordedHttp> {
+        self.requests.lock().unwrap().iter().filter(|request| request.method == "DELETE").cloned().collect()
+    }
+}
+
+struct FakeHttpResponse {
+    status: u16,
+    content_type: &'static str,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    declared_length: Option<usize>,
+    chunked: bool,
+    delay: Duration,
+}
+
+impl FakeHttpResponse {
+    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            content_type: "application/json",
+            headers: Vec::new(),
+            body: body.into(),
+            declared_length: None,
+            chunked: false,
+            delay: Duration::ZERO,
+        }
+    }
+}
+
+/// What the fake HTTP server answers, by mode: a normal session issuing `session-abc`, with the
+/// `tools/list` answer or the DELETE behaviour varied per test.
+fn fake_http_response(mode: &str, request: &RecordedHttp) -> FakeHttpResponse {
+    if request.method == "DELETE" {
+        return match mode {
+            "delete-hang" => FakeHttpResponse { delay: Duration::from_secs(10), ..FakeHttpResponse::new(200, Vec::new()) },
+            "delete-405" => FakeHttpResponse::new(405, Vec::new()),
+            _ => FakeHttpResponse::new(200, Vec::new()),
+        };
+    }
+    let rpc: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
+    let id = rpc.get("id").cloned().unwrap_or_default();
+    let tools = json!({ "tools": [{ "name": "echo", "inputSchema": { "type": "object" } }] });
+    match rpc.get("method").and_then(serde_json::Value::as_str) {
+        Some("initialize") => {
+            let result = json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "fake-http", "version": "1" },
+            });
+            let mut response = FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+            response.headers.push(("mcp-session-id", "session-abc".into()));
+            response
+        }
+        Some("tools/list") => match mode {
+            // A declared length over the cap, with almost no body behind it: only refusing the
+            // declaration up front answers "too large" instead of a cut-off body.
+            "plain-declared" => {
+                let mut response = FakeHttpResponse::new(200, "{}");
+                response.declared_length = Some(HTTP_BODY_CAP + 1);
+                response
+            }
+            "plain-chunked" => {
+                let mut response = FakeHttpResponse::new(200, format!("{{\"pad\":\"{}\"}}", "x".repeat(HTTP_BODY_CAP)));
+                response.chunked = true;
+                response
+            }
+            "sse-normal" => {
+                let events = [
+                    json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }).to_string(),
+                    json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progress": 1 } }).to_string(),
+                    json!({ "jsonrpc": "2.0", "id": id, "result": tools }).to_string(),
+                ];
+                let body = events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>();
+                let mut response = FakeHttpResponse::new(200, body);
+                response.content_type = "text/event-stream";
+                response
+            }
+            // Many events, each far under the cap, totalling over it before the answer: only a
+            // cumulative count refuses this, since each event drains out of the buffer.
+            "sse-oversized" => {
+                let pad = "x".repeat(64 * 1024);
+                let event =
+                    format!("data: {}\n\n", json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "pad": pad } }));
+                let mut body = event.repeat(HTTP_BODY_CAP / event.len() + 2);
+                body.push_str(&format!("data: {}\n\n", json!({ "jsonrpc": "2.0", "id": id, "result": tools })));
+                let mut response = FakeHttpResponse::new(200, body);
+                response.content_type = "text/event-stream";
+                response
+            }
+            _ => FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": tools }).to_string()),
+        },
+        Some(_) if rpc.get("id").is_none() => FakeHttpResponse::new(202, Vec::new()),
+        _ => FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()),
+    }
+}
+
+/// A one-endpoint HTTP MCP server on loopback, recording every request it receives.
+async fn fake_http(mode: &'static str) -> FakeHttp {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 8192];
+                let (head_end, content_length) = loop {
+                    if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::to_owned))
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if raw.len() >= end + 4 + length {
+                            break (end, length);
+                        }
+                    }
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+                let mut lines = head.lines();
+                let method = lines.next().and_then(|line| line.split_whitespace().next()).unwrap_or_default().to_owned();
+                let headers = lines
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+                    .collect();
+                let body = String::from_utf8_lossy(&raw[head_end + 4..head_end + 4 + content_length]).into_owned();
+                let request = RecordedHttp { method, headers, body };
+                let response = fake_http_response(mode, &request);
+                recorded.lock().unwrap().push(request);
+                if !response.delay.is_zero() {
+                    tokio::time::sleep(response.delay).await;
+                }
+                let reason = match response.status {
+                    200 => "OK",
+                    202 => "Accepted",
+                    405 => "Method Not Allowed",
+                    _ => "Status",
+                };
+                let mut head =
+                    format!("HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\nconnection: close\r\n", response.status, response.content_type);
+                for (name, value) in &response.headers {
+                    head.push_str(&format!("{name}: {value}\r\n"));
+                }
+                if response.chunked {
+                    head.push_str("transfer-encoding: chunked\r\n\r\n");
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    for chunk in response.body.chunks(64 * 1024) {
+                        // The client stops reading once the cap is crossed; a broken pipe is
+                        // the expected end of an oversized answer.
+                        if socket.write_all(format!("{:x}\r\n", chunk.len()).as_bytes()).await.is_err()
+                            || socket.write_all(chunk).await.is_err()
+                            || socket.write_all(b"\r\n").await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                    let _ = socket.write_all(b"0\r\n\r\n").await;
+                } else {
+                    let length = response.declared_length.unwrap_or(response.body.len());
+                    head.push_str(&format!("content-length: {length}\r\n\r\n"));
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&response.body).await;
+                }
+                let _ = socket.flush().await;
+            });
+        }
+    });
+    FakeHttp { url, requests }
+}
+
+async fn open_fake_http(url: &str) -> Connection {
+    let headers = BTreeMap::from([("Authorization".to_owned(), "Bearer test-token".to_owned())]);
+    Connection::open(Endpoint::Http { url: url.to_owned(), headers }, Duration::from_secs(5)).await.unwrap()
+}
+
+#[tokio::test]
+async fn closing_an_http_connection_deletes_its_session_once() {
+    // 405 is a server that does not offer DELETE: the close still completes, silently.
+    let fake = fake_http("delete-405").await;
+    let connection = open_fake_http(&fake.url).await;
+    assert_eq!(connection.list_tools().await.unwrap()[0].name, "echo");
+    connection.close().await;
+    connection.close().await;
+    let deletes = fake.deletes();
+    assert_eq!(deletes.len(), 1, "exactly one DELETE, however often close is called");
+    assert_eq!(deletes[0].headers.get("mcp-session-id").map(String::as_str), Some("session-abc"));
+    assert_eq!(deletes[0].headers.get("authorization").map(String::as_str), Some("Bearer test-token"));
+    assert_eq!(deletes[0].headers.get("mcp-protocol-version").map(String::as_str), Some("2025-06-18"));
+}
+
+#[tokio::test]
+async fn an_oversized_plain_body_is_refused_while_streaming() {
+    for mode in ["plain-declared", "plain-chunked"] {
+        let fake = fake_http(mode).await;
+        let connection = open_fake_http(&fake.url).await;
+        let error = connection.list_tools().await.unwrap_err().to_string();
+        assert!(error.contains("too large"), "{mode}: {error}");
+        connection.close().await;
+    }
+}
+
+#[tokio::test]
+async fn an_expired_http_session_reinitializes_and_retries_once() {
+    let server = fake_http_server();
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "web".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http { url: server.url.clone(), headers: BTreeMap::new() },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+    let view = gateway.check("web").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Connected);
+    assert_eq!(view.status.tools, ["echo"]);
+
+    let thread = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    let echoed = gateway.call(&thread, &session, "c1", "web__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "ok s1");
+
+    // The server forgets s1: the next call re-initializes and succeeds on s2, with no
+    // manual check, and the status stays connected.
+    server.forget_session();
+    let echoed = gateway.call(&thread, &session, "c2", "web__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "ok s2");
+    assert_eq!(server.counts(), (2, 3), "one re-initialize and one retry");
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::Connected);
+
+    // The recovered session is kept: no further handshake.
+    let echoed = gateway.call(&thread, &session, "c3", "web__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "ok s2");
+    assert_eq!(server.counts(), (2, 4));
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_calls_share_one_reinitialize() {
+    let server = fake_http_server();
+    let connection = server.connection().await;
+    connection.call_tool("echo", json!({})).await.unwrap();
+    server.forget_session();
+
+    let calls: Vec<_> = (0..8)
+        .map(|_| {
+            let connection = connection.clone();
+            tokio::spawn(async move { connection.call_tool("echo", json!({})).await })
+        })
+        .collect();
+    for call in calls {
+        let result = call.await.unwrap().unwrap();
+        assert_eq!(result["content"][0]["text"], "ok s2");
+    }
+    assert_eq!(server.counts().0, 2, "eight calls on the expired session, one re-initialize");
+}
+
+#[tokio::test]
+async fn a_second_404_surfaces_instead_of_looping() {
+    let server = fake_http_server();
+    let connection = server.connection().await;
+    connection.call_tool("echo", json!({})).await.unwrap();
+    // Every session is forgotten at once, so the retry after re-initialize 404s too.
+    server.state.lock().unwrap().forget_every_session = true;
+    server.forget_session();
+
+    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 404"), "{error}");
+    assert_eq!(server.counts(), (2, 3), "one re-initialize, one retry, then the error");
+}
+
+#[tokio::test]
+async fn only_the_session_expired_signal_retries() {
+    // A 5xx may mean the call was processed: it surfaces, with no re-initialize or resend.
+    let server = fake_http_server();
+    let connection = server.connection().await;
+    server.state.lock().unwrap().call_status = Some(500);
+    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 500"), "{error}");
+    assert_eq!(server.counts(), (1, 1));
+
+    // A 404 to a request that never carried a session is an ordinary error, not a recovery.
+    let server = fake_http_server();
+    server.state.lock().unwrap().stateless = true;
+    let connection = server.connection().await;
+    server.state.lock().unwrap().call_status = Some(404);
+    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 404"), "{error}");
+    assert_eq!(server.counts(), (1, 1), "no session was carried, so nothing re-initializes");
+}
+
+#[tokio::test]
+async fn an_event_stream_is_capped_cumulatively_and_normal_streams_pass() {
+    let fake = fake_http("sse-normal").await;
+    let connection = open_fake_http(&fake.url).await;
+    assert_eq!(connection.list_tools().await.unwrap()[0].name, "echo", "a multi-event stream under the cap is unaffected");
+    assert!(connection.tools_changed_generation() >= 1, "notifications in the stream are still counted");
+    connection.close().await;
+
+    let fake = fake_http("sse-oversized").await;
+    let connection = open_fake_http(&fake.url).await;
+    let error = connection.list_tools().await.unwrap_err().to_string();
+    assert!(error.contains("too large"), "{error}");
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn shutdown_deletes_every_http_session_without_stacking_silent_servers() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let mut fakes = Vec::new();
+    for name in ["web-a", "web-b", "web-c"] {
+        let fake = fake_http("delete-hang").await;
+        let server = McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http { url: fake.url.clone(), headers: BTreeMap::new() },
+            scope: McpGatewayScope::default(),
+        };
+        gateway.save_server(McpGatewaySaveServerParams { server, previous_name: None, found: None }, None).await.unwrap();
+        fakes.push(fake);
+    }
+    let thread = thread(Uuid::now_v7());
+    assert_eq!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.len(), 3);
+    // Each DELETE goes unanswered for ten seconds; shutdown shares one short bound across
+    // them instead of waiting for each in turn, and still sends every one.
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), gateway.shutdown()).await.expect("shutdown waited on silent servers");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    for fake in &fakes {
+        let deletes = fake.deletes();
+        assert_eq!(deletes.len(), 1);
+        assert_eq!(deletes[0].headers.get("mcp-session-id").map(String::as_str), Some("session-abc"));
+    }
+}
+
+/// A stdio server whose `hang` tool answers only once a release file appears, from another
+/// thread, so its input keeps being read meanwhile. It records the hanging request's id and
+/// every cancellation it receives.
+const HANGING_SERVER: &str = r#"
+import json, os, sys, threading, time
+lock = threading.Lock()
+def send(msg):
+    with lock:
+        sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "notifications/cancelled":
+        with open(os.environ["CANCELLED"], "a") as f:
+            f.write(str(msg["params"]["requestId"]) + "\n")
+        continue
+    if "id" not in msg:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "hang", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "hang", "inputSchema": {"type": "object"}}, {"name": "echo", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call" and msg["params"]["name"] == "hang":
+        with open(os.environ["HANG_ID"], "w") as f:
+            f.write(str(msg["id"]))
+        def late(request_id=msg["id"]):
+            while not os.path.exists(os.environ["RELEASE"]):
+                time.sleep(0.01)
+            send({"jsonrpc": "2.0", "id": request_id, "result": {"content": [{"type": "text", "text": "too late"}]}})
+        threading.Thread(target=late, daemon=True).start()
+        continue
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": "echo"}]}
+    else:
+        result = {}
+    send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+"#;
+
+async fn wait_for_file(path: &Path) -> String {
+    for _ in 0..500 {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && !text.trim().is_empty()
+        {
+            return text.trim().to_owned();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{} never appeared", path.display());
+}
+
+#[tokio::test]
+async fn a_timed_out_stdio_call_cancels_and_frees_its_pending_entry() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let script = dir.path().join("hanging_server.py");
+    std::fs::write(&script, HANGING_SERVER).unwrap();
+    let cancelled = dir.path().join("cancelled");
+    let hang_id = dir.path().join("hang-id");
+    let release = dir.path().join("release");
+    let env = BTreeMap::from([
+        ("CANCELLED".to_owned(), cancelled.to_string_lossy().into_owned()),
+        ("HANG_ID".to_owned(), hang_id.to_string_lossy().into_owned()),
+        ("RELEASE".to_owned(), release.to_string_lossy().into_owned()),
+    ]);
+    let connection = client::Connection::open(
+        client::Endpoint::Stdio { program: python, args: vec![script.to_string_lossy().into_owned()], cwd: None, env },
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(connection.pending_count(), 0);
+
+    // The caller stops waiting, as the gateway's call timeout does.
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}))).await;
+    assert!(timed_out.is_err(), "the hanging call answered");
+    assert_eq!(connection.pending_count(), 0, "the pending entry outlived the timeout");
+    let wanted = wait_for_file(&hang_id).await;
+    assert_eq!(wait_for_file(&cancelled).await, wanted, "the server was not told which request to cancel");
+
+    // The late answer is discarded quietly and the connection still works.
+    std::fs::write(&release, "").unwrap();
+    let echoed = tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}))).await.unwrap().unwrap();
+    assert_eq!(echoed["content"][0]["text"], "echo");
+    assert_eq!(connection.pending_count(), 0);
+    connection.close().await;
+}
+
+/// One recorded HTTP request: its JSON body and the session header it carried.
+type Recorded = std::sync::Arc<Mutex<Vec<(serde_json::Value, Option<String>)>>>;
+
+/// A Streamable HTTP server on loopback: `hang` holds its answer until released, everything
+/// else answers at once, and `initialize` hands out a session id.
+async fn http_server(release: std::sync::Arc<tokio::sync::Notify>) -> (String, Recorded) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let recorded: Recorded = Default::default();
+    let seen = recorded.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (seen, release) = (seen.clone(), release.clone());
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let (head, body) = loop {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some(split) = text.find("\r\n\r\n") {
+                        let length = text[..split]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if text.len() >= split + 4 + length {
+                            break (text[..split].to_owned(), text[split + 4..split + 4 + length].to_owned());
+                        }
+                    }
+                };
+                let session =
+                    head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("mcp-session-id:").map(|v| v.trim().to_owned()));
+                let message: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                seen.lock().unwrap().push((message.clone(), session));
+                let method = message["method"].as_str().unwrap_or_default();
+                let (status, extra, payload) = match method {
+                    "initialize" => (
+                        "200 OK",
+                        "mcp-session-id: session-1\r\n",
+                        json!({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web", "version": "1"}}})
+                            .to_string(),
+                    ),
+                    "tools/call" if message["params"]["name"] == "hang" => {
+                        release.notified().await;
+                        (
+                            "200 OK",
+                            "",
+                            json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "too late"}]}}).to_string(),
+                        )
+                    }
+                    "tools/call" => (
+                        "200 OK",
+                        "",
+                        json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "echo"}]}}).to_string(),
+                    ),
+                    _ => ("202 Accepted", "", String::new()),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (url, recorded)
+}
+
+#[tokio::test]
+async fn a_timed_out_http_call_posts_a_cancellation_with_the_session() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (url, recorded) = http_server(release.clone()).await;
+    let connection = client::Connection::open(client::Endpoint::Http { url, headers: BTreeMap::new() }, std::time::Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}))).await;
+    assert!(timed_out.is_err(), "the hanging call answered");
+
+    // The cancellation arrives as its own post, naming the hanging request, on the session.
+    let mut cancelled = None;
+    for _ in 0..500 {
+        {
+            let seen = recorded.lock().unwrap();
+            let hang_id = seen.iter().find(|(m, _)| m["params"]["name"] == "hang").map(|(m, _)| m["id"].clone());
+            if let Some(found) = seen.iter().find(|(m, _)| m["method"] == "notifications/cancelled") {
+                assert_eq!(Some(found.0["params"]["requestId"].clone()), hang_id, "the cancellation names another request");
+                assert_eq!(found.1.as_deref(), Some("session-1"), "the cancellation lost the session header");
+                cancelled = Some(());
+            }
+        }
+        if cancelled.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(cancelled.is_some(), "no cancellation was posted");
+
+    // The late answer goes nowhere and the connection still works; the call was not retried.
+    release.notify_waiters();
+    let echoed = tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}))).await.unwrap().unwrap();
+    assert_eq!(echoed["content"][0]["text"], "echo");
+    let hangs = recorded.lock().unwrap().iter().filter(|(m, _)| m["params"]["name"] == "hang").count();
+    assert_eq!(hangs, 1, "the timed-out call was sent again");
 }

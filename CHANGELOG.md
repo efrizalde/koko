@@ -1,5 +1,76 @@
 # Versions and what shipped
 
+### Stable 0.2.9 · 2026-12-17
+
+Steer now reports what it actually did, palette thread results filter by machine, the Projects header can mark all as read, and settings can find a shortcut by pressing its chord. A failed rename keeps the typed name open for retry, a single-choice question can carry an option plus a note, each question opens at the top of its body, the focus ring stays visible on accent-filled controls, pasted links survive plain text with list markers, the PR card drops its redundant Open button, context menus cap at the window width, files open in a new kept tab from the tree menu, and collapsed code shows its hidden line count. Command chips show PowerShell pipeline receivers, search highlights never split a grapheme cluster, late subagent reports open as their own response, and retry warnings merge with recovered reconnects cleared. On mobile, confirmed archive and restore update the startup cache at once, leaving the app no longer pauses a queued message, and away machines stop claiming retry or sync. Underneath, a project id that matches no project is refused, a revoked device stops retrying and drops its key while staying visible, the Mermaid worker is embedded in desktop builds, deleted threads stay deleted, backslash traversal is rejected at the landing resolver, late results stay scoped to their thread, draft, and account, confirmed moves survive stale list reads, device-session HTTP requests hold until sign-in completes, and the session endpoint refuses browser origins and non-loopback peers. Concurrent approval answers settle once with credential detail redacted, and the MCP gateway cancels timed-out requests, ends HTTP sessions with DELETE while capping bodies as they stream, and re-initializes an expired HTTP session once.
+
+- [Report what steer now actually did](https://github.com/efrizalde/koko/pull/927)
+- [Show PowerShell pipeline receivers in command chips](https://github.com/efrizalde/koko/pull/928)
+- [Filter thread results by machine in the palette](https://github.com/efrizalde/koko/pull/929)
+- [Refuse a project id that matches no project](https://github.com/efrizalde/koko/pull/930)
+- [Mark all as read from the desktop Projects header](https://github.com/efrizalde/koko/pull/931)
+- [Find a shortcut by pressing its chord](https://github.com/efrizalde/koko/pull/932)
+- [Keep the typed name open for retry after a failed save](https://github.com/efrizalde/koko/pull/933)
+- [Let a single-choice question carry an option plus a note](https://github.com/efrizalde/koko/pull/934)
+- [Keep the focus ring visible on accent-filled controls](https://github.com/efrizalde/koko/pull/935)
+- [Restore pasted links when the plain text carries list markers](https://github.com/efrizalde/koko/pull/936)
+- [Remove the redundant Open button from the PR card](https://github.com/efrizalde/koko/pull/937)
+- [Open each question at the top of its body](https://github.com/efrizalde/koko/pull/939)
+- [A revoked device stops retrying, drops its key, and stays visible](https://github.com/efrizalde/koko/pull/940)
+- [Embed the Mermaid worker in desktop builds](https://github.com/efrizalde/koko/pull/941)
+- [Deleted threads stay deleted and released requests stop needing attention](https://github.com/efrizalde/koko/pull/942)
+- [Confirmed archive and restore update the startup cache at once](https://github.com/efrizalde/koko/pull/943)
+- [Add the redundancy-aware design judgment principle](https://github.com/efrizalde/koko/pull/945)
+- [Reject backslash traversal at the landing resolver](https://github.com/efrizalde/koko/pull/946)
+- [Scope late results to their thread, draft, and account](https://github.com/efrizalde/koko/pull/947)
+- [Leaving the app no longer pauses a queued message](https://github.com/efrizalde/koko/pull/948)
+- [Open a file in a new kept tab from the tree menu](https://github.com/efrizalde/koko/pull/949)
+- [Stop claiming retry or sync for away machines](https://github.com/efrizalde/koko/pull/950)
+- [Search highlights never split a grapheme cluster](https://github.com/efrizalde/koko/pull/951)
+- [Cap context menus at the window width](https://github.com/efrizalde/koko/pull/952)
+- [Hold device-session HTTP requests until sign-in completes](https://github.com/efrizalde/koko/pull/953)
+- [Keep confirmed moves over stale list reads](https://github.com/efrizalde/koko/pull/954)
+- [Refuse browser origins and non-loopback peers at the session endpoint](https://github.com/efrizalde/koko/pull/955)
+- [Open late subagent reports as their own response](https://github.com/efrizalde/koko/pull/956)
+- [Cancel a timed-out MCP gateway request and free its pending entry](https://github.com/efrizalde/koko/pull/957)
+- [Merge retry warnings and clear recovered reconnects](https://github.com/efrizalde/koko/pull/958)
+- [Settle concurrent approval answers once and redact credential detail](https://github.com/efrizalde/koko/pull/959)
+- [End MCP gateway HTTP sessions with DELETE and cap bodies while streaming](https://github.com/efrizalde/koko/pull/960)
+- [Re-initialize an expired MCP gateway HTTP session once](https://github.com/efrizalde/koko/pull/961)
+- [Show hidden line counts below collapsed code](https://github.com/efrizalde/koko/pull/964)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.9)
+
+### Stable 0.2.8 · 2026-12-17
+
+Desktop settings search now lands on the exact control, value rows show a quiet customized marker with restore-default, and the message column can run wide with a slider that previews live. Previous-turn and next-turn shortcuts are bindable, a placeholder holds a diagram's place while it renders, copying stops at the selected paragraph's block boundary, and files dropped on a draft row attach to that draft. The sidebar names the subfolder project on its rows and shows a cut-off project name in full on hover, an empty branch list offers refresh, commit references link only when they stand alone, and an image saved again at the same path shows in its tile. Mobile schedules update live with optimistic pause and failure reasons, pinned favorite models show across agents and accounts, the archive confirmation names the thread, the account menu shows identity and sign-in state, capped scrollers dissolve at cut edges, and a limit shows one card with recovery time and choices. Underneath, the MCP gateway refuses case-variant headers and caps header values, refreshes cached tools when a server announces a change, and restarts a server on next use when its secret rotates. A repository folder cools down after a scan timeout, an agent installed after the daemon started is found on Windows, an identity probe never runs a login that can redeem, and a send waiting on an agent update can outwait the daemon bound.
+
+- [Show an image saved again at the same path in its tile](https://github.com/efrizalde/koko/pull/848)
+- [Let a send waiting on an agent update outwait the daemon bound](https://github.com/efrizalde/koko/pull/871)
+- [Refuse case-variant MCP gateway headers and cap header values](https://github.com/efrizalde/koko/pull/872)
+- [Refresh cached MCP tools when a server announces a change](https://github.com/efrizalde/koko/pull/873)
+- [Mobile schedules with live updates, optimistic pause, and failure reasons](https://github.com/efrizalde/koko/pull/874)
+- [Show pinned favorite models across agents and accounts on mobile](https://github.com/efrizalde/koko/pull/875)
+- [Link commit references only when they stand alone](https://github.com/efrizalde/koko/pull/876)
+- [Name the thread in the mobile archive confirmation](https://github.com/efrizalde/koko/pull/877)
+- [Offer refresh for an empty branch list in the composer](https://github.com/efrizalde/koko/pull/878)
+- [Show a cut-off project name in full on hover](https://github.com/efrizalde/koko/pull/879)
+- [Name the subfolder project on its sidebar rows](https://github.com/efrizalde/koko/pull/880)
+- [Attach files dropped on a draft row](https://github.com/efrizalde/koko/pull/881)
+- [Copy only the selected paragraph at a block boundary](https://github.com/efrizalde/koko/pull/882)
+- [Show a placeholder while a diagram renders](https://github.com/efrizalde/koko/pull/884)
+- [Bindable previous-turn and next-turn shortcuts](https://github.com/efrizalde/koko/pull/885)
+- [Customized marker and restore-default on settings value rows](https://github.com/efrizalde/koko/pull/886)
+- [Find an agent installed after the daemon started on Windows](https://github.com/efrizalde/koko/pull/887)
+- [Identity probe never runs a login that can redeem](https://github.com/efrizalde/koko/pull/888)
+- [Cool down a repository folder after a scan timeout](https://github.com/efrizalde/koko/pull/889)
+- [Rotating an MCP secret restarts its server on next use](https://github.com/efrizalde/koko/pull/890)
+- [Mobile account menu shows identity and sign-in state](https://github.com/efrizalde/koko/pull/891)
+- [Capped mobile scrollers dissolve at cut edges](https://github.com/efrizalde/koko/pull/892)
+- [Settings search lands on the exact control](https://github.com/efrizalde/koko/pull/893)
+- [Message column width with live preview](https://github.com/efrizalde/koko/pull/894)
+- [One mobile limit card, with recovery time and choices](https://github.com/efrizalde/koko/pull/895)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.8)
+
 ### Stable 0.2.7 · 2026-12-16
 
 Approving a plan in the same turn now lets that turn implement it, schedule proposals can be reviewed and edited in chat, and schedules can be created, edited, and deleted from the phone, with late runs saying when they were due and how late they ran. Mobile gains a reorderable bottom bar with hidden and overflow sections, warmer thread opens that start on finger-down, optimistic pin and archive with rollback, a transcript that holds still while a send settles, queued follow-ups held while edited, and a two-pane split derived from widths that fit. Desktop sorts a thread's linked pull requests, can hide empty projects behind a default-off toggle, keeps concurrent running threads in stable sidebar order, rings the keyboard-highlighted palette row in the focus colour, keeps table checkbox states when copying, keeps long command output inside its card, ignores cancelled checks from superseded workflow runs, and adds Light background sync for other computers, pausing terminal polling only when every connected client is hidden. Underneath, cancelled worktree creation leaves no duplicate or orphan, a hung checkout times out with its process tree stopped, provider credentials stay out of MCP gateway stdio environments, a server's stderr stays out of the agent and the journal, stale mention searches cancel with directory listings cached, compaction scales keep-recent down on small context windows, and a steer naming an ended turn is refused. Search matches accents stored as combining marks without matching part of a character, Escape in the composer stops the running turn when nothing else claims it, PowerShell background labels read clearly across providers, a retried message supersedes its intervening errors, rows and tool calls a dead host left running are ended, timeouts and grace count in awake time only, only confirmed revocation removes a device, and a real .cmd MCP server is tested through cmd.exe on Windows.

@@ -168,6 +168,22 @@ test('a remote approval reads that machine again and shows its pending badge and
   expect(live.activity).toEqual({})
 })
 
+test('archiving a remote thread clears its busy and pending state at once, and a late turn end marks nothing', async () => {
+  const { vps, live, unread, runTimers } = await setup({ selected: { id: 'other' } })
+  vps.lists.activity = [{ thread_id: 'r1', state: 'working', active_agents: 0, active_processes: 0, active_monitors: 0, pending_request: 'question' }]
+  vps.emit({ kind: 'approval_requested', seq: 9, thread_id: 'r1' })
+  runTimers()
+  await settle()
+  expect(live.pending).toEqual({ r1: { own: 'question' } })
+  expect(live.activity).toEqual({ r1: 'working' })
+  vps.lists.activity = []
+  vps.emit({ kind: 'thread_archived', seq: 10, thread_id: 'r1' })
+  expect(live.pending).toEqual({})
+  expect(live.activity).toEqual({})
+  vps.emit({ kind: 'turn_completed', seq: 11, thread_id: 'r1', stop_reason: 'completed' })
+  expect(unread()).toEqual({})
+})
+
 test('the machine the user is at is not followed here, and one machine opens no stream', async () => {
   const { mac } = await setup()
   mac.emit({ kind: 'thread_updated', seq: 1, thread: thread('shared', 'running', 9) })

@@ -129,16 +129,26 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
 function BranchList({ project, repo, selected, onPick, machineId }: { project: Project; machineId?: string; repo: string; selected: string | null; onPick: (name: string) => void }) {
   const t = useTheme()
   const [branches, setBranches] = useState<GitBranchesResult | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [reload, setReload] = useState(0)
   const live = useProjectLive(project.id, machineId)
   useEffect(() => {
     const client = projectClientOrNull(project.id, machineId)
-    if (!client) return
+    if (!client) { setBranches({ current: null, branches: [] }); setFailed(true); return }
     let live = true
-    client.call('git.branches', { project_id: project.id, repo }).then((result) => { if (live) setBranches(result) }, () => { if (live) setBranches({ current: null, branches: [] }) })
+    client.call('git.branches', { project_id: project.id, repo }).then(
+      (result) => { if (live) { setBranches(result); setFailed(false) } },
+      () => { if (live) { setBranches({ current: null, branches: [] }); setFailed(true) } },
+    )
     return () => { live = false }
-  }, [project.id, repo, machineId, live])
+  }, [project.id, repo, machineId, live, reload])
   if (!branches) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>Loading branches…</Label></div>
-  if (!branches.branches.length) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>No branches yet. Make a first commit.</Label></div>
+  if (!branches.branches.length) return (
+    <>
+      <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>{failed ? "Couldn't load branches." : 'No branches found.'}</Label></div>
+      <MenuItem id="branch-refresh" label={failed ? 'Retry' : 'Refresh'} keepOpen onSelect={() => { setBranches(null); setReload((n) => n + 1) }} />
+    </>
+  )
   return (
     <>
       {branches.branches.map((b) => (

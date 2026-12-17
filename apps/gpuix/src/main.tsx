@@ -1,5 +1,8 @@
 // Koko on GPUIX: the desktop client's look, painted by Zed's GPUI instead of
 // a web view. Run with `pnpm dev` (hot reload) or `pnpm start`.
+// A whitespace-only Windows `TMP` is pointed at a validated custom `TEMP` before anything reads
+// the temp folder (`platform/tempEnv.ts`); every other shape is left exactly as found.
+import './platform/tempEnv.ts'
 // A pending factory reset erases Koko's folders before anything below opens them (`shell/factoryReset.ts`).
 import './shell/factoryReset.ts'
 // Must stay the first import: it picks the native module before @gpuix loads.
@@ -141,6 +144,8 @@ const launchBacking = backingFor(launchMaterial, resolveScope(launchMaterial, ge
 startupMark('render-start')
 // Before `render`, so a throw from a timer or promise degrades to a toast instead of GPUIX's full-window error screen.
 installRuntimeSafetyNet()
+// The real window receives `onSelectionChange`, so treat initial window selection as empty until native reports one.
+noteWindowSelectionChange(false)
 render(
   <ThemeProvider>
     <Fonts>

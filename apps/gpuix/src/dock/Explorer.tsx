@@ -4,7 +4,7 @@ import { SvgFilePreview, TablePreview } from './FilePreview.tsx'
 import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
@@ -307,6 +307,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
       </TreeHost>
       </div>
       {menu && <ContextMenu at={menu.at} onClose={() => setMenu(null)} testId="dock-file-menu">
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-new-tab" label="Open in new tab" testId="dock-file-open-new-tab" onSelect={() => { setSelected(menu.row.path); openDockFile(threadId, `file:${rootKind}:${menu.row.path}`) }} />}
         {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, { kind: 'file', root: rootKind, path: menu.row.path })} />}
         {/* `files.send` reads the project's checkout, so a worktree's row would send the main checkout's file of that name. */}
         <SendToMenu thread={rootKind === 'project' ? thread : undefined} path={menu.row.path} />
@@ -344,6 +345,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const [preview, setPreview] = useState(() => !!kind)
   useEffect(() => { setPreview(!!previewKind(path)) }, [path])
   const [reload, setReload] = useState(0)
+  // An explicit reload reads the file again: the tab's close slot spins until the read lands.
+  const reloadFile = useCallback(() => { if (key) noteFileReloading(key, true); setReload((n) => n + 1) }, [key])
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
   const buffer = useBufferState(key)
   // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
@@ -364,7 +367,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     void readFile(root, path).then((result) => {
       if (!current) return
       const cached = cachedRead(owner, path)
-      const same = cached && cached.content === result.content && cached.truncated === result.truncated && cached.binary === result.binary
+      const same = cached && cached.content === result.content && cached.truncated === result.truncated && cached.binary === result.binary && cached.encoding === result.encoding
       if (!same) rememberRead(owner, path, result)
       setFile(same ? cached : result)
       if (result.binary || result.truncated || result.read_only || result.size > EDITABLE_BYTES) return
@@ -377,7 +380,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       // dirty edits behind the gone notice, and say so instead of showing the old commit's text.
       if (problemOf(e)?.kind === 'not_found') { forgetRead(owner, path); noteGone(key); if (!getBuffer(key)?.dirty) setFile(null) }
       setError(asError(e))
-    })
+    }).finally(() => { if (key) noteFileReloading(key, false) })
     return () => { current = false }
   }, [owner, root, key, path, reload])
   // Changes on disk (an agent edited the file, or the checkout moved, #591): a cheap version check
@@ -398,7 +401,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         if (!current || result.unchanged) return
         const editableNow = !result.binary && !result.truncated && !result.read_only && result.size <= EDITABLE_BYTES
         const beforeFile = fileRef.current
-        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only
+        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only && beforeFile.encoding === result.encoding
         if (editableNow) {
           const before = getBuffer(key)
           openBuffer(root, path, result)
@@ -432,6 +435,20 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     return () => { setFileViewVisible(key, false); void flushAutosaves([key]); releaseBuffer(key) }
   }, [key])
   const save = useCallback(() => { if (key && editable) void saveBuffer(key) }, [key, editable])
+  // Manual override for a mis-detected legacy file (#167): re-read decoded as
+  // the chosen encoding. Only a clean buffer, so edits are never reinterpreted.
+  const reopenAs = useCallback((encoding: string) => {
+    if (!root || !key || getBuffer(key)?.dirty) return
+    void readFile(root, path, null, encoding).then((result) => {
+      rememberRead(owner, path, result)
+      setFile(result)
+      setError(null)
+      if (result.binary || result.truncated || result.read_only || result.size > EDITABLE_BYTES) return
+      const before = getBuffer(key)
+      openBuffer(root, path, result)
+      if (before) { const shown = adoptRead(key, result); if (shown != null) editor.current?.replace(shown) }
+    }, (e) => setError(asError(e)))
+  }, [root, key, path, owner])
   const editors = installedEditors()
   const preferred = defaultEditor()
   const openIn = useCallback((target: Editor | null) => {
@@ -465,11 +482,15 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   return <>
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{path.replaceAll('/', ' › ')}</Label>
+      {file?.encoding && <div testId="file-encoding" style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{file.encoding}</Label></div>}
       {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : 'Unsaved'}</Label></div>}
       {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}
       <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} label="File actions" />}>
         <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
         <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
+        {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
+          {['UTF-8', 'GBK', 'Shift_JIS', 'CP949', 'Windows-1252'].map((encoding) => <MenuItem key={encoding} id={`encoding-${encoding}`} label={encoding} disabled={!!buffer?.dirty || buffer?.saving} onSelect={() => reopenAs(encoding)} testId={`file-encoding-${encoding}`} />)}
+        </MenuSub>}
         <MenuSeparator />
         {editors.length > 0 && absolutePath && activeEnvironment().local && !(threadId && machineOfThreadId(threadId)) && <>
           <MenuLabel>Open in</MenuLabel>
@@ -490,12 +511,16 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout; reload to discard them.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
       {confirmReload
         ? <><Button size="sm" testId="file-conflict-reload-cancel" onClick={() => setConfirmReload(false)}>Keep editing</Button>
-          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); setReload((n) => n + 1) } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
+          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); reloadFile() } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
         : <>{!buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
           <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => setConfirmReload(true)}>Reload</Button></>}
     </div>}
+    {buffer?.convertPrompt && buffer.dirty && !buffer.conflict && <div testId="file-convert" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{`Some characters cannot be saved in ${buffer.convertPrompt.encoding}. Convert this file to UTF-8, or edit them out and save again.`}</Label>
+      <Button size="sm" variant="primary" testId="file-convert-utf8" onClick={() => { if (key) void saveBuffer(key, true) }}>Convert to UTF-8</Button>
+    </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
-    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
+    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />

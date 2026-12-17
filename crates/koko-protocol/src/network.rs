@@ -505,6 +505,11 @@ pub struct MachineCard {
     pub relay_via: Option<MachineId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<HarnessSummary>,
+    /// This machine's local IANA time zone, from its presence (#732): a schedule editor can
+    /// default and label wall-clock times in the keeper's zone before its list has loaded.
+    /// Absent on a daemon from before presence carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// Capabilities this machine lets the machine this card is served from use (`allow.*` registers).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub allow: std::collections::BTreeMap<String, bool>,
@@ -1107,6 +1112,10 @@ pub struct PeerPresence {
     pub features: Vec<String>,
     #[serde(default)]
     pub harnesses: Vec<HarnessSummary>,
+    /// This machine's local IANA time zone (#732), so a schedule editor on another device can
+    /// name whose zone a wall-clock time is read in. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// 1-minute load average divided by logical cores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<f32>,

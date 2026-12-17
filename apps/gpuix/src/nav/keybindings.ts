@@ -49,8 +49,15 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
 ]
 
+/** Stepping between user turns in the open thread: unbound until the person binds them, so no
+ *  shipped chord can collide with composer editing keys. */
+export const TURN_COMMANDS: readonly BindableCommand[] = [
+  { id: 'previous-turn', label: 'Previous turn', defaultChord: null, context: 'Thread' },
+  { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
+]
+
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TURN_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
@@ -295,6 +302,28 @@ export function moveBinding(id: string, chord: Chord) {
  * Commands matching a settings search, unassigned ones included: label,
  * context, the chord in force, or the word "unassigned" all find a row.
  */
+export interface ChordOwners {
+  /** Bindable commands holding the chord, with whether the binding is the person's own. */
+  commands: { command: BindableCommand; custom: boolean }[]
+  /** Built-in shortcut labels holding the chord. */
+  builtins: string[]
+}
+
+/**
+ * Who holds a chord right now, for press-to-find in Settings › Keyboard:
+ * bindable commands (custom or default) and built-ins alike. Both empty
+ * means the chord is unassigned and free to record.
+ */
+export function chordOwners(chord: Chord): ChordOwners {
+  const text = formatChord(chord)
+  return {
+    commands: BINDABLE_COMMANDS
+      .filter((command) => commandChord(command.id) && formatChord(commandChord(command.id)!) === text)
+      .map((command) => ({ command, custom: isCustomized(command.id) })),
+    builtins: BUILTIN_CHORDS.filter((builtin) => builtin.chord === text).map((builtin) => builtin.label),
+  }
+}
+
 export function searchCommands(query: string): BindableCommand[] {
   const needle = query.trim().toLowerCase()
   if (!needle) return [...BINDABLE_COMMANDS]

@@ -31,7 +31,25 @@ type Dialog =
   /** Snooze a thread: presets plus a custom time (`dialogs/Snooze.tsx`). */
   | { kind: 'snooze'; threadId: string }
 let dialog: Dialog | null = null
+// Every opening is its own instance, even for the same thread or account: an
+// action that finishes late closes only the instance that started it, never
+// the dialog now on screen, and busy/error state never carries across.
+let instance = 0
 const listeners = new Set<() => void>()
 export type WorkspaceDialog = NonNullable<typeof dialog>
-export function showDialog(next: Dialog | null) { dialog = next; for (const listener of listeners) listener() }
+export function showDialog(next: Dialog | null) { dialog = next; instance++; for (const listener of listeners) listener() }
+export const dialogOpen = () => dialog !== null
+/** Close only if `opened` is still the dialog on screen. Returns whether it closed. */
+export function closeDialog(opened: number) {
+  if (opened !== instance || !dialog) return false
+  showDialog(null)
+  return true
+}
+export function currentDialogInstance() { return instance }
 export function useDialog() { return useSyncExternalStore((fn) => { listeners.add(fn); return () => { listeners.delete(fn) } }, () => dialog) }
+/** The dialog on screen with its instance id, for keying and scoped close. */
+export function useDialogInstance() {
+  const current = useDialog()
+  const opened = useSyncExternalStore((fn) => { listeners.add(fn); return () => { listeners.delete(fn) } }, () => instance)
+  return { dialog: current, instance: opened }
+}

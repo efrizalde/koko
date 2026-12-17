@@ -2,7 +2,7 @@
 // is the safe default (both threads can work at once); the same folder is
 // offered with its collision warning spelled out. Short labels on the
 // choices, the explanation inside the dialog (DESIGN.md voice).
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ForkEnvironment, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -23,6 +23,8 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
   const [environment, setEnvironment] = useState<ForkEnvironment>(worktreeBlocked ? 'local' : 'worktree')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   const localDetail = thread?.worktree
     ? `Runs in this thread's worktree (${thread.worktree.branch}). Both threads write the same files, so edits can collide.`
@@ -34,9 +36,12 @@ export function ForkFromTurnDialog({ threadId, turnId, onClose }: { threadId: Th
     setError(null)
     try {
       const result = await forkThread(threadId, turnId, environment)
+      // Left this thread while the fork ran: do not yank the reader to it.
+      if (!alive.current) return
       onClose()
       openThread(result.thread.id)
     } catch (e) {
+      if (!alive.current) return
       setError(problemSentence(e, { action: 'fork this thread' }))
       setBusy(false)
     }

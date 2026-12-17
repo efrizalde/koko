@@ -115,6 +115,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     samples: entry.samples,
                 })
                 .collect(),
+            pumps: state.orchestrator.pump_health_diagnostics().await,
         }),
         DiagnosticsClear::NAME => {
             koko_drivers::diagnostics::clear_unrecognized();
@@ -1909,6 +1910,42 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             }
             ok(TokensRevokeAllResult { revoked: revoked.len() })
         }
+        TokensRestore::NAME => {
+            let p: TokensRevokeParams = parse(params)?;
+            if p.token_id == state.bootstrap_token_id {
+                return Err(RpcError::invalid_params("the bootstrap token cannot be restored or deleted"));
+            }
+            let Some(token) = state.store.tokens_list().map_err(internal)?.into_iter().find(|t| t.id == p.token_id) else {
+                return Err(RpcError::not_found("paired device"));
+            };
+            if !token.revoked {
+                return Err(RpcError::invalid_params("this device is not revoked"));
+            }
+            if token.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                return Err(RpcError::invalid_params("this device's access already expired; pair it again"));
+            }
+            // A device revoked on the network stays revoked there: restoring only this
+            // machine's copy would hand back a key the next sync revokes again.
+            if let Some(device) = state.store.token_device(p.token_id).map_err(internal)?
+                && state.network.membership().is_some_and(|m| m.projection().is_device_revoked(&device))
+            {
+                return Err(RpcError::invalid_params("this device was revoked on your network; pair it again"));
+            }
+            if !state.store.token_restore(p.token_id).map_err(internal)? {
+                return Err(RpcError::invalid_params("this device is not revoked"));
+            }
+            ok(Empty {})
+        }
+        TokensDelete::NAME => {
+            let p: TokensRevokeParams = parse(params)?;
+            if p.token_id == state.bootstrap_token_id {
+                return Err(RpcError::invalid_params("the bootstrap token cannot be restored or deleted"));
+            }
+            if !state.store.token_delete(p.token_id).map_err(internal)? {
+                return Err(RpcError::invalid_params("only a revoked device can be deleted; revoke it first"));
+            }
+            ok(Empty {})
+        }
         AccessStepUpRequest::NAME => {
             let _p: StepUpRequestParams = parse_or_default(params)?;
             ok(state.step_up.request(ctx.principal.token_id).map_err(bad)?)
@@ -1950,17 +1987,30 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: FilesReadParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::read_file(std::path::Path::new(&project.path), &p.path, p.max_bytes, p.if_version.as_deref())
-                .await
-                .map_err(bad)?)
+            ok(crate::files::read_file_as(
+                std::path::Path::new(&project.path),
+                &p.path,
+                p.max_bytes,
+                p.if_version.as_deref(),
+                p.encoding.as_deref(),
+            )
+            .await
+            .map_err(bad)?)
         }
         FilesWrite::NAME => {
             let p: FilesWriteParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::write_file(std::path::Path::new(&project.path), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_file_as(
+                std::path::Path::new(&project.path),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         _ => {
             *slot = Some(params);
@@ -1992,13 +2042,14 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: ThreadFileReadParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
             let outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
-            ok(crate::files::read_thread_file(
+            ok(crate::files::read_thread_file_as(
                 &state.file_indexes,
                 std::path::Path::new(&thread.cwd),
                 &p.path,
                 p.max_bytes,
                 p.if_version.as_deref(),
                 &outside,
+                p.encoding.as_deref(),
             )
             .await
             .map_err(bad)?)
@@ -2017,9 +2068,16 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ThreadFileWrite::NAME => {
             let p: ThreadFileWriteParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(crate::files::write_thread_file(std::path::Path::new(&thread.cwd), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_thread_file_as(
+                std::path::Path::new(&thread.cwd),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         ThreadFilesResolve::NAME => {
             let p: ThreadFilesResolveParams = parse(params)?;
@@ -2588,7 +2646,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             {
                 require_thread_project(state, &ctx.principal, approval.thread_id)?;
             }
-            state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
+            // Settled by this surface or already settled by another: both
+            // are success, and the card's state reaches every surface as
+            // the one `ApprovalResolved` event. Only a decision that could
+            // not be delivered at all is an error.
+            let _ = state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
             ok(Empty {})
         }
         RequestsProgress::NAME => {
@@ -2621,6 +2683,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 require_thread_project(state, &ctx.principal, tid)?;
             }
             let mut approvals = state.store.approvals_pending(p.thread_id).map_err(internal)?;
+            // A request on an archived or deleted thread is no longer
+            // answerable: it must not resurface as needing attention.
+            approvals.retain(|a| {
+                state.store.thread_get(a.thread_id).ok().flatten().is_some_and(|thread| thread.status != ThreadStatus::Archived)
+            });
             if ctx.principal.allowed_projects.is_some() {
                 approvals.retain(|a| require_thread_project(state, &ctx.principal, a.thread_id).is_ok());
             }
@@ -3429,7 +3496,8 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         });
     }
     let side = state.thread_projections.side_state(&projection, state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let pending_approvals = state.store.approvals_pending(Some(id)).map_err(internal)?;
+    let pending_approvals =
+        if thread.status == ThreadStatus::Archived { Vec::new() } else { state.store.approvals_pending(Some(id)).map_err(internal)? };
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
         pins: state.store.message_pins(thread.id).map_err(internal)?,
@@ -3491,15 +3559,26 @@ fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKi
     let mut own = PendingKinds::new();
     let mut below = PendingKinds::new();
     for approval in store.approvals_pending(None)? {
+        // Activity is keyed to live threads: a request left on an archived
+        // or deleted thread changes nothing and must not bring the thread
+        // back into activity lists as needing attention.
+        let Some(owner) = store.thread_get(approval.thread_id)? else { continue };
+        if owner.status == ThreadStatus::Archived {
+            continue;
+        }
         let kind = approval.pending_kind();
         own.entry(approval.thread_id).or_insert(kind);
-        let mut cursor = store.thread_get(approval.thread_id)?;
+        let mut cursor = Some(owner);
         for _ in 0..16 {
             let Some(thread) = cursor.filter(|thread| thread.delegation.is_some()) else { break };
             let Some(parent) = thread.parent_thread_id else { break };
+            cursor = store.thread_get(parent)?;
+            // An archived ancestor does not collect its children's attention.
+            if cursor.as_ref().is_none_or(|thread| thread.status == ThreadStatus::Archived) {
+                continue;
+            }
             let entry = below.entry(parent).or_insert(kind);
             *entry = (*entry).max(kind);
-            cursor = store.thread_get(parent)?;
         }
     }
     Ok((own, below))

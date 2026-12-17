@@ -866,19 +866,19 @@ impl AgentDriver for CodexDriver {
         if let Some(m) = &config.model {
             params["model"] = Value::String(m.clone());
         }
-        let (method, params) = match (&config.resume_session_id, config.fork) {
-            (Some(id), false) => {
-                params["threadId"] = Value::String(id.clone());
-                ("thread/resume", params)
-            }
-            (Some(id), true) => {
-                params["threadId"] = Value::String(id.clone());
+        let method = if let Some(id) = &config.resume_session_id {
+            params["threadId"] = Value::String(id.clone());
+            params["excludeTurns"] = Value::Bool(true);
+            if config.fork {
                 if let Some(turn) = config.rewind.as_ref().and_then(|r| r.drop_from.turn_id.clone()) {
                     params["beforeTurnId"] = Value::String(turn);
                 }
-                ("thread/fork", params)
+                "thread/fork"
+            } else {
+                "thread/resume"
             }
-            (None, _) => ("thread/start", params),
+        } else {
+            "thread/start"
         };
         let resp = session.call(method, params).await?;
         let thread_id = resp
@@ -1053,6 +1053,45 @@ struct RetryStall {
     info: Option<Value>,
 }
 
+/// Consecutive event-stream reconnect attempts in the current episode. The
+/// first stays silent (a healthy reconnect is not a failure); from the second
+/// one warning shows, merged under `key`, and recovery clears it.
+struct Reconnect {
+    key: String,
+    seen: u32,
+    warned: bool,
+}
+
+/// The attempt counter in a reconnect message (`Reconnecting... 2/5`), when
+/// Codex writes one.
+fn reconnect_attempt(message: &str) -> Option<u32> {
+    let tail = message.trim().rsplit(char::is_whitespace).next()?;
+    let (attempt, _of) = tail.split_once('/')?;
+    attempt.parse().ok()
+}
+
+/// A stable identity for a retry failure: the error kind Codex names, else
+/// the message without its attempt counter. A changed reason is a new entry.
+fn retry_key(message: &str, info: Option<&Value>) -> String {
+    if let Some(kind) = info.and_then(Value::as_object).and_then(|info| info.keys().next()) {
+        return kind.clone();
+    }
+    let mut key = message.trim().to_string();
+    if reconnect_attempt(&key).is_some()
+        && let Some(at) = key.rfind(char::is_whitespace)
+    {
+        key.truncate(at);
+    }
+    key.trim_end_matches(['.', '…', ' ']).to_lowercase()
+}
+
+/// Whether a retry is the event stream reconnecting, rather than the request
+/// itself being retried.
+fn is_reconnect(message: &str, info: Option<&Value>) -> bool {
+    message.trim_start().to_lowercase().starts_with("reconnecting")
+        || info.and_then(Value::as_object).is_some_and(|info| info.contains_key("responseStreamDisconnected"))
+}
+
 struct State {
     deferred_notifications: Vec<(String, Value)>,
     thread_id: Option<String>,
@@ -1080,6 +1119,8 @@ struct State {
     last_total_tokens: Option<Usage>,
     /// Codex said it will retry and nothing has happened since.
     retrying: Option<RetryStall>,
+    /// The current reconnect episode, if the stream is reconnecting.
+    reconnect: Option<Reconnect>,
     /// The newest turns that ended (completed, or failed by Koko after a
     /// stalled retry), oldest first and at most [`ENDED_TURNS_KEPT`]. Their
     /// late notifications are dropped: never a second completion, and never
@@ -1127,6 +1168,7 @@ impl State {
             allowance_epoch: 0,
             last_total_tokens: None,
             retrying: None,
+            reconnect: None,
             ended_turns: std::collections::VecDeque::new(),
             abandoned_unnamed_turn: false,
             stalled_start: false,
@@ -1337,6 +1379,13 @@ struct Handle(Arc<CodexSession>, #[allow(dead_code)] crate::ndjson::SessionLifet
 impl CodexSession {
     async fn emit(&self, ev: DriverEvent) {
         let _ = self.events.send(ev).await;
+    }
+
+    async fn active_subagent_turn(&self, thread_id: &str) -> Result<Option<String>> {
+        // Only the newest turn can still be running. Its items aren't needed to interrupt it.
+        let params = json!({ "threadId": thread_id, "sortDirection": "desc", "limit": 1, "itemsView": "notLoaded" });
+        let page = self.call("thread/turns/list", params).await?;
+        Ok(page.pointer("/data/0").filter(|turn| turn["status"] == "inProgress").and_then(|turn| turn["id"].as_str()).map(str::to_owned))
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -2028,7 +2077,19 @@ impl CodexSession {
         }
         // Progress on the root turn means a retry recovered.
         if method.starts_with("item/") || matches!(method, "turn/started" | "turn/plan/updated") {
-            self.state.lock().await.retrying = None;
+            let warned = {
+                let mut st = self.state.lock().await;
+                st.retrying = None;
+                st.reconnect.take().is_some_and(|reconnect| reconnect.warned)
+            };
+            if warned {
+                self.emit(DriverEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: String::new(),
+                    data: Some(json!({ "kind": "stream_reconnect_cleared" })),
+                })
+                .await;
+            }
         }
         match method {
             "account/rateLimits/updated" => {
@@ -2118,6 +2179,17 @@ impl CodexSession {
                     }
                     st.retrying = None;
                 }
+                // A turn that completes recovered: its reconnect warning goes.
+                if turn.get("status").and_then(|s| s.as_str()).unwrap_or("completed") == "completed"
+                    && self.state.lock().await.reconnect.take().is_some_and(|reconnect| reconnect.warned)
+                {
+                    self.emit(DriverEvent::Notice {
+                        level: NoticeLevel::Info,
+                        text: String::new(),
+                        data: Some(json!({ "kind": "stream_reconnect_cleared" })),
+                    })
+                    .await;
+                }
                 let status = turn.get("status").and_then(|s| s.as_str()).unwrap_or("completed");
                 let duration_ms = turn.get("durationMs").and_then(|d| d.as_u64()).unwrap_or(0);
                 let usage = self.turn_usage.lock().await.take().unwrap_or_default();
@@ -2152,6 +2224,10 @@ impl CodexSession {
             "error" => {
                 let msg = p.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("error").to_string();
                 let retry = p.get("willRetry").and_then(|r| r.as_bool()).unwrap_or(false);
+                let info = p.pointer("/error/codexErrorInfo");
+                let reconnect = retry && is_reconnect(&msg, info);
+                let key = retry_key(&msg, info);
+                let mut silent = false;
                 {
                     let mut st = self.state.lock().await;
                     // Each retry notice restarts the wait: Codex is still trying.
@@ -2159,15 +2235,45 @@ impl CodexSession {
                         since: tokio::time::Instant::now(),
                         turn_id: p.get("turnId").and_then(Value::as_str).map(str::to_string).or_else(|| st.turn_id.clone()),
                         message: msg.clone(),
-                        info: p.pointer("/error/codexErrorInfo").cloned(),
+                        info: info.cloned(),
                     });
+                    if reconnect {
+                        let seen = match st.reconnect.as_mut() {
+                            Some(episode) if episode.key == key => {
+                                episode.seen += 1;
+                                episode.seen
+                            }
+                            _ => {
+                                st.reconnect = Some(Reconnect { key: key.clone(), seen: 1, warned: false });
+                                1
+                            }
+                        };
+                        // Codex's own counter wins when it writes one: the
+                        // first failed attempt stays silent either way.
+                        let attempt = reconnect_attempt(&msg).unwrap_or(seen);
+                        silent = attempt < 2;
+                        if !silent && let Some(episode) = st.reconnect.as_mut() {
+                            episode.warned = true;
+                        }
+                    } else if !retry {
+                        st.reconnect = None;
+                    }
                 }
-                self.emit(DriverEvent::Notice {
-                    level: if retry { NoticeLevel::Warning } else { NoticeLevel::Error },
-                    text: if retry { format!("{msg} (retrying)") } else { msg },
-                    data: Some(p.clone()),
-                })
-                .await;
+                if !silent {
+                    let mut data = p.clone();
+                    if retry && let Some(data) = data.as_object_mut() {
+                        // A stable identity, so repeats merge into one entry
+                        // showing the latest attempt; a changed reason is new.
+                        data.insert("kind".into(), json!(if reconnect { "stream_reconnect" } else { "provider_retry" }));
+                        data.insert("key".into(), json!(key));
+                    }
+                    self.emit(DriverEvent::Notice {
+                        level: if retry { NoticeLevel::Warning } else { NoticeLevel::Error },
+                        text: if retry { format!("{msg} (retrying)") } else { msg },
+                        data: Some(data),
+                    })
+                    .await;
+                }
             }
             "warning" | "configWarning" | "deprecationNotice" => {
                 let text = p.get("message").or_else(|| p.get("summary")).and_then(|m| m.as_str()).unwrap_or("").to_string();
@@ -3001,19 +3107,8 @@ impl AgentSession for Handle {
             RuntimeTaskKind::Agent => {
                 let thread_id = task.provider_thread_id.as_deref().unwrap_or(&task.id);
                 let mut turn_id = self.0.state.lock().await.subagents.get(thread_id).cloned().flatten();
-                if turn_id.is_none()
-                    && let Ok(thread) = self.0.call("thread/read", json!({ "threadId": thread_id, "includeTurns": true })).await
-                {
-                    turn_id = thread
-                        .pointer("/thread/turns")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .find(|turn| turn.get("status").and_then(Value::as_str) == Some("inProgress"))
-                        .and_then(|turn| turn.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
+                if turn_id.is_none() {
+                    turn_id = self.0.active_subagent_turn(thread_id).await?;
                 }
                 let turn_id = turn_id.ok_or_else(|| DriverError::Unsupported("this subagent has no active turn to interrupt".into()))?;
                 self.0.call("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id })).await.map(|_| ())
@@ -3071,6 +3166,27 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
 #[cfg(test)]
 mod tests {
     use super::{ensure_requested_codex_model, parse_codex_model};
+
+    #[tokio::test]
+    async fn subagent_lookup_only_requests_the_latest_turn_without_items() {
+        use super::*;
+
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, _rx) = mpsc::channel(8);
+        let session = test_session(child, events, Some("root"), None);
+        for (status, expected) in [("inProgress", Some("latest")), ("completed", None)] {
+            let child = session.clone();
+            let lookup = tokio::spawn(async move { child.active_subagent_turn("child").await });
+            let request =
+                tokio::time::timeout(std::time::Duration::from_secs(2), session.child.lines.lock().await.recv()).await.unwrap().unwrap();
+            assert_eq!(request["method"], "thread/turns/list");
+            assert_eq!(request["params"], json!({"threadId":"child","sortDirection":"desc","limit":1,"itemsView":"notLoaded"}));
+            let reply = session.pending.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap();
+            reply.send(Ok(json!({"data":[{"id":"latest","status":status}]}))).unwrap();
+            assert_eq!(lookup.await.unwrap().unwrap().as_deref(), expected);
+        }
+        session.child.kill().await;
+    }
 
     #[test]
     fn model_catalog_preserves_exact_ids_defaults_and_effort_levels() {
@@ -3486,6 +3602,7 @@ wait
             let lines = recorded.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
             assert_eq!(lines.len(), 3);
             assert_eq!(lines[2]["method"], method);
+            assert_eq!(lines[2]["params"].get("excludeTurns").and_then(Value::as_bool), resume.map(|_| true));
             assert!(lines.iter().all(|line| line["method"] != "config/read"));
             assert_eq!(lines[2]["params"].get("developerInstructions").is_some(), coordinator || guide);
             match (guide, coordinator) {
@@ -4504,6 +4621,47 @@ printf 'Recovered title\n' > "$last"
             .handle_notification("turn/completed", &json!({ "threadId": "root", "turn": { "id": "turn-1", "status": "interrupted" } }))
             .await;
         assert!(drain(&mut rx).is_empty(), "the stopped turn ends once");
+        session.child.kill().await;
+    }
+
+    /// A reconnect warns only from the second consecutive failed attempt,
+    /// under one stable identity, and recovery clears the warning.
+    #[tokio::test]
+    async fn a_reconnect_warns_from_the_second_attempt_and_clears_on_recovery() {
+        let (session, mut rx) = echo_session(PermissionMode::Supervised);
+        let reconnect = |attempt: u32| {
+            json!({ "threadId": "root", "turnId": "turn-1", "willRetry": true,
+                "error": { "message": format!("Reconnecting... {attempt}/5"),
+                           "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": null } } } })
+        };
+        session.handle_notification("error", &reconnect(1)).await;
+        assert!(drain(&mut rx).is_empty(), "the first failed reconnect stays silent");
+        session.handle_notification("error", &reconnect(2)).await;
+        session.handle_notification("error", &reconnect(3)).await;
+        let warnings: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, data } => Some((level, text, data.unwrap())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(warnings.len(), 2, "one warning per attempt from the second: {warnings:?}");
+        assert!(warnings.iter().all(|(level, _, data)| *level == NoticeLevel::Warning && data["kind"] == "stream_reconnect"));
+        assert_eq!(warnings[0].2["key"], warnings[1].2["key"], "repeats share one identity and merge");
+        assert!(warnings[1].1.contains("3/5"), "the merged entry shows the latest attempt: {}", warnings[1].1);
+        // Progress is recovery: the warning clears with no leftover entry.
+        session.handle_notification("item/started", &json!({ "threadId": "root", "item": { "type": "reasoning", "id": "r" } })).await;
+        let cleared: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { data, .. } => data,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cleared, [json!({ "kind": "stream_reconnect_cleared" })]);
+        // A later episode starts silent again.
+        session.handle_notification("error", &reconnect(1)).await;
+        assert!(drain(&mut rx).is_empty(), "a new episode's first attempt stays silent");
         session.child.kill().await;
     }
 

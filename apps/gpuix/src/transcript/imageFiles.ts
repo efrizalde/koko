@@ -71,8 +71,11 @@ function isAnimatedWebpFile(file: string): boolean {
 }
 
 let folder: string | null = null
+/** The `KOKO_CLIENT_CONFIG_DIR` `folder` was found for: tests that run in one process each give it their own folder. */
+let folderFor: string | undefined
 function cacheFolder() {
-  if (folder) return folder
+  if (folder && folderFor === process.env.KOKO_CLIENT_CONFIG_DIR) return folder
+  folderFor = process.env.KOKO_CLIENT_CONFIG_DIR
   folder = gpuixCacheDir('image-cache', 'images')
   mkdirSync(folder, { recursive: true })
   prune(folder)

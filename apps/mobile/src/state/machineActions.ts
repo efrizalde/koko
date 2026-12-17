@@ -15,6 +15,7 @@ import type {
   TokenInfo,
 } from "../../../../packages/koko-client/src/types";
 import { parityOn } from "../machines/gate";
+import { deviceAccess } from "../../../../packages/koko-client/src/deviceAccess";
 import { machineHub } from "./runtime";
 
 export class NoMemberError extends Error {
@@ -158,7 +159,7 @@ export const liveMachines = () => machineHub().set.connections().filter((c) => L
  */
 export async function listPairedDevices(): Promise<{ machineId: MachineId; machineName: string; token: TokenInfo }[]> {
   const hub = machineHub();
-  const live = liveMachines().filter((c) => parityOn(c.info?.version) && (c.info?.scopes ?? []).includes("access_read"));
+  const live = liveMachines().filter((c) => parityOn(c.info?.version) && deviceAccess(c.info?.scopes).read);
   const results = await Promise.allSettled(live.map((c) => hub.clientFor(c.record.machineId).call("access.tokens.list", {})));
   return results.flatMap((result, index) =>
     result.status === "fulfilled"
@@ -166,8 +167,17 @@ export async function listPairedDevices(): Promise<{ machineId: MachineId; machi
       : [],
   );
 }
-export async function revokeDeviceTokens(tokens: readonly { machineId: MachineId; token: TokenInfo }[]): Promise<void> {
-  const results = await Promise.allSettled(tokens.map((t) => machineHub().clientFor(t.machineId).call("access.tokens.revoke", { token_id: t.token.id })));
+async function deviceTokenAction(
+  method: "access.tokens.revoke" | "access.tokens.restore" | "access.tokens.delete",
+  tokens: readonly { machineId: MachineId; token: TokenInfo }[],
+): Promise<void> {
+  const results = await Promise.allSettled(tokens.map((t) => machineHub().clientFor(t.machineId).call(method, { token_id: t.token.id })));
   const failed = results.find((r) => r.status === "rejected");
   if (failed && failed.status === "rejected") throw failed.reason;
 }
+export const revokeDeviceTokens = (tokens: readonly { machineId: MachineId; token: TokenInfo }[]) =>
+  deviceTokenAction("access.tokens.revoke", tokens);
+export const restoreDeviceTokens = (tokens: readonly { machineId: MachineId; token: TokenInfo }[]) =>
+  deviceTokenAction("access.tokens.restore", tokens);
+export const deleteDeviceTokens = (tokens: readonly { machineId: MachineId; token: TokenInfo }[]) =>
+  deviceTokenAction("access.tokens.delete", tokens);

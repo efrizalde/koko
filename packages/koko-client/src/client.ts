@@ -32,6 +32,7 @@ import {
   CallScheduler,
   busyDelay,
   laneFor,
+  requestTimeoutFor,
   type CallBudget,
 } from "./callLanes.ts";
 
@@ -359,11 +360,11 @@ export class KokoClient {
     }
   }
 
-  callRaw(
-    method: string,
-    params: unknown,
-    timeoutMs = this.options.requestTimeoutMs ?? 120_000,
-  ): Promise<unknown> {
+  callRaw(method: string, params: unknown, explicitTimeoutMs?: number): Promise<unknown> {
+    // An explicit per-call timeout is the caller's own bound and stands as given. Otherwise the
+    // configured timeout applies, raised for calls that may wait on an agent update (see
+    // TURN_START_METHODS) so the client never gives up before the daemon's own wait bound.
+    const timeoutMs = explicitTimeoutMs ?? requestTimeoutFor(method, this.options.requestTimeoutMs);
     if (!this.canSend(method)) return Promise.reject(this.notConnected());
     const lane = laneFor(method, params);
     const started = Date.now();

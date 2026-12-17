@@ -7,7 +7,6 @@ import type {
   LimitsStale,
   PermissionMode,
   ProviderUsage,
-  Scope,
 } from "../../state/protocol";
 
 /** The composer's names for permission modes. */
@@ -55,10 +54,13 @@ const ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
 export const accountStatusLabel = (status: AccountStatus) =>
   ACCOUNT_STATUS_LABELS[status] ?? "Status unknown";
 
-/** True when the phone's token may read the Access settings (tokens, Tailscale). Code-paired phones may not. */
-export function canManageAccess(scopes: readonly Scope[] | null | undefined) {
-  return !!scopes?.includes("access_read");
-}
+/**
+ * Paired-device access for this connection, from the one shared derivation:
+ * `read` lists devices, `writes` changes them. The status line, the Tailscale
+ * switch and the device rows all gate on the same `writes` value.
+ */
+export { deviceAccess } from "../../../../../packages/koko-client/src/deviceAccess.ts";
+export type { DeviceAccess } from "../../../../../packages/koko-client/src/deviceAccess.ts";
 
 export type Route = "This computer" | "Tailscale" | "Local network" | "Internet";
 

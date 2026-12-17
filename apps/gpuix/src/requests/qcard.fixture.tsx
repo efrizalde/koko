@@ -42,11 +42,18 @@ const SEVERAL = [
   q('Where should Save sit?', [{ label: 'In the header' }, { label: 'At the bottom' }], { header: 'Save' }),
 ]
 const TABS = q('Where should the tab strip sit?', [{ label: 'In the thread header', description: 'No extra height; it reads like the title bar.' }, { label: 'In a 32 px row', description: 'Room for more tabs below the header.' }], { header: 'Tabs' })
+// Two questions whose bodies each scroll inside the card: the second must open at its first line, not
+// wherever the first was scrolled to (`qcard.shots.ts` drives the wheel and reads the offset back).
+const longBody = (tag: string) => Array.from({ length: 24 }, (_, i) => `${tag} line ${i + 1}: the context this decision needs, in full.`).join('\n\n')
+const LONG_STEPS = [
+  q(`Which migration order should the release use?\n\n${longBody('First')}`, [{ label: 'Schema first' }, { label: 'Code first' }], { header: 'Migration' }),
+  q(`Which rollout window should the release use?\n\n${longBody('Second')}`, [{ label: 'Weekday morning' }, { label: 'Weekend night' }], { header: 'Rollout' }),
+]
 const FREE = q('What should the new space be called?', [], { header: 'Name' })
 
 const request = (): ApprovalRequest => {
   const questions = mode.startsWith('a-') || mode.startsWith('b-') || mode === 'free-text' ? [mode.endsWith('clamp') ? LONG : mode.endsWith('markdown') ? NOTES : LAYOUT]
-    : mode === 'multi' ? [CHECKS] : mode === 'middle' ? SEVERAL : mode === 'deadline' ? [TABS] : mode === 'free-only' ? [FREE] : [BRANCH]
+    : mode === 'multi' ? [CHECKS] : mode === 'middle' ? SEVERAL : mode === 'long-steps' ? LONG_STEPS : mode === 'deadline' ? [TABS] : mode === 'free-only' ? [FREE] : [BRANCH]
   const now = Date.now()
   const input: Record<string, unknown> = { questions: questions.map((x) => ({ question: x.question, header: x.header, multiSelect: x.multi_select, options: x.options })) }
   if (mode === 'deadline') input.deadline = { ends_at: new Date(now + 581_000).toISOString(), started_at: new Date(now - 19_000).toISOString(), seconds: 600, defaults: { [TABS.question]: 'In a 32 px row' } }
@@ -84,7 +91,7 @@ function show(next: string) {
   setTimeout(() => focusCard(), 120)
 }
 show(mode)
-const MODES = ['arrival', 'a-preview', 'a-markdown', 'b-narrow', 'b-clamp', 'b-markdown', 'free-text', 'free-only', 'attach', 'multi', 'middle', 'deadline']
+const MODES = ['arrival', 'a-preview', 'a-markdown', 'b-narrow', 'b-clamp', 'b-markdown', 'free-text', 'free-only', 'attach', 'multi', 'middle', 'long-steps', 'deadline']
 function Fixture() {
   const t = useTheme(), [selected, choose] = useState(mode)
   useApp(s => s.statusDetail)

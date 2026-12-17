@@ -185,3 +185,32 @@ test("a failed saved-file read never overwrites other machines and recovers on r
   assert.deepEqual(JSON.parse(text), { v: 1, machines: [] });
   assert.equal(damaged.health().blocked, false);
 });
+
+test("a confirmed archive leaves the cached entry and flushes storage at once (#909)", async () => {
+  let text;
+  let flushes = 0;
+  const storage = {
+    read: () => text,
+    write: (t) => { text = t; },
+    flush: () => { flushes++; },
+  };
+  const cache = new MachineCache(storage);
+  cache.put("mac", { projects: [project(1)], threads: [thread(1), thread(2)] }, 10);
+  await cache.flush();
+  assert.equal(cache.removeThread("mac", "t1", 11), true);
+  await cache.flush();
+  assert.deepEqual(cache.get("mac").threads.map((t) => t.id), ["t2"]);
+  assert.ok(!text.includes('"t1"'), "the saved file no longer holds the archived thread");
+  assert.ok(flushes >= 2, "the write is pushed through storage's quiet-moment delay");
+  assert.equal(cache.removeThread("mac", "t1", 12), false, "a repeat changes nothing");
+  assert.equal(cache.removeThread("nobody", "t2", 12), false, "no entry is invented");
+
+  // Restore is the mirror: back in the entry and the file, unless a newer row stands.
+  assert.equal(cache.upsertThread("mac", thread(1, { status: "idle", last_seq: 9 }), 13), true);
+  await cache.flush();
+  assert.deepEqual(cache.get("mac").threads.map((t) => t.id).sort(), ["t1", "t2"]);
+  assert.ok(text.includes('"t1"'));
+  assert.equal(cache.upsertThread("mac", thread(1, { status: "idle", last_seq: 3, title: "stale" }), 14), false);
+  assert.notEqual(cache.get("mac").threads.find((t) => t.id === "t1").title, "stale");
+  assert.equal(cache.upsertThread("nobody", thread(9), 14), false, "no partial entry is invented");
+});

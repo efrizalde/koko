@@ -38,16 +38,14 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { N } from './glyphs.ts'
 import { containsPoint, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
 import { pointerNav } from './store.ts'
+import { noteDialogOpen, noteMenuOpen } from './overlayState.ts'
+export { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { observeElementBounds } from '../native/layout.ts'
 
 export { muted }
 
-// Open-surface counters for the stray-typing guard (#255): while a menu or a
-// dialog is open it owns the keyboard, so typing must not move to the composer.
-let openMenus = 0
-let openDialogs = 0
-export const navMenuOpen = () => openMenus > 0
-export const navDialogOpen = () => openDialogs > 0
+// Open-surface counters live in `overlayState.ts` (the stray-typing and
+// re-open focus guards read them without importing these components).
 
 // ---- menus ----
 //
@@ -260,13 +258,21 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
   return { context, route, panelRef }
 }
 
-function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128): StyleDesc {
+/**
+ * A menu panel never outgrows the window: its width caps at the window width less the layer's 8px snap margin on
+ * each side (the tooltip's cap), so at a narrow window the panel shrinks and its rows' labels truncate instead of
+ * the border and submenu chevrons sliding off screen. A panel that already fits keeps its width and minimum.
+ */
+function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128, windowWidth?: number): StyleDesc {
+  const cap = windowWidth ? Math.max(1, windowWidth - 16) : undefined
+  const capped = (value: number) => (cap === undefined ? value : Math.min(value, cap))
   return {
     ...popoverStyle(t),
     display: 'flex',
     flexDirection: 'column',
     padding: 4,
-    ...(width ? { width, minWidth: width } : { minWidth }),
+    ...(cap === undefined ? {} : { maxWidth: cap }),
+    ...(width ? { width: capped(width), minWidth: capped(width) } : { minWidth: capped(minWidth) }),
   }
 }
 
@@ -341,8 +347,7 @@ export function Menu({
   const shown = open || leaving
   useEffect(() => {
     if (!shown) return
-    openMenus++
-    return () => { openMenus-- }
+    return noteMenuOpen()
   }, [shown])
   useEffect(() => {
     if (!shown) { setFlipped(false); return }
@@ -416,7 +421,7 @@ export function Menu({
           onMouseMove={tree.note}
           onMouseLeave={(e) => tree.left(0, e)}
           onMouseDown={() => { input.byPointer(); pointerNav() }}
-          style={panel ? { ...panelStyle(t, width, minWidth), ...panel } : panelStyle(t, width, minWidth)}
+          style={panel ? { ...panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width), ...panel } : panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={leaving}>
             <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -442,6 +447,7 @@ export function ContextMenu({
   testId?: string
 }) {
   const t = useTheme()
+  const { renderer } = useGpuix()
   // A pointer close (a pick, a press outside) plays the exit and then calls `onClose`; a keyboard close calls it at once.
   const input = useInputKind()
   const [leaving, setLeaving] = useState(false)
@@ -451,10 +457,7 @@ export function ContextMenu({
   }, [onClose, input.key])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
-  useEffect(() => {
-    openMenus++
-    return () => { openMenus-- }
-  }, [])
+  useEffect(() => noteMenuOpen(), [])
   // The layer carries the panel's radius, as `FloatingLayer` does, or it paints square corners.
   return (
     // It opens down and right from the pointer, so it grows from its top-left corner.
@@ -477,7 +480,7 @@ export function ContextMenu({
       onMouseMove={tree.note}
       onMouseLeave={(e) => tree.left(0, e)}
       onMouseDown={() => { input.byPointer(); pointerNav() }}
-      style={panelStyle(t, undefined, width)}
+      style={panelStyle(t, undefined, width, renderer?.getWindowSize?.()?.width)}
     >
       <MenuLeaving.Provider value={leaving}>
         <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -787,7 +790,7 @@ export function MenuSub({
           }}
           onMouseLeave={(e) => parent.tree.left(parent.depth + 1, e)}
           onMouseDown={pointerNav}
-          style={panelStyle(t, width)}
+          style={panelStyle(t, width, 128, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={parentLeaving}>
             <MenuContext.Provider value={menu.context}>
@@ -1048,10 +1051,7 @@ export function Dialog({
   const size = useWindowSize({ intervalMs: 250 })
   const { renderer } = useGpuix()
   const [returnFocus] = useState(() => renderer?.getFocusedElementId?.())
-  useEffect(() => {
-    openDialogs++
-    return () => { openDialogs-- }
-  }, [])
+  useEffect(() => noteDialogOpen(), [])
   const focusTarget = useRef(finalFocus)
   focusTarget.current = finalFocus
   useLayoutEffect(() => () => {

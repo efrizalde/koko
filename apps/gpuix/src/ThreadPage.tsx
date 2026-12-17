@@ -12,11 +12,13 @@ import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { NativeSubagentComposer } from './subagents/Composer.tsx'
 import { SubagentBar } from './subagents/Page.tsx'
-import { COLUMN, GUTTER, Transcript } from './Transcript.tsx'
+import { GUTTER, Transcript } from './Transcript.tsx'
+import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
 
 export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onOpenMain?: () => void }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
+  const column = useMessageColumnWidth()
   const measureComposerOverlay = useMeasureComposerOverlay(1)
   const thread = useApp((s) => s.open.thread)
   const blocking = useBlockingRequest()
@@ -41,7 +43,7 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
       {motion.under}
       <div ref={measureComposerOverlay} {...motion.overlay} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, display: 'flex', justifyContent: 'center', paddingLeft: gutter, paddingRight: gutter, paddingBottom: 16 }}>
         {/* Pending approvals and questions stack on the composer; a blocking one replaces it. */}
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: COLUMN, position: 'relative' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: column, position: 'relative' }}>
           {motion.trayGhost}
           {!thread?.subagent && <ThreadRequests />}
           {!blocking && thread && !thread.subagent && !thread.inbound && (

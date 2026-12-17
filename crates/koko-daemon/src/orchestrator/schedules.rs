@@ -123,9 +123,9 @@ use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::Orchestrator;
 use super::group_transfer::MatchFor;
 use super::remote_delegation::CallFailure;
+use super::{ApprovalOutcome, Orchestrator};
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
@@ -488,10 +488,19 @@ impl Orchestrator {
     }
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
-    pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
+    pub async fn schedule_create_routed(&self, mut draft: ScheduleDraft) -> Result<Schedule> {
         match self.adopting_member(&draft.machine, &draft.timing, draft.delivery) {
             Some(target) => {
-                let schedule = self.new_schedule(draft)?;
+                // An empty zone follows the keeper (#732), not this forwarding machine: carry the
+                // keeper's zone from its presence, or leave it empty for the keeper to fill on adopt.
+                let follows_keeper = draft.time_zone.trim().is_empty();
+                if follows_keeper {
+                    draft.time_zone = target.time_zone.clone().unwrap_or_default();
+                }
+                let mut schedule = self.new_schedule(draft)?;
+                if follows_keeper && target.time_zone.is_none() {
+                    schedule.time_zone.clear();
+                }
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
             }
             None => self.schedule_create(draft).map(|schedule| self.stamp(schedule)),
@@ -580,6 +589,11 @@ impl Orchestrator {
             draft.machine = ScheduleMachine::Fixed { machine_id: target.id.clone(), name: target.name.clone() };
             draft
         });
+        // As on a forwarded create: an empty zone follows the new keeper (#732).
+        let follows_keeper = draft.time_zone.trim().is_empty();
+        if follows_keeper {
+            draft.time_zone = target.time_zone.clone().unwrap_or_default();
+        }
         let zone = self.validate_draft(&mut draft)?;
         let runs = store.schedule_runs(schedule.id, 500)?;
         if runs.iter().any(|run| run.outcome == ScheduleRunOutcome::Starting) {
@@ -612,6 +626,9 @@ impl Orchestrator {
             last_run: None,
             ..schedule.clone()
         };
+        if follows_keeper && target.time_zone.is_none() {
+            moved.time_zone.clear();
+        }
         if !keeps_thread {
             moved.thread_id = None;
             moved.thread_machine_id.clear();
@@ -737,11 +754,21 @@ impl Orchestrator {
         schedule.last_run = None;
         schedule.home_machine_id.clear();
         schedule.waiting_reason = None;
+        let follows_keeper = schedule.time_zone.trim().is_empty();
         let mut draft = schedule.draft();
-        self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
+        let zone = self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
             Some(ScheduleError::Invalid(reason)) => RpcError::invalid_params(reason.clone()),
             _ => internal(error),
         })?;
+        // The keeper fills an empty zone with its own (#732) and re-reads a wall-clock timing in
+        // it, so a forwarded schedule never keeps the sender's zone or a due time read in it.
+        schedule.time_zone = draft.time_zone.clone();
+        if follows_keeper
+            && schedule.enabled
+            && matches!(schedule.timing, ScheduleTiming::Daily { .. } | ScheduleTiming::Weekly { .. } | ScheduleTiming::Cron { .. })
+        {
+            schedule.next_run_at = Self::first_due(&draft, &zone, Utc::now()).map_err(internal)?;
+        }
         let runs: Vec<ScheduleRun> = params
             .runs
             .into_iter()
@@ -2526,13 +2553,23 @@ impl Orchestrator {
             blocked.entry(root_turn).or_insert_with(|| permission_block_reason(&approval.tool_name)).clone()
         };
         let decision = ApprovalDecision::Deny { reason: Some(PERMISSION_DENIED_GUIDANCE.into()) };
-        if let Err(error) = self.respond_approval(approval.id, decision).await {
+        match self.respond_approval(approval.id, decision).await {
+            Ok(ApprovalOutcome::Settled) => {}
             // A person answered in the same moment: their answer stands and the run is not blocked.
-            if matches!(self.inner.store.approval_get(approval.id), Ok(Some((_, true)))) && !already_blocked {
-                self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&root_turn);
-                return;
+            Ok(ApprovalOutcome::AlreadySettled) => {
+                if !already_blocked {
+                    self.inner
+                        .schedules
+                        .permission_blocked_turns
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&root_turn);
+                    return;
+                }
             }
-            tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+            Err(error) => {
+                tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+            }
         }
         if already_blocked {
             return; // The first refusal stops the run; this one only had to not wait.

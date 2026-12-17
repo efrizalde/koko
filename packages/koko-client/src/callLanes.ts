@@ -144,6 +144,26 @@ export interface CallBudget {
 
 export const DEFAULT_CALL_BUDGET: CallBudget = { standard: 12, slow: 6 };
 
+/** The normal request timeout when none is configured. */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+
+/**
+ * Calls that can start a turn first wait for their agent to finish updating, and the daemon holds
+ * that wait for up to ten minutes. Their client timeout must outlast the daemon's bound, or the
+ * person sees a failed send the daemon may still deliver, and a retry can send twice.
+ */
+export const TURN_START_METHODS: readonly string[] = ["threads.send", "threads.steer", "threads.create"];
+export const TURN_START_TIMEOUT_MS = 12 * 60_000;
+
+/**
+ * The timeout for one call: the configured timeout, raised to the turn-start floor for calls that
+ * may wait on an agent update. A configured timeout longer than the floor still wins.
+ */
+export function requestTimeoutFor(method: string, configuredMs?: number): number {
+  const base = configuredMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  return TURN_START_METHODS.includes(method) ? Math.max(base, TURN_START_TIMEOUT_MS) : base;
+}
+
 /** How long a refused call keeps trying, and how many times, however long its own deadline is. */
 export const BUSY_RETRY_WINDOW_MS = 5_000;
 export const BUSY_RETRY_ATTEMPTS = 6;

@@ -258,3 +258,153 @@ async fn a_stale_or_unmarked_question_never_flips_plan() {
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().interaction_mode, InteractionMode::Plan);
 }
+
+fn plan_request(id: &str, tool_name: &str, input: serde_json::Value, suggestions: Vec<serde_json::Value>) -> DriverEvent {
+    DriverEvent::PermissionRequest {
+        request_id: id.into(),
+        tool_call_id: Some(format!("call-{id}")),
+        tool_name: tool_name.into(),
+        input,
+        summary: format!("{tool_name}: inspect"),
+        suggestions,
+    }
+}
+
+#[tokio::test]
+async fn plan_read_asks_once_and_approving_it_widens_nothing() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = plan_turn(&fixture).await;
+    // Even in Full access, and even with a session rule suggested, a read
+    // asks: the suggestion is dropped and the card is one-time only.
+    let suggestions = vec![serde_json::json!({
+        "type": "addRules", "behavior": "allow", "destination": "session",
+        "rules": [{ "toolName": "Read", "ruleContent": "src/**" }]
+    })];
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &live,
+            plan_request("r1", "Read", serde_json::json!({ "file_path": "src/lib.rs" }), suggestions),
+        )
+        .await
+        .unwrap();
+    assert!(responses.lock().await.is_empty(), "nothing is answered for the person");
+    let pending = fixture.store.approvals_pending(Some(thread.id)).unwrap();
+    assert_eq!(pending.len(), 1, "the read waits for the person");
+    assert!(pending[0].suggestions.is_empty(), "no remembered rule rides along");
+    assert_eq!(pending[0].input["koko_plan_read_once"], serde_json::json!(true));
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::AwaitingApproval);
+    assert!(
+        !fixture.store.events_for_thread(thread.id).unwrap().iter().any(|event| matches!(event.payload, EventPayload::ApprovalAutoAllowed { .. })),
+        "Full access does not answer a Plan read"
+    );
+
+    // A remembered grant sent anyway is delivered and recorded as once.
+    fixture.orchestrator.respond_approval(pending[0].id, ApprovalDecision::AllowAlways).await.unwrap();
+    assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce]);
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(events.iter().any(|event| matches!(&event.payload,
+        EventPayload::ApprovalResolved { decision: ApprovalDecision::AllowOnce, .. })), "recorded as the one-time approval it was");
+
+    // Approving one read does not approve the next, and a write after it
+    // is still refused without a card.
+    fixture
+        .orchestrator
+        .handle_driver_event(thread.id, &live, plan_request("r2", "Grep", serde_json::json!({ "pattern": "plan" }), vec![]))
+        .await
+        .unwrap();
+    assert_eq!(live.pending.lock().await.len(), 1, "the next read asks again");
+    assert_eq!(responses.lock().await.len(), 1);
+    fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("w1", "Bash")).await.unwrap();
+    let responses = responses.lock().await.clone();
+    assert_eq!(responses.len(), 2);
+    assert!(
+        matches!(&responses[1], ApprovalDecision::Deny { reason: Some(reason) } if reason.contains("Plan mode")),
+        "the write is refused with the Plan reason: {responses:?}"
+    );
+    assert_eq!(live.pending.lock().await.len(), 1, "only the read waits; the write got no card");
+}
+
+#[tokio::test]
+async fn plan_refuses_writes_commands_and_the_unclassifiable_without_a_card() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = plan_turn(&fixture).await;
+    // A general command, however read-only it looks, a write, a web fetch,
+    // an MCP tool, and a name no allowlist knows: all refused, none asked.
+    for (id, tool, input) in [
+        ("c1", "Bash", serde_json::json!({ "command": "cat src/lib.rs" })),
+        ("c2", "Write", serde_json::json!({ "file_path": "src/lib.rs", "content": "x" })),
+        ("c3", "WebFetch", serde_json::json!({ "url": "https://example.com" })),
+        ("c4", "mcp__files__read", serde_json::json!({ "path": "src/lib.rs" })),
+        ("c5", "ReadEverything", serde_json::json!({ "path": "src" })),
+    ] {
+        fixture.orchestrator.handle_driver_event(thread.id, &live, plan_request(id, tool, input, vec![])).await.unwrap();
+    }
+    let responses = responses.lock().await.clone();
+    assert_eq!(responses.len(), 5, "each is answered, none left hanging");
+    assert!(
+        responses.iter().all(|response| matches!(response, ApprovalDecision::Deny { reason: Some(reason) } if reason.contains("Plan mode"))),
+        "all refused with the Plan reason: {responses:?}"
+    );
+    assert!(live.pending.lock().await.is_empty(), "nothing waits for the person");
+    assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+}
+
+#[test]
+fn plan_read_only_is_an_explicit_allowlist_per_harness() {
+    use super::{plan_read_once_input, plan_read_only};
+    let plain = serde_json::json!({ "path": "src/lib.rs" });
+    let options = |kinds: &[&str]| {
+        serde_json::json!({
+            "title": "Read src/lib.rs",
+            "options": kinds.iter().map(|kind| serde_json::json!({ "id": kind, "name": kind, "kind": kind })).collect::<Vec<_>>()
+        })
+    };
+    // Each harness's real read/search shape.
+    for (provider, tool, input) in [
+        (ProviderKind::ClaudeCode, "Read", plain.clone()),
+        (ProviderKind::ClaudeCode, "Grep", plain.clone()),
+        (ProviderKind::ClaudeCode, "Glob", plain.clone()),
+        (ProviderKind::Antigravity, "Read", options(&["allow_once", "allow_always"])),
+        (ProviderKind::Antigravity, "LS", options(&["allow_once"])),
+        (ProviderKind::Opencode, "read", serde_json::json!({ "permission": "read", "patterns": ["src/*"] })),
+        (ProviderKind::Opencode, "list", serde_json::json!({ "permission": "list", "patterns": ["src"] })),
+        (ProviderKind::Pi, "read", plain.clone()),
+        (ProviderKind::Omp, "find", plain.clone()),
+        (ProviderKind::Cursor, "read", options(&["AllowOnce", "AllowAlways", "RejectOnce"])),
+        (ProviderKind::Cursor, "search", options(&["AllowOnce"])),
+        (ProviderKind::GrokBuild, "read_file", serde_json::json!({ "koko_tool_kind": "read", "options": [{ "kind": "allow_once" }] })),
+        (ProviderKind::Acp, "Read the file", serde_json::json!({ "koko_tool_kind": "search", "options": [{ "kind": "allow_once" }] })),
+    ] {
+        assert!(plan_read_only(provider, tool, &input), "{provider} {tool} is read-only inspection");
+    }
+    // Everything else: commands, writes, web, grants, spoofed or mismatched
+    // shapes, and a request that cannot be allowed just once.
+    for (provider, tool, input) in [
+        (ProviderKind::ClaudeCode, "Bash", serde_json::json!({ "command": "ls" })),
+        (ProviderKind::ClaudeCode, "WebSearch", plain.clone()),
+        (ProviderKind::ClaudeCode, "Skill", plain.clone()),
+        (ProviderKind::Codex, "shell", serde_json::json!({ "command": "cat src/lib.rs" })),
+        (ProviderKind::Codex, "request_permissions", serde_json::json!({ "permissions": { "fileSystem": { "read": ["/tmp"] } } })),
+        (ProviderKind::Opencode, "read", serde_json::json!({ "permission": "edit", "patterns": ["src/*"] })),
+        (ProviderKind::Opencode, "external_directory", serde_json::json!({ "permission": "external_directory", "patterns": ["/tmp/*"] })),
+        (ProviderKind::Opencode, "webfetch", serde_json::json!({ "permission": "webfetch", "patterns": ["*"] })),
+        (ProviderKind::Pi, "bash", serde_json::json!({ "command": "ls" })),
+        (ProviderKind::Cursor, "execute", options(&["AllowOnce"])),
+        (ProviderKind::Cursor, "fetch", options(&["AllowOnce"])),
+        (ProviderKind::Cursor, "read", options(&["AllowAlways", "RejectOnce"])),
+        (ProviderKind::Antigravity, "read", options(&["allow_once"])),
+        (ProviderKind::GrokBuild, "read_file", serde_json::json!({ "koko_tool_kind": "execute", "options": [{ "kind": "allow_once" }] })),
+        (ProviderKind::Acp, "read", plain.clone()),
+        (ProviderKind::Acp, "mcp__files__read", serde_json::json!({ "koko_tool_kind": "read", "options": [{ "kind": "allow_once" }] })),
+        (ProviderKind::ClaudeCode, "Read", serde_json::json!("src/lib.rs")),
+    ] {
+        assert!(!plan_read_only(provider, tool, &input), "{provider} {tool} stays refused");
+    }
+    // The presented input stamps the marker and drops allow-always options.
+    let presented = plan_read_once_input(options(&["allow_once", "allow_always", "reject_once"]));
+    assert_eq!(presented["koko_plan_read_once"], serde_json::json!(true));
+    let kinds: Vec<&str> = presented["options"].as_array().unwrap().iter().map(|option| option["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["allow_once", "reject_once"]);
+}

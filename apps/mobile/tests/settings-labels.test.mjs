@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  canManageAccess,
+  deviceAccess,
   connectionLabel,
   connectionRoute,
   limitDualLabel,
@@ -23,9 +23,10 @@ test("permission modes read like the composer", () => {
 });
 
 test("code-paired phones cannot manage access", () => {
-  assert.equal(canManageAccess(["orchestration_read", "orchestration_operate", "terminal_operate", "review_write"]), false);
-  assert.equal(canManageAccess(["access_read", "access_write"]), true);
-  assert.equal(canManageAccess(undefined), false);
+  assert.deepEqual(deviceAccess(["orchestration_read", "orchestration_operate", "terminal_operate", "review_write"]), { read: false, writes: false });
+  assert.deepEqual(deviceAccess(["access_read"]), { read: true, writes: false });
+  assert.deepEqual(deviceAccess(["access_read", "access_write"]), { read: true, writes: true });
+  assert.deepEqual(deviceAccess(undefined), { read: false, writes: false });
 });
 
 test("the route comes from the address", () => {

@@ -2070,7 +2070,13 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
         worktree.join("2026-09-10-hermes-prompt.md").to_string_lossy().into_owned(),
     ] {
         let file = client
-            .call::<ThreadFileRead>(ThreadFileReadParams { thread_id: thread.id, path, max_bytes: 128000, if_version: None })
+            .call::<ThreadFileRead>(ThreadFileReadParams {
+                thread_id: thread.id,
+                path,
+                max_bytes: 128000,
+                if_version: None,
+                encoding: None,
+            })
             .await
             .unwrap();
         assert_eq!(file.content, content);
@@ -2082,6 +2088,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 5,
             if_version: None,
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2093,7 +2100,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                 thread_id: thread.id,
                 path: "binary.bin".into(),
                 max_bytes: 128000,
-                if_version: None
+                if_version: None,
+                encoding: None
             })
             .await
             .unwrap()
@@ -2106,7 +2114,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: path.into(),
                     max_bytes: 128000,
-                    if_version: None
+                    if_version: None,
+                    encoding: None
                 })
                 .await
                 .is_err()
@@ -2121,7 +2130,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: "escape.md".into(),
                     max_bytes: 128000,
-                    if_version: None
+                    if_version: None,
+                    encoding: None
                 })
                 .await
                 .is_err()
@@ -2134,6 +2144,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 128000,
             if_version: None,
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2143,6 +2154,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             content: "const connected = false;\n".into(),
             expected_version: code.version.clone(),
+            encoding: None,
+            convert_to_utf8: false,
         })
         .await
         .unwrap();
@@ -2153,6 +2166,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             content: "lost".into(),
             expected_version: code.version,
+            encoding: None,
+            convert_to_utf8: false,
         })
         .await
         .unwrap_err()
@@ -2165,7 +2180,9 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: path.into(),
                     content: "x".into(),
-                    expected_version: None
+                    expected_version: None,
+                    encoding: None,
+                    convert_to_utf8: false
                 })
                 .await
                 .is_err()
@@ -2177,6 +2194,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 128000,
             if_version: Some(saved.version),
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2191,6 +2209,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                 path: "2026-09-10-hermes-prompt.md".into(),
                 max_bytes: 128000,
                 if_version: None,
+                encoding: None,
             })
             .await
             .is_err()
@@ -2932,7 +2951,7 @@ async fn files_outside_the_workspace_open_read_only_after_the_desktop_allows_the
         client.call::<ThreadFileOutside>(ThreadFileOutsideParams { thread_id, path, allow }).await
     }
     async fn read(client: &Client, thread_id: ThreadId, path: String) -> anyhow::Result<FilesReadResult> {
-        client.call::<ThreadFileRead>(ThreadFileReadParams { thread_id, path, max_bytes: 4096, if_version: None }).await
+        client.call::<ThreadFileRead>(ThreadFileReadParams { thread_id, path, max_bytes: 4096, if_version: None, encoding: None }).await
     }
 
     // Nothing is allowed yet: the desktop is asked, everything else is refused, and reads keep today's refusal.
@@ -2968,6 +2987,8 @@ async fn files_outside_the_workspace_open_read_only_after_the_desktop_allows_the
                 path: path("plan.md"),
                 content: "changed".into(),
                 expected_version: None,
+                encoding: None,
+                convert_to_utf8: false,
             })
             .await;
         assert!(write.is_err());

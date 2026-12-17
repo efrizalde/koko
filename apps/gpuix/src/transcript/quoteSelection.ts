@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import type { QuoteRole } from '../composer/quotes.ts'
 import { getPane } from '../state.ts'
+import { cleanSelectionCopy } from './selectionCopy.ts'
 
 interface SelectionScope {
   machineId?: string
@@ -77,7 +78,8 @@ export function noteQuoteMouseUp(
   source: SelectionSource,
 ) {
   if (event.button !== undefined && event.button !== 0) return
-  const text = renderer.getSelectedText?.() ?? null
+  const raw = renderer.getSelectedText?.() ?? null
+  const text = raw ? cleanSelectionCopy(raw) : null
   if (!text || !text.trim()) return
   setQuoteSelection({ ...source, ...selectionScope(source), text, x: event.x ?? 0, y: event.y ?? 0 })
 }
@@ -144,7 +146,8 @@ export function messageMenuHandlers(
   return {
     onMouseDown: (event: { button?: number; isRightClick?: boolean }) => {
       if (event.isRightClick || event.button === 2) {
-        const text = renderer.getSelectedText?.() ?? null
+        const raw = renderer.getSelectedText?.() ?? null
+        const text = raw ? cleanSelectionCopy(raw) : null
         const scopeAtPress = selectionScope(source)
         const samePane = !current || (current.paneId === source.paneId && current.threadId === source.threadId
           && current.machineId === scopeAtPress.machineId && current.generation === scopeAtPress.generation)

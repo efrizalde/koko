@@ -2,17 +2,12 @@
 // `styles/motion.css` `.t-reveal`, `styles/subagents.css` `.sa-side-row`) on the
 // kit's tokens. Every piece is a short native tween: nothing runs per frame in JS
 // and nothing loops.
-//
-// The list is one flat `<virtual-list>`, so a disclosure cannot animate a nested
-// region the way the desktop's grid shell does. Instead the rows a toggle adds or
-// removes travel together as one list item for the 220 ms of the tween
-// (`DisclosureGroup`), then flatten back into ordinary virtual rows.
 import { motion, useGpuix, type MotionTransition, type PublicInstance, type StyleDesc } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { PaintTranslate } from '../drag/PaintTranslate.tsx'
-import { DISCLOSURE, DISTANCE, DURATION, EASE, SwapOnChange } from '../motion/kit.tsx'
+import { DISTANCE, DURATION, EASE, SwapOnChange } from '../motion/kit.tsx'
 import { EXIT, Presence } from '../motion/Presence.tsx'
 import { Label, REDUCED_MOTION } from '../ui.tsx'
 import type { Row } from './model.ts'
@@ -53,34 +48,6 @@ export function rowHeight(row: Row): number | null {
     case 'gone-copy':
       return null
   }
-}
-
-/**
- * Rows a disclosure adds or removes, as one block: the height runs 0 ↔ the
- * rows' total and the block fades, while the rows drift 4px down into place
- * (`disclosureShellClassName` + `disclosureContentClassName`: 220 ms ease-out).
- */
-export function DisclosureGroup({ mode, height, onDone, children }: { mode: 'open' | 'close'; height: number; onDone: () => void; children: ReactNode }) {
-  const opening = mode === 'open'
-  const drift = -DISTANCE.micro
-  return (
-    <motion.div
-      initial={{ height: opening ? 0 : height, opacity: opening ? 0 : 1 }}
-      animate={{ height: opening ? height : 0, opacity: opening ? 1 : 0 }}
-      transition={tween(DISCLOSURE, EASE.out)}
-      onMotionComplete={onDone}
-      style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flexShrink: 0 }}
-    >
-      <motion.div
-        initial={{ top: opening ? drift : 0 }}
-        animate={{ top: opening ? 0 : drift }}
-        transition={tween(DISCLOSURE, EASE.out)}
-        style={{ display: 'flex', flexDirection: 'column', position: 'relative', flexShrink: 0 }}
-      >
-        {children}
-      </motion.div>
-    </motion.div>
-  )
 }
 
 /** `t-reveal` in: opacity 0 → 1 and a 4px slide in from the right over 150 ms ease-out (opacity only under Reduce Motion). */
@@ -280,7 +247,7 @@ export function Leave({ height, onDone, children }: { height: number; onDone: ()
 
 // ---- which rows a list change animates ----
 
-/** Set by a disclosure toggle; the next list change it causes animates as a group. */
+/** Set by a disclosure toggle; newly revealed rows can rise even for old threads. */
 let disclosureAt = -Infinity
 export function markDisclosure() {
   disclosureAt = performance.now()
@@ -291,18 +258,6 @@ function takeDisclosure(): boolean {
   return recent
 }
 
-export interface Group {
-  id: number
-  mode: 'open' | 'close'
-  /** Opening: the keys of the rows that came in. */
-  keys: string[]
-  /** Closing: the rows that left, kept for their exit, and the row they followed. */
-  rows: Row[]
-  after: string | null
-  height: number
-}
-
-let nextGroup = 0
 const FRESH_MS = 3000
 
 /** A thread row for a thread created or touched just now (`fresh` in `ThreadRow`). */
@@ -315,88 +270,11 @@ function isFresh(row: Row, now: number) {
   return false
 }
 
-/**
- * Compare two lists. After a disclosure toggle, each run of added or removed
- * rows becomes a group. Otherwise rows that appear for fresh threads rise in
- * (`t-row-enter`); nothing else animates.
- */
-export function diffRows(prev: readonly Row[], next: readonly Row[]): { groups: Group[]; risen: string[] } {
+/** Animate first mounts without changing virtual list geometry during the tween. */
+export function arrivingRows(prev: readonly Row[], next: readonly Row[]): string[] {
   const disclosure = takeDisclosure()
-  if (REDUCED_MOTION || (prev.length === next.length && next.every((row, i) => row.key === prev[i]!.key))) return { groups: [], risen: [] }
-  const prevKeys = new Set(prev.map((r) => r.key))
-  if (!disclosure) {
-    const now = Date.now()
-    return { groups: [], risen: next.filter((r) => !prevKeys.has(r.key) && isFresh(r, now)).map((r) => r.key) }
-  }
-  const nextKeys = new Set(next.map((r) => r.key))
-  const groups: Group[] = []
-  const total = (rows: Row[]) => {
-    // A disclosure mounts its entire run. Keep large sections virtualized.
-    if (rows.length > 32) return null
-    let sum = 0
-    for (const row of rows) {
-      const h = rowHeight(row)
-      if (h === null) return null
-      sum += h
-    }
-    return sum
-  }
-  for (let i = 0; i < next.length; ) {
-    if (prevKeys.has(next[i]!.key)) {
-      i++
-      continue
-    }
-    const run: Row[] = []
-    while (i < next.length && !prevKeys.has(next[i]!.key)) run.push(next[i++]!)
-    const height = total(run)
-    if (height) groups.push({ id: ++nextGroup, mode: 'open', keys: run.map((r) => r.key), rows: [], after: null, height })
-  }
-  for (let i = 0; i < prev.length; ) {
-    if (nextKeys.has(prev[i]!.key)) {
-      i++
-      continue
-    }
-    const after = i > 0 ? prev[i - 1]!.key : null
-    const run: Row[] = []
-    while (i < prev.length && !nextKeys.has(prev[i]!.key)) run.push(prev[i++]!)
-    const height = total(run)
-    if (height) groups.push({ id: ++nextGroup, mode: 'close', keys: run.map((r) => r.key), rows: run, after, height })
-  }
-  return { groups, risen: [] }
-}
-
-/** Groups still worth showing once the list is `next`: a reversed toggle drops the old one. */
-export function liveGroups(groups: readonly Group[], next: readonly Row[]): Group[] {
-  const keys = new Set(next.map((r) => r.key))
-  return groups.filter((g) =>
-    g.mode === 'open' ? g.keys.every((k) => keys.has(k)) : g.keys.every((k) => !keys.has(k)) && (g.after === null || keys.has(g.after)),
-  )
-}
-
-/** The list to render: rows, with each animating group standing in for its rows as one item. */
-export type Item = { kind: 'row'; row: Row } | { kind: 'group'; group: Group; rows: Row[] }
-
-export function withGroups(rows: readonly Row[], groups: readonly Group[]): Item[] {
-  if (groups.length === 0) return rows.map((row) => ({ kind: 'row', row }))
-  const opening = new Map<string, Group>()
-  for (const g of groups) if (g.mode === 'open') for (const k of g.keys) opening.set(k, g)
-  const closing = new Map<string | null, Group[]>()
-  for (const g of groups) if (g.mode === 'close') closing.set(g.after, [...(closing.get(g.after) ?? []), g])
-  const items: Item[] = []
-  const placed = new Set<Group>()
-  const pushClosing = (key: string | null) => {
-    for (const g of closing.get(key) ?? []) items.push({ kind: 'group', group: g, rows: g.rows })
-  }
-  pushClosing(null)
-  for (const row of rows) {
-    const g = opening.get(row.key)
-    if (g) {
-      if (!placed.has(g)) {
-        placed.add(g)
-        items.push({ kind: 'group', group: g, rows: rows.filter((r) => opening.get(r.key) === g) })
-      }
-    } else items.push({ kind: 'row', row })
-    pushClosing(row.key)
-  }
-  return items
+  if (REDUCED_MOTION || (prev.length === next.length && next.every((row, i) => row.key === prev[i]!.key))) return []
+  const prevKeys = new Set(prev.map(row => row.key))
+  const now = Date.now()
+  return next.filter(row => (row.kind === 'thread' || row.kind === 'child') && !prevKeys.has(row.key) && (disclosure || isFresh(row, now))).map(row => row.key)
 }

@@ -31,14 +31,15 @@ export interface GroupSheetSeed {
 }
 
 export function GroupProject({ path, close, seed }: { path: string; close: () => void; seed?: GroupSheetSeed }) {
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog onClose={close} width={512} testId="group-sheet">
-      <GroupSheet path={path} close={close} seed={seed} />
+    <Dialog onClose={() => { if (!busy) close() }} width={512} testId="group-sheet">
+      <GroupSheet path={path} close={close} seed={seed} busy={busy} setBusy={setBusy} />
     </Dialog>
   )
 }
 
-function GroupSheet({ path, close, seed }: { path: string; close: () => void; seed?: GroupSheetSeed }) {
+function GroupSheet({ path, close, seed, busy, setBusy }: { path: string; close: () => void; seed?: GroupSheetSeed; busy: boolean; setBusy: (busy: boolean) => void }) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const window = useWindowSize({ intervalMs: 250 })
@@ -53,7 +54,6 @@ function GroupSheet({ path, close, seed }: { path: string; close: () => void; se
   const [loading, setLoading] = useState(!seed)
   const [addError, setAddError] = useState(seed?.addError ?? '')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
   const nameEdited = useRef(false)
 
   useEffect(() => {
@@ -181,7 +181,7 @@ function GroupSheet({ path, close, seed }: { path: string; close: () => void; se
         )}
         {error && <Label color={t.red} size={12} lineHeight={17} style={{ paddingLeft: 2 }}>{error}</Label>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-          <Button testId="group-cancel" variant="secondary" onClick={() => (exit ? exit() : close())}>{GROUP_COPY.cancel}</Button>
+          <Button testId="group-cancel" variant="secondary" disabled={busy} onClick={() => (exit ? exit() : close())}>{GROUP_COPY.cancel}</Button>
           <Button testId="group-add" variant="primary" kbd="⌘↵" busy={busy} swap disabled={!canAdd && !busy} onClick={() => void submit()}>{busy ? GROUP_COPY.adding : GROUP_COPY.addGroup}</Button>
         </div>
       </div>

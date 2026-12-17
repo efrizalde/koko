@@ -144,7 +144,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
             style={{ fontSize: 12.5 }} shell={{ flexGrow: 1, height: 28, borderRadius: 9 }}
             interceptKeys={['enter', 'escape']}
             onKeyDown={e => {
-              if (e.key === 'escape') { e.preventDefault(); onCancel() }
+              if (e.key === 'escape') { e.preventDefault(); if (!busy) onCancel() }
               else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); void store() }
             }}
           />
@@ -162,7 +162,7 @@ export function SecretNameForm({ match, workspace, onCancel, onStored }: { match
           <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
             {message && <Label color={failing ? t.red : t.textTertiary} size={12} lineHeight={17}>{message.replaceAll('`', '')}</Label>}
           </div>
-          <Button variant="ghost" size="sm" kbd="esc" testId="secret-cancel" onClick={onCancel}>Cancel</Button>
+          <Button variant="ghost" size="sm" kbd="esc" testId="secret-cancel" disabled={busy} onClick={onCancel}>Cancel</Button>
           <Button variant="primary" size="sm" kbd="↵" testId="secret-confirm" busy={busy} disabled={!valid || blocked || !check} onClick={() => void store()}>{replaces ? 'Replace' : 'Store'}</Button>
         </div>
       </div>

@@ -214,6 +214,13 @@ expression: schema_for!(NetworkStatus)
             "$ref": "#/$defs/HarnessSummary"
           }
         },
+        "time_zone": {
+          "description": "This machine's local IANA time zone, from its presence (#732): a schedule editor can\ndefault and label wall-clock times in the keeper's zone before its list has loaded.\nAbsent on a daemon from before presence carried it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "allow": {
           "description": "Capabilities this machine lets the machine this card is served from use (`allow.*` registers).",
           "type": "object",

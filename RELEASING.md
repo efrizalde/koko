@@ -12,6 +12,10 @@ The candidate originates on main. A feature branch may be integrated directly in
 
 The tag number has three decimal SemVer parts with no leading zeroes. It matches the workspace version in the tagged Cargo manifest. Update `Cargo.lock` in the version PR. Mobile versions separately.
 
+## Write the version-bump PR
+
+The bump PR body lists every update in the release, one line per included PR. When any included PR changes the UI, the body also carries every screenshot available across the included PRs, grouped under the PR each came from, so the whole release can be reviewed in one place. Screenshot URLs are the `pr-screenshot` branch blob URLs pinned to a commit SHA, verified to return HTTP 200 before posting. When no included PR carries a screenshot, the body says so instead of leaving the section out.
+
 ## Validate, tag, and inspect
 
 1. Resolve the exact branch commit that will ship. Merging a version-bump PR to main (updating `Cargo.toml`) automatically triggers the full exact-commit CI run; for commits without a `Cargo.toml` version bump (such as nightly or staging), dispatch `gh workflow run ci.yml --ref <branch>`. Confirm the result applies to this SHA (the release gate waits for an in-progress exact-commit run automatically). A PR result or a check for another SHA cannot satisfy the publication gate.

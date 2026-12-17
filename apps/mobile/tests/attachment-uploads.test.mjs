@@ -103,7 +103,7 @@ test("cancelling intercepts queued files, aborts in-flight ones, discards late r
   assert.equal(cleaned.length, 2, "cleanup is exactly once");
 });
 
-test("backgrounding: in-flight failures requeue and resume on return; queued files wait", async () => {
+test("backgrounding: queued files keep starting; an interrupted file requeues and resumes on return", async () => {
   const gates = [];
   const queue = new AttachmentUploadQueue({
     concurrency: 1,
@@ -117,15 +117,28 @@ test("backgrounding: in-flight failures requeue and resume on return; queued fil
   queue.setBackgrounded(true);
   gates[0].gate.reject(new Error("suspended"));
   await tick(); await tick();
-  assert.deepEqual(queue.entries().map((e) => e.state), ["queued", "queued"], "no failure is reported for a background interruption");
-  assert.equal(gates.length, 1, "nothing new starts while backgrounded");
+  assert.deepEqual(queue.entries().map((e) => e.state), ["queued", "uploading"], "no failure is reported for a background interruption, and the queued file starts without waiting for the foreground");
+  assert.equal(gates.length, 2, "the queued file starts while backgrounded");
+  assert.equal(gates[1].id, "b");
+  gates[1].gate.resolve("B"); await tick(); await tick();
+  assert.deepEqual(queue.entries().map((e) => e.state), ["queued", "done"], "the interrupted file alone waits; it never hot-retries against a suspended app");
+  assert.equal(gates.length, 2, "the interrupted file does not restart while backgrounded");
   queue.setBackgrounded(false);
   await tick();
-  assert.equal(gates.length, 2, "the interrupted file resumes on return");
-  assert.equal(gates[1].id, "a");
-  gates[1].gate.resolve("A"); await tick();
-  gates[2].gate.resolve("B");
+  assert.equal(gates.length, 3, "the interrupted file resumes on return");
+  assert.equal(gates[2].id, "a");
+  gates[2].gate.resolve("A");
   assert.deepEqual(await queue.adopt(), ["A", "B"]);
+});
+
+test("a send adopted while backgrounded delivers without reopening the app", async () => {
+  const queue = new AttachmentUploadQueue({
+    concurrency: 1,
+    run: async (entry) => entry.id.toUpperCase(),
+  });
+  queue.setBackgrounded(true);
+  queue.add("a", {}); queue.add("b", {});
+  assert.deepEqual(await queue.adopt(), ["A", "B"], "backgrounding alone does not pause delivery while the link is online");
 });
 
 test("the manifest restores done files without re-upload and resumes interrupted ones", async () => {

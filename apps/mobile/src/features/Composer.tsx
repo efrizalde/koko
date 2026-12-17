@@ -92,6 +92,7 @@ import {
 } from "../state/attachmentUploads";
 import { UploadFailedError } from "../state/attachmentUploadsModel";
 import { Busy } from "../ui/Busy";
+import { EdgeFadeScroll } from "../ui/EdgeFadeScroll";
 import { useMachineTarget } from "../state/machineTarget";
 import {
   Button,
@@ -513,6 +514,7 @@ export const Composer = memo(function Composer({
   onSend,
   onSteer,
   onStop,
+  stopping,
   disabled,
   prompt,
   promptAttachments,
@@ -525,6 +527,8 @@ export const Composer = memo(function Composer({
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
   onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
   onStop?: () => void;
+  /** A stop is already pending: the stop control reads disabled "Stopping…". */
+  stopping?: boolean;
   disabled?: boolean;
   prompt?: string;
   /** Attachments that come back with `prompt` (editing a message that was not sent). */
@@ -1229,10 +1233,15 @@ export const Composer = memo(function Composer({
     }
   }
   const draftEmpty =
-    !text.trim() && !attachments.length && !uploads.length && !selectedParts.length;
+    !text.trim() &&
+    !attachments.length &&
+    !uploads.length &&
+    !selectedParts.length &&
+    !foldedPastes.length;
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
-   * as their uploaded parts with their labels, mention chips as the parts
+   * as their uploaded parts with their labels, folded large pastes (#41)
+   * ride anchored in the text, mention chips as the parts
    * the text's tokens stand for, and the entry names the machine the
    * uploads live on. A file still uploading refuses the stash rather than
    * being left behind; a full stash refuses instead of dropping the oldest.
@@ -1257,6 +1266,7 @@ export const Composer = memo(function Composer({
         ...uploads.map((upload) => ({ part: upload.result!, label: upload.meta.label })),
       ],
       selectedParts,
+      ...(foldedPastes.length ? { foldedPastes } : {}),
       owner: uploadOwner,
       ...(machineId ? { machineId } : {}),
       ...(thread ? { threadId: thread.id } : {}),
@@ -1273,6 +1283,8 @@ export const Composer = memo(function Composer({
     setText("");
     setAttachments([]);
     setSelectedParts([]);
+    setFoldedPastes([]);
+    setPasteNoticeId(null);
     setStaleAssets(new Set());
     setError("");
     moveCaret(0);
@@ -1299,6 +1311,8 @@ export const Composer = memo(function Composer({
     setError("");
     setText(entry.text);
     setSelectedParts(entry.selectedParts);
+    setFoldedPastes(entry.foldedPastes ?? []);
+    setPasteNoticeId(null);
     setAttachments(entry.attachments);
     setStaleAssets(new Set());
     moveCaret(entry.text.length);
@@ -1588,7 +1602,7 @@ export const Composer = memo(function Composer({
       checked: promptMode === "queue",
       onPress: () => setPromptMode("queue"),
     },
-    ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
+    ...(onStop ? [{ title: stopping ? "Stopping…" : "Stop agent", icon: "stop.fill" as const, destructive: !stopping, disabled: !!stopping, onPress: onStop }] : []),
   ];
   const empty =
     !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
@@ -1650,7 +1664,7 @@ export const Composer = memo(function Composer({
             />
           </View>
           {stashEntries.length ? (
-            <ScrollView
+            <EdgeFadeScroll
               keyboardShouldPersistTaps="always"
               style={{ maxHeight: 240, flexGrow: 0 }}
             >
@@ -1706,7 +1720,7 @@ export const Composer = memo(function Composer({
                   </View>
                 );
               })}
-            </ScrollView>
+            </EdgeFadeScroll>
           ) : (
             <T variant="footnote" tone="secondary">
               No stashed prompts. Stash a draft from the + menu to set it aside.
@@ -1857,8 +1871,8 @@ export const Composer = memo(function Composer({
         )}
         {!departed && (attachments.length > 0 || uploads.length > 0 || foldedPastes.length > 0) && (
           <View>
-            <ScrollView
-              ref={attachmentScroll}
+            <EdgeFadeScroll
+              scrollRef={attachmentScroll}
               onContentSizeChange={() => {
                 if (pendingLanding.current) {
                   attachmentScroll.current?.scrollToEnd({ animated: false });
@@ -2128,7 +2142,7 @@ export const Composer = memo(function Composer({
                   </View>
                 </Animated.View>
               ))}
-            </ScrollView>
+            </EdgeFadeScroll>
             <T
               variant="caption"
               tone="muted"
@@ -2432,10 +2446,12 @@ export const Composer = memo(function Composer({
                 </View>
               )}
               <SendButton
-                state={running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
+                state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
                 icon={running && !steering ? "arrow.turn.down.right" : "arrow.up"}
                 label={
-                  running && onStop && empty
+                  stopping && empty
+                    ? "Stopping…"
+                    : running && onStop && empty
                     ? "Stop agent"
                     : steering
                       ? "Steer now"
@@ -2447,7 +2463,7 @@ export const Composer = memo(function Composer({
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || stashBusy || (empty && !(running && onStop))}
+                disabled={disabled || busy || stashBusy || (stopping && empty) || (empty && !(running && onStop))}
               />
             </View>
           }

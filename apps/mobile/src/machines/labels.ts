@@ -28,8 +28,11 @@ export interface MachineLine {
 /** One line under a machine's name. */
 export function machineStatusLine(machine: MachineLine, now = Date.now()): string {
   const version = machine.version ? ` · ${machine.version}` : "";
-  if (machine.phase === "settling" && machine.status !== "online" && machine.status !== "relaying" && machine.status !== "needs-update") return "Connecting…";
-  if (machine.phase === "reconnecting" || machine.status === "reconnecting") return "Reconnecting…";
+  // A final state (paused, unpaired) is not retrying, whatever a stale phase or attempt flag says:
+  // only a machine actually in its reconnect window reads as reconnecting.
+  const final = machine.status === "paused" || machine.status === "unpaired" || machine.phase === "final";
+  if (!final && machine.phase === "settling" && machine.status !== "online" && machine.status !== "relaying" && machine.status !== "needs-update") return "Connecting…";
+  if (!final && (machine.phase === "reconnecting" || machine.status === "reconnecting")) return "Reconnecting…";
   switch (machine.status) {
     case "online":
       return `Online${version}`;
@@ -42,7 +45,7 @@ export function machineStatusLine(machine: MachineLine, now = Date.now()): strin
     case "unpaired":
       return machine.error ?? "Not paired with this phone";
     default: {
-      if (machine.connecting) return "Connecting…";
+      if (!final && machine.connecting) return "Connecting…";
       const seen = lastSeenText(machine.lastSeenAt, now);
       const base = seen ? `Offline · last seen ${seen}` : "Offline";
       // "Unable to connect to X: Network request failed" is the transport talking; Offline already says it.
@@ -53,6 +56,7 @@ export function machineStatusLine(machine: MachineLine, now = Date.now()): strin
 
 /** The dot beside a machine in menus: green online, amber relaying or connecting, grey otherwise. */
 export function statusTone(status: MachineConnectionStatus, connecting?: boolean, phase?: ReconnectPhase): "positive" | "warning" | "muted" {
+  if (status === "paused" || status === "unpaired" || phase === "final") return "muted";
   if (phase === "settling" && (status === "online" || status === "needs-update")) return "positive";
   if (status === "online" || status === "needs-update") return "positive";
   if (status === "relaying" || status === "reconnecting" || phase === "settling" || phase === "reconnecting" || connecting) return "warning";
@@ -64,6 +68,7 @@ export function statusTone(status: MachineConnectionStatus, connecting?: boolean
  * quiet reconnecting stretch, then the raw status. Actions keep reading the raw status.
  */
 export function displayConnectionStatus(status: string, phase?: ReconnectPhase): string {
+  if (phase === "final" || status === "failed") return status;
   if (phase === "settling") return "open";
   if (phase === "reconnecting") return "reconnecting";
   return status;

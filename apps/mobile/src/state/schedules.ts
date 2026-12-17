@@ -4,11 +4,12 @@
 // action (pause, resume, run now, create, edit, delete, move, approve) goes to the keeping machine, which checks the
 // phone's access as it does the desktop's.
 import { useSyncExternalStore } from "react";
-import type { MachineId, Schedule, ScheduleDraft, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
+import type { MachineId, Schedule, ScheduleDraft, SchedulesChangedNotification, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
 import { listCache } from "./listCache";
 import { problemModel, type ProblemModel } from "./problems";
 import { activeEnvironment, machineHub, onEnvironmentReset, rpc } from "./runtime";
-import { mergeLists, type ListedSchedule } from "./schedulesModel";
+import { applyScheduleChange, mergeLists, rollbackEnabled, type ListedSchedule } from "./schedulesModel";
+import { replaySchedulePositions } from "../../../../packages/koko-client/src/listReplay";
 
 const METHOD_NOT_FOUND = -32601;
 
@@ -18,17 +19,21 @@ export interface ScheduleMachine {
   name: string;
   /** Not reachable now: its saved copy is shown. */
   offline: boolean;
+  /** Its local IANA time zone from presence (#732), before its schedule list has loaded. */
+  timeZone?: string;
 }
 
 interface State {
   schedules: ListedSchedule[];
+  /** Each keeper's local zone, as its last list result reported it (#732). */
+  zones: Record<MachineId, string>;
   loaded: boolean;
   /** Each machine's failed read, by machine id. */
   errors: Record<MachineId, ProblemModel>;
 }
 
 let lists: Record<MachineId, { schedules: Schedule[]; offline: boolean }> = {};
-let state: State = { schedules: [], loaded: false, errors: {} };
+let state: State = { schedules: [], zones: {}, loaded: false, errors: {} };
 let generation = 0;
 const listeners = new Set<() => void>();
 function publish(patch: Partial<State> = {}) {
@@ -44,10 +49,54 @@ export function useScheduleList() {
   return useSyncExternalStore(subscribe, () => state);
 }
 
+/**
+ * A list read in flight for one keeper, and the rows confirmed while it runs
+ * (`listReplay.ts`, as on the desktop): their position replays over the
+ * read's snapshot instead of being put back, and the change schedules one
+ * follow-up read rather than joining this one, which may predate it.
+ */
+interface ScheduleRead {
+  puts: Map<string, Schedule>;
+  drops: Set<string>;
+  again: boolean;
+}
+const scheduleReads = new Map<MachineId, Set<ScheduleRead>>();
+function beginScheduleRead(holder: MachineId): ScheduleRead {
+  const read: ScheduleRead = { puts: new Map(), drops: new Set(), again: false };
+  const active = scheduleReads.get(holder) ?? new Set();
+  active.add(read);
+  scheduleReads.set(holder, active);
+  return read;
+}
+function finishScheduleRead(holder: MachineId, read: ScheduleRead, snapshot: Schedule[]): { schedules: Schedule[]; again: boolean } {
+  scheduleReads.get(holder)?.delete(read);
+  return { schedules: replaySchedulePositions(snapshot, read.puts.values(), read.drops), again: read.again };
+}
+function noteSchedulePut(holder: MachineId, schedule: Schedule) {
+  const before = lists[holder]?.schedules.find((row) => row.id === schedule.id);
+  if (before && JSON.stringify(before) === JSON.stringify(schedule)) return;
+  for (const read of scheduleReads.get(holder) ?? []) {
+    read.puts.set(schedule.id, schedule);
+    read.drops.delete(schedule.id);
+    read.again = true;
+  }
+}
+function noteScheduleDrop(holder: MachineId, id: string) {
+  if (!lists[holder]?.schedules.some((row) => row.id === id)) return;
+  for (const read of scheduleReads.get(holder) ?? []) {
+    read.drops.add(id);
+    read.puts.delete(id);
+    read.again = true;
+  }
+}
+
 onEnvironmentReset(() => {
   generation++;
+  scheduleReads.clear();
+  for (const watch of watches.values()) watch.off();
+  watches.clear();
   lists = {};
-  state = { schedules: [], loaded: false, errors: {} };
+  state = { schedules: [], zones: {}, loaded: false, errors: {} };
   listeners.forEach((fn) => fn());
 });
 
@@ -55,7 +104,7 @@ onEnvironmentReset(() => {
 export function scheduleMachines(): ScheduleMachine[] {
   const hub = machineHub();
   const machines = hub.view().machines;
-  if (machines.length) return machines.map((m) => ({ machineId: m.machineId, name: m.name, offline: m.offline }));
+  if (machines.length) return machines.map((m) => ({ machineId: m.machineId, name: m.name, offline: m.offline, timeZone: m.timeZone }));
   const id = hub.primaryMachineId ?? activeEnvironment()?.id;
   return id ? [{ machineId: id, name: activeEnvironment()?.name ?? "your computer", offline: false }] : [];
 }
@@ -63,7 +112,9 @@ export function scheduleMachines(): ScheduleMachine[] {
 /** The live machines' lists again, and the away machines' saved copies. */
 export async function loadSchedules(machines = scheduleMachines()) {
   const token = ++generation;
+  let again = false;
   const errors: Record<MachineId, ProblemModel> = {};
+  const zones: Record<MachineId, string> = { ...state.zones };
   // A machine that left the phone takes its rows with it.
   for (const id of Object.keys(lists)) if (!machines.some((m) => m.machineId === id)) delete lists[id];
   await Promise.all(
@@ -74,13 +125,19 @@ export async function loadSchedules(machines = scheduleMachines()) {
         else if (lists[machine.machineId]) lists[machine.machineId] = { ...lists[machine.machineId]!, offline: true };
       };
       if (machine.offline) return saved();
+      const read = beginScheduleRead(machine.machineId);
       try {
         const result = await rpc("schedules.list", {}, machine.machineId);
+        const finished = finishScheduleRead(machine.machineId, read, result.schedules);
         if (token !== generation) return;
-        lists[machine.machineId] = { schedules: result.schedules, offline: false };
-        listCache().put(machine.machineId, "schedules", result.schedules);
+        again = again || finished.again;
+        lists[machine.machineId] = { schedules: finished.schedules, offline: false };
+        if (result.time_zone) zones[machine.machineId] = result.time_zone;
+        listCache().put(machine.machineId, "schedules", finished.schedules);
       } catch (error) {
+        const finished = finishScheduleRead(machine.machineId, read, []);
         if (token !== generation) return;
+        again = again || finished.again;
         // A Koko from before schedules simply has none.
         if ((error as { code?: number } | null)?.code === METHOD_NOT_FOUND) {
           delete lists[machine.machineId];
@@ -91,19 +148,85 @@ export async function loadSchedules(machines = scheduleMachines()) {
       }
     }),
   );
-  if (token === generation) publish({ loaded: true, errors });
+  if (token === generation) publish({ loaded: true, errors, zones });
+  // A change confirmed during this read gets one follow-up read, so fields
+  // the replay does not carry (a new name, say) land without another event.
+  if (again && token === generation) await loadSchedules(machines);
+}
+
+/**
+ * Live changes from each keeping machine (`schedules.changed`, the feed the desktop list uses):
+ * a schedule created, paused, or run elsewhere updates its row in place. One subscription per
+ * machine and client, reference-counted, so reconnects and repeated screens never multiply it;
+ * an away machine keeps its last known list, marked as such.
+ */
+const watches = new Map<MachineId, { client: object; off: () => void; refs: number }>();
+export function watchSchedules(machines = scheduleMachines()): () => void {
+  const held: MachineId[] = [];
+  for (const machine of machines) {
+    if (machine.offline) continue;
+    let client: ReturnType<ReturnType<typeof machineHub>["clientFor"]>;
+    try {
+      client = machineHub().clientFor(machine.machineId);
+    } catch {
+      continue;
+    }
+    const existing = watches.get(machine.machineId);
+    if (existing && existing.client === client) {
+      existing.refs++;
+    } else {
+      existing?.off();
+      const holder = machine.machineId;
+      const off = client.onNotification("schedules.changed", (params) => {
+        if (!params || typeof params !== "object") return;
+        const change = params as SchedulesChangedNotification;
+        if (change.deleted_id) noteScheduleDrop(holder, change.deleted_id);
+        if (change.schedule) noteSchedulePut(holder, change.schedule);
+        lists = applyScheduleChange(lists, holder, change);
+        const list = lists[holder];
+        if (list) listCache().put(holder, "schedules", list.schedules);
+        publish();
+      });
+      watches.set(holder, { client, off, refs: 1 });
+    }
+    held.push(machine.machineId);
+  }
+  return () => {
+    for (const holder of held) {
+      const watch = watches.get(holder);
+      if (!watch) continue;
+      if (--watch.refs <= 0) {
+        watch.off();
+        watches.delete(holder);
+      }
+    }
+  };
 }
 
 function put(schedule: Schedule, holder: MachineId) {
+  noteSchedulePut(holder, schedule);
   const list = lists[holder] ?? { schedules: [], offline: false };
   lists[holder] = { ...list, schedules: [...list.schedules.filter((s) => s.id !== schedule.id), schedule] };
   listCache().put(holder, "schedules", lists[holder]!.schedules);
   publish();
 }
 
-/** Pause or resume, on the machine that keeps it. Throws what the machine said. */
+/**
+ * Pause or resume, on the machine that keeps it. The row flips at once; a refusal restores the
+ * enabled flag (only that field, so a live change meanwhile stands) and throws what the machine said.
+ */
 export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean): Promise<void> {
-  put(await rpc("schedules.set_enabled", { id: schedule.id, enabled }, schedule.holder), schedule.holder);
+  const { holder, unavailable: _unavailable, ...saved } = schedule;
+  put({ ...saved, enabled }, holder);
+  try {
+    put(await rpc("schedules.set_enabled", { id: schedule.id, enabled }, holder), holder);
+  } catch (error) {
+    lists = rollbackEnabled(lists, holder, schedule.id, enabled, schedule.enabled);
+    const list = lists[holder];
+    if (list) listCache().put(holder, "schedules", list.schedules);
+    publish();
+    throw error;
+  }
 }
 
 /** One run outside its timing, on the machine that keeps it; the next due time stays. Throws what the machine said. */
@@ -116,6 +239,7 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
 }
 
 function removeFrom(holder: MachineId, id: string) {
+  noteScheduleDrop(holder, id);
   const list = lists[holder];
   if (!list) return;
   lists[holder] = { ...list, schedules: list.schedules.filter((s) => s.id !== id) };

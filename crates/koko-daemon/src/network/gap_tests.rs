@@ -55,6 +55,7 @@ fn presence(version: &str, features: &[&str]) -> PeerPresence {
         network_protocol: NETWORK_PROTOCOL,
         features: features.iter().map(|feature| feature.to_string()).collect(),
         harnesses: vec![],
+        time_zone: None,
         load: None,
         battery: None,
         at: Utc::now(),
