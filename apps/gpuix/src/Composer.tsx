@@ -1,4 +1,5 @@
 import { clipboardAttachments, type ClipboardImage } from './composer/clipboard.ts'
+import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
@@ -903,7 +904,8 @@ const LINE_HEIGHT = 19.6
 /** Share of the window height the text field may take (`max-h-[40vh]`). */
 const MAX_FIELD_SHARE = 0.4
 
-export function ComposerView(input: ComposerViewProps) {
+export function ComposerView(input: ComposerViewProps) {  const columnWidth = useMessageColumnWidth()
+
   const compact = usePaneCompact()
   // The field stops growing at 40% of the window and scrolls inside beyond that, so a long draft never covers the thread.
   const maxRows = Math.max(MIN_ROWS, Math.floor((useNativeWindowSize().height * MAX_FIELD_SHARE) / LINE_HEIGHT))
@@ -2045,7 +2047,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   return (
-    <div ref={measureOverlay} testId="composer-overlay" onKeyDown={onComposerEscape} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: 736 }}>
+    <div ref={measureOverlay} testId="composer-overlay" onKeyDown={onComposerEscape} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: columnWidth }}>
       {props.above}
       <PanelPresence show={!!secretCatch}>
         <PanelEnter>
