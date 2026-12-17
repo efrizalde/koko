@@ -16,6 +16,7 @@ import { alpha, destructive } from '../transcript/kit.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { usePaneId } from '../state.ts'
 import { closeFind, findCount, findDay, findKey, hasFindCriteria, loadMoreFind, selectFind, setFindDates, setFindQuery, stepFind, useFind } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Room the bar takes at the top of the transcript: a match is never scrolled under it. */
 export const FIND_BAR_CLEARANCE = 56
@@ -98,8 +99,8 @@ export function FindBar() {
         <div testId="thread-find-count" style={{ display: 'flex', minWidth: 72, maxWidth: 200, paddingLeft: 4, paddingRight: 2, flexGrow: 1 }}>
           <Label color={failed ? destructive(t, 0.9) : t.textSecondary} size={12} truncate>{count}</Label>
         </div>
-        <IconButton testId="thread-find-previous" icon={N.arrowUp} label="Previous match" disabled={!hits.length} onClick={() => stepFind(paneId, true)} />
-        <IconButton testId="thread-find-next" icon={N.arrowDown} label="Next match" disabled={!hits.length} onClick={() => stepFind(paneId, false)} />
+        <IconButton testId="thread-find-previous" icon={A.findPrev} label="Previous match" disabled={!hits.length} onClick={() => stepFind(paneId, true)} />
+        <IconButton testId="thread-find-next" icon={A.findNext} label="Next match" disabled={!hits.length} onClick={() => stepFind(paneId, false)} />
         <IconButton testId="thread-find-close" icon={N.x} label="Close find" onClick={close} />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 2 }}>

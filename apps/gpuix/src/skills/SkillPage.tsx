@@ -31,6 +31,7 @@ import { copyText } from '../transcript/store.ts'
 import { toast } from '../shell/toasts.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { fileRows, isMarkdownFile, skillDocument, skillPageProblem, skillSource, type SkillDetail, type SkillFileRow } from './skillPage.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Below this width the rail folds into the header. */
 const RAIL_MIN_PAGE = 680
@@ -131,9 +132,9 @@ function Header({ page, wide, onOpenFile, onClose, onPick }: { page: SkillsReadR
           {!wide && <Label color={t.textTertiary} size={12} lineHeight={17} truncate>{`${skillSource(skill)} · ${filesWord(page.files.length, page.files_truncated)}`}</Label>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-          <IconButton size="sm" icon={N.copy} label="Copy folder path" testId="skill-page-copy-path" onClick={() => { copyText(page.folder); toast('Copied the folder path') }} />
+          <IconButton size="sm" icon={A.copyFolderPath} label="Copy folder path" testId="skill-page-copy-path" onClick={() => { copyText(page.folder); toast('Copied the folder path') }} />
           {onOpenFile && <Button size="sm" variant="ghost" testId="skill-page-open-file" onClick={onOpenFile}>Open in editor</Button>}
-          {onClose && <IconButton size="sm" icon={N.x} label="Close" testId="skill-page-close" onClick={onClose} />}
+          {onClose && <IconButton size="sm" icon={A.closeDialog} label="Close" testId="skill-page-close" onClick={onClose} />}
         </div>
       </div>
       {!wide && page.files.length > 1 && <FileChips page={page} onPick={onPick} />}

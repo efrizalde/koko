@@ -26,6 +26,7 @@ import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { useAccountNames } from '../accounts/store.ts'
 import { otherAccountName } from '../accounts/unified.ts'
+import { A } from '../motion/actionGlyphs.ts'
 export function LaunchMember({ block, thread, task, delegated = false, grouped = false }: { block: Block; thread?: Thread & { machineId?: string }; task?: RuntimeTask; delegated?: boolean; grouped?: boolean }) {
   const t = useTheme(), catalog = useNav(s => s.providers)
   const call = block.kind === 'tool' ? block : null
@@ -107,7 +108,7 @@ export function PinRow({ id, title, children, inline = false }: { id?: string; t
   const shown = hover || focused
   const button = <Tip label="Pin as tab" side="top">
     <div paintTransform={fadeTo(shown ? 1 : 0).paintTransform} style={{ display: 'flex', flexShrink: 0, ...fadeTo(shown ? 1 : 0).style }}>
-      <IconButton testId={`pin-child-${id}`} size="sm" icon={N.pin} glyph={13} label={`Pin ${title} as a tab`} onClick={pin} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
+      <IconButton testId={`pin-child-${id}`} size="sm" icon={A.pinTab} glyph={13} label={`Pin ${title} as a tab`} onClick={pin} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
     </div>
   </Tip>
   // `inline`: the row places the pin itself (before its trailing status), so rows with and without a pin end at the same edge.

@@ -112,7 +112,7 @@ export const TableBlock = memo(function TableBlock({ table, copy = copyTableForm
         >
           <MenuLabel>Copy table</MenuLabel>
           {FORMATS.map(({ format, label, description }) => (
-            <MenuItem key={format} id={format} testId={`table-copy-${format}`} icon={T.copy} label={label} description={description} onSelect={() => run(format)} />
+            <MenuItem key={format} id={format} testId={`table-copy-${format}`} icon={T.copyTable} motion="copyTable" label={label} description={description} onSelect={() => run(format)} />
           ))}
         </Menu>
       </div>

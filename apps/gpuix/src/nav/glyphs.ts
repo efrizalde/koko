@@ -2,9 +2,22 @@
 // `lib/kit/icons.tsx` (names in the comments), at the kit stroke (2.25; folders
 // 2). Pass to `<Icon source={…}>`.
 import {
+  Activity01Icon,
+  AlarmClockIcon,
   Analytics01Icon,
   AppWindowMacIcon,
   Archive02Icon,
+  BotIcon,
+  CalendarClockIcon,
+  FileSearchIcon,
+  FolderLibraryIcon,
+  FolderRemoveIcon,
+  HistoryIcon,
+  LaptopAddIcon,
+  LaptopPhoneSyncIcon,
+  Mail01Icon,
+  NotificationBubbleIcon,
+  TickDouble01Icon,
   ArrowDataTransferHorizontalIcon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -35,6 +48,7 @@ import {
   LinkSquare02Icon,
   FolderOpenIcon,
   GitBranchIcon,
+  GitBranchPlusIcon,
   GitForkIcon,
   GitPullRequestIcon,
   Globe02Icon,
@@ -158,6 +172,34 @@ export const N = {
   circleCheck: glyph(CheckmarkCircle02Icon),
   sun: glyph(Sun03Icon),
   moon: glyph(Moon02Icon),
+  /** Wake a snoozed thread: an alarm clock, not the notifications bell. */
+  wake: glyph(AlarmClockIcon),
+  /** Mark unread: mail, not the bell. */
+  markUnread: glyph(Mail01Icon),
+  /** Activity view: a pulse line, not the resume clock. */
+  activity: glyph(Activity01Icon),
+  /** Recap: history, not the clock. */
+  recap: glyph(HistoryIcon),
+  /** Find in thread: a searched file, not the palette magnifier. */
+  find: glyph(FileSearchIcon),
+  /** Agent settings: a bot, not the app gear. */
+  agentSettings: glyph(BotIcon),
+  /** Remove project: a folder leaving, not archive. */
+  removeProject: glyph(FolderRemoveIcon, 2),
+  /** Fork to another machine: a laptop arriving. */
+  forkMachine: glyph(LaptopAddIcon),
+  /** Continue on another machine: laptops in sync. */
+  continueMachine: glyph(LaptopPhoneSyncIcon),
+  /** Projects view: a folder library, not the add-group stack. */
+  projectsView: glyph(FolderLibraryIcon, 2),
+  /** A mention of you: a notification bubble, not the bell. */
+  mention: glyph(NotificationBubbleIcon),
+  /** Dismiss mentions: a double tick, not dismiss-all's single tick. */
+  dismissMentions: glyph(TickDouble01Icon),
+  /** Custom snooze: a calendar clock, not the resume clock. */
+  snoozeCustom: glyph(CalendarClockIcon),
+  /** Fork a thread: a branch sprouting, not the worktree fork. */
+  forkThread: glyph(GitBranchPlusIcon),
   zoomIn: glyph(SearchAddIcon),
   zoomOut: glyph(SearchMinusIcon),
   actualSize: glyph(SearchFocusIcon),

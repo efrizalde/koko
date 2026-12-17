@@ -48,6 +48,7 @@ import {
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import type { StyleDesc } from '@gpuix/react'
+import type { PaintTransformProps } from '@gpuix/native/host'
 
 type IconData = readonly (readonly [string, Record<string, unknown>])[]
 
@@ -150,10 +151,11 @@ export function AttentionDot({ variant, slot, testId }: { variant: 'dark' | 'lig
 }
 
 /** A kit glyph by name, or any monochrome SVG `source` (see `glyph`). */
-export function Icon({ name, source, size = 16, color, style }: { name?: IconName; source?: string; size?: number; color: string; style?: StyleDesc }) {
+export function Icon({ name, source, size = 16, color, style, paintTransform }: { name?: IconName; source?: string; size?: number; color: string; style?: StyleDesc; paintTransform?: PaintTransformProps }) {
   return (
     <svg
       source={source ?? ICONS[name!]}
+      paintTransform={paintTransform}
       style={{ width: size, height: size, flexShrink: 0, color, ...style }}
     />
   )

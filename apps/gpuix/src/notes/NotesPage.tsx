@@ -4,7 +4,10 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ageLabel, filterChoices, filterNotes, gallerySections, noteMatchesQuery, noteTitle, type NotesFilter } from '@/state/notesModel'
 import type { NoteSummary } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
+import { FilterAddIcon } from '@hugeicons/core-free-icons'
+import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
+const FILTER_ADD = glyph(FilterAddIcon)
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { Menu, MenuItem } from '../nav/overlay.tsx'
 import { getNav, setNav, useNav } from '../nav/store.ts'
@@ -130,7 +133,7 @@ export function NotesGallery() {
     {chip('global', 'Global')}
     {projects.filter((p) => choices.projects.some((c) => c.id === p.id)).map((p) => <Chip key={p.id} label={p.name} selected={filter.kind === 'project' && filter.projectId === p.id} dot={p.id} onClick={(byKey) => pickFilter({ kind: 'project', projectId: p.id }, byKey)} />)}
     {choices.threads > 0 && chip('threads', 'Threads')}
-    <Menu testId="notes-projects" sideOffset={6} trigger={() => <IconButton icon={N.plus} label="Filter by another project" glyph={14} />}>
+    <Menu testId="notes-projects" sideOffset={6} trigger={() => <IconButton icon={FILTER_ADD} motion="filterProjectNotes" label="Filter by another project" glyph={14} />}>
       {projects.map((p) => <MenuItem key={p.id} id={p.id} label={p.name} onSelect={() => pickFilter({ kind: 'project', projectId: p.id })} />)}
     </Menu>
     {filter.kind === 'deleted' && <Chip label="Recently deleted" selected onClick={(byKey) => pickFilter({ kind: 'deleted' }, byKey)} />}
