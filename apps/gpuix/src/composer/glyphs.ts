@@ -12,6 +12,7 @@ import {
   Edit03Icon,
   FlashIcon,
   GitBranchIcon,
+  GitCompareIcon,
   GitForkIcon,
   GitPullRequestIcon,
   LockKeyholeIcon,
@@ -61,8 +62,8 @@ export const G = {
   file: glyph(File01Icon),
   /** `WorkflowIcon` = WorkflowSquare01 (compact, reconnect, activity). */
   workflow: glyph(WorkflowSquare01Icon),
-  /** `ChangesIcon`: the plain pencil (Edit03), matching the Environment panel. */
-  changes: glyph(Edit03Icon),
+  /** `ChangesIcon` = GitCompare, matching the dock and Environment panel; the pencil stays Edit03 for edit actions. */
+  changes: glyph(GitCompareIcon),
   /** `FoldersIcon` = FolderLibrary at the folder stroke. */
   folders: glyph(FolderLibraryIcon, 2),
   star: glyph(StarIcon),

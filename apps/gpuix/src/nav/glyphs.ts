@@ -15,6 +15,7 @@ import {
   Delete02Icon,
   Download04Icon,
   ImageUploadIcon,
+  Calendar03Icon,
   CheckListIcon,
   TimeScheduleIcon,
   CheckmarkCircle02Icon,
@@ -66,6 +67,7 @@ import {
   SearchMinusIcon,
   SearchFocusIcon,
   Tag01Icon,
+  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { filled, glyph } from '../icons.tsx'
 
@@ -86,6 +88,10 @@ export const N = {
   globe: glyph(Globe02Icon),
   /** `NewThreadIcon` = PencilEdit02. */
   newThread: glyph(PencilEdit02Icon),
+  /** New schedule: a calendar, distinct from the new-thread pencil and the schedules destination clock. */
+  newSchedule: glyph(Calendar03Icon),
+  /** New task: a task card, distinct from the new-thread pencil and the tasks destination checklist. */
+  newTask: glyph(Task01Icon),
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph(Edit03Icon),
   clock: glyph(Clock01Icon),

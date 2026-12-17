@@ -44,8 +44,8 @@ export interface IconButtonProps {
   /** Overrides the focus stop (-1 inside a trigger that is the stop itself, a `Menu`'s). */
   tabIndex?: number
   testId?: string
-  /** Bespoke glyph micro-motion on hover/focus/active (`motion/iconMotion.ts`); rest is still. */
-  motion?: IconMotion
+  /** Glyph micro-motion on hover/focus/active (`motion/iconMotion.ts`): a named pose, `false` to opt out, or omitted to derive the pose from `label`. Rest is still. */
+  motion?: IconMotion | false
   style?: StyleDesc
   /** The button's element (a view that asks whether focus is still inside it). */
   ref?: Ref<PublicInstance>
@@ -89,7 +89,9 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
         ...style,
       }}
     >
-      {children ?? <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} /></div>}
+      <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active), label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>
+        {children ?? <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} />}
+      </div>
     </div>
   )
 }

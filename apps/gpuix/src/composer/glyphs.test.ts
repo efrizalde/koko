@@ -1,16 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { Edit02Icon, LockKeyholeIcon, LockOpenIcon } from '@hugeicons/core-free-icons'
+import { GitCompareIcon, LockKeyholeIcon, LockOpenIcon } from '@hugeicons/core-free-icons'
 import { attentionDotColor, glyph, ICONS } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { G } from './glyphs.ts'
 
 describe('Changes glyph', () => {
-  test('composer and transcript use the plain pencil, not the underlined one', () => {
-    const underlined = glyph(Edit02Icon)
-    expect(G.changes).toBe(G.pencil)
-    expect(T.changes).toBe(T.pencil)
-    expect(G.changes).not.toBe(underlined)
-    expect(T.changes).not.toBe(underlined)
+  test('composer and transcript changes use GitCompare, distinct from the edit pencil', () => {
+    expect(G.changes).toBe(glyph(GitCompareIcon))
+    expect(T.changes).toBe(glyph(GitCompareIcon))
+    expect(G.changes).not.toBe(G.pencil)
+    expect(T.changes).not.toBe(T.pencil)
   })
 })
 

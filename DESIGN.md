@@ -486,6 +486,18 @@ energy, nothing appears from nothing: entrances start at 0.96 scale).
 Desktop motion is tiered by cost: compositor paint loops first, layout
 tweens last, 60Hz budget with idle scenes requesting no frames.
 
+**The Animated-Icon Rule.** Every desktop icon button carries a bespoke
+transform-only micro-motion for its action, derived automatically in the
+kit `IconButton` from the action label (`motion/iconMotion.ts`): the verb
+family sets the lean (back slides left, refresh turns, a bell swings from
+its crown) and per-action variation keeps distinct actions' poses
+distinct while the same action moves identically on every surface. The
+pose holds only on hover, focus, or the active state, rest is still,
+nothing loops, and Reduce Motion (or the stock native addon) rests. A
+call site may pin a named pose or opt out explicitly; silence never
+means static. One glyph means one action: a registry entry reused for a
+different action gets its own distinct Hugeicons glyph instead.
+
 ## Voice & Content Strategy
 
 Copy is plain, specific, and calm. Buttons say the verb ("Save",

@@ -83,7 +83,7 @@ export function TasksSidebar() {
           Tasks
         </Label>
         <Tip label="New task · C" side="bottom">
-          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="task-new" icon={N.newThread} label="New task" glyph={16} onClick={() => quickAdd()} /></div>
+          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="task-new" icon={N.newTask} label="New task" glyph={16} onClick={() => quickAdd()} /></div>
         </Tip>
       </div>
       <div style={{ paddingLeft: 10, paddingRight: 10, paddingBottom: 10 }}>

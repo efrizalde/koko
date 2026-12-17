@@ -51,7 +51,7 @@ export function SchedulesSidebar() {
           Schedules
         </Label>
         <Tip label="New schedule" side="bottom">
-          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="schedule-new" icon={N.newThread} label="New schedule" glyph={16} onClick={() => newSchedule()} /></div>
+          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="schedule-new" icon={N.newSchedule} label="New schedule" glyph={16} onClick={() => newSchedule()} /></div>
         </Tip>
       </div>
       {repoProblems.map((unreadable) => (

@@ -24,6 +24,7 @@ import {
   Edit03Icon,
   EyeIcon,
   File01Icon,
+  GitCompareIcon,
   GitForkIcon,
   GithubIcon,
   Globe02Icon,
@@ -83,7 +84,7 @@ export const T = {
   arrowDown: glyph(ArrowDown01Icon), // ArrowDownIcon
   arrowLeft: glyph(ArrowLeft01Icon),
   arrowRight: glyph(ArrowRight01Icon),
-  changes: glyph(Edit03Icon), // ChangesIcon: the plain pencil, matching the Environment panel
+  changes: glyph(GitCompareIcon), // ChangesIcon: GitCompare, matching the dock; pencil stays Edit03
   undo: glyph(ArrowTurnBackwardIcon), // Undo2Icon, BackToParentIcon
   question: glyph(HelpCircleIcon), // CircleQuestionIcon
   checkSquare: glyph(CheckmarkSquare04Icon), // CheckmarkSquare04Icon
