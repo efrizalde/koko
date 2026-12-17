@@ -11,7 +11,10 @@ const CACHE_ENTRIES = 64
 
 const client = createSvgWorkerClient<{ code: string; dark: boolean }>({
   dirPrefix: 'koko-gpuix-mermaid-',
-  workerPath: fileURLToPath(new URL('./mermaidWorker.ts', import.meta.url)),
+  // Compiled Bun entrypoints live in the executable, outside the installed resources folder.
+  workerPath: process.env.KOKO_GPUIX_RESOURCES
+    ? './src/transcript/mermaidWorker.js'
+    : fileURLToPath(new URL('./mermaidWorker.ts', import.meta.url)),
   maxCache: CACHE_ENTRIES,
   buildPayload: ({ code, dark }) => ({ code, dark }),
 })
