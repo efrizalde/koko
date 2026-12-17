@@ -86,7 +86,7 @@ expression: schema_for!(ThreadsWorkspaceProgress)
         "null"
       ],
       "format": "uint64",
-        "minimum": 0
+      "minimum": 0
     },
     "finished": {
       "description": "The preparation ended (success, failure, or cancellation): clear any\nprogress shown for this thread.",
