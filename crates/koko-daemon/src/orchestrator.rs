@@ -1916,6 +1916,30 @@ impl Orchestrator {
         &self.inner.helper_health
     }
 
+    /// Live provider event-pump health for diagnostics (#149), worst first.
+    /// Retained sessions count too: their pumps still write background work
+    /// into the thread, so a failing one is the same evidence. One session
+    /// instance is reported once even if both maps hold it.
+    pub async fn pump_health_diagnostics(&self) -> Vec<methods::ProviderPumpHealth> {
+        let mut sessions: Vec<(ThreadId, Arc<LiveSession>)> =
+            self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();
+        sessions.extend(self.inner.retained_sessions.lock().await.iter().map(|((id, _), (_, live))| (*id, live.clone())));
+        let mut seen = HashSet::new();
+        let mut pumps: Vec<(u8, std::cmp::Reverse<u64>, methods::ProviderPumpHealth)> = sessions
+            .into_iter()
+            .filter(|(_, live)| seen.insert(live.session_instance_id))
+            .map(|(thread_id, live)| {
+                let snapshot = live.pump_health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).snapshot();
+                let rank = snapshot.diagnostic_rank();
+                let quarantined = snapshot.quarantined;
+                let title = self.inner.store.thread_get(thread_id).ok().flatten().map(|thread| thread.title);
+                (rank, std::cmp::Reverse(quarantined), snapshot.into_protocol(thread_id, title))
+            })
+            .collect();
+        pumps.sort_by_key(|a| (a.0, a.1, a.2.thread_id));
+        pumps.into_iter().map(|(_, _, pump)| pump).collect()
+    }
+
     /// Agent requests to show a page, for forwarding to connected clients.
     pub fn subscribe_preview_requests(&self) -> tokio::sync::broadcast::Receiver<methods::PreviewOpenRequestedNotification> {
         self.inner.preview_requests.subscribe()
@@ -9967,6 +9991,10 @@ mod tests {
         target_changes: Arc<std::sync::Mutex<Vec<String>>>,
         /// Refuse live model and effort changes, as an older Claude Code would.
         reject_target: bool,
+        /// `send_message` fails once this many sends have succeeded, as a
+        /// provider that died between the login refresh and the continuation.
+        send_fails_after: Option<usize>,
+        sends: Arc<AtomicUsize>,
     }
 
     #[async_trait::async_trait]
@@ -9981,6 +10009,11 @@ mod tests {
         }
 
         async fn send_message(&self, _message_id: &str, message: &UserMessage) -> koko_drivers::Result<()> {
+            if let Some(after) = self.send_fails_after
+                && self.sends.fetch_add(1, Ordering::SeqCst) >= after
+            {
+                return Err(koko_drivers::DriverError::ProcessExited("fixture provider died".into()));
+            }
             self.messages.lock().await.push(message.clone());
             if let Some(notify) = &self.send_notify {
                 notify.notify_one();
@@ -11216,11 +11249,22 @@ mod tests {
             thread: &Thread,
             last_activity: Instant,
         ) -> (Arc<LiveSession>, Arc<AtomicUsize>, Arc<Mutex<Vec<UserMessage>>>) {
-            let closes = Arc::new(AtomicUsize::new(0));
-            let messages = Arc::new(Mutex::new(Vec::new()));
+            self.park_recording_session(thread, last_activity, TestSession::default()).await
+        }
+
+        /// `park_recording` around a session the caller shaped (for example
+        /// one whose sends start failing partway through a recovery).
+        async fn park_recording_session(
+            &self,
+            thread: &Thread,
+            last_activity: Instant,
+            session: TestSession,
+        ) -> (Arc<LiveSession>, Arc<AtomicUsize>, Arc<Mutex<Vec<UserMessage>>>) {
+            let closes = session.closes.clone();
+            let messages = session.messages.clone();
             let live = Arc::new(LiveSession {
                 session_instance_id: Uuid::now_v7(),
-                session: Box::new(TestSession { closes: closes.clone(), messages: messages.clone(), ..Default::default() }),
+                session: Box::new(session),
                 computer_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),

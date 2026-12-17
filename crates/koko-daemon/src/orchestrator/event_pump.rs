@@ -72,10 +72,9 @@ pub(super) enum PumpTransition {
     Recovered,
 }
 
-/// Forensic counters are read by diagnostics and tests, not all by
-/// production paths yet, hence the dead-code allowance.
+/// Forensic counters, read by diagnostics (`diagnostics.unrecognized`
+/// carries them as `pumps`) and by the quiet-settlement guards.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub(crate) struct PumpHealthSnapshot {
     pub state: PumpState,
     pub consecutive_failures: u32,
@@ -95,6 +94,42 @@ impl PumpHealthSnapshot {
     /// provider going quiet (idle release, stale settlement).
     pub fn blocks_quiet_settlement(&self) -> bool {
         matches!(self.state, PumpState::Degraded | PumpState::Recovering)
+    }
+
+    /// Diagnostics order: a pump losing output first, then one still
+    /// proving recovery, then pumps with forensic quarantine history.
+    pub(super) fn diagnostic_rank(&self) -> u8 {
+        match self.state {
+            PumpState::Degraded => 0,
+            PumpState::Recovering => 1,
+            PumpState::Starting | PumpState::Healthy if self.quarantined > 0 => 2,
+            PumpState::Starting | PumpState::Healthy => 3,
+        }
+    }
+
+    pub(super) fn into_protocol(
+        self,
+        thread_id: koko_protocol::ThreadId,
+        thread_title: Option<String>,
+    ) -> koko_protocol::methods::ProviderPumpHealth {
+        koko_protocol::methods::ProviderPumpHealth {
+            thread_id,
+            thread_title,
+            state: match self.state {
+                PumpState::Starting => koko_protocol::methods::ProviderPumpState::Starting,
+                PumpState::Healthy => koko_protocol::methods::ProviderPumpState::Healthy,
+                PumpState::Degraded => koko_protocol::methods::ProviderPumpState::Degraded,
+                PumpState::Recovering => koko_protocol::methods::ProviderPumpState::Recovering,
+            },
+            consecutive_failures: self.consecutive_failures,
+            accepted: self.accepted,
+            quarantined: self.quarantined,
+            last_event_at: self.last_event_at,
+            last_error_at: self.last_error_at,
+            last_error: self.last_error,
+            last_quarantined_id: self.last_quarantined_id,
+            last_quarantined_at: self.last_quarantined_at,
+        }
     }
 }
 
@@ -489,6 +524,32 @@ mod tests {
         health.record_success(now, 1);
         assert_eq!(health.snapshot().state, PumpState::Recovering);
         assert!(health.snapshot().blocks_quiet_settlement());
+    }
+
+    #[test]
+    fn diagnostics_snapshot_carries_state_counters_and_forensics() {
+        let mut health = PumpHealth::default();
+        let now = Utc::now();
+        health.record_success(now, 2);
+        for index in 0..DEGRADED_AFTER {
+            health.record_failure(&format!("tool_completed:c{index}"), &anyhow::anyhow!("disk full"), now, 1);
+        }
+        let snapshot = health.snapshot();
+        assert_eq!(snapshot.diagnostic_rank(), 0, "a pump losing output sorts first");
+        let thread_id = uuid::Uuid::new_v4();
+        let wire = snapshot.into_protocol(thread_id, Some("Fix the pump".into()));
+        assert_eq!(wire.thread_id, thread_id);
+        assert_eq!(wire.thread_title.as_deref(), Some("Fix the pump"));
+        assert_eq!(wire.state, koko_protocol::methods::ProviderPumpState::Degraded);
+        assert_eq!((wire.accepted, wire.quarantined, wire.consecutive_failures), (2, 3, 3));
+        assert_eq!(wire.last_quarantined_id.as_deref(), Some("tool_completed:c2"));
+        assert_eq!(wire.last_error.as_deref(), Some("disk full"));
+        // A recovered pump keeps its forensic history and outranks a clean one.
+        health.record_success(now, 1);
+        assert_eq!(health.snapshot().diagnostic_rank(), 1, "recovering sorts after degraded");
+        health.record_success(now, RECOVER_AFTER);
+        assert_eq!(health.snapshot().diagnostic_rank(), 2);
+        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(), 3);
     }
 
     #[tokio::test]

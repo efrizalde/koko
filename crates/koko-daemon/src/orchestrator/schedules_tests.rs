@@ -1107,10 +1107,12 @@ mod schedule_tests {
         t.finish_turn().await;
 
         // A checkout that isn't there now says nothing about the file.
-        let moved = std::path::Path::new(&t.fixture.project.path).with_extension("away");
-        std::fs::rename(&t.fixture.project.path, &moved).unwrap();
+        // Point at a missing checkout without renaming the running driver's working directory.
+        let mut missing = t.fixture.project.clone();
+        missing.path = std::path::Path::new(&missing.path).with_extension("away").to_string_lossy().into_owned();
+        t.fixture.store.project_update(&missing).unwrap();
         assert_eq!(t.shared().repo.unwrap().state(), ScheduleRepoState::Approved);
-        std::fs::rename(&moved, &t.fixture.project.path).unwrap();
+        t.fixture.store.project_update(&t.fixture.project).unwrap();
 
         t.remove_shared();
         let retired = t.shared();

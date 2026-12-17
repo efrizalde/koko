@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { getState, localClient, machineOfThreadId, subscribe as subscribeApp, threadClientOrNull, threadSyncKey, useApp } from '../state.ts'
 import { closeActiveTab, closeTerminal, fileTabBuffer, openTab, tabsInView } from '../tabs/open.ts'
 import { getActiveRegion } from '../nav/focusRegions.ts'
-import { getBuffer } from './fileBuffers.ts'
+import { fileTabActivity, getBuffer } from './fileBuffers.ts'
 import { fileLeaveBlocked } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 import type { Tab } from '../tabs/model.ts'
@@ -165,6 +165,12 @@ export function dirtyDockBuffer(id: string | null, tab: DockTab) {
   const key = doc && fileTabBuffer(id, doc)
   return key && getBuffer(key)?.dirty ? key : null
 }
+/** The buffer key behind a dock file tab, dirty or not (its tab's save state reads from it). */
+export function dockBufferKey(id: string | null, tab: DockTab) {
+  if (!tab.startsWith('file:')) return null
+  const doc = dockDocument(tab)
+  return doc ? fileTabBuffer(id, doc) : null
+}
 export function openDockFile(id: string, tab: `file:${'thread' | 'project'}:${string}` | `diff:${string}`, preview = false) {
   if (guardDockSwitch(id, tab, () => openDockFile(id, tab, preview))) return
   const current = getDock(id)
@@ -187,6 +193,9 @@ export function closeFocusedTab() {
 export function closeTab(id: string | null, tab: DockTab, machine = ownerMachine(id)) {
   const current = getDock(id, machine)
   if (!current.tabs.includes(tab)) return
+  // A save or reload in flight keeps its tab: the close slot spins, and ⌘W waits with it.
+  const activity = fileTabActivity(dockBufferKey(id, tab))
+  if (activity === 'saving' || activity === 'reloading') return
   const buffer = dirtyDockBuffer(id, tab)
   const doc = dockDocument(tab)
   if (buffer && doc?.kind === 'file') {

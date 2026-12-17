@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { limitPace } from "../../../../packages/koko-client/src/limitPace";
 import { limitLabel } from "../../../../packages/koko-client/src/limitLabel.ts";
 import { Keyboard, Pressable, ScrollView, View } from "react-native";
@@ -43,6 +43,7 @@ import {
   favoriteSpeedVariant,
   findModel,
   isFastParameter,
+  indexModelChoices,
   modelChoices,
   parameterSwitch,
   selectedVariant,
@@ -278,7 +279,8 @@ export function ComposerOptions({
   // Starred models surface first: their own section when browsing, ahead of
   // the other matches when searching. A choice only carries a star when it
   // resolves to a catalog row (the Agent default and custom IDs have none).
-  const catalogRow = (choice: ModelChoice) => (choice.id ? findModel(provider?.models ?? [], choice.id) : undefined);
+  const byId = useMemo(() => indexModelChoices(provider?.models ?? []), [provider?.models]);
+  const catalogRow = (choice: ModelChoice) => byId.get(choice.id);
   const starredRows = favoriteRowsInOrder(
     visibleModels.flatMap((choice) => {
       const row = catalogRow(choice);

@@ -2087,8 +2087,28 @@ export interface UnrecognizedEventEntry {
   samples?: unknown[];
 }
 
+export type ProviderPumpState = "starting" | "healthy" | "degraded" | "recovering";
+
+/** Health of one live provider session's event pump: evidence about Koko's event path, not provider availability. */
+export interface ProviderPumpHealth {
+  thread_id: ThreadId;
+  thread_title?: string | null;
+  state: ProviderPumpState;
+  consecutive_failures: number;
+  accepted: number;
+  /** Events that failed after write retries and were set aside. */
+  quarantined: number;
+  last_event_at?: DateTime | null;
+  last_error_at?: DateTime | null;
+  last_error?: string | null;
+  last_quarantined_id?: string | null;
+  last_quarantined_at?: DateTime | null;
+}
+
 export interface UnrecognizedEvents {
   entries?: UnrecognizedEventEntry[];
+  /** Live provider event pumps, worst first. Absent from older daemons. */
+  pumps?: ProviderPumpHealth[];
 }
 
 /** What the daemon is holding open right now. */
@@ -5508,6 +5528,39 @@ export interface SkillsListParams {
   include_other_agents?: boolean;
 }
 
+/**
+ * `skills.read`: one skill for its page. Only a skill the daemon lists opens (the project's for `provider`, or without a
+ * project one in a user skill folder), and only files inside its folder.
+ */
+export interface SkillsReadParams {
+  /** The skill's `SKILL.md`, as `skills.list` gives it, or its folder. */
+  path: string;
+  /** A file of the skill's folder, relative to it. Omitted: `SKILL.md`. */
+  file?: string;
+  project_id?: ProjectId;
+  provider?: ProviderKind;
+  instance?: string;
+  max_bytes?: number;
+}
+
+/** A file of a skill's folder, relative to it with `/` between parts. */
+export interface SkillFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface SkillsReadResult {
+  skill: SkillInfo;
+  /** The skill's folder, absolute. */
+  folder: string;
+  /** The file read, relative to `folder`. */
+  file: string;
+  read: FilesReadResult;
+  /** `SKILL.md` first; hidden folders and `node_modules` left out. */
+  files: SkillFileEntry[];
+  files_truncated?: boolean;
+}
+
 export interface SkillsListResult {
   skills: SkillInfo[];
 }
@@ -6991,6 +7044,7 @@ export interface Methods {
   "threads.files.outside": [ThreadFileOutsideParams, ThreadFileOutsideResult];
   "threads.videos.get": [ThreadVideoParams, ThreadVideoResult];
   "skills.list": [SkillsListParams, SkillsListResult];
+  "skills.read": [SkillsReadParams, SkillsReadResult];
   "threads.visuals.publish": [{ thread_id: ThreadId; html: string; title: string; height: number; await_answer?: boolean | null; answer_schema?: JsonValue | null; timeout_seconds?: number | null }, { visual: HtmlVisual }];
   "threads.visuals.snapshot": [{ thread_id: ThreadId; visual_id: Uuid; width: number; theme: JsonValue; lock?: JsonValue | null }, HtmlSnapshotResult];
   "threads.visuals.preview": [{ thread_id: ThreadId; html: string; width?: number; appearance?: "dark" | "light" }, { width: number; content_height: number; captured_height: number; console_messages: {level: string; text: string}[]; missing_images: string[]; screenshot: string }];
