@@ -23,6 +23,23 @@ pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
+/// How long one startup step (`initialize`, `session/new`, the first mode/model) may go
+/// unanswered before the start fails: a process that starts but never reaches its ready
+/// state is the spawn-stall shape of a silent agent, and must not hold the thread forever.
+/// Generous, so a slow first start is not killed; `authenticate` is not bounded by it,
+/// because signing in waits on the person.
+pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `future`'s answer, or `None` when `limit` passes with no answer (`None` waits as long
+/// as the agent takes). Dropping the future on expiry is the caller's cue to end the
+/// connection, which kills the stalled process with it.
+pub(crate) async fn within<T>(limit: Option<Duration>, future: impl Future<Output = T>) -> Option<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
 /// How long a prompt may make no real progress before it fails: no assistant output, no tool
 /// activity and nothing waiting on the user. Generous, so a slow model thinking in silence is
 /// not killed; housekeeping updates do not count as progress (see the update handler).
@@ -49,6 +66,8 @@ pub(crate) struct Timings {
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     pub(crate) load_timeout: Option<Duration>,
     pub(crate) cancel_grace: Duration,
+    /// The longest one startup step may go unanswered; `None` waits as long as the agent takes.
+    pub(crate) startup: Option<Duration>,
     /// The provider default a prompt's idle-bound setting resolves against: fail a prompt
     /// that makes no real progress for this long unless the setting names a fixed bound or
     /// turns the watchdog off; `None` never fails it for silence on the default.
@@ -59,6 +78,8 @@ pub(crate) struct Timings {
 pub(crate) const TEST_REPLAY_IDLE_MS: &str = "KOKO_TEST_ACP_REPLAY_IDLE_MS";
 #[cfg(test)]
 pub(crate) const TEST_CANCEL_GRACE_MS: &str = "KOKO_TEST_ACP_CANCEL_GRACE_MS";
+#[cfg(test)]
+pub(crate) const TEST_STARTUP_MS: &str = "KOKO_TEST_ACP_STARTUP_MS";
 
 impl Timings {
     pub(crate) fn for_session<F: crate::acp::AcpFlavor>(config: &SessionConfig) -> Self {
@@ -69,6 +90,7 @@ impl Timings {
             replay_idle: F::REPLAY_IDLE,
             load_timeout: F::LOAD_TIMEOUT,
             cancel_grace: CANCEL_GRACE,
+            startup: F::STARTUP_TIMEOUT,
             inactivity: inactivity_override(idle.as_deref(), F::INACTIVITY_LIMIT),
         };
         #[cfg(test)]
@@ -79,6 +101,7 @@ impl Timings {
                 replay_idle: timings.replay_idle.map(|idle| ms(TEST_REPLAY_IDLE_MS).unwrap_or(idle)),
                 load_timeout: timings.load_timeout,
                 cancel_grace: ms(TEST_CANCEL_GRACE_MS).unwrap_or(timings.cancel_grace),
+                startup: ms(TEST_STARTUP_MS).map(Some).unwrap_or(timings.startup),
                 inactivity: timings.inactivity,
             }
         };
@@ -782,6 +805,30 @@ mod tests {
         }
         let settled = wait.await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }), "{:?}", settled.event);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_startup_step_that_never_answers_gives_up_at_its_bound() {
+        let limit = Some(Duration::from_secs(120));
+        assert_eq!(within(limit, async { 7 }).await, Some(7), "an answered step is untouched");
+        assert_eq!(
+            within(limit, async {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                7
+            })
+            .await,
+            None,
+            "a stalled step gives up at the bound instead of holding the start forever"
+        );
+        assert_eq!(
+            within(None, async {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                7
+            })
+            .await,
+            Some(7),
+            "no bound waits as long as the agent takes"
+        );
     }
 
     #[test]

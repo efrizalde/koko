@@ -13,6 +13,7 @@ mod outbox;
 mod pair;
 mod plugin_sync;
 mod render;
+mod report;
 mod requests;
 mod schedules;
 mod settings_check;
@@ -265,6 +266,18 @@ enum Cmd {
     /// With `--url`, probe that http(s) origin instead of the recorded one.
     /// Exit codes: 0 ready, 2 discovery, 3 unreachable, 4 identity, 5 not ready.
     Status,
+    /// Draft a problem report from the terminal, for when the app will not
+    /// start: reads the crash file and app log locally, redacts them, and
+    /// prints a draft GitHub issue plus its prefilled address. Never
+    /// connects to the daemon and never sends anything.
+    Report {
+        /// What you were doing when it broke, included in the draft.
+        #[arg(long)]
+        describe: Option<String>,
+        /// A title for the draft, instead of one from the crash.
+        #[arg(long)]
+        title: Option<String>,
+    },
     /// Show what the daemon is holding open: clients, agent processes, terminals, queued work.
     Activity,
     /// What Koko's data takes on disk, and compacting the database.
@@ -1893,6 +1906,10 @@ pub async fn run() -> Result<()> {
     }
     // Local too: the readiness probe must work (and fail distinctly) while the
     // daemon is down, and never connects as a client.
+    // Local too: the report fallback must work while the app and daemon are down.
+    if let Cmd::Report { describe, title } = &cli.cmd {
+        return report::run(cli.data_dir.clone(), describe.clone(), title.clone(), cli.json);
+    }
     if matches!(cli.cmd, Cmd::Status) {
         std::process::exit(status::run(cli.url.clone(), cli.token.clone(), cli.data_dir.clone(), cli.json).await);
     }
@@ -1926,6 +1943,7 @@ pub async fn run() -> Result<()> {
         Cmd::Coordinator { cmd } => coordinator::coordinator(&client, cmd).await?,
         Cmd::History { cmd } => coordinator::history(&client, cmd).await?,
         Cmd::Status => unreachable!("readiness probe handled before connecting"),
+        Cmd::Report { .. } => unreachable!("terminal report handled before connecting"),
         Cmd::Info => {
             let info = client.call::<DaemonInfoMethod>(Empty {}).await?;
             if json { println!("{}", serde_json::to_string_pretty(&info)?) } else { render::info(&info) }

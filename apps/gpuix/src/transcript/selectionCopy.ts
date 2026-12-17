@@ -21,3 +21,15 @@ export function cleanSelectionCopy(text: string): string {
   if (!stripped) return text
   return lines.slice(0, end).join('\n')
 }
+
+/**
+ * The cleaned text when a native selection carries a following block's marker, else null:
+ * callers that would otherwise let the native copy run (a Markdown preview selection, which
+ * records no quote selection) copy this instead and consume the chord only then, so an
+ * ordinary selection keeps the native copy and its flavors untouched.
+ */
+export function cleanedBoundaryCopy(text: string | null): string | null {
+  if (!text) return null
+  const cleaned = cleanSelectionCopy(text)
+  return cleaned !== text && cleaned.trim() ? cleaned : null
+}

@@ -99,14 +99,6 @@ pub fn parse_reg_query(text: &str) -> Option<String> {
     })
 }
 
-/// What the Windows script prints: the memory in bytes on the first line, one adapter per line after.
-pub fn parse_windows_script(text: &str) -> (Option<u64>, Vec<String>) {
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let memory = lines.next().and_then(|line| line.parse::<u64>().ok());
-    let gpus = lines.map(str::to_string).collect();
-    (memory, gpus)
-}
-
 // ---- reading the machine ----
 
 /// Run a command and return its output when it succeeds within the budget.
@@ -148,16 +140,35 @@ async fn read_hardware() -> Hardware {
 
 #[cfg(windows)]
 async fn read_hardware() -> Hardware {
-    // `wmic` is gone from current Windows, so memory and adapters come from one PowerShell call;
-    // the processor name is a registry value, which needs no process at all beyond `reg`.
-    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-        (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; \
-        Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }";
+    // A single slow CIM adapter query used to discard even the memory result.
     let reg_args = ["query", r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "/v", "ProcessorNameString"];
-    let ps_args = ["-NoProfile", "-NonInteractive", "-Command", script];
-    let (cpu, system) = tokio::join!(run("reg", &reg_args), run("powershell", &ps_args));
-    let (memory_bytes, gpus) = system.map(|text| parse_windows_script(&text)).unwrap_or_default();
+    let (cpu, devices) = tokio::join!(run("reg", &reg_args), tokio::task::spawn_blocking(windows_devices));
+    let (memory_bytes, gpus) = devices.unwrap_or_default();
     Hardware { cpu_model: cpu.and_then(|text| parse_reg_query(&text)), memory_bytes, gpus }
+}
+
+#[cfg(windows)]
+fn windows_devices() -> (Option<u64>, Vec<String>) {
+    use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICE_MIRRORING_DRIVER, DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: both APIs receive writable structures with their required size fields initialized.
+    let total = (unsafe { GlobalMemoryStatusEx(&mut memory) } != 0).then_some(memory.ullTotalPhys);
+    let mut gpus = Vec::new();
+    for index in 0.. {
+        let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        // SAFETY: null enumerates adapters. The caller owns the entire output buffer.
+        if unsafe { EnumDisplayDevicesW(std::ptr::null(), index, &mut device, 0) } == 0 {
+            break;
+        }
+        let name = String::from_utf16_lossy(&device.DeviceString);
+        let name = name.trim_end_matches('\0').trim();
+        if device.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER == 0 && !name.is_empty() && !gpus.iter().any(|gpu| gpu == name) {
+            gpus.push(name.to_owned());
+        }
+    }
+    (total, gpus)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -328,16 +339,10 @@ mod tests {
     }
 
     #[test]
-    fn windows_output_gives_the_processor_memory_and_adapters() {
+    fn windows_registry_output_gives_the_processor() {
         let reg = "\r\nHKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0\r\n    ProcessorNameString    REG_SZ    AMD Ryzen 5 5600X 6-Core Processor\r\n";
         assert_eq!(parse_reg_query(reg).as_deref(), Some("AMD Ryzen 5 5600X 6-Core Processor"));
         assert_eq!(parse_reg_query("ERROR: The system was unable to find the specified registry key or value."), None);
-        let script = "34255613952\r\nNVIDIA GeForce RTX 3060\r\nAMD Radeon(TM) Graphics\r\n";
-        assert_eq!(
-            parse_windows_script(script),
-            (Some(34_255_613_952), vec!["NVIDIA GeForce RTX 3060".to_string(), "AMD Radeon(TM) Graphics".to_string()])
-        );
-        assert_eq!(parse_windows_script(""), (None, Vec::new()));
     }
 
     #[test]

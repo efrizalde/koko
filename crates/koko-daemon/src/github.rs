@@ -1677,6 +1677,7 @@ mod commit_push_tests {
         let dir = std::env::temp_dir().join(format!("koko-{name}-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "core.autocrlf", "false"]);
         git(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         git(&dir, &["config", "user.name", "Test"]);
         git(&dir, &["config", "user.email", "test@example.com"]);

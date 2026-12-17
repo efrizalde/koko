@@ -558,8 +558,12 @@ reader's text size, row cards sharing the tallest height so footers
 **Composer.** The composer is a card (desktop radius 19.2, mobile
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
-that becomes Stop while a turn runs. Sent user messages reuse the
-composer surface. Disabled Send always has a stated reason. The queue
+that becomes Stop while a turn runs. Every stop path (the control,
+Escape, a menu, a slash command) enters one pending state in that same
+control: disabled, labelled "Stopping…", repeats ignored, clearing on
+run end, failure, reconnect, or a timeout; no second control or banner
+announces it. Sent user messages reuse the composer
+surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
 hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
@@ -577,11 +581,19 @@ they will send before anything merges.
 clamps inside its bubble under a fade into the bubble fill, with a quiet
 Show more / Show less in the bubble; the budget is measured from rendered
 height, short messages are untouched, and the full text stays reachable
-(copy, find, screen readers) without expanding first. A subagent prompt
+(copy, find, screen readers) without expanding first. A Markdown image
+embedded in a paragraph sentence renders as the same image block as one
+on its own line, in reading order between the prose around it, with no
+extra caption or control; where splitting would break the surrounding
+structure (a list, table, quote, heading, link or code example), the
+native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Typed question answers are kept
+are keyboard-answerable on desktop. A remembered-approval row (session or
+always) appears only when approving can actually be remembered; a one-time
+approval, such as a Plan turn's read, shows only Allow once and Decline, so
+no control promises a grant the daemon will not honor. Typed question answers are kept
 while the question waits; when a question expires, one quiet notice
 above the composer offers the answers back as editable text (Restore
 answers / Dismiss), never sent automatically and never duplicating
@@ -792,10 +804,14 @@ highlight, frost classes, readability floors), not a blur filter.
   branches: contrast forces Solid scope, real card borders, and
   stronger problem edges. Chrome text is non-selectable; document
   bodies opt into selection.
-- **File editor.** Save state reads at a glance and stays quiet: the
-  tab carries the unsaved dot, the file header says "Unsaved" or
-  "Saving…" in tertiary text, and a completed save simply clears
-  both — no success toast, no "Saved" banner. Optional autosave
+- **File editor.** Save state reads at a glance and stays quiet, in
+  the one slot that already carries it: the tab's close slot holds
+  the unsaved dot, a spinner while a save or an explicit reload is
+  in flight (closing waits), and a brief check once a save lands
+  (the slot stays clickable) before it clears — no extra badge, no
+  success toast, no "Saved" banner. The file header still says
+  "Unsaved" or "Saving…" in tertiary text; the silent 2 s disk
+  check never spins the tab. Optional autosave
   (off by default, per device) writes after typing pauses for the
   chosen delay; it never overwrites a file that changed on disk
   (the conflict bar's Overwrite / Reload decides first; Reload

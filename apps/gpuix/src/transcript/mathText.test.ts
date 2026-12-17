@@ -97,6 +97,44 @@ describe('splitMath fences', () => {
   })
 })
 
+describe('splitMath nested in blockquotes and lists', () => {
+  test('a multiline formula in a blockquote typesets; quoted prose either side stays quoted', () => {
+    expect(kinds('> intro\n>\n> $$\n> x^2\n> $$\n> after')).toEqual(['md:> intro\n>', 'math:\nx^2\n', 'md:> after'])
+    expect(kinds('> \\[\n> x\n> \\] done')).toEqual(['math:\nx\n', 'md:> done'])
+    expect(kinds('>> $$\n>> x\n>> $$')).toEqual(['math:\nx\n'])
+  })
+  test('a multiline formula in a list item typesets; the list resumes after it', () => {
+    expect(kinds('- item\n- $$\n  x^2\n  $$\n- last')).toEqual(['md:- item', 'math:\nx^2\n', 'md:- last'])
+    expect(kinds('1. $$x\n   + y$$ tail')).toEqual(['math:x\n+ y', 'md:   tail'])
+    expect(kinds('> - $$\n>   x\n>   $$')).toEqual(['math:\nx\n'])
+    expect(kinds('- [ ] $$\n  x\n  $$')).toEqual(['math:\nx\n'])
+  })
+  test('a nested math fence typesets its body; Copy reads the body', () => {
+    expect(splitMath('> ```math\n> x^2\n> ```')).toEqual([{ kind: 'math', tex: 'x^2', source: 'x^2', fence: true }])
+    expect(splitMath('- ```latex\n  x\n  ```')).toEqual([{ kind: 'math', tex: 'x', source: 'x', fence: true }])
+  })
+  test('dollars inside a nested non-math fence stay code', () => {
+    for (const source of ['> ```sh\n> $$x$$\n> ```', '- ```sh\n  $$x$$\n  ```']) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+  })
+  test('a formula inside a GitHub alert stays with the alert, and a later quote still typesets', () => {
+    const alert = '> [!NOTE]\n> $$\n> x\n> $$'
+    expect(splitMath(alert)).toEqual([{ kind: 'markdown', text: alert }])
+    expect(kinds(`${alert}\n\n> $$\n> y\n> $$`)).toEqual([`md:${alert}\n`, 'math:\ny\n'])
+  })
+  test('an unclosed nested formula stays prose while it streams; nested prices stay plain', () => {
+    for (const source of ['> $$\n> x', '- $$\n  x', '> $$5 and $$10']) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+  })
+  test('indented code inside a quote or list item is not a formula', () => {
+    for (const source of ['>     $$x$$', '-     $$x$$']) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+  })
+})
+
 describe('splitMath footnotes', () => {
   test('a footnote look-alike inside math is TeX; a real footnote after display math stays prose', () => {
     const segments = splitMath('$$a[^x]$$\n\nText[^1].\n\n[^1]: the note')

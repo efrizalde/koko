@@ -37,7 +37,7 @@ function inlineLabelSource(label: string): string {
   return label.replace(/^(\d{1,9})([.)])(?=\s)/, '$1\\$2')
 }
 
-export function MarkdownPreview({ source, threadId, file, editable = false, conflicted = false, onChange }: {
+export function MarkdownPreview({ source, threadId, file, editable = false, conflicted = false, outline = true, onChange }: {
   source: string
   threadId?: string
   file: string
@@ -45,6 +45,8 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   editable?: boolean
   /** The buffer's file changed on disk: task checkboxes stay read-only until Overwrite / Reload decides. */
   conflicted?: boolean
+  /** Offer the headings rail; a page with its own rail (a skill's) leaves it out. */
+  outline?: boolean
   onChange?: (next: string) => void
 }) {
   const t = useTheme()
@@ -110,7 +112,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   const tops = useRef<(number | undefined)[]>([])
   const listTop = useRef(0)
 
-  const hasOutline = headings.length >= 2
+  const hasOutline = outline && headings.length >= 2
   const narrow = width > 0 && width < OUTLINE_MIN_WIDTH
   const showRail = hasOutline && !narrow && !prefs.hidden
   const showStrip = hasOutline && !narrow && prefs.hidden
@@ -191,7 +193,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
         onCheckedChange={() => toggleTaskItem(ordinal, item.checked)} style={{ marginTop: 2 }} />
       {item.label
         ? <div style={{ flexGrow: 1, minWidth: 0 }}>
-            <FencedMarkdown threadId={threadId} source={inlineLabelSource(item.label)} definitions={definitionText} theme={cachedMarkdownTheme(t)}
+            <FencedMarkdown wiki threadId={threadId} source={inlineLabelSource(item.label)} definitions={definitionText} theme={cachedMarkdownTheme(t)}
               style={{ color: item.checked ? t.textSecondary : t.text, userSelect: 'text' }} />
           </div>
         : null}
@@ -199,16 +201,16 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   }
   const renderText = (text: string, key: number) => {
     if (!tasksInteractive) {
-      return <FencedMarkdown key={key} document threadId={threadId} source={text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
+      return <FencedMarkdown key={key} document wiki threadId={threadId} source={text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
     }
     const segments = splitTaskSegments(text)
     if (segments.length === 1 && segments[0]!.kind === 'markdown') {
-      return <FencedMarkdown key={key} document threadId={threadId} source={text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
+      return <FencedMarkdown key={key} document wiki threadId={threadId} source={text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />
     }
     return <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       {segments.map((segment, i) => segment.kind === 'task'
         ? renderTask(segment.item)
-        : <FencedMarkdown key={i} document threadId={threadId} source={segment.text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />)}
+        : <FencedMarkdown key={i} document wiki threadId={threadId} source={segment.text} definitions={definitionText} theme={cachedMarkdownTheme(t)} />)}
     </div>
   }
 

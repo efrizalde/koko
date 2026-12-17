@@ -81,6 +81,8 @@ export interface MachineRecord {
   allowLanCleartext?: boolean;
   /** Learned often-offline, as the member list last reported it: connecting does not block loading. */
   oftenOffline?: boolean;
+  /** The machine's local IANA time zone, as its presence last reported it (#732). */
+  timeZone?: string;
 }
 
 type MaybePromise<T> = T | Promise<T>;
@@ -352,6 +354,8 @@ export interface MachineSummary {
   offline: boolean;
   /** Learned often-offline by a member daemon: online less than about 22 hours on most recent days. */
   oftenOffline?: boolean;
+  /** The machine's local IANA time zone (#732), when its presence has reported one. */
+  timeZone?: string;
   lastSeenAt?: number;
   isLocal: boolean;
   glyph: MachineGlyph;
@@ -1501,6 +1505,7 @@ export class MachineSet {
           phase: this.phaseOf(slot),
           offline: offline.has(machineId),
           ...(slot.record.oftenOffline ? { oftenOffline: true } : {}),
+          ...(slot.record.timeZone ? { timeZone: slot.record.timeZone } : {}),
           lastSeenAt: lastSeenAt.get(machineId),
           isLocal: machineId === this.localId,
           glyph: glyphs.get(machineId) ?? machineGlyph({ machineId, name: slot.record.name }),
@@ -2376,6 +2381,7 @@ export class MachineSet {
           ...(card.signing_key ? { signingKey: card.signing_key } : {}),
           ...(card.ts_name ? { tsName: card.ts_name } : {}),
           ...(card.often_offline ? { oftenOffline: true } : {}),
+          ...(card.time_zone ? { timeZone: card.time_zone } : {}),
         });
         fresh.push(slot);
       } else {
@@ -2383,9 +2389,12 @@ export class MachineSet {
         const paused = card.status === "paused";
         const tsName = card.ts_name ?? undefined;
         const oftenOffline = card.often_offline ? true : undefined;
-        const changed = record.name !== card.name || record.os !== card.os || !record.member || !!record.paused !== paused || record.tsName !== tsName || record.oftenOffline !== oftenOffline;
+        const timeZone = card.time_zone ?? undefined;
+        const changed = record.name !== card.name || record.os !== card.os || !record.member || !!record.paused !== paused || record.tsName !== tsName || record.oftenOffline !== oftenOffline || record.timeZone !== timeZone;
         if (oftenOffline) record.oftenOffline = true;
         else delete record.oftenOffline;
+        if (timeZone) record.timeZone = timeZone;
+        else delete record.timeZone;
         record.name = card.name;
         if (tsName) record.tsName = tsName;
         else delete record.tsName;

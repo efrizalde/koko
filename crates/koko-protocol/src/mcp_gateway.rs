@@ -157,6 +157,11 @@ pub struct McpGatewayServerStatus {
     /// Secret values the configuration names but the secret store does not hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_secrets: Vec<String>,
+    /// Environment variables the configuration references as `${NAME}` (with no default) that
+    /// are not set for the daemon. The server is not started while any are missing, rather
+    /// than starting with the reference silently replaced by empty text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_variables: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<DateTime<Utc>>,
 }

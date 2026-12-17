@@ -10,7 +10,7 @@ import path from 'node:path'
 async function isolated(source: string) {
   const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-test-'))
   try {
-    const child = Bun.spawn(['bun', '-e', `import { openBuffer, adoptRead, noteGone, saveBuffer, setBufferText, bufferKey, getBuffer } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
+    const child = Bun.spawn(['bun', '-e', `import { openBuffer, adoptRead, noteGone, saveBuffer, setBufferText, bufferKey, getBuffer, noteFileReloading, fileTabActivity, discardBuffer, parseFileTabActivities } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
     const output = await new Response(child.stdout).text()
     const errors = await new Response(child.stderr).text()
     expect(await child.exited, errors).toBe(0)
@@ -56,4 +56,23 @@ test('a deleted file marks the buffer gone, saving stays off, and its return con
     console.log(JSON.stringify({ savedWhileGone, gone: gone.gone, text: gone.text, shown, backGone: back.gone, conflict: back.conflict }))
   `)
   expect(result).toEqual({ savedWhileGone: false, gone: true, text: 'my edits', shown: null, backGone: false, conflict: { content: 'v1 text', version: 'v1', encoding: null } })
+})
+
+
+test('tab activity: an explicit reload spins until it lands, and discarding clears it', async () => {
+  const result = await isolated(`
+    const root = { threadId: 't1' }, key = bufferKey(root, 'app.ts')
+    openBuffer(root, 'app.ts', ${read('v1 text', 'v1')})
+    const before = fileTabActivity(key)
+    noteFileReloading(key, true)
+    const during = fileTabActivity(key)
+    noteFileReloading(key, false)
+    const after = fileTabActivity(key)
+    noteFileReloading(key, true)
+    discardBuffer(key)
+    const discarded = fileTabActivity(key)
+    const parsed = [...parseFileTabActivities('saving\\0' + key + '\\nreloading\\0other').entries()]
+    console.log(JSON.stringify({ before, during, after, discarded, parsed }))
+  `)
+  expect(result).toEqual({ before: null, during: 'reloading', after: null, discarded: null, parsed: [['t:t1\0app.ts', 'saving'], ['other', 'reloading']] })
 })

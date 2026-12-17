@@ -272,6 +272,8 @@ impl AcpFlavor for AgyAcp {
     // agy answers `session/load` once it has replayed the conversation.
     const REPLAY_IDLE: Option<Duration> = None;
     const LOAD_TIMEOUT: Option<Duration> = Some(Duration::from_secs(180));
+    // agy starts as slowly as it reopens a conversation.
+    const STARTUP_TIMEOUT: Option<Duration> = Some(Duration::from_secs(180));
     // The guide rides on the first prompt unless the system prompt takes it.
     const CARRIES_GUIDE: bool = true;
     // agy stays in `default` (or its own `auto`) and Koko answers from the live mode.

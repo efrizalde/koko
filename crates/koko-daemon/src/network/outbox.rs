@@ -59,7 +59,8 @@ impl NetworkHub {
             // moment after the link closed, and an attempt then would claim the item for nothing.
             online: status.online && self.network.peers.link(id).is_some(),
             paused: entry.paused,
-            features: status.presence.map(|presence| presence.features),
+            features: status.presence.as_ref().map(|presence| presence.features.clone()),
+            time_zone: status.presence.and_then(|presence| presence.time_zone),
         })
     }
 }
@@ -106,6 +107,14 @@ impl RemoteHub for NetworkHub {
 
     fn target(&self, id: &str) -> Option<RemoteTarget> {
         self.target_of(id)
+    }
+
+    fn target_removed(&self, id: &str) -> bool {
+        let Some(membership) = self.network.membership() else { return false };
+        if id == membership.machine_id() {
+            return false;
+        }
+        membership.projection().entry(id).is_some_and(|entry| entry.removed.is_some())
     }
 
     fn members(&self) -> Vec<MemberView> {
@@ -156,7 +165,14 @@ impl RemoteHub for NetworkHub {
 
     async fn call(&self, target: &str, method: &str, params: Value) -> Result<Value, CallFailure> {
         let Some(info) = self.target_of(target) else {
-            return Err(CallFailure::Gone("That machine is not in your network any more.".into()));
+            // Only an authoritative removal is final. Absence from the member
+            // list (not yet synced, network unavailable) is retryable, so a
+            // wait is never settled on it.
+            return Err(if self.target_removed(target) {
+                CallFailure::Gone("That machine is not in your network any more.".into())
+            } else {
+                CallFailure::Offline("That machine is not in your network yet.".into())
+            });
         };
         if info.paused {
             return Err(CallFailure::Offline(format!("{} is paused", info.name)));

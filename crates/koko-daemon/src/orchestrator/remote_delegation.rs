@@ -63,6 +63,8 @@ pub struct RemoteTarget {
     pub paused: bool,
     /// The features it listed in its last presence, `None` until one arrived.
     pub features: Option<Vec<String>>,
+    /// Its local IANA time zone from presence (#732), `None` until one arrived or from an older daemon.
+    pub time_zone: Option<String>,
 }
 
 /// A member of the network as `koko_machines` shows it (design §6.3). Never carries an address or a key.
@@ -113,6 +115,12 @@ pub trait RemoteHub: Send + Sync {
     fn resolve(&self, query: &str) -> Result<RemoteTarget, String>;
     /// A current member by id; `None` when it was removed or never joined.
     fn target(&self, id: &str) -> Option<RemoteTarget>;
+    /// Whether `id` is authoritatively removed from the network. Mere absence
+    /// from the member list (never joined, not yet synced, network
+    /// unavailable) is not proof of removal and must not settle a wait.
+    fn target_removed(&self, _id: &str) -> bool {
+        false
+    }
     fn targets(&self) -> Vec<RemoteTarget>;
     /// Every current member, this machine included, for `koko_machines`.
     fn members(&self) -> Vec<MemberView> {
@@ -1135,24 +1143,39 @@ impl Orchestrator {
             if child.state.is_terminal() && !child.stop_requested {
                 return;
             }
-            let name = hub.target(&child.target).map(|target| target.name);
-            let Some(name) = name else {
-                self.remote_unreachable(&child, "was removed from your network");
-                return;
-            };
-            if child.remote_thread_id.is_none() {
+            // Only an authoritative removal settles the wait here. Absence from
+            // the member list (not yet synced, network unavailable) keeps it
+            // alive with the normal backoff, like an offline machine.
+            let target = hub.target(&child.target);
+            let name = target.as_ref().map(|target| target.name.clone()).unwrap_or_else(|| self.machine_name(&child.target));
+            let outcome = if target.is_none() {
+                if hub.target_removed(&child.target) {
+                    Follow::Unreachable("was removed from your network".into())
+                } else {
+                    Follow::Retry("is not in the member list yet".into())
+                }
+            } else if child.remote_thread_id.is_none() {
                 // Not acknowledged yet: the outbox worker delivers it; wait for that.
                 self.remote_idle(&mut changes, &shutdown, Duration::from_secs(30)).await;
                 continue;
-            }
-            let outcome =
-                if child.stop_requested { self.follow_cancel(&*hub, &child).await } else { self.follow_poll(&*hub, &child).await };
+            } else if child.stop_requested {
+                self.follow_cancel(&*hub, &child).await
+            } else {
+                self.follow_poll(&*hub, &child).await
+            };
             match outcome {
                 Follow::Continue => failures = 0,
                 Follow::Done => return,
                 Follow::Unreachable(reason) => {
-                    self.remote_unreachable(&child, &reason);
-                    return;
+                    // A settle that could not be saved must not end the
+                    // follower: the wrapper would respawn it at once and
+                    // fast-poll with a warning each round. Back off instead.
+                    if self.remote_unreachable(&child, &reason) {
+                        return;
+                    }
+                    failures = failures.saturating_add(1);
+                    let wait = FOLLOW_BACKOFF_MIN.saturating_mul(1u32 << failures.saturating_sub(1).min(8)).min(FOLLOW_BACKOFF_MAX);
+                    self.remote_idle(&mut changes, &shutdown, wait).await;
                 }
                 Follow::Retry(reason) => {
                     failures = failures.saturating_add(1);
@@ -1188,7 +1211,13 @@ impl Orchestrator {
             },
             Err(CallFailure::Offline(reason)) => Follow::Retry(reason),
             Err(CallFailure::Gone(reason)) => Follow::Unreachable(reason),
-            Err(CallFailure::Remote(error)) if error.code == codes::NOT_FOUND => Follow::Unreachable("no longer has this agent".into()),
+            // A strict not-found for this exact task: the session is gone, so
+            // whether it finished could not be confirmed. Other remote errors
+            // (permission, ambiguous account switches, unreadable history)
+            // keep the wait alive below.
+            Err(CallFailure::Remote(error)) if error.code == codes::NOT_FOUND => {
+                Follow::Unreachable("no longer has this agent, so whether it finished could not be confirmed".into())
+            }
             Err(CallFailure::Remote(error)) => Follow::Retry(error.message),
         }
     }
@@ -1278,7 +1307,11 @@ impl Orchestrator {
         }
     }
 
-    fn remote_unreachable(&self, child: &RemoteChild, reason: &str) {
+    /// Settle a child whose result can no longer be read, telling the parent
+    /// once (`parent_notified` stays false until that report is delivered, so
+    /// a restart re-sends it). Returns whether the settle was saved; on a
+    /// save failure the caller keeps following with backoff.
+    fn remote_unreachable(&self, child: &RemoteChild, reason: &str) -> bool {
         let name = self.machine_name(&child.target);
         let reason = reason.to_string();
         let result = self.remote_settle(child.task_id, true, |child| {
@@ -1286,11 +1319,17 @@ impl Orchestrator {
             child.stop_requested = false;
             child.info.error = Some(cap_error(format!("{name} {reason}. Its result cannot be read any more.")));
         });
-        if let Err(error) = result {
-            tracing::warn!(task_id = %child.task_id, %error, "could not mark a remote agent unreachable");
+        match result {
+            Ok(_) => {
+                // Whatever was waiting for it is not coming.
+                let _ = self.remote_update(child.task_id, |child| std::mem::replace(&mut child.stop_requested, false));
+                true
+            }
+            Err(error) => {
+                tracing::warn!(task_id = %child.task_id, %error, "could not mark a remote agent unreachable");
+                false
+            }
         }
-        // Whatever was waiting for it is not coming.
-        let _ = self.remote_update(child.task_id, |child| std::mem::replace(&mut child.stop_requested, false));
     }
 
     // ---- the target machine ----

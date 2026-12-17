@@ -272,6 +272,15 @@ impl AcpFlavor for Grok {
         prompt_complete(method, params)
     }
 
+    fn recognizes_notice(&self, method: &str, _params: &Value) -> bool {
+        // Grok's own notices: completion shapes `prompt_complete` filtered out
+        // (a background task's, another prompt's) and MCP server status.
+        matches!(
+            method.trim_start_matches('_'),
+            "x.ai/session/prompt_complete" | "x.ai/session_notification" | "x.ai/session/update" | "x.ai/mcp/servers_updated"
+        )
+    }
+
     fn turn_usage(&self, meta: Option<&Meta>) -> (Usage, Option<f64>) {
         turn_usage(meta)
     }

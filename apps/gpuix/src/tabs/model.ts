@@ -27,6 +27,8 @@ export type Tab =
   | { kind: 'image'; source: string; label?: string }
   /** A pinned child thread (native subagent, delegated agent or helper). */
   | { kind: 'thread'; id: string; title?: string }
+  /** A skill's page (`skills/SkillPage.tsx`): its `SKILL.md` as `skills.list` gives it, read on the thread's machine. */
+  | { kind: 'skill'; path: string; name: string; machineId?: string }
 
 export type TabKind = Tab['kind']
 export const CHAT = 'chat'
@@ -80,6 +82,7 @@ export function tabKey(tab: Tab): string {
     case 'mermaid': return `mermaid:${hash(tab.code)}`
     case 'svg': return `svg:${hash(tab.code)}`
     case 'image': return `image:${tab.source}`
+    case 'skill': return `skill:${tab.machineId ?? ''}:${tab.path.replace(/\\/g, '/')}`
   }
 }
 
@@ -287,6 +290,7 @@ const KINDS: Record<TabKind, (t: Record<string, unknown>) => boolean> = {
   mermaid: (t) => typeof t.code === 'string' && t.code.length <= 64_000,
   svg: (t) => typeof t.code === 'string' && t.code.length <= 140_000,
   image: (t) => typeof t.source === 'string',
+  skill: (t) => typeof t.path === 'string' && typeof t.name === 'string' && (t.machineId === undefined || typeof t.machineId === 'string'),
 }
 
 export function validTab(value: unknown): value is Tab {

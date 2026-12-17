@@ -1345,10 +1345,14 @@ mod tests {
         std::fs::write(&plain, "x").unwrap();
         let sids = |path: &Path| {
             let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command"])
-                .arg(format!("(Get-Acl -LiteralPath '{}').Access | ForEach-Object {{ $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }}", path.display()))
+                // Let Windows PowerShell load its own Security module, even under pwsh.
+                .env_remove("PSModulePath")
+                .env("KOKO_TEST_ACL_PATH", path)
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg("$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath $env:KOKO_TEST_ACL_PATH).Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }")
                 .output()
                 .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         assert!(sids(&plain).contains("S-1-1-0"), "the folder passes Everyone on: {}", sids(&plain));
