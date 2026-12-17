@@ -1093,6 +1093,7 @@ fn ordinary_conflict(home: SkillHome, path: &Path, fingerprint: String, message:
 }
 
 /// Where `name` goes in `home`, and what is there: checked without writing anything.
+#[allow(clippy::too_many_arguments)]
 fn plan_home(
     roots: &[(SkillHome, PathBuf)],
     parts: &[&str],
@@ -1219,6 +1220,7 @@ pub fn preflight(
 
 /// Put a skill in each home. Every home is checked before anything is written, so a conflict in one leaves
 /// all of them as they were. `files` must hash to `hash`.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
     roots: &[(SkillHome, PathBuf)],
     files: &[PlaceFile],

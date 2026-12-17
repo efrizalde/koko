@@ -390,7 +390,7 @@ pub(super) enum TargetFolder {
     /// Nothing stands there.
     Clear,
     /// A folder that declares itself a plugin or package, under the declaration rules.
-    PluginFolder(PathBuf),
+    PluginFolder,
     /// An ordinary folder: no declaration and no plugin manifest or package name.
     Ordinary(PluginOccupied),
     /// A file or link: never overwritten by an install.
@@ -452,7 +452,7 @@ pub(super) fn target_folder(ctx: &Context, p: &MachinePlugin) -> TargetFolder {
         return TargetFolder::Blocked(path);
     }
     if plugin_shaped(&path, &p.id) {
-        return TargetFolder::PluginFolder(path);
+        return TargetFolder::PluginFolder;
     }
     TargetFolder::Ordinary(PluginOccupied {
         provider: p.provider,
@@ -467,7 +467,7 @@ pub(super) fn target_folder(ctx: &Context, p: &MachinePlugin) -> TargetFolder {
 /// or package, so installed dependencies and caches are never listed.
 fn occupied(ctx: &Context, declared: &[MachinePlugin]) -> Vec<PluginOccupied> {
     let mut found = Vec::new();
-    let mut consider = |provider: ProviderKind, id: String, path: PathBuf, found: &mut Vec<PluginOccupied>| {
+    let consider = |provider: ProviderKind, id: String, path: PathBuf, found: &mut Vec<PluginOccupied>| {
         if declared.iter().any(|p| p.provider == provider && p.id == id && p.kind == PluginKind::Plugin) {
             return;
         }

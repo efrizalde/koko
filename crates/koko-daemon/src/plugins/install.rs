@@ -375,13 +375,14 @@ pub async fn install(state: &AppState, from: &str, request: PluginInstallRequest
         // A folder that became a plugin since the review lands here: its declaration was never
         // confirmed for replacement, so the stricter declaration rules keep it.
         result.message = "Target changed or has a different declaration. Refresh and explicitly replace the version shown.".into();
-    } else if existing.is_none() && request.replaces_ordinary.is_some() && matches!(target, inventory::TargetFolder::PluginFolder(_)) {
+    } else if existing.is_none() && request.replaces_ordinary.is_some() && matches!(target, inventory::TargetFolder::PluginFolder) {
         // The reviewed ordinary folder has become a plugin since: only a reviewed declaration
         // replacement may replace it, never the ordinary-folder confirmation.
         result.message =
             "A plugin is where this plugin would go now, so it was kept. Refresh and explicitly replace the version shown.".into();
-    } else if ordinary.is_some() && !ordinary_confirmed {
-        let occupied = ordinary.as_ref().unwrap();
+    } else if let Some(occupied) = &ordinary
+        && !ordinary_confirmed
+    {
         result.message = format!(
             "A folder called {} is where this plugin would go on this machine ({}), and it isn't a plugin, so it was kept. Refresh and confirm replacing that folder.",
             p.name, occupied.path

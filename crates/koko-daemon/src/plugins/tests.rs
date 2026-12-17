@@ -479,9 +479,9 @@ async fn an_ordinary_folder_where_a_plugin_lands_needs_its_own_confirmation() {
     put(&home, ".config/opencode/node_modules/@acme/keep/notes.md", "keep me");
 
     // Reported occupied, never as a plugin.
-    let inventory = inventory(&state).await.unwrap();
-    assert!(inventory.plugins.iter().all(|p| p.id != "@acme/review"));
-    let occupied = inventory
+    let listed = inventory(&state).await.unwrap();
+    assert!(listed.plugins.iter().all(|p| p.id != "@acme/review"));
+    let occupied = listed
         .occupied
         .iter()
         .find(|item| item.provider == ProviderKind::Opencode && item.id == "@acme/review")
