@@ -173,7 +173,7 @@ export function modelCatalog(models) {
     }
     if (!groups.size) {
       const id = model.aliases?.length ? selectorFor({id:model.id,params:[],nativeParams:[],maxMode:false,aliases:model.aliases}) : model.id;
-      out.push({ id, ...(id !== model.id ? {resolved_id:model.id} : {}), display_name: base, description: model.description, is_default: false, efforts: [] });
+      out.push({ id, ...(id !== model.id ? {resolved_id:model.id} : {}), display_name: base, description: model.description, is_default: false, efforts: [], efforts_reported: true });
       continue;
     }
     const list = [...groups.values()];
@@ -227,7 +227,7 @@ export function modelCatalog(models) {
     const first = variants[list.indexOf(initial)];
     out.push({
       id: first.id, display_name: base, resolved_id: model.id, description: model.description, is_default: false,
-      efforts: first.efforts, ...(first.default_effort ? { default_effort: first.default_effort } : {}),
+      efforts: first.efforts, efforts_reported: true, ...(first.default_effort ? { default_effort: first.default_effort } : {}),
       ...(parameters.length ? { parameters, variants } : {}),
     });
   }

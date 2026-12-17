@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -53,6 +54,12 @@ for (const theme of (process.env.SCHEDULE_THEMES ?? 'light,dark').split(',')) fo
     }
     await app.clock.fastForward(300)
     await app.screenshot({ path: out + '/' + mode + '-' + theme + '.png' })
+    if (mode === 'default' || mode === 'tiny' || mode === 'narrow') {
+      const time = await app.getByTestId('schedule-time').bounds()
+      const card = await app.getByTestId('schedule-card').bounds()
+      assert.ok(time.width > card.width / 2, 'Schedule time and timezone must use the space beside the clock')
+      assert.ok(time.height < 100, 'Schedule time must not wrap one character per line')
+    }
     if (mode === 'note') {
       // An abandoned reason must not be sent by a later rejection.
       await app.getByTestId('schedule-reason').fill('Discard me')

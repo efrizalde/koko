@@ -238,6 +238,13 @@ pub struct ProviderModel {
     /// Effort values accepted for this model, in the provider's preferred order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
+    /// Whether the source reported this model's effort tiers at all.
+    /// Empty `efforts` with this false means no tier information was
+    /// provided (a custom connection or a bare model list), never that
+    /// the model takes no effort; empty with this true means the source
+    /// reported that there are no tiers to choose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub efforts_reported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
     #[serde(default)]

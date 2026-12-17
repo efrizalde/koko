@@ -2,7 +2,7 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ConnectionClosedError, KokoClient } from "../src/client.ts";
+import { ConnectionClosedError, isOutcomeUnknown, KokoClient, OutcomeUnknownError } from "../src/client.ts";
 import { PROTOCOL_VERSION } from "../src/types.ts";
 import { INVALID_ADDRESS, normalizeDaemonUrl } from "../src/address.ts";
 import { connectFailureMessage } from "../src/machines.ts";
@@ -56,9 +56,32 @@ test("a request nobody answers says the computer did not answer", async () => {
   await wait();
   await assert.rejects(client.callRaw("threads.list", {}), (error) => {
     assert.equal(error.message, "This computer did not answer this request. Reconnect and check its state before retrying");
+    // Sent and unanswered: the outcome is unknown, never a plain failure (#497).
+    assert.ok(error instanceof OutcomeUnknownError);
+    assert.ok(isOutcomeUnknown(error));
     return true;
   });
   client.close();
+});
+
+test("a call that was never sent is a plain failure, not an unknown outcome (#497)", async () => {
+  const client = track(new KokoClient({ url: "wss://100.64.0.5:4173/ws", token: "tok" }));
+  await assert.rejects(client.callRaw("schedules.run", { id: "s1" }), (error) => {
+    assert.ok(error instanceof ConnectionClosedError);
+    assert.equal(isOutcomeUnknown(error), false);
+    return true;
+  });
+});
+
+test("a sent call cut off by the connection closing has an unknown outcome (#497)", async () => {
+  const { client } = connect((method) => (method === "daemon.info" ? INFO : undefined));
+  await wait();
+  const call = client.callRaw("schedules.run", { id: "s1" }).catch((e) => e);
+  await wait();
+  client.close("gone");
+  const error = await call;
+  assert.equal(error.message, "gone");
+  assert.ok(isOutcomeUnknown(error));
 });
 
 test("a ticket that is not a ticket asks to update Koko on the computer", async () => {

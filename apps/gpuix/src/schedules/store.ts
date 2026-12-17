@@ -21,6 +21,7 @@ import type {
 } from '../../../../packages/koko-client/src/types.ts'
 import { NETWORK_FEATURES, REPO_SCHEDULES_FILE } from '../../../../packages/koko-client/src/types.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
+import { isOutcomeUnknown } from '../../../../packages/koko-client/src/client.ts'
 import { replaySchedulePositions } from '../../../../packages/koko-client/src/listReplay.ts'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { toastProblem } from '../problems/toast.ts'
@@ -469,6 +470,10 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
       const threadId = run.thread_id
       const machine = run.machine_id || schedule.holder || undefined
       toast(`${schedule.name} queued behind the running turn`, { action: { label: 'Open', onClick: () => openThread(threadId, machine) } })
+    } else if (run.outcome === 'starting') {
+      // Accepted on the keeping machine (#497): it launches there and the list follows it live.
+      // No Open yet: the thread may not exist until the launch lands.
+      toast(`${schedule.name} starting`)
     } else if (run.outcome === 'started' && run.thread_id) {
       const threadId = run.thread_id
       // A run's machine is named from the keeping machine's side: empty is that machine.
@@ -479,6 +484,17 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
     }
     return run
   } catch (error) {
+    // Sent to another machine and unanswered (#497): it may already be running there, so this
+    // is not a failure and offers no re-run. Refresh the list and let it say what happened.
+    // A failure before sending, and any local failure, stays a plain problem.
+    if (schedule.holder && isOutcomeUnknown(error)) {
+      toast.warning(`${schedule.name}: outcome unknown`, {
+        description: 'The request may already be running on the other machine. Check the list before running it again.',
+        duration: 10_000,
+      })
+      void refreshSchedules(schedule.holder)
+      return null
+    }
     toastProblem(error, { action: 'run the schedule' })
     return null
   }

@@ -43,7 +43,8 @@ import type {
   ProviderModel,
   ProviderStatus,
 } from '../../../../packages/koko-client/src/types.ts'
-import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts } from '../../../../packages/koko-client/src/pickerRefusals.ts'
+import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts, refusedEffortsFor } from '../../../../packages/koko-client/src/pickerRefusals.ts'
+import { effortStatus, effortStatusLine } from '../../../../packages/koko-client/src/effortStatus.ts'
 import { Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { useLoopRunning } from '../native/loop-visibility.ts'
@@ -1220,6 +1221,18 @@ const ModelFooter = memo(function ModelFooter({
   const effortValue = range.value
   const efforts = range.steps
   const refusedSteps = range.refused
+  // No slider applies for three different reasons; the footer names which
+  // one instead of a blanket unsupported note. Silence from a connection
+  // that reported no tiers is unknown, never unsupported.
+  const status = effortStatus({
+    catalog: catalogEfforts,
+    steps: efforts.filter((step) => !refusedSteps.has(step)),
+    reported: current?.efforts_reported,
+    refusedNone: refusedEffortsFor(refusals, [variant?.id, current?.id, model]).none,
+  })
+  const statusLine = !current && !model
+    ? 'Choose a model to see its available options'
+    : effortStatusLine(status, formatEffort)
   const ultra = ultraParameter(current)
   const ultraSwitch = ultra && parameterSwitch(ultra)
   const parameters = current?.parameters ?? []
@@ -1313,7 +1326,8 @@ const ModelFooter = memo(function ModelFooter({
         disabled={busy}
         tipPriority={tipPriority}
         fast={fastControl}
-        unavailable={!current && !model ? 'Choose a model to see its available options' : 'Not supported by this model'}
+        statusLine={statusLine}
+        fixed={status.kind === 'fixed'}
         onReset={changed && !busy ? () => void reset() : undefined}
         onChange={commitEffort}
       />
@@ -1512,7 +1526,8 @@ export function EffortSlider({
   onToggleUltra,
   disabled,
   fast,
-  unavailable,
+  statusLine,
+  fixed = false,
   tipPriority,
   onReset,
   onChange,
@@ -1527,7 +1542,10 @@ export function EffortSlider({
   onToggleUltra?: () => void
   disabled: boolean
   fast?: EffortFastControl
-  unavailable?: string
+  /** One compact line naming why no slider applies; null while it does. */
+  statusLine?: string | null
+  /** The single offered tier is fixed; its indicator dots the status line. */
+  fixed?: boolean
   tipPriority?: number
   onReset?: () => void
   onChange: (effort: string) => Promise<boolean>
@@ -1561,11 +1579,14 @@ export function EffortSlider({
   const mode = ultra ? 'ultracode' : visual.tier === 'ultra' || visual.tier === 'persistent' ? visual.tier : null
   const adjustable = efforts.length > 1
   const locked = disabled || !adjustable
-  const reason = adjustable ? undefined : unavailable ?? 'No other effort levels available'
+  const reason = adjustable ? undefined : statusLine ?? 'No other effort levels available'
   const pulse = useLoopRunning((adjustable || ultra) && PATCHED_NATIVE && !REDUCED_MOTION)
   const sky = trails[visual.tier]
   const fastColors = fastModeStyle(dark)
-  const caption = efforts.length ? formatEffort(label) : 'Effort'
+  // The status line carries the tier name when fixed, so the caption stays
+  // the plain section name rather than repeating it.
+  const showStatus = !adjustable && !ultra && !!statusLine
+  const caption = showStatus ? 'Effort' : efforts.length ? formatEffort(label) : 'Effort'
 
   const prevCommittedIndex = useRef(index)
   const prevEffortsKey = useRef(efforts.join(','))
@@ -1620,7 +1641,7 @@ export function EffortSlider({
   const offset = SPAN * at
   const particles = useMemo(() => (burst ? burstParticles(burst.intensity) : []), [burst])
   const burstCenter = THUMB / 2
-  const fastReason = fast ? fast.reason : unavailable
+  const fastReason = fast ? fast.reason : 'not offered for this model'
   const fastTip = fastReason ? `Fast mode — ${fastReason}` : fast?.active ? 'Turn off Fast mode' : 'Turn on Fast mode'
   const boostTip = !onToggleUltra ? 'UltraCode is unavailable for this model configuration'
     : ultra ? 'Turn off UltraCode' : 'Turn on UltraCode'
@@ -1630,7 +1651,7 @@ export function EffortSlider({
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Tip label={reason ?? effortDescription(label)} side="top" size={144} priority={tipPriority}>
           <div testId="effort-tier-badge" style={{ display: 'flex', alignItems: 'center', height: 24, width: 144 }}>
-            <Label color={efforts.length ? visual.accent : t.textSecondary} weight={600} size={12} lineHeight={16} truncate>
+            <Label color={!showStatus && efforts.length ? visual.accent : t.textSecondary} weight={600} size={12} lineHeight={16} truncate>
               {caption}
             </Label>
             {ultra && <Label color={ultraStyle.accent} size={12} weight={600}> · UltraCode</Label>}
@@ -1656,6 +1677,15 @@ export function EffortSlider({
         </Tip>
       </div>
 
+      {showStatus ? (
+        // One quiet line in the track's place: a dead slider would promise
+        // a choice that is not there. Height matches the track so switching
+        // models does not resize the panel.
+        <div testId="effort-status" style={{ display: 'flex', alignItems: 'center', gap: 6, height: BAR.height, paddingLeft: 4 }}>
+          {fixed && <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: visual.accent, flexShrink: 0 }} />}
+          <Label color={t.textSecondary} size={12} lineHeight={16} truncate>{statusLine}</Label>
+        </div>
+      ) : (
       <div
         ref={(el) => {
           track.current = el
@@ -1850,6 +1880,7 @@ export function EffortSlider({
         </>
         )}
       </div>
+      )}
     </Dim>
   )
 }

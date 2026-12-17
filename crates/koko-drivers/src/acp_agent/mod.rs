@@ -143,6 +143,7 @@ impl Learned {
                     description,
                     provider: None,
                     efforts: vec![],
+                    efforts_reported: false,
                     default_effort: None,
                     parameters: vec![],
                     variants: Vec::new(),

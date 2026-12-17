@@ -29,7 +29,7 @@ export function isConnectionError(error: unknown): boolean {
   if (problemOf(error)?.kind === 'offline') return true
   if (!error || typeof error !== 'object') return false
   const { name, code } = error as { name?: unknown; code?: unknown }
-  return name === 'OfflineError' || name === 'ConnectionClosedError'
+  return name === 'OfflineError' || name === 'ConnectionClosedError' || name === 'OutcomeUnknownError'
     || (typeof code === 'string' && UNREACHABLE_CODES.has(code))
 }
 

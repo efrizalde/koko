@@ -266,6 +266,10 @@ export interface ProviderModel {
   description?: string | null;
   provider?: string | null;
   efforts?: string[];
+  /** Whether the source reported this model's effort tiers at all. Empty
+   * `efforts` without this means no tier information was provided, never
+   * that the model takes no effort; empty with it means none to choose. */
+  efforts_reported?: boolean;
   default_effort?: string | null;
   is_default?: boolean;
   /** Traits besides effort (context size, fast mode). One row per model; `variants` maps trait values to selectors. */
