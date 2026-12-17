@@ -14,6 +14,8 @@ export interface CacheStorage {
   /** The whole cache as text, or nothing when none is saved. */
   read(): string | null | undefined | Promise<string | null | undefined>;
   write(text: string): void | Promise<void>;
+  /** Write out anything `write` is holding back for a quiet moment, now. */
+  flush?(): void | Promise<void>;
 }
 
 export interface CacheLimits {
@@ -200,6 +202,39 @@ export class MachineCache {
     return snapshot;
   }
 
+  /**
+   * A confirmed archive (#909): take the thread out of the machine's cached
+   * entry and write the file now, so a force-close before the next list read
+   * cannot resurrect it at startup. No entry, nothing to resurrect: no
+   * partial entry is invented. Returns whether the entry changed.
+   */
+  removeThread(machineId: string, threadId: string, savedAt: number): boolean {
+    const entry = this.entries.get(machineId);
+    if (!entry || !entry.threads.some((thread) => thread.id === threadId)) return false;
+    this.entries.set(machineId, { ...entry, savedAt, threads: entry.threads.filter((thread) => thread.id !== threadId) });
+    this.persistNow();
+    return true;
+  }
+
+  /**
+   * A confirmed restore (#909): put the thread back into the machine's cached
+   * entry and write the file now, the mirror of `removeThread`. A row the
+   * entry already holds at a newer `last_seq` is left alone.
+   */
+  upsertThread(machineId: string, thread: Thread, savedAt: number): boolean {
+    const entry = this.entries.get(machineId);
+    if (!entry) return false;
+    const listed = entry.threads.find((held) => held.id === thread.id);
+    if (listed && listed.last_seq > thread.last_seq && listed.status !== "archived") return false;
+    if (listed === thread) return false;
+    const threads = listed
+      ? entry.threads.map((held) => (held.id === thread.id ? thread : held))
+      : [thread, ...entry.threads];
+    this.entries.set(machineId, this.bounded({ ...entry, savedAt, threads }));
+    this.persistNow();
+    return true;
+  }
+
   delete(machineId: string): void {
     const had = this.entries.delete(machineId);
     if (this.blocked) this.deletedWhileBlocked.add(machineId);
@@ -216,9 +251,16 @@ export class MachineCache {
     this.persist();
   }
 
-  /** Resolves when everything put so far is written. */
+  /** Resolves when everything put so far is written, held-back storage writes included. */
   async flush(): Promise<void> {
     await this.writing;
+    if (!this.blocked) await this.storage?.flush?.();
+  }
+
+  /** Persist and push the write through storage's quiet-moment delay (#909). */
+  private persistNow() {
+    this.persist();
+    void this.flush().catch(() => {});
   }
 
   private bounded(snapshot: MachineSnapshot): MachineSnapshot {
