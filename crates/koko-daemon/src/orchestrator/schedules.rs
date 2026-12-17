@@ -488,10 +488,19 @@ impl Orchestrator {
     }
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
-    pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
+    pub async fn schedule_create_routed(&self, mut draft: ScheduleDraft) -> Result<Schedule> {
         match self.adopting_member(&draft.machine, &draft.timing, draft.delivery) {
             Some(target) => {
-                let schedule = self.new_schedule(draft)?;
+                // An empty zone follows the keeper (#732), not this forwarding machine: carry the
+                // keeper's zone from its presence, or leave it empty for the keeper to fill on adopt.
+                let follows_keeper = draft.time_zone.trim().is_empty();
+                if follows_keeper {
+                    draft.time_zone = target.time_zone.clone().unwrap_or_default();
+                }
+                let mut schedule = self.new_schedule(draft)?;
+                if follows_keeper && target.time_zone.is_none() {
+                    schedule.time_zone.clear();
+                }
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
             }
             None => self.schedule_create(draft).map(|schedule| self.stamp(schedule)),
@@ -580,6 +589,11 @@ impl Orchestrator {
             draft.machine = ScheduleMachine::Fixed { machine_id: target.id.clone(), name: target.name.clone() };
             draft
         });
+        // As on a forwarded create: an empty zone follows the new keeper (#732).
+        let follows_keeper = draft.time_zone.trim().is_empty();
+        if follows_keeper {
+            draft.time_zone = target.time_zone.clone().unwrap_or_default();
+        }
         let zone = self.validate_draft(&mut draft)?;
         let runs = store.schedule_runs(schedule.id, 500)?;
         if runs.iter().any(|run| run.outcome == ScheduleRunOutcome::Starting) {
@@ -612,6 +626,9 @@ impl Orchestrator {
             last_run: None,
             ..schedule.clone()
         };
+        if follows_keeper && target.time_zone.is_none() {
+            moved.time_zone.clear();
+        }
         if !keeps_thread {
             moved.thread_id = None;
             moved.thread_machine_id.clear();
@@ -737,11 +754,21 @@ impl Orchestrator {
         schedule.last_run = None;
         schedule.home_machine_id.clear();
         schedule.waiting_reason = None;
+        let follows_keeper = schedule.time_zone.trim().is_empty();
         let mut draft = schedule.draft();
-        self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
+        let zone = self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
             Some(ScheduleError::Invalid(reason)) => RpcError::invalid_params(reason.clone()),
             _ => internal(error),
         })?;
+        // The keeper fills an empty zone with its own (#732) and re-reads a wall-clock timing in
+        // it, so a forwarded schedule never keeps the sender's zone or a due time read in it.
+        schedule.time_zone = draft.time_zone.clone();
+        if follows_keeper
+            && schedule.enabled
+            && matches!(schedule.timing, ScheduleTiming::Daily { .. } | ScheduleTiming::Weekly { .. } | ScheduleTiming::Cron { .. })
+        {
+            schedule.next_run_at = Self::first_due(&draft, &zone, Utc::now()).map_err(internal)?;
+        }
         let runs: Vec<ScheduleRun> = params
             .runs
             .into_iter()

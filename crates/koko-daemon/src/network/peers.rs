@@ -964,6 +964,7 @@ impl Network {
             network_protocol: NETWORK_PROTOCOL,
             features: self.features(),
             harnesses: Vec::new(),
+            time_zone: Some(crate::schedules::timing::local_zone_name()),
             load: None,
             battery: None,
             at: Utc::now(),

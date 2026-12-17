@@ -570,3 +570,11 @@ test("a permission grant and a connector name what they allow", () => {
   assert.equal(approvalHeadline(call("mcp_elicitation", {}), { connector: "Computer Use", app: null }), "Allow Computer Use?")
   assert.equal(approvalHeadline(call("mcp_elicitation", {}), { connector: "This tool", app: "Notes" }), "Allow this tool to use Notes?")
 })
+
+test("a harness skill tool names the skill it loads", () => {
+  for (const [name, input] of [["Skill", { skill: "pr-review", args: "123" }], ["skill", { name: "pr-review" }], ["mcp__host__use_skill", { skill_name: "pr-review" }]]) {
+    assert.deepEqual(toolLine(call(name, input), true), { verb: "Used skill", detail: "pr-review", mono: false, kind: "other" }, name)
+    assert.equal(toolLine(call(name, input), false).verb, "Using skill", name)
+  }
+  assert.equal(toolLine(call("Skill", {}), true).detail, "Skill")
+})

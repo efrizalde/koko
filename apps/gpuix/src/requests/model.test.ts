@@ -65,6 +65,15 @@ describe('session option', () => {
     expect(plain(sessionLabel(request('execute', options(['AllowOnce', 'AllowAlways', 'RejectOnce'])), 'cursor', 'command'))).toBe('Allow always')
     expect(sessionLabel(request('execute', options(['AllowOnce', 'RejectOnce'])), 'cursor', 'command')).toBeNull()
   })
+  test('a Plan read is one-time only, with no session row whatever the harness suggests', () => {
+    const r = request('Read', { file_path: '/tmp/fixture/src/date.ts', koko_plan_read_once: true }, [rule('session', 'src/**')])
+    expect(sessionLabel(r, 'claude-code', 'read')).toBeNull()
+    expect(sessionLabel(r, 'opencode', 'read')).toBeNull()
+    expect(sessionLabel(r, 'pi', 'read')).toBeNull()
+    const card = approvalCard(r, 'claude-code')
+    expect(card?.kind).toBe('read')
+    expect(rowLabels(card)).toEqual(['Allow once', 'Decline and tell Claude what to do instead'])
+  })
   test('OpenCode names its always patterns', () => {
     expect(plain(sessionLabel(request('bash', {}, ['pnpm run *']), 'opencode', 'command'))).toBe('Allow `pnpm run` commands for this session')
     expect(plain(sessionLabel(request('bash', {}, ['*']), 'opencode', 'command'))).toBe('Allow every `bash` request for this session')

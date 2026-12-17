@@ -16,7 +16,7 @@ import { useNav } from '../nav/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { getClient, useApp } from '../state.ts'
 import { askAccountLimits, mergeAccountLimits, refreshAccounts, useAccountLimitEntries, useAccounts, useAccountsFeed, useAccountsLegacy, useAccountsLoaded, useUnfollowedDefaults } from '../usage/accounts.ts'
-import { featuresOf, fetchDaemonOffers, lenderOptions, lendersByKind, readShared, sharingFrom, supportsShared, type LenderOption, type Sharing } from './adapter.ts'
+import { featuresOf, fetchDaemonOffers, mergeOfferInputs, readShared, supportsShared, type LenderOption, type OfferInputs, type Sharing } from './adapter.ts'
 import { applyAnswers, computeOffers, LOGIN_SHARING_FEATURE, type Offer } from './offers.ts'
 import { keyOf, unifyAccounts, type HarnessGroup, type MachineAccounts } from './unified.ts'
 import type { LendableAccount } from '../../../../packages/koko-client/src/types.ts'
@@ -40,6 +40,8 @@ interface State {
   settings: Settings | null
   /** `accounts.offers`; null while the daemon cannot compute them. */
   daemonOffers: AccountOffer[] | null
+  /** The last good member list the ratios and sharing derive from; a failed refresh keeps it (#786). */
+  members: OfferInputs['members']
   ratios: Readonly<Record<MachineId, number | null | undefined>>
   sharing: Sharing | null
   /** Each lendable agent's lender; null from a daemon that lends every agent from one machine. */
@@ -52,7 +54,7 @@ interface State {
   prefs: number
 }
 
-const EMPTY: State = { remote: {}, settings: null, daemonOffers: null, ratios: {}, sharing: null, lenders: null, lenderOptions: null, extrasRead: false, prefs: 0 }
+const EMPTY: State = { remote: {}, settings: null, daemonOffers: null, members: [], ratios: {}, sharing: null, lenders: null, lenderOptions: null, extrasRead: false, prefs: 0 }
 let state: State = EMPTY
 const listeners = new Set<() => void>()
 const emit = (patch: Partial<State>) => { state = { ...state, ...patch }; for (const listener of listeners) listener() }
@@ -165,14 +167,17 @@ export function refreshOfferInputs(): Promise<void> {
         many && features.includes(LOGIN_SHARING_FEATURE) ? client.call('login.broker.status', {}) : Promise.resolve(null),
       ])
       if (getClient() !== client) { extrasAgain = true; continue }
-      const members = network.status === 'fulfilled' ? network.value?.members ?? [] : []
+      // A failed read keeps the last good member list and sharing (#786): deriving them from an empty list
+      // would flash warnings for machines that are online, and collapse the sharing rows under the pointer.
+      const inputs = mergeOfferInputs(state, {
+        many,
+        members: network.status === 'fulfilled' ? network.value?.members ?? [] : undefined,
+        broker: sharing.status === 'fulfilled' ? sharing.value : undefined,
+      })
       emit({
         ...(settings.status === 'fulfilled' ? { settings: settings.value } : {}),
         daemonOffers: offers.status === 'fulfilled' ? offers.value : state.daemonOffers,
-        ratios: Object.fromEntries(members.map((member) => [member.machine_id, member.online_ratio_7d])),
-        sharing: sharing.status === 'fulfilled' ? sharingFrom(sharing.value, members) : null,
-        lenders: sharing.status === 'fulfilled' ? lendersByKind(sharing.value, members) : null,
-        lenderOptions: sharing.status === 'fulfilled' ? lenderOptions(sharing.value) : null,
+        ...inputs,
         extrasRead: true,
       })
     } while (extrasAgain)

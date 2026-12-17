@@ -35,7 +35,9 @@ import {
   choiceOf,
   daysOf,
   draftOfSchedule,
+  effectiveZone,
   followExternal,
+  followZoneLabel,
   isDirty,
   MISSED_LABELS,
   missedDefault,
@@ -53,6 +55,7 @@ import {
   toggleDay,
   validateDraft,
   zoneChoices,
+  zoneRowValue,
   type EditorProject,
   type MoveCandidate,
   type TimingChoice,
@@ -128,6 +131,7 @@ export default function ScheduleEditScreen() {
       key={schedule ? `${schedule.holder}/${schedule.id}` : "new"}
       schedule={schedule ?? null}
       machines={machines}
+      zones={list.zones}
       projects={projects}
     />
   );
@@ -136,10 +140,12 @@ export default function ScheduleEditScreen() {
 function EditorForm({
   schedule,
   machines,
+  zones,
   projects,
 }: {
   schedule: ListedSchedule | null;
   machines: ScheduleMachine[];
+  zones: Record<string, string>;
   projects: EditorProject[];
 }) {
   const { colors } = useTheme();
@@ -164,7 +170,8 @@ function EditorForm({
       machine: keeper
         ? { kind: "fixed", machine_id: keeper.machineId, name: keeper.name }
         : { kind: "any" },
-      timeZone: PHONE_ZONE,
+      // Empty follows the keeper (#732): its zone is named from presence, never the phone's by default.
+      timeZone: "",
     });
   };
   const [draft, setDraft] = useState<ScheduleDraft>(initial);
@@ -188,6 +195,12 @@ function EditorForm({
   // The machine that will keep the timer once saved, and the one that runs it.
   const keeperTarget =
     draft.machine.kind === "fixed" ? draft.machine.machine_id : (schedule?.holder ?? primaryId ?? firstKeeper?.machineId ?? "");
+  const keeperMachine = machines.find((m) => m.machineId === keeperTarget);
+  const keeperDisplayName = keeperMachine?.name ?? keeperName;
+  // Presence first, so an away keeper's zone is named before its list has loaded (#732); the
+  // list result's zone covers a keeper whose presence has not said yet.
+  const keeperZone = keeperMachine?.timeZone ?? zones[keeperTarget] ?? "";
+  const draftZone = effectiveZone(draft.time_zone, keeperZone);
   const runningId = draft.machine.kind === "fixed" ? draft.machine.machine_id : keeperTarget;
   const runningMachine = machines.find((m) => m.machineId === runningId);
   const fromHook = useProviders(runningId ? { machineId: runningId, reachable: !runningMachine?.offline } : undefined);
@@ -751,7 +764,7 @@ function EditorForm({
           <InsetGroup>
             <ListRow
               title="Enabled"
-              subtitle={draft.enabled ? timingLine(draft, PHONE_ZONE) : "Paused; it will not run"}
+              subtitle={draft.enabled ? timingLine({ ...draft, time_zone: draftZone }, PHONE_ZONE) : "Paused; it will not run"}
               trailing={
                 <Toggle
                   value={draft.enabled}
@@ -808,18 +821,28 @@ function EditorForm({
             />
             <ListRow
               title="Time zone"
-              value={draft.time_zone || `${keeperName || "Keeper"}'s zone`}
+              value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)}
               disabled={readOnly}
               valueMenu={[
                 {
-                  title: `${keeperName || "Keeper"}'s zone`,
-                  subtitle: "Follow the computer that keeps it",
+                  title: followZoneLabel(keeperDisplayName, keeperZone),
+                  subtitle:
+                    keeperZone && keeperZone !== PHONE_ZONE
+                      ? `Follow ${keeperDisplayName || "the keeper"}; clock times are read there, not in this phone's zone (${PHONE_ZONE})`
+                      : "Follow the computer that keeps it",
                   checked: !draft.time_zone,
                   onPress: () => patch({ time_zone: "" }),
                 },
-                ...zoneChoices(draft.time_zone, PHONE_ZONE).map((zone) => ({
+                ...zoneChoices(draft.time_zone, PHONE_ZONE, keeperZone).map((zone) => ({
                   title: zone,
-                  subtitle: zone === PHONE_ZONE ? "This phone" : undefined,
+                  subtitle:
+                    zone === keeperZone && zone === PHONE_ZONE
+                      ? `${keeperDisplayName || "Keeper"} and this phone`
+                      : zone === keeperZone
+                        ? keeperDisplayName || "Keeper"
+                        : zone === PHONE_ZONE
+                          ? "This phone"
+                          : undefined,
                   checked: draft.time_zone === zone,
                   onPress: () => patch({ time_zone: zone }),
                 })),
@@ -827,7 +850,9 @@ function EditorForm({
             />
           </InsetGroup>
           <SectionFooter>
-            Clock times are read in this zone. Changing it moves when the schedule runs; it is never shifted for you.
+            {draftZone && draftZone !== PHONE_ZONE
+              ? `Clock times are read in ${draftZone}${!draft.time_zone && keeperDisplayName ? `, ${keeperDisplayName}'s zone` : ""}, not this phone's (${PHONE_ZONE}). Changing it moves when the schedule runs; it is never shifted for you.`
+              : "Clock times are read in this zone. Changing it moves when the schedule runs; it is never shifted for you."}
           </SectionFooter>
         </View>
 

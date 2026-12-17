@@ -22,7 +22,7 @@ import type { SlashCommand } from './Completion.tsx'
 
 const EMPTY: never[] = []
 
-export function useThreadCommands(thread: StateThread | null, attach: () => void): SlashCommand[] {
+export function useThreadCommands(thread: StateThread | null, attach: () => void, requestStop?: () => void): SlashCommand[] {
   const nativeCommands = useApp(s => (thread && s.open.thread?.id === thread.id ? s.open.providerCommands : undefined) ?? EMPTY)
   const freeChat = !!thread && isFreeChatProject(thread.project_id)
   const canCompact = !!thread?.provider_session_id && (['codex', 'pi', 'omp', 'opencode', 'cursor', 'claude-code'].includes(thread!.provider.kind))
@@ -46,7 +46,8 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
       reconnect: { icon: G.workflow, run: () => {
         void call('threads.release', { thread_id: thread.id }).then(() => toast('Agent released', { description: 'Your next message resumes the saved conversation.' })).catch(error => toastProblem(error, { action: 'release the agent' }))
       } },
-      stop: { icon: N.stop, run: () => void interruptThread(thread.id).catch(() => {}) },
+      // /stop enters the composer's shared stopping state (#735) when wired.
+      stop: { icon: N.stop, run: () => requestStop ? requestStop() : void interruptThread(thread.id).catch(() => {}) },
       activity: { icon: G.workflow, run: panel('activity') },
       agents: { icon: N.users, run: panel('agents') },
       attach: { icon: G.paperclip, run: attach },
@@ -68,5 +69,5 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
       spec.kind === 'native'
         ? { name: spec.name, label: spec.label, invocation: spec.invocation, hint: spec.hint, icon: G.terminal, insert: true, run: () => {} }
         : { name: spec.name, hint: spec.hint, ...handlers[spec.id] })
-  }, [thread?.id, thread?.project_id, thread?.machineId, thread?.provider.kind, freeChat, canCompact, canClear, nativeCommands, attach])
+  }, [thread?.id, thread?.project_id, thread?.machineId, thread?.provider.kind, freeChat, canCompact, canClear, nativeCommands, attach, requestStop])
 }

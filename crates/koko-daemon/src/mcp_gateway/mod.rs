@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::Utc;
@@ -40,6 +40,12 @@ const FILE_NAME: &str = "mcp_gateway.json";
 const SESSION_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a check, or a call that has to start its server, waits for it.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Consecutive stdio start failures or unexpected exits before starts pause. A session start
+/// tries twice, so this leaves room for a transient failure without respawning endlessly.
+const BACKOFF_THRESHOLD: u32 = 3;
+/// The first pause after the threshold; each further consecutive failure doubles it to the cap.
+const BACKOFF_FIRST: Duration = Duration::from_secs(5);
+const BACKOFF_CAP: Duration = Duration::from_secs(300);
 /// How long one tool call may take. The `koko` endpoint bounds the whole request a little above this.
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest tool name an agent can be given. Claude Code names it `mcp__koko__<name>`, and model
@@ -110,6 +116,20 @@ impl Running {
     }
 }
 
+/// A stdio server's consecutive failures, remembered so a crash loop is not respawned at every
+/// session start and call. Tied to the fingerprint that failed: changed settings or resolved
+/// values start again with a clean count, as do a save, a manual check and a successful start.
+struct Backoff {
+    fingerprint: String,
+    failures: u32,
+    /// While this is ahead, starts fail fast instead of spawning. The count is kept past it, so
+    /// the next failure pauses longer.
+    retry_at: Option<Instant>,
+    /// The last failure as an agent may see it: never the server's error output, which stays on
+    /// its problem card in Settings.
+    shared_problem: String,
+}
+
 #[derive(Clone)]
 pub(crate) struct McpGateway {
     inner: Arc<Inner>,
@@ -130,6 +150,7 @@ struct Inner {
     generations: std::sync::Mutex<HashMap<String, u64>>,
     shutting_down: AtomicBool,
     statuses: std::sync::Mutex<HashMap<String, McpGatewayServerStatus>>,
+    backoffs: std::sync::Mutex<HashMap<String, Backoff>>,
 }
 
 impl McpGateway {
@@ -165,6 +186,7 @@ impl McpGateway {
                 generations: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: AtomicBool::new(false),
                 statuses: std::sync::Mutex::new(HashMap::new()),
+                backoffs: std::sync::Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -192,7 +214,14 @@ impl McpGateway {
         } else if status.state == McpGatewayServerState::Unknown || status.state == McpGatewayServerState::Off {
             status.state = McpGatewayServerState::NotRunning;
         }
+        if status.state == McpGatewayServerState::Failed
+            && let Some((remaining, _)) = self.cooling_down(server, &self.fingerprint(server))
+        {
+            let problem = status.problem.take().unwrap_or_else(|| "It didn't start.".to_owned());
+            status.problem = Some(format!("{problem} Koko will retry in {}; check it to try now.", retry_phrase(remaining)));
+        }
         status.missing_secrets = self.missing_secrets(server);
+        status.missing_variables = missing_variables(server);
         McpGatewayServerView { server: redacted(server), status }
     }
 
@@ -310,7 +339,10 @@ impl McpGateway {
                 let _ = self.inner.secrets.delete(&name);
             }
         }
-        // A changed server starts again from its new settings when it is next needed.
+        // A changed server starts again from its new settings when it is next needed, with no
+        // failure count carried over from the settings it replaces.
+        self.clear_backoff(&replaced_name);
+        self.clear_backoff(&server.name);
         self.stop(&replaced_name).await;
         if replaced_name != server.name {
             self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(&replaced_name);
@@ -330,6 +362,7 @@ impl McpGateway {
             let _ = self.inner.secrets.delete(&secret);
         }
         self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        self.clear_backoff(name);
         Ok(self.view())
     }
 
@@ -338,6 +371,8 @@ impl McpGateway {
         let server = self.server(name).ok_or_else(|| anyhow!("There is no server named {name}."))?;
         let config = self.config();
         if config.enabled && server.enabled {
+            // A manual check is the escape hatch from a cooldown: it always attempts a start.
+            self.clear_backoff(name);
             self.stop(name).await;
             let _ = self.ensure(&server, CHECK_TIMEOUT).await;
         }
@@ -381,7 +416,8 @@ impl McpGateway {
     }
 
     /// The tools a new session of `thread` lists, at most `room` of them. A server that does not
-    /// start is tried once more, then left out: the session starts without it.
+    /// start is tried once more, then left out: the session starts without it. While a stdio
+    /// server is cooling down after repeated failures neither try spawns it.
     pub(crate) async fn session_tools(&self, thread: &Thread, room: usize) -> Vec<NativeToolDefinition> {
         let servers = self.servers_for(thread);
         if servers.is_empty() || room == 0 {
@@ -532,13 +568,35 @@ impl McpGateway {
                 return Ok(running);
             }
             credential_restart = running.connection.alive() && running.template == template;
+            // A registration that died on its own is an unexpected exit and counts towards the
+            // cooldown; one replaced because its values changed does not. Its error output is
+            // read before it is closed, for the problem card in Settings only.
+            let died = running.fingerprint == fingerprint && !running.connection.alive() && is_stdio(server);
+            let said = if died { running.connection.stderr_tail().await } else { String::new() };
             // Replacing a dead or changed registration is this start's own work, not a stop
             // asked for from outside, so it does not bump the generation.
             self.stop_running(&server.name).await;
+            if died && self.slot_current(&server.name, &fingerprint, generation) {
+                let shared = format!("The {} server stopped unexpectedly. The details are in Settings, under Tools.", server.name);
+                self.record_failure(server, &fingerprint, shared);
+                let problem = if said.is_empty() {
+                    "The server stopped unexpectedly.".to_owned()
+                } else {
+                    format!("The server stopped unexpectedly. It said: {said}")
+                };
+                self.set_status(&server.name, failed(McpGatewayServerState::Failed, problem));
+            }
+        }
+        // Cooling down: fail fast with the last failure instead of spawning again. Checked after
+        // a live registration above, so a running server is never refused, and before the secret
+        // check, so a paused server does not wait on anything.
+        if let Some((remaining, shared)) = self.cooling_down(server, &fingerprint) {
+            bail!("{shared} Koko will retry in {}; check it in Settings, under Tools, to try now.", retry_phrase(remaining));
         }
         let missing = self.missing_secrets(server);
-        if !missing.is_empty() {
-            let problem = format!("Enter the secret value for {} and save the server again.", missing.join(", "));
+        let missing_vars = missing_variables(server);
+        if !missing.is_empty() || !missing_vars.is_empty() {
+            let problem = missing_problem(&missing, &missing_vars);
             if self.slot_current(&server.name, &fingerprint, generation) {
                 self.set_status(&server.name, failed(McpGatewayServerState::Failed, problem.clone()));
             }
@@ -582,6 +640,7 @@ impl McpGateway {
                     return Err(Self::stale_start(&server.name));
                 }
                 map.insert(server.name.clone(), running.clone());
+                self.clear_backoff(&server.name);
                 self.set_status(
                     &server.name,
                     McpGatewayServerStatus {
@@ -597,7 +656,8 @@ impl McpGateway {
                 Ok(running)
             }
             Err(error) => {
-                // A start that failed after its server was stopped leaves the newer status alone.
+                // A start that failed after its server was stopped leaves the newer status alone
+                // and does not count: it was stopped, not crash-looping.
                 if self.slot_current(&server.name, &fingerprint, generation) {
                     let state = if error.downcast_ref::<ClientError>().is_some() {
                         McpGatewayServerState::NeedsSignIn
@@ -605,6 +665,9 @@ impl McpGateway {
                         McpGatewayServerState::Failed
                     };
                     self.set_status(&server.name, failed(state, problem_of(&error)));
+                    if is_stdio(server) {
+                        self.record_failure(server, &fingerprint, shared_problem(&server.name, &error));
+                    }
                 }
                 Err(shared_error(&server.name, error))
             }
@@ -740,6 +803,10 @@ impl McpGateway {
 
     /// Resolve a server's values: secrets from the store, `${NAME}` reads from this daemon's environment.
     fn endpoint(&self, server: &McpGatewayServer) -> Result<Endpoint> {
+        // Never resolve a reference to a variable that is not set (and has no default) into
+        // empty text: a blank key or bearer token would start the server misconfigured.
+        let missing_vars = missing_variables(server);
+        ensure!(missing_vars.is_empty(), "{}", missing_problem(&[], &missing_vars));
         let resolve = |kind: ValueKind, key: &str, value: &McpGatewayValue| -> Result<String> {
             if value.secret {
                 return self
@@ -765,7 +832,10 @@ impl McpGateway {
                 for (key, value) in env {
                     resolved.insert(key.clone(), resolve(ValueKind::Env, key, value)?);
                 }
-                Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd: cwd.as_deref().map(expand), env: resolved }
+                let cwd = cwd.as_deref().map(expand);
+                // As with the address, the expanded folder is held to the save-time rule.
+                ensure!(cwd.as_ref().is_none_or(|cwd| Path::new(cwd).is_absolute()), "Give the working folder as a full path.");
+                Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd, env: resolved }
             }
             McpGatewayTransport::Http { url, headers } => {
                 // A configuration stored before this check existed must fail here, at check or
@@ -777,7 +847,11 @@ impl McpGateway {
                     check_header_value(key, &value)?;
                     resolved.insert(key.clone(), value);
                 }
-                Endpoint::Http { url: expand(url), headers: resolved }
+                let url = expand(url);
+                // The address may only become checkable once its references resolve, so the
+                // expanded form is held to the same rule as a literal one at save time.
+                check_url(&url)?;
+                Endpoint::Http { url, headers: resolved }
             }
         })
     }
@@ -801,6 +875,13 @@ impl McpGateway {
                 format!("The server stopped: {error} It said: {said}")
             };
             self.set_status(name, failed(McpGatewayServerState::Failed, problem));
+            // An unexpected exit counts towards the cooldown, under the fingerprint that died.
+            if let Some(server) = self.server(name).filter(is_stdio)
+                && self.fingerprint(&server) == running.fingerprint
+            {
+                let shared = format!("The {name} server stopped while answering. The details are in Settings, under Tools.");
+                self.record_failure(&server, &running.fingerprint, shared);
+            }
         }
     }
 
@@ -842,6 +923,46 @@ impl McpGateway {
         self.stop_all().await;
     }
 
+    fn clear_backoff(&self, name: &str) {
+        self.inner.backoffs.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+    }
+
+    /// Count one consecutive stdio failure. Past the threshold this opens (or lengthens) the
+    /// cooldown; the count itself is only cleared by a success, a save or a manual check.
+    fn record_failure(&self, server: &McpGatewayServer, fingerprint: &str, shared_problem: String) {
+        let mut backoffs = self.inner.backoffs.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = backoffs.entry(server.name.clone()).or_insert_with(|| Backoff {
+            fingerprint: fingerprint.to_owned(),
+            failures: 0,
+            retry_at: None,
+            shared_problem: String::new(),
+        });
+        if entry.fingerprint != fingerprint {
+            *entry = Backoff { fingerprint: fingerprint.to_owned(), failures: 0, retry_at: None, shared_problem: String::new() };
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        entry.shared_problem = shared_problem;
+        entry.retry_at = cooldown_for(entry.failures).map(|pause| Instant::now() + pause);
+    }
+
+    /// How long `server` still pauses before a start may spawn it again, with the last failure as
+    /// an agent may see it. `None` when no cooldown is open, including one that has just expired:
+    /// the failure count is kept, so a further failure pauses longer. Changed settings or
+    /// resolved values clear the count instead of pausing the new configuration.
+    fn cooling_down(&self, server: &McpGatewayServer, fingerprint: &str) -> Option<(Duration, String)> {
+        if !is_stdio(server) {
+            return None;
+        }
+        let mut backoffs = self.inner.backoffs.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = backoffs.get(&server.name)?;
+        if entry.fingerprint != fingerprint {
+            backoffs.remove(&server.name);
+            return None;
+        }
+        let remaining = entry.retry_at?.saturating_duration_since(Instant::now());
+        (!remaining.is_zero()).then(|| (remaining, entry.shared_problem.clone()))
+    }
+
     fn set_status(&self, name: &str, status: McpGatewayServerStatus) {
         self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), status);
     }
@@ -861,11 +982,40 @@ fn problem_of(error: &anyhow::Error) -> String {
 /// failure that carries the server's error output becomes a generic sentence naming the server,
 /// because that output can hold tokens and the transcript and journal are shared and long-lived.
 /// A failure without it (a missing secret, a command that can't be found) keeps its wording.
-fn shared_error(name: &str, error: anyhow::Error) -> anyhow::Error {
+fn shared_problem(name: &str, error: &anyhow::Error) -> String {
     if error.downcast_ref::<ServerFailure>().is_some() {
-        anyhow!("The {name} server failed to start. The details are in Settings, under Tools.")
+        format!("The {name} server failed to start. The details are in Settings, under Tools.")
     } else {
-        error
+        error.to_string()
+    }
+}
+
+fn shared_error(name: &str, error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<ServerFailure>().is_some() { anyhow!(shared_problem(name, &error)) } else { error }
+}
+
+fn is_stdio(server: &McpGatewayServer) -> bool {
+    matches!(server.transport, McpGatewayTransport::Stdio { .. })
+}
+
+/// The pause after `failures` consecutive failures: none below the threshold, then doubling
+/// from a short first pause to the cap, so a transient failure is retried soon and a server
+/// that keeps crashing is spawned at most once per cap.
+fn cooldown_for(failures: u32) -> Option<Duration> {
+    let past = failures.checked_sub(BACKOFF_THRESHOLD)?;
+    Some(BACKOFF_FIRST.saturating_mul(1u32.checked_shl(past.min(16)).unwrap_or(u32::MAX)).min(BACKOFF_CAP))
+}
+
+/// A pause in words, rounded up so it never promises a retry sooner than it happens.
+fn retry_phrase(remaining: Duration) -> String {
+    let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+    match seconds {
+        0 | 1 => "1 second".to_owned(),
+        2..=59 => format!("{seconds} seconds"),
+        _ => {
+            let minutes = seconds.div_ceil(60);
+            if minutes == 1 { "1 minute".to_owned() } else { format!("{minutes} minutes") }
+        }
     }
 }
 
@@ -932,6 +1082,99 @@ fn content_of(result: &Value) -> Vec<Value> {
 fn text_of(blocks: &[Value]) -> String {
     let text: Vec<&str> = blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect();
     if text.is_empty() { "The tool reported an error.".into() } else { text.join("\n") }
+}
+
+/// The address rule, on an expanded address: https anywhere, http only on this computer,
+/// and no credentials in the address itself.
+fn check_url(url: &str) -> Result<()> {
+    let parsed = url::Url::parse(url).map_err(|_| anyhow!("Enter the server's full address, starting with https://."))?;
+    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
+    ensure!(
+        parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback),
+        "Use an https:// address. Plain http:// is only for a server on this computer."
+    );
+    ensure!(parsed.username().is_empty() && parsed.password().is_none(), "Put credentials in a secret header, not in the address.");
+    Ok(())
+}
+
+/// The variables one configured text references that are not set for this daemon and carry
+/// no default, each named once. A variable set to empty text is set: it expands as it does
+/// today. A reference with a default is never missing, set or not.
+fn missing_in(text: &str) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else { break };
+        let inner = &after[..end];
+        let inner = inner.strip_prefix("env:").unwrap_or(inner);
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid && default.is_none() && std::env::var(name).is_err() && !missing.iter().any(|seen| seen == name) {
+            missing.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    missing
+}
+
+/// Every missing variable a server's configuration references, across its command,
+/// arguments, working folder, address, and plain environment or header values, each named
+/// once in first-seen order. Secret values never read the environment, so they are not
+/// scanned. Only names are collected: no expanded value can reach a status through here.
+fn missing_variables(server: &McpGatewayServer) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut scan = |text: &str| {
+        for name in missing_in(text) {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+    };
+    match &server.transport {
+        McpGatewayTransport::Stdio { command, args, cwd, env } => {
+            scan(command);
+            for arg in args {
+                scan(arg);
+            }
+            if let Some(cwd) = cwd {
+                scan(cwd);
+            }
+            for value in env.values().filter(|value| !value.secret) {
+                scan(value.value.as_deref().unwrap_or_default());
+            }
+        }
+        McpGatewayTransport::Http { url, headers } => {
+            scan(url);
+            for value in headers.values().filter(|value| !value.secret) {
+                scan(value.value.as_deref().unwrap_or_default());
+            }
+        }
+    }
+    missing
+}
+
+/// Why a server was left out for want of a value, distinguishing a secret the store does
+/// not hold from an environment variable that is not set, and pointing at the fix.
+fn missing_problem(secrets: &[String], variables: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !secrets.is_empty() {
+        parts.push(format!("Enter the secret value for {} and save the server again.", secrets.join(", ")));
+    }
+    match variables {
+        [] => {}
+        [one] => parts.push(format!(
+            "The environment variable {one} is not set for Koko, so the server was not started. Set it, or edit the server in Settings to add a default, then check again."
+        )),
+        many => parts.push(format!(
+            "The environment variables {} are not set for Koko, so the server was not started. Set them, or edit the server in Settings to add defaults, then check again.",
+            many.join(", ")
+        )),
+    }
+    parts.join(" ")
 }
 
 /// `${NAME}`, `${NAME:-default}` and `${env:NAME}` read this daemon's environment. Anything else is kept.
@@ -1058,7 +1301,12 @@ fn validate(server: &McpGatewayServer) -> Result<()> {
         McpGatewayTransport::Stdio { command, args, cwd, env } => {
             ensure!(!command.trim().is_empty(), "Enter the command that starts the server.");
             ensure!(args.len() <= 64 && args.iter().all(|a| a.len() <= 4096), "The server has too many or too long arguments.");
-            ensure!(cwd.as_ref().is_none_or(|cwd| Path::new(cwd).is_absolute()), "Give the working folder as a full path.");
+            // A reference may supply the folder; while a referenced variable is missing the
+            // server cannot start anyway, and the expanded folder is checked then.
+            ensure!(
+                cwd.as_ref().is_none_or(|cwd| !missing_in(cwd).is_empty() || Path::new(&expand(cwd)).is_absolute()),
+                "Give the working folder as a full path."
+            );
             ensure!(env.len() <= 64, "The server has too many environment values.");
             for key in env.keys() {
                 ensure!(
@@ -1071,13 +1319,11 @@ fn validate(server: &McpGatewayServer) -> Result<()> {
             }
         }
         McpGatewayTransport::Http { url, headers } => {
-            let parsed = url::Url::parse(&expand(url)).map_err(|_| anyhow!("Enter the server's full address, starting with https://."))?;
-            let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
-            ensure!(
-                parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback),
-                "Use an https:// address. Plain http:// is only for a server on this computer."
-            );
-            ensure!(parsed.username().is_empty() && parsed.password().is_none(), "Put credentials in a secret header, not in the address.");
+            // While a referenced variable is missing the address cannot be judged yet; the
+            // server does not start until it is set, and the expanded address is checked then.
+            if missing_in(url).is_empty() {
+                check_url(&expand(url))?;
+            }
             ensure!(headers.len() <= 32, "The server has too many headers.");
             check_header_names(headers.keys().map(String::as_str))?;
             for (key, value) in headers {

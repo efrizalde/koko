@@ -3355,6 +3355,7 @@ mod tests {
                 online: true,
                 paused: false,
                 features: None,
+                time_zone: None,
             })
         }
         fn targets(&self) -> Vec<crate::orchestrator::remote_delegation::RemoteTarget> {
@@ -3713,6 +3714,7 @@ mod tests {
                     online: true,
                     paused: false,
                     features: None,
+                    time_zone: None,
                 })
             }
             fn targets(&self) -> Vec<crate::orchestrator::remote_delegation::RemoteTarget> {
@@ -3882,6 +3884,7 @@ mod tests {
                     online: true,
                     paused: false,
                     features: None,
+                    time_zone: None,
                 })
             }
             fn targets(&self) -> Vec<crate::orchestrator::remote_delegation::RemoteTarget> {
