@@ -514,6 +514,7 @@ export const Composer = memo(function Composer({
   onSend,
   onSteer,
   onStop,
+  stopping,
   disabled,
   prompt,
   promptAttachments,
@@ -526,6 +527,8 @@ export const Composer = memo(function Composer({
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
   onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
   onStop?: () => void;
+  /** A stop is already pending: the stop control reads disabled "Stopping…". */
+  stopping?: boolean;
   disabled?: boolean;
   prompt?: string;
   /** Attachments that come back with `prompt` (editing a message that was not sent). */
@@ -1589,7 +1592,7 @@ export const Composer = memo(function Composer({
       checked: promptMode === "queue",
       onPress: () => setPromptMode("queue"),
     },
-    ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
+    ...(onStop ? [{ title: stopping ? "Stopping…" : "Stop agent", icon: "stop.fill" as const, destructive: !stopping, disabled: !!stopping, onPress: onStop }] : []),
   ];
   const empty =
     !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
@@ -2433,10 +2436,12 @@ export const Composer = memo(function Composer({
                 </View>
               )}
               <SendButton
-                state={running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
+                state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
                 icon={running && !steering ? "arrow.turn.down.right" : "arrow.up"}
                 label={
-                  running && onStop && empty
+                  stopping && empty
+                    ? "Stopping…"
+                    : running && onStop && empty
                     ? "Stop agent"
                     : steering
                       ? "Steer now"
@@ -2448,7 +2453,7 @@ export const Composer = memo(function Composer({
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || stashBusy || (empty && !(running && onStop))}
+                disabled={disabled || busy || stashBusy || (stopping && empty) || (empty && !(running && onStop))}
               />
             </View>
           }

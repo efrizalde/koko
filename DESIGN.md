@@ -558,8 +558,12 @@ reader's text size, row cards sharing the tallest height so footers
 **Composer.** The composer is a card (desktop radius 19.2, mobile
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
-that becomes Stop while a turn runs. Sent user messages reuse the
-composer surface. Disabled Send always has a stated reason. The queue
+that becomes Stop while a turn runs. Every stop path (the control,
+Escape, a menu, a slash command) enters one pending state in that same
+control: disabled, labelled "Stopping…", repeats ignored, clearing on
+run end, failure, reconnect, or a timeout; no second control or banner
+announces it. Sent user messages reuse the composer
+surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
 hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
