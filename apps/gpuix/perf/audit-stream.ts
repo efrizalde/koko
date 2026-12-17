@@ -1,3 +1,5 @@
+import { SEEN_KEY } from '../src/platform/whatsNew.ts'
+import { desktopVersion } from '../src/shell/daemon.ts'
 import { actionFixture } from '../src/pulls/verify.fixture.ts'
 import { launchFixture } from '../src/requests/harness.ts'
 import { distribution } from './bench/model.ts'
@@ -10,9 +12,13 @@ const fixture = actionFixture({})
 const telemetry = new Telemetry()
 let f: Awaited<ReturnType<typeof launchFixture>> | undefined
 try {
+  const prefs = join(fixture.env.KOKO_CLIENT_CONFIG_DIR, 'app.json')
+  // A clean launch must stay unobstructed. Measure release notes separately.
+  const upgrade = process.argv.includes('--upgrade')
+  if (upgrade) await Bun.write(prefs, JSON.stringify({ [SEEN_KEY]: '0.0.1' }))
   const start = performance.now()
   f = await launchFixture(join(import.meta.dir, '../src/main.tsx'), {
-    ...fixture.env, GPUIX_BACKGROUND: monitor ? '0' : '1', NODE_ENV: 'production', KOKO_FRAME_TIMES: '1', KOKO_FRAME_COSTS: '1',
+    ...fixture.env, KOKO_WHATS_NEW: '', GPUIX_BACKGROUND: monitor ? '0' : '1', NODE_ENV: 'production', KOKO_FRAME_TIMES: '1', KOKO_FRAME_COSTS: '1',
     KOKO_GPUIX_THREAD: 'linked', KOKO_WINDOW_SIZE: '1280x800',
   }, { stderr: telemetry.stderr })
   await f.app.getByTestId('app-ready').waitFor({ timeoutMs: 20000 })
@@ -32,6 +38,8 @@ try {
     if (performance.now() > deadline) throw Error("No thread subscription")
     await Bun.sleep(16)
   }
+  const dialog = f.app.getByTestId('whats-new')
+  if (upgrade) await dialog.waitFor({ timeoutMs: 8000 })
   fixture.startStream()
   fixture.stream('First marker ')
   await painted('First marker')
@@ -53,6 +61,11 @@ try {
   const tailMs = performance.now() - last
   const { frames, work } = telemetry.result(mark)
   if (frames.count < 2 || work.renderMs.p95 == null) throw Error('Missing native frame telemetry')
+  const visible = (await dialog.count()) > 0
+  if (visible !== upgrade || (await Bun.file(prefs).json())[SEEN_KEY] !== desktopVersion()) {
+    throw Error('Unexpected release dialog or version marker. Discard this sample.')
+  }
+  console.log('release dialog', visible)
   console.log({
     elapsed, tailMs, tailRenders: telemetry.costs.length - tail.costs,
     submissionsPerSecond: frames.count * 1000 / elapsed, frames, render: work.renderMs, layout: work.layoutMs,
