@@ -255,10 +255,10 @@ pub fn decode_text(bytes: &[u8], truncated: bool, forced: Option<&str>) -> (Stri
     if forced == Some("UTF-8") {
         return (String::from_utf8_lossy(bytes).into_owned(), None);
     }
-    if let Some(encoding) = forced.and_then(Encoding::from_label) {
-        if let Some(text) = decode_whole(encoding, bytes, truncated) {
-            return (text, Some(encoding.label()));
-        }
+    if let Some(encoding) = forced.and_then(Encoding::from_label)
+        && let Some(text) = decode_whole(encoding, bytes, truncated)
+    {
+        return (text, Some(encoding.label()));
     }
     match std::str::from_utf8(bytes) {
         Ok(text) => return (text.to_string(), None),

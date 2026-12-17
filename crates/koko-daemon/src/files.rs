@@ -1136,6 +1136,7 @@ pub(crate) async fn resolve_reference(
 /// Resolve chat links against the thread's workspace root (its worktree, when it has one). Canonical containment also
 /// rejects symlinks escaping the workspace; the existing file browser policy still applies. `source` may carry a
 /// `#L10` or `:10` location, which only the client uses.
+#[cfg(test)]
 pub async fn read_thread_file(
     indexes: &FileIndexCache,
     cwd: &Path,
@@ -1201,6 +1202,7 @@ async fn thread_relative(root: &Path, source: &str) -> Result<(std::path::PathBu
 }
 
 /// Save an existing file of a conversation workspace; see `write_file`.
+#[cfg(test)]
 pub async fn write_thread_file(
     root: &Path,
     source: &str,
@@ -1466,6 +1468,7 @@ fn write_and_replace_verified(
 /// `.env` or `.git`. With `expected_version`, a file that changed since is
 /// left alone and the write fails with a conflict; daemon saves are serialized
 /// so two clients racing on one version cannot both win.
+#[cfg(test)]
 pub async fn write_file(
     root: &Path,
     rel: &str,
