@@ -1077,10 +1077,10 @@ fn retry_key(message: &str, info: Option<&Value>) -> String {
         return kind.clone();
     }
     let mut key = message.trim().to_string();
-    if reconnect_attempt(&key).is_some() {
-        if let Some(at) = key.rfind(char::is_whitespace) {
-            key.truncate(at);
-        }
+    if reconnect_attempt(&key).is_some()
+        && let Some(at) = key.rfind(char::is_whitespace)
+    {
+        key.truncate(at);
     }
     key.trim_end_matches(['.', '…', ' ']).to_lowercase()
 }
