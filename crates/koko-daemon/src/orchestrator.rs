@@ -3219,8 +3219,11 @@ impl Orchestrator {
         let unique = thread_id.to_string();
         let branch = format!("koko/{unique}");
         let dir = self.worktree_dir(project, &unique);
+        // Progress is written before the fresh fetch or any checkout, and
+        // the forwarder's drop clears it on failure or cancellation.
+        let progress = self.workspace_progress(thread_id, 1);
+        progress.announce(0, None, Some(project.name.clone()), if fresh == Some(true) { "fetching" } else { "preparing" });
         std::fs::create_dir_all(dir.parent().unwrap())?;
-        self.send_workspace_progress(thread_id, 0, 1, None);
         let repo = Repo::new(&project.path);
         let start = match fresh {
             Some(fetch) => base_branch::fresh_start(Path::new(&project.path), base, fetch).await,
@@ -3235,7 +3238,7 @@ impl Orchestrator {
                 None => true,
             }
         {
-            self.send_workspace_progress(thread_id, 0, 1, None);
+            progress.finish(0);
             return Err(anyhow!(
                 "The base branch \"{base}\" could not be resolved in {}. Check the branch name, then start the chat again.",
                 project.name
@@ -3253,18 +3256,10 @@ impl Orchestrator {
             vec![(PathBuf::from(&project.path), (!had_dir).then(|| dir.clone()), (!had_branch).then(|| branch.clone()))],
             None,
         );
-        let added = repo.worktree_add(&dir, &branch, start.as_deref()).await;
+        let added = self.worktree_add_reported(&progress, &repo, &dir, &branch, start.as_deref()).await;
         if added.is_ok() {
-            self.seed_worktree(
-                project,
-                thread_id,
-                Path::new(&project.path),
-                &dir,
-                group_git::SeedProgress { done: 0, total: 1, current: None },
-            )
-            .await;
+            self.seed_worktree(project, thread_id, Path::new(&project.path), &dir, &progress).await;
         }
-        self.send_workspace_progress(thread_id, u32::from(added.is_ok()), 1, None);
         if let Err(error) = added {
             // `git worktree add` can fail after making the branch and folder (a checkout hook, LFS, a full
             // disk). Undo what this call made, so Retry with the same thread id can start again.
@@ -3276,9 +3271,11 @@ impl Orchestrator {
             if !had_branch {
                 let _ = repo.delete_branch(&branch, true).await;
             }
+            progress.finish(0);
             guard.disarm();
             return Err(error);
         }
+        progress.finish(1);
         guard.disarm();
         Ok(WorktreeInfo { path: dir.to_string_lossy().to_string(), branch })
     }

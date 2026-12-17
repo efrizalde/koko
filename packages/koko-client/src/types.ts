@@ -2391,7 +2391,7 @@ export interface ProjectsInstructionsCreateResult {
 
 export const THREADS_WORKSPACE_PROGRESS_NOTIFICATION = "threads.workspace_progress";
 
-/** Transient progress while `threads.create` prepares worktrees (`total: 1` for single-repo threads). */
+/** Transient progress while a thread's worktrees are prepared (`total: 1` for single-repo threads). Keep only the newest per thread; clear it on `finished`. */
 export interface ThreadsWorkspaceProgress {
   thread_id: ThreadId;
   /** Repositories whose worktree exists. */
@@ -2401,6 +2401,20 @@ export interface ThreadsWorkspaceProgress {
   current?: string | null;
   /** A named setup step beyond creating worktrees (today: `"seeding"`). */
   step?: string | null;
+  /** Display name of the repository being prepared. */
+  name?: string | null;
+  /** `"preparing"`, `"fetching"`, `"checking-out"`, or `"seeding"`; absent at the end. */
+  phase?: string | null;
+  /** Percent of the current phase git has reported (0-100), when known. */
+  percent?: number | null;
+  /** Files or objects handled in the current phase, when git reports them. */
+  items_done?: number | null;
+  /** Files or objects the current phase will handle, when git reports them. */
+  items_total?: number | null;
+  /** Bytes transferred in the current phase, when git reports them. */
+  bytes_done?: number | null;
+  /** Preparation ended (success, failure, or cancellation): clear this thread's progress. */
+  finished?: boolean;
 }
 
 export interface ThreadsWorkspaceSkipParams {
