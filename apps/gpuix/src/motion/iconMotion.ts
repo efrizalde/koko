@@ -42,6 +42,7 @@ export type IconMotion =
   'closePortForward' | 'dismissNotice' | 'removeRecent' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
   'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' |
   'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' |
+  'keyboardShortcuts' | 'openFullDiff' | 'prevHunk' | 'nextHunk' |
   'addGroup' | 'coordinator' | 'markAllRead' | 'pin' | 'settle' | 'reopen' |
   'projectsView' | 'activityView' | 'tagFilter' | 'rename' | 'repositories' | 'moveUp' |
   'moveDown' | 'provision' | 'removeProject' | 'tags' | 'markUnread' | 'copyReference' |
@@ -236,6 +237,10 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   resume: { rotate: -24, scale: 1.07 },
   notifications: { rotate: -14, scale: 1.05 },
   mentionJump: { rotate: 7, scale: 1.06, translateX: 1.5 },
+  keyboardShortcuts: { rotate: -3, scale: 1.07, translateY: -0.5 },
+  openFullDiff: { rotate: 8, scale: 1.13, translateX: 0.5 },
+  prevHunk: { rotate: -7, scale: 1.05, translateY: -1.5 },
+  nextHunk: { rotate: 7, scale: 1.05, translateY: 1.5 },
   dismissMentions: { rotate: 16, scale: 0.96, translateY: 0.5 },
   dismissAll: { rotate: -18, scale: 0.93, translateY: 1 },
   addRepository: { rotate: -5, scale: 1.06, translateY: -1.5 },
