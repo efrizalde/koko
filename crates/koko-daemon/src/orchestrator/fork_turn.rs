@@ -387,6 +387,10 @@ impl Orchestrator {
             )?;
         }
 
+        // The fork inherits the source's current goal (#114) as its own
+        // copy, even when the goal was set after the fork boundary.
+        self.inherit_thread_goal(source.id, thread.id)?;
+
         // Per-turn settings the transcript markers and handoff labels read.
         for turn in &live[..=chosen_index] {
             for key in [format!("turn_settings:{turn}"), format!("turn_target:{turn}")] {

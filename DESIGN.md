@@ -988,6 +988,13 @@ highlight, frost classes, readability floors), not a blur filter.
   "Reverted", and still jumps to the message as it reads now; pins are
   never silently dropped. Copy always says "Pin message" / "Unpin
   message" so it never collides with pinning a thread or a note.
+- **Thread goal.** A thread's persistent goal shows as one quiet header
+  chip carrying the goal text itself (truncated, muted with a "Paused"
+  prefix while paused), and only while a goal exists: no empty-state
+  chrome, no badge or icon repeating what the text already says. Clicking
+  the chip opens the one editor (text, per-turn token estimate, Pause or
+  Resume, Clear, Save); with no goal, "Set goal…" in the thread actions
+  menu is the entry point. The goal never appears as a transcript row.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like

@@ -201,6 +201,8 @@ export interface ThreadState {
   notes?: import("./types.ts").ThreadNotes
   /** Pinned messages in transcript order. */
   pins?: import("./types.ts").MessagePin[]
+  /** The thread's persistent goal (#114); `null` when none is set. */
+  goal?: import("./types.ts").ThreadGoal | null
   thread: Thread | null
   blocks: Block[]
   pendingQuestions?: import("./types.ts").AsyncQuestionRequest[]
@@ -219,6 +221,7 @@ export interface ThreadState {
 
 export const emptyThreadState = (): ThreadState => ({
   pins: [],
+  goal: null,
   thread: null,
   blocks: [],
   pendingApprovals: [],
@@ -234,6 +237,9 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     notes: res.notes,
     // A transcript-only page omits pins; keep what the open state folded.
     pins: res.pins !== undefined ? sortMessagePins(res.pins) : prev?.pins ?? [],
+    // A full page answers the goal explicitly (`null` for none); only an
+    // older daemon omits it, and then the folded state stands.
+    goal: res.goal !== undefined ? res.goal : prev?.goal ?? null,
     subagentMessages: prev?.subagentMessages,
     providerCommands: res.provider_commands ?? [],
     providerUsage: res.provider_usage ?? {},
@@ -285,7 +291,7 @@ export function applyBackgroundEvent(state: ThreadState, event: ThreadEvent): Th
   const compact = compactThreadState(state)
   switch (event.kind) {
     case "thread_created": case "thread_updated": case "thread_archived":
-    case "thread_notes_updated": case "message_pin_updated":
+    case "thread_notes_updated": case "message_pin_updated": case "thread_goal_updated":
     case "approval_requested": case "user_input_requested": case "approval_resolved":
     case "async_questions_requested": case "async_questions_answered":
     case "provider_commands_updated": case "provider_usage_updated": case "session_transitioned": case "context_rotated": case "session_cleared":
@@ -454,6 +460,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   let thread = state.thread
   let notes = state.notes
   let pins = state.pins ?? []
+  let goal = state.goal ?? null
 
   switch (ev.kind) {
     case "message_pin_updated":
@@ -461,6 +468,10 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     case "thread_notes_updated":
       if (!notes || ev.notes.revision >= notes.revision) notes = ev.notes
+      break
+    case "thread_goal_updated":
+      // Whole-record replace; a clear carries no goal. No transcript row.
+      goal = ev.goal ?? null
       break
     case "message_steered":
       if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
@@ -954,7 +965,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     default:
       break
   }
-  return { subagentMessages: state.subagentMessages, notes, pins, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
+  return { subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
 }
 
 /** A model or effort change between turns: what it was and what it is now (absent: the harness default). */
