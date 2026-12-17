@@ -14,6 +14,7 @@ import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
 import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, wakeThread } from "../src/features/threadActions";
+import { archiveConfirmMessage } from "../src/state/archiveConfirm";
 import { restoredSortTime } from "../src/state/restoredPlace";
 import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
@@ -229,9 +230,7 @@ export default function Workspace() {
                         const children = preview?.archived_child_thread_ids?.length ?? 0;
                         confirm({
                           title: "Archive this thread?",
-                          message: children
-                            ? `${children} finished child thread${children === 1 ? "" : "s"} will archive with it. You can find them in the Archived filter in Threads.`
-                            : "You can find it in the Archived filter in Threads.",
+                          message: archiveConfirmMessage(thread.title, children),
                           confirm: "Archive",
                           destructive: false,
                           onConfirm: () =>

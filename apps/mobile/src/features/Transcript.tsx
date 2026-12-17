@@ -60,6 +60,8 @@ import { HistoryRow } from "./HistoryRow";
 import { LongPressArea } from "./LongPressArea";
 import { PrLinkCard } from "./PrLinkCard";
 import { TurnProblemLine } from "./TurnProblem";
+import { trailingLimitErrorId } from "../state/errorCardModel";
+import { useLimitPanelActive } from "../state/limitPanel";
 import { MessagePart } from "./MessagePart";
 import { RequestRecordLine, SettledLine } from "./RequestCards";
 import { SecretRequestLine } from "./SecretRequest";
@@ -71,6 +73,9 @@ import { AuthedImage } from "../ui/AuthedImage";
 /** "Waiting for Work until 15:00": continue now on the same account (where the thread's computer takes it), or stop waiting. */
 function AccountWaitRow({ threadId, text }: { threadId: string; text: string }) {
   const [busy, setBusy] = useState(false);
+  // The limit panel above the composer is the one card for this wait.
+  const panelActive = useLimitPanelActive(threadId);
+  if (panelActive) return null;
   const run = (method: "threads.account_wait.continue" | "threads.interrupt", action: string) => {
     if (busy) return;
     setBusy(true);
@@ -552,6 +557,14 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       [block],
     ),
   );
+  const limitPanel = useLimitPanelActive(threadId);
+  const duplicateLimitError = useThreadValue(
+    threadId,
+    useCallback(
+      (snapshot: ThreadState) => block.kind === "turn_end" && trailingLimitErrorId(snapshot.blocks) === block.id,
+      [block],
+    ),
+  );
   const [expanded, setExpandedValue] = useState(() => expansions?.get(expansionKey) ?? false);
   const setExpanded = (value: boolean) => {
     expansions?.set(expansionKey, value);
@@ -657,7 +670,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     case "turn_end":
       return (
         <View style={{ gap: space.xs }}>
-          {block.error && <TurnProblemLine threadId={threadId} error={block.error} problem={block.problem} fallback={<TurnFailure error={block.error} threadId={threadId} />} />}
+          {block.error && !(limitPanel && duplicateLimitError) && <TurnProblemLine threadId={threadId} error={block.error} problem={block.problem} fallback={<TurnFailure error={block.error} threadId={threadId} />} />}
           <T variant="caption" tone="muted" style={{ fontVariant: ["tabular-nums"], lineHeight: 28 }}>
             {turnFooter(block)}
           </T>

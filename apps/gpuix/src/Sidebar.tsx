@@ -546,7 +546,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
     case 'thread': {
       const o = b as typeof a
       return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
-        a.activityProject === o.activityProject && a.settle === o.settle &&
+        a.activityProject === o.activityProject && a.activityProjectName === o.activityProjectName && a.settle === o.settle &&
         a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails
     }
     case 'child': {
@@ -607,6 +607,7 @@ function renderRow(row: Row, ctx: RowContext) {
           childrenOpen={row.childrenOpen}
           nested={row.nested}
           activityProject={row.activityProject}
+          activityProjectName={row.activityProjectName}
           settle={row.settle}
           last={row.last}
           rails={row.rails}

@@ -50,6 +50,9 @@ const MAX_DESCRIPTION: usize = 2048;
 const JOURNAL_KEEP: usize = 2000;
 /// Total tools one session may list, the bridge's limit.
 pub(crate) const MAX_SESSION_TOOLS: usize = 64;
+/// The longest header value a server may carry, resolved. Generous for long tokens, bounded so a
+/// stored or expanded value cannot grow without limit.
+pub(crate) const MAX_HEADER_VALUE_BYTES: usize = 16 * 1024;
 
 /// Where secret values come from. The daemon's secret store in production.
 pub(crate) trait Secrets: Send + Sync {
@@ -708,9 +711,14 @@ impl McpGateway {
                 Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd: cwd.as_deref().map(expand), env: resolved }
             }
             McpGatewayTransport::Http { url, headers } => {
+                // A configuration stored before this check existed must fail here, at check or
+                // start time, rather than send whichever colliding header happens to win.
+                check_header_names(headers.keys().map(String::as_str))?;
                 let mut resolved = BTreeMap::new();
                 for (key, value) in headers {
-                    resolved.insert(key.clone(), resolve(ValueKind::Header, key, value)?);
+                    let value = resolve(ValueKind::Header, key, value)?;
+                    check_header_value(key, &value)?;
+                    resolved.insert(key.clone(), value);
                 }
                 Endpoint::Http { url: expand(url), headers: resolved }
             }
@@ -966,6 +974,23 @@ fn redacted(server: &McpGatewayServer) -> McpGatewayServer {
     server
 }
 
+/// Header names are case-insensitive in HTTP, so two spellings of one name would leave which
+/// credential is sent to map order. Refuse the pair, naming both spellings.
+fn check_header_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for name in names {
+        if let Some(first) = seen.insert(name.to_ascii_lowercase(), name) {
+            bail!("The {first} and {name} headers are the same header with different cases. Keep one of them.");
+        }
+    }
+    Ok(())
+}
+
+fn check_header_value(name: &str, value: &str) -> Result<()> {
+    ensure!(value.len() <= MAX_HEADER_VALUE_BYTES, "The {name} header value is too long (at most {MAX_HEADER_VALUE_BYTES} bytes).");
+    Ok(())
+}
+
 fn validate(server: &McpGatewayServer) -> Result<()> {
     ensure!(
         mcp_gateway_valid_server_name(&server.name),
@@ -996,7 +1021,11 @@ fn validate(server: &McpGatewayServer) -> Result<()> {
             );
             ensure!(parsed.username().is_empty() && parsed.password().is_none(), "Put credentials in a secret header, not in the address.");
             ensure!(headers.len() <= 32, "The server has too many headers.");
-            for key in headers.keys() {
+            check_header_names(headers.keys().map(String::as_str))?;
+            for (key, value) in headers {
+                if let Some(value) = &value.value {
+                    check_header_value(key, value)?;
+                }
                 ensure!(
                     !key.is_empty() && key.len() <= 128 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
                     "{key} is not a valid header name."

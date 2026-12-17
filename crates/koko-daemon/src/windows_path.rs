@@ -121,17 +121,27 @@ pub(crate) fn widened(current: &[PathBuf], candidates: &[PathBuf], is_dir: impl 
     (!added.is_empty()).then(|| current.iter().cloned().chain(added).collect())
 }
 
-/// The key two Path entries share when they name the same folder: Windows paths ignore case and a
-/// trailing separator.
+/// The key two Path entries share when they name the same folder: Windows paths ignore case, a
+/// trailing separator, and which way the separators lean.
 pub(crate) fn dedupe_key(dir: &std::path::Path) -> String {
-    let text = dir.to_string_lossy();
-    let text = text.trim_end_matches(['\\', '/']);
-    if cfg!(windows) { text.to_lowercase() } else { text.to_string() }
+    let text = dir.to_string_lossy().replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(windows) || text.as_bytes().get(1) == Some(&b':') { text.to_lowercase() } else { text.to_string() }
+}
+
+/// The per-user folders agent installers use under the home folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn home_dirs(lookup: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let home = lookup("USERPROFILE").filter(|value| !value.is_empty()).map(PathBuf::from);
+    match home {
+        Some(home) => [".local/bin", ".cargo/bin", ".bun/bin"].map(|relative| home.join(relative)).into_iter().collect(),
+        None => Vec::new(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{expand, split, tool_dirs, widened};
+    use super::{dedupe_key, expand, home_dirs, split, tool_dirs, widened};
     use std::collections::HashMap;
     use std::collections::HashSet;
     use std::ffi::OsString;
@@ -172,6 +182,15 @@ mod tests {
             assert!(dirs.contains(&PathBuf::from(expected)), "{expected} missing from {dirs:?}");
         }
         assert!(tool_dirs(|_| None).is_empty());
+    }
+
+    #[test]
+    fn dedupe_ignores_case_trailing_separators_and_slash_direction() {
+        assert_eq!(dedupe_key(std::path::Path::new(r"C:\Users\Ana\bin\")), dedupe_key(std::path::Path::new("c:/users/ana/bin")));
+        assert_ne!(dedupe_key(std::path::Path::new(r"C:\Users\Ana\bin")), dedupe_key(std::path::Path::new(r"C:\Users\Ana\sbin")));
+        let vars = HashMap::from([("USERPROFILE", "/u")]);
+        assert!(home_dirs(|name| vars.get(name).map(OsString::from)).contains(&PathBuf::from("/u/.local/bin")));
+        assert!(home_dirs(|_| None).is_empty());
     }
 
     #[test]
