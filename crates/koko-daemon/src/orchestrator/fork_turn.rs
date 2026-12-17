@@ -230,7 +230,13 @@ impl Orchestrator {
         // into its own worktree reads them without writing to their shared checkouts.
         let roots = super::thread_roots::inherit(
             &super::thread_roots::effective(&source, &project),
-            super::thread_roots::snapshot(&project, None, worktree.is_some(), target.provider.kind, permission_mode)?,
+            super::thread_roots::snapshot(
+                &project,
+                None,
+                if worktree.is_some() { super::thread_roots::Isolation::ReadOnly } else { super::thread_roots::Isolation::Shared },
+                target.provider.kind,
+                permission_mode,
+            )?,
             target.provider.kind,
             permission_mode,
         );

@@ -208,6 +208,7 @@ import {
   House01Icon,
   FolderDetailsIcon,
   FolderManagementIcon,
+  FolderGitIcon,
 } from '@hugeicons/core-free-icons'
 import { filled, glyph } from '../icons.tsx'
 
@@ -403,6 +404,7 @@ export const A = {
   homeFolder: glyph(House01Icon),
   browseFolders: glyph(FolderDetailsIcon),
   foldersPicker: glyph(FolderManagementIcon),
+  mainFolder: glyph(FolderGitIcon),
   pinMessageFilled: filled(Pin02Icon),
   pinNoteFilled: filled(PinLocation01Icon),
 } as const

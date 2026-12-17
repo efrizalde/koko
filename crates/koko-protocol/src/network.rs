@@ -130,6 +130,10 @@ pub mod features {
     /// `files.list`, `files.search`, `files.read`, `files.write` and `terminals.create` take `root_id`,
     /// and `threads.files.read` opens files in a thread's additional folders (#997).
     pub const PROJECT_ROOTS_FILES_V1: &str = "projects.roots.files.v1";
+    /// `git.status`, `git.commit`, `git.commit_draft`, `git.push`, `git.stage`, `git.unstage` and
+    /// `git.discard` take `root_id`, and a worktree chat gets its own worktree of each read-write
+    /// Git folder (#997).
+    pub const PROJECT_ROOTS_GIT_V1: &str = "projects.roots.git.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].

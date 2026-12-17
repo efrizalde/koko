@@ -3221,7 +3221,7 @@ pub async fn run() -> Result<()> {
             }
         }
         Cmd::Git { thread } => {
-            let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.parse()? }).await?;
+            let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.parse()?, root_id: None }).await?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Branches { project } => {
@@ -3233,7 +3233,9 @@ pub async fn run() -> Result<()> {
             }
         }
         Cmd::Commit { thread, message } => {
-            let r = client.call::<GitCommit>(GitCommitParams { thread_id: thread.parse()?, message, include_unstaged: None }).await?;
+            let r = client
+                .call::<GitCommit>(GitCommitParams { thread_id: thread.parse()?, message, include_unstaged: None, root_id: None })
+                .await?;
             println!("{}  {}", &r.commit[..10], r.message.lines().next().unwrap_or(""));
         }
         Cmd::Actions { cmd } => match cmd {

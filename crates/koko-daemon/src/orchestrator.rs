@@ -83,6 +83,7 @@ pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
 mod rewind_guard;
+mod root_worktrees;
 mod rotation;
 mod schedules;
 pub(crate) mod thread_roots;
@@ -2991,13 +2992,19 @@ impl Orchestrator {
             if free_chat { false } else { params.use_worktree.or(project.worktrees_default).unwrap_or(settings.worktrees_default) };
         let group = project.kind == ProjectKind::Group;
         // The thread's additional folders, settled before any worktree exists (#997).
-        let roots = if free_chat {
+        let mut roots = if free_chat {
             if params.roots.as_ref().is_some_and(|roots| !roots.is_empty()) {
                 return Err(anyhow!("free chats cannot use additional folders"));
             }
             Vec::new()
         } else {
-            thread_roots::snapshot(&project, params.roots.as_deref(), use_worktree, params.provider.kind, permission_mode)?
+            thread_roots::snapshot(
+                &project,
+                params.roots.as_deref(),
+                if use_worktree { thread_roots::Isolation::OwnWorktrees } else { thread_roots::Isolation::Shared },
+                params.provider.kind,
+                permission_mode,
+            )?
         };
         if use_worktree && !project.is_git && !group {
             // Re-probe a stale cached flag before refusing (see `project_path_is_git`);
@@ -3098,6 +3105,10 @@ impl Orchestrator {
         // worktree again instead of orphaning it (#597).
         let mut worktree_guard =
             worktree.as_ref().map(|worktree| self.guard_created_worktree(id, Path::new(&project.path), worktree, &members));
+        // An isolated chat works in its own worktree of each read-write Git folder too.
+        if let Some(worktree) = &worktree {
+            self.create_root_worktrees(&project, id, Path::new(&worktree.path), &mut roots).await?;
+        }
         // A free chat gets its own folder under the shared root, so its
         // files are invisible to every other free chat.
         let cwd = if free_chat {

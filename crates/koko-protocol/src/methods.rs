@@ -4990,6 +4990,10 @@ pub struct AssetInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStatusParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStatus {
@@ -5177,6 +5181,10 @@ method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranches
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Omit to generate a message from the diff. A given message is committed exactly as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -5210,6 +5218,10 @@ method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitPar
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftResult {
@@ -5223,6 +5235,10 @@ method!(GitCommitDraft, "git.commit_draft", Some(Scope::OrchestrationOperate), G
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitPushParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5257,6 +5273,10 @@ method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, G
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitPathsParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub paths: Vec<String>,
 }
 method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);

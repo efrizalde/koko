@@ -1013,12 +1013,32 @@ impl Orchestrator {
             parent_notified: true,
         };
         // A child never gets a folder, or access to one, that its parent lacks (#997).
-        let roots = super::thread_roots::inherit(
-            &super::thread_roots::effective(parent, &project),
-            super::thread_roots::snapshot(&project, None, workspace == DelegationWorkspace::Worktree, kind, permission_mode)?,
+        let parent_roots = super::thread_roots::effective(parent, &project);
+        let mut roots = super::thread_roots::inherit(
+            &parent_roots,
+            super::thread_roots::snapshot(
+                &project,
+                None,
+                if workspace == DelegationWorkspace::Worktree {
+                    super::thread_roots::Isolation::ReadOnly
+                } else {
+                    super::thread_roots::Isolation::Shared
+                },
+                kind,
+                permission_mode,
+            )?,
             kind,
             permission_mode,
         );
+        if workspace == DelegationWorkspace::Shared {
+            // A child in its parent's checkout also works in its parent's worktrees of the folders.
+            // It never owns them: their removal stays with the parent.
+            for root in &mut roots {
+                if let Some(from) = parent_roots.iter().find(|from| from.root_id == root.root_id) {
+                    root.effective_path = from.effective_path.clone();
+                }
+            }
+        }
         let thread = Thread {
             roots,
             id: child_id,
