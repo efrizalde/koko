@@ -499,9 +499,11 @@ below are normative.
 **Buttons.** Desktop: one `Button` with primary (accent tint, weight
 600), secondary (ink fill), ghost (fills on hover), destructive.
 Heights 24/28/32 by size; `focusVisible` shows a 2px accent ring for
-keyboard focus only. A quieter `AgentAction` style exists so cards with
-several agent actions still keep one primary. Mobile: `prominent` (the
-one solid commit per screen), `tinted` (accent-soft), `plain` (text),
+keyboard focus only, offset 2px on the primary (and on a checked switch)
+so the ring cannot merge into the accent fill it surrounds. A quieter
+`AgentAction` style exists so cards with several agent actions still
+keep one primary. Mobile: `prominent` (the one solid commit per
+screen), `tinted` (accent-soft), `plain` (text),
 `destructive` (red text; red fill only in confirmations). Large 48pt,
 medium 36, small 32 with the touch target grown to 44.
 
@@ -756,11 +758,13 @@ highlight, frost classes, readability floors), not a blur filter.
   window) with per-variant opacity floors; macOS vibrancy, Windows and
   Linux system variants. The Solid look stays byte-identical when glass
   is off.
-- **Keyboard first.** `focusVisible` rings (2px, offset 0) on every
-  interactive control; menus highlight nothing until pointer or key
-  moves; Escape closes the innermost overlay first; sheets and dialogs
-  return focus to their opener. Shortcuts use platform primaries (⌘ on
-  macOS, Ctrl elsewhere) with AltGr-safe chords off macOS.
+- **Keyboard first.** `focusVisible` rings (2px, offset 0; offset 2px
+  where the fill is the accent itself, a checked switch or a primary
+  button) on every interactive control; menus highlight nothing until
+  pointer or key moves; Escape closes the innermost overlay first;
+  sheets and dialogs return focus to their opener. Shortcuts use
+  platform primaries (⌘ on macOS, Ctrl elsewhere) with AltGr-safe
+  chords off macOS.
 - **Density.** Whole-window UI zoom 80–200% scales text, icons,
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;

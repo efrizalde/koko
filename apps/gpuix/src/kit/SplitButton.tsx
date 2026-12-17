@@ -8,6 +8,7 @@ import { N } from '../nav/glyphs.ts'
 import { Menu } from '../nav/overlay.tsx'
 import { Label } from '../ui.tsx'
 import { CONTROL, useControls, type ControlSize } from './controls.ts'
+import { focusVisibleOutline } from './focusOutline.ts'
 
 export interface SplitButtonProps {
   children: string
@@ -47,7 +48,7 @@ export function SplitButton({ children, variant = 'primary', size = 'md', onClic
       <div
         testId={testId} role="button" aria-label={children} aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0}
         onClick={disabled ? undefined : onClick} onKeyDown={(e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) onClick() }}
-        style={{ ...part, gap: g.gap, paddingLeft: g.padX, paddingRight: g.padX - 2, ...(block ? { flexGrow: 1, minWidth: 0 } : {}), borderTopLeftRadius: r, borderBottomLeftRadius: r, ...(disabled ? {} : { hover: { backgroundColor: v.hover }, active: { backgroundColor: v.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }) }}
+        style={{ ...part, gap: g.gap, paddingLeft: g.padX, paddingRight: g.padX - 2, ...(block ? { flexGrow: 1, minWidth: 0 } : {}), borderTopLeftRadius: r, borderBottomLeftRadius: r, ...(disabled ? {} : { hover: { backgroundColor: v.hover }, active: { backgroundColor: v.press }, focusVisible: focusVisibleOutline(c.focus, variant === 'primary') }) }}
       >
         {icon && <Icon source={icon} size={16} color={fg} style={{ pointerEvents: 'none' }} />}
         <Label color={fg} size={g.font} lineHeight={g.line} weight={weight} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>{children}</Label>
