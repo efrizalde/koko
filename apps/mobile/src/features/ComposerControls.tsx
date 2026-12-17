@@ -24,6 +24,7 @@ import {
   useThreadValue,
 } from "../state/runtime";
 import { Icon, T, Tap, styles, ErrorBanner } from "../ui/primitives";
+import { Busy } from "../ui/Busy";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../ui/List";
 import { SearchField } from "../ui/Search";
 import { Toggle } from "../ui/Toggle";
@@ -831,7 +832,8 @@ function Sheet({ children, top }: { children: ReactNode; top?: ReactNode }) {
 /**
  * The composer's send control (ux-thread M4). Empty: a quiet `raised` disc with a
  * muted arrow (it is not a dimmed primary). Ready: `ink` with an `inverse` arrow.
- * Running with nothing typed: Stop. The fill cross-fades in 120 ms.
+ * Running with nothing typed: Stop; a stop already pending: disabled
+ * "Stopping…" with the busy mark in the same disc. The fill cross-fades in 120 ms.
  */
 export function SendButton({
   state,
@@ -840,7 +842,7 @@ export function SendButton({
   onPress,
   disabled,
 }: {
-  state: "empty" | "ready" | "stop";
+  state: "empty" | "ready" | "stop" | "stopping";
   icon: IconName;
   label: string;
   onPress: () => void;
@@ -874,11 +876,15 @@ export function SendButton({
             transitionTimingFunction: CSS_EASE_OUT,
           }}
         >
-          <Icon
-            name={state === "stop" ? "stop.fill" : icon}
-            size={state === "stop" ? 14 : 18}
-            color={on ? colors.inverse : colors.muted}
-          />
+          {state === "stopping" ? (
+            <Busy color={colors.inverse} accessibilityLabel="Stopping…" />
+          ) : (
+            <Icon
+              name={state === "stop" ? "stop.fill" : icon}
+              size={state === "stop" ? 14 : 18}
+              color={on ? colors.inverse : colors.muted}
+            />
+          )}
         </Animated.View>
       )}
     </Pressable>
