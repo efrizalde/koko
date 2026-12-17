@@ -10,13 +10,18 @@ const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((listener) => listener())
 const EMPTY: DiffComment[] = []
 
+function subscribeDiffComments(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
 export function diffCommentsFor(threadId: string): DiffComment[] {
   return queues.get(threadId) ?? EMPTY
 }
 
 export function useDiffComments(threadId: string): DiffComment[] {
   return useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    subscribeDiffComments,
     () => diffCommentsFor(threadId),
   )
 }
