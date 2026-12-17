@@ -98,8 +98,8 @@ export const G = {
   pointer: glyph(CursorPointer01Icon),
   image: glyph(Image01Icon),
   upload: glyph(Upload01Icon),
-  /** The stop control's 10px rounded square. */
   background: glyph(SquareArrowDown01Icon),
   spark: glyph(AiSparklesIcon, 1.75),
+  stopOutline: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   stop: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" rx="2" fill="#000"/></svg>',
 } as const

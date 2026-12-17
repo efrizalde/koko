@@ -35,6 +35,7 @@ describe('searchSettings', () => {
   test('a section keyword lands on that section, naming its tab', () => {
     expect(top('keep awake')).toEqual({ kind: 'section', tab: 'background', tabLabel: 'Background activity', section: 'background', title: 'Background' })
     expect(top('wrap lines')).toMatchObject({ kind: 'control', tab: 'general', section: 'files', control: 'wrap-lines' })
+    expect(top('composer shape')).toMatchObject({ kind: 'section', tab: 'appearance', section: 'composer-style' })
     expect(top('theme')).toMatchObject({ kind: 'section', tab: 'appearance', section: 'theme' })
     expect(top('worktree')).toMatchObject({ kind: 'section', tab: 'general', section: 'general-worktrees' })
     expect(top('unassigned')).toMatchObject({ kind: 'section', tab: 'keyboard', section: 'keyboard-shortcuts' })
