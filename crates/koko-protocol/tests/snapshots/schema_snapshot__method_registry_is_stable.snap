@@ -72,6 +72,8 @@ expression: names
 - projects.members.status
 - projects.map
 - projects.instructions.create
+- projects.roots.preview
+- projects.roots.apply
 - spaces.list
 - spaces.create
 - spaces.update

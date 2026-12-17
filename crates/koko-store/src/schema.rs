@@ -1106,6 +1106,31 @@ const MIGRATIONS: &[&str] = &[
       WHERE kind = 'provider_commands_updated';
     COMMIT;
     ",
+    // Additional folders anywhere on the machine (#997). The main folder stays `projects.path`.
+    // A removed folder keeps its row with `removed_at` set (a tombstone), so thread history can
+    // still name it and a re-added path gets a fresh id. `roots_revision` guards concurrent editors;
+    // only `project_roots_apply` writes it, so a `projects.update` never touches the folder list.
+    "
+    BEGIN;
+    ALTER TABLE projects ADD COLUMN roots_revision INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE project_roots (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        alias TEXT NOT NULL,
+        path TEXT NOT NULL,
+        is_git INTEGER NOT NULL DEFAULT 0,
+        git_top_level TEXT,
+        -- `RootAccess`: read_only or read_write.
+        access TEXT NOT NULL DEFAULT 'read_only',
+        position INTEGER NOT NULL,
+        -- `MemberStatus` from the last probe: ok or missing.
+        status TEXT NOT NULL DEFAULT 'ok',
+        added_at TEXT NOT NULL,
+        removed_at TEXT
+    );
+    CREATE INDEX project_roots_order ON project_roots(project_id, position) WHERE removed_at IS NULL;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

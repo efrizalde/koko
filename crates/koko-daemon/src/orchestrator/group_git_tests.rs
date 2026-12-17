@@ -70,6 +70,8 @@ impl Group {
                 .map(|path| ProjectMember { path: (*path).into(), name: String::new(), status: MemberStatus::Ok })
                 .collect(),
             worktree_copy: vec!["Makefile".into(), "gone.txt".into(), "api".into()],
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
