@@ -134,9 +134,21 @@ fn grok_home_for_child(configured: Option<&str>) -> Option<PathBuf> {
     crate::binary::grok_home_override(home.as_deref(), configured.or(inherited.as_deref()))
 }
 
-/// How to get Grok Build when it is not installed.
-fn install_hint() -> &'static str {
-    "Install Grok Build from https://x.ai/cli, then restart Koko."
+/// The vendor's published shell install command, shown as text for the person to run; Koko never runs it.
+/// It does not cover Windows, where the hint keeps pointing at the website instead.
+const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://x.ai/cli/install.sh | bash";
+
+/// How to get Grok Build when it is not installed, for this platform.
+fn install_hint() -> String {
+    install_hint_for(cfg!(windows))
+}
+
+fn install_hint_for(windows: bool) -> String {
+    if windows {
+        "Install Grok Build from https://x.ai/cli, then restart Koko.".into()
+    } else {
+        format!("Install Grok Build with: {INSTALL_COMMAND_SHELL}, then restart Koko.")
+    }
 }
 
 /// The models in `grok models` output: one per line, the id first and anything after it (a
