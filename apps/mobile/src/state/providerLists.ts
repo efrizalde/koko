@@ -3,12 +3,15 @@
 // weigh candidates without an import cycle. A failed read keeps the last list, fresh or cached.
 import { useSyncExternalStore } from "react";
 import type { MachineId } from "../../../../packages/koko-client/src/types";
+import { createProviderFollowUp, followProviderRefresh, type ProviderFollowUp } from "../../../../packages/koko-client/src/providerFollowUp";
 import { providersToken, providersVersion, rememberProviders, subscribeProviders } from "./providerCatalog";
 import { machineHub } from "./runtime";
 
 export { hasFreshProviders, providersList, rememberProviders } from "./providerCatalog";
 
 const loading = new Map<MachineId, Promise<void>>();
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one, per machine. */
+const followUps = new Map<MachineId, ProviderFollowUp>();
 
 export function loadProviders(machineId: MachineId, force = false): Promise<void> {
   const running = loading.get(machineId);
@@ -18,6 +21,9 @@ export function loadProviders(machineId: MachineId, force = false): Promise<void
     try {
       const result = await machineHub().clientFor(machineId).call("providers.list", force ? { force_refresh: true } : {});
       rememberProviders(machineId, result.providers, token);
+      let followUp = followUps.get(machineId);
+      if (!followUp) { followUp = createProviderFollowUp(); followUps.set(machineId, followUp); }
+      followProviderRefresh(followUp, result.refreshing, () => void loadProviders(machineId));
     } catch {
       // An away machine keeps the list it last answered, on disk if not this launch.
     }

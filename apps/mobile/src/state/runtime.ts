@@ -4,6 +4,7 @@ import { PairingError, pairWithCode } from "../../../../packages/koko-client/src
 import { applyThreadList, hasListCursor, moreParams, refreshParams, type ThreadListState } from "../../../../packages/koko-client/src/threadListCursor";
 import { createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
 import { isSnoozed } from "../../../../packages/koko-client/src/snooze";
+import { createProviderFollowUp, followProviderRefresh } from "../../../../packages/koko-client/src/providerFollowUp";
 import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
 import {
   createTranscriptDisk,
@@ -159,6 +160,8 @@ let refreshPromise: Promise<void> | null = null;
 /** A refresh asked for during a read: that read may predate the change, so one follow-up runs after it. */
 let refreshAgain = false;
 let providerRefreshPromise: Promise<void> | null = null;
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp();
 const snapshots = new ThreadCache<ThreadState>();
 const empty = emptyThreadState();
 const threadListeners = new Map<string, Set<() => void>>();
@@ -1593,6 +1596,23 @@ async function moveComputer(env: Environment, url: string) {
     env.token,
   );
 }
+/** Read the primary machine's provider list; a seeded answer (#478) re-reads until the fresh catalog lands. */
+function readProviders(epoch: number) {
+  if (providerRefreshPromise) return;
+  providerRefreshPromise = rpc("providers.list", {}).then((result) => {
+    if (epoch === generation) {
+      publish({ providers: result.providers });
+      followProviderRefresh(providerFollowUp, result.refreshing, () => {
+        if (epoch === generation) readProviders(epoch);
+      });
+    }
+  }).catch((e) => {
+    if (epoch === generation) publish({ error: errorText(e, "load your agents") });
+  }).finally(() => {
+    if (epoch === generation) providerRefreshPromise = null;
+  });
+}
+
 /**
  * Read the computer's lists again. With a machine id (a string: callers also
  * pass promise results here) read that other machine instead.
@@ -1611,15 +1631,7 @@ export async function refresh(machineId?: unknown): Promise<void> {
   refreshAgain = false;
   const epoch = generation;
   // Provider probing can start external processes; never gate the workspace on it.
-  if (!providerRefreshPromise) {
-    providerRefreshPromise = rpc("providers.list", {}).then((result) => {
-      if (epoch === generation) publish({ providers: result.providers });
-    }).catch((e) => {
-      if (epoch === generation) publish({ error: errorText(e, "load your agents") });
-    }).finally(() => {
-      if (epoch === generation) providerRefreshPromise = null;
-    });
-  }
+  readProviders(epoch);
   const events: ThreadEvent[] = [];
   indexEvents = events;
   const projectsSeen = projectChanges;
