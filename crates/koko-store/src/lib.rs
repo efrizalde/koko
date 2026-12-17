@@ -121,16 +121,39 @@ fn snake(value: impl serde::Serialize) -> Result<String> {
     Ok(serde_json::to_value(value)?.as_str().ok_or_else(|| anyhow::anyhow!("enum did not serialize as a string"))?.to_owned())
 }
 
-/// The persistence boundary for secret answers: an `ApprovalResolved` event
-/// never stores or broadcasts the value of a secret answer, whoever emits it.
-fn redact_resolved_approval(c: &Connection, payload: &mut EventPayload) -> Result<()> {
-    let EventPayload::ApprovalResolved { approval_id, decision, .. } = payload else { return Ok(()) };
-    if matches!(decision, ApprovalDecision::Submit { .. })
-        && let Some(approval) = approval_row(c, *approval_id)?
-    {
-        *decision = approval.0.redacted_decision(decision);
+/// The persistence boundary for approvals, whoever emits them: an approval
+/// event never stores or broadcasts a credential value, neither in the
+/// detail a card shows (`ApprovalRequest::redacted_detail`) nor in a secret
+/// answer (`ApprovalRequest::redacted_decision`).
+fn redact_approval_event(c: &Connection, payload: &mut EventPayload) -> Result<()> {
+    match payload {
+        EventPayload::ApprovalRequested { approval }
+        | EventPayload::UserInputRequested { approval }
+        | EventPayload::ApprovalAutoAllowed { approval } => {
+            *approval = approval.redacted_detail();
+        }
+        EventPayload::ApprovalResolved { approval_id, decision, .. } => {
+            if matches!(decision, ApprovalDecision::Submit { .. })
+                && let Some(approval) = approval_row(c, *approval_id)?
+            {
+                *decision = approval.0.redacted_decision(decision);
+            }
+        }
+        _ => {}
     }
     Ok(())
+}
+
+/// The read side of the same boundary: an approval event stored before
+/// detail redaction existed still never reaches a surface with a credential
+/// value in it.
+fn redact_approval_payload(payload: &mut EventPayload) {
+    if let EventPayload::ApprovalRequested { approval }
+    | EventPayload::UserInputRequested { approval }
+    | EventPayload::ApprovalAutoAllowed { approval } = payload
+    {
+        *approval = approval.redacted_detail();
+    }
 }
 
 fn approval_row(c: &Connection, id: ApprovalId) -> Result<Option<(ApprovalRequest, bool)>> {
@@ -151,7 +174,7 @@ fn append_event_in_transaction(
     mut payload: EventPayload,
 ) -> Result<ThreadEvent> {
     let c = tx;
-    redact_resolved_approval(c, &mut payload)?;
+    redact_approval_event(c, &mut payload)?;
     // A list-only field: a row copied from a list or another machine must not write reply text into the log.
     if let EventPayload::ThreadCreated { thread } | EventPayload::ThreadUpdated { thread } = &mut payload {
         thread.latest_reply_preview = None;
@@ -2570,34 +2593,48 @@ impl Store {
 
     // ---- approvals ----
 
+    /// Record a waiting request. Only its redacted detail is stored: the
+    /// card is answered by id, and the waiting tool or provider already
+    /// holds the original input.
     pub fn approval_insert(&self, a: &ApprovalRequest) -> Result<()> {
+        let shown = a.redacted_detail();
         self.with(|c| {
             c.execute(
                 "INSERT INTO approvals(id, thread_id, turn_id, payload, resolved, decision, created_at) VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5)",
-                params![a.id.to_string(), a.thread_id.to_string(), a.turn_id.to_string(), serde_json::to_string(a)?, a.created_at.to_rfc3339()],
+                params![
+                    shown.id.to_string(),
+                    shown.thread_id.to_string(),
+                    shown.turn_id.to_string(),
+                    serde_json::to_string(&shown)?,
+                    shown.created_at.to_rfc3339()
+                ],
             )?;
             Ok(())
         })
     }
 
-    /// Record the answer. A secret answer is stored redacted (see
-    /// [`ApprovalRequest::redacted_decision`]); the caller delivers the original.
-    pub fn approval_resolve(&self, id: ApprovalId, decision: &ApprovalDecision) -> Result<()> {
+    /// Record the answer, exactly once: true when this call settled the
+    /// request, false when another surface or settler already had, in
+    /// which case nothing changes. A secret answer is stored redacted (see
+    /// [`ApprovalRequest::redacted_decision`]); the caller delivers the
+    /// original, and only the caller this returns true for may announce
+    /// the resolution.
+    pub fn approval_resolve(&self, id: ApprovalId, decision: &ApprovalDecision) -> Result<bool> {
         self.with(|c| {
             let stored = match approval_row(c, id)? {
                 Some((approval, _)) => approval.redacted_decision(decision),
                 None => decision.clone(),
             };
-            c.execute(
-                "UPDATE approvals SET resolved = 1, decision = ?2 WHERE id = ?1",
+            let settled = c.execute(
+                "UPDATE approvals SET resolved = 1, decision = ?2 WHERE id = ?1 AND resolved = 0",
                 params![id.to_string(), serde_json::to_string(&stored)?],
             )?;
-            Ok(())
+            Ok(settled == 1)
         })
     }
 
     pub fn approval_get(&self, id: ApprovalId) -> Result<Option<(ApprovalRequest, bool)>> {
-        self.with(|c| approval_row(c, id))
+        Ok(self.with(|c| approval_row(c, id))?.map(|(approval, resolved)| (approval.redacted_detail(), resolved)))
     }
 
     /// The recorded decision of a resolved request (a secret answer redacted), `None` while it waits.
@@ -2619,7 +2656,8 @@ impl Store {
             let rows = st.query_map([arg], |r| r.get::<_, String>(0))?;
             let mut out = Vec::new();
             for r in rows {
-                out.push(serde_json::from_str(&r?)?);
+                let approval: ApprovalRequest = serde_json::from_str(&r?)?;
+                out.push(approval.redacted_detail());
             }
             Ok(out)
         })
@@ -3227,12 +3265,14 @@ fn read_tool_stream_at_start(
 fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadEvent> {
     let payload: String = r.get(4)?;
     let turn: Option<String> = r.get(2)?;
+    let mut payload: EventPayload = serde_json::from_str(&payload).map_err(other)?;
+    redact_approval_payload(&mut payload);
     Ok(ThreadEvent {
         seq: r.get(0)?,
         thread_id: parse_uuid(r.get::<_, String>(1)?)?,
         turn_id: turn.map(parse_uuid).transpose()?,
         at: parse_time(r.get::<_, String>(3)?)?,
-        payload: serde_json::from_str(&payload).map_err(other)?,
+        payload,
     })
 }
 
@@ -3276,7 +3316,7 @@ fn row_to_compact_event_inner(r: &rusqlite::Row<'_>, preserve_omission: bool) ->
     let kind: String = r.get(4)?;
     let payload = r.get_ref(5)?.as_str()?;
     let turn: Option<String> = r.get(2)?;
-    let payload = if kind == "tool_call_completed" {
+    let mut payload = if kind == "tool_call_completed" {
         compact_or_decode_tool_completion(payload, preserve_omission).map_err(other)?
     } else if kind == "tool_call_output_delta" && !preserve_omission {
         // The projection keeps which invocation streamed, not what it printed.
@@ -3289,6 +3329,7 @@ fn row_to_compact_event_inner(r: &rusqlite::Row<'_>, preserve_omission: bool) ->
     } else {
         serde_json::from_str(payload).map_err(other)?
     };
+    redact_approval_payload(&mut payload);
     Ok(ThreadEvent {
         seq: r.get(0)?,
         thread_id: parse_uuid(r.get::<_, String>(1)?)?,
@@ -3730,6 +3771,42 @@ mod tests {
                 response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": koko_protocol::REDACTED_SECRET } })
             }
         );
+    }
+
+    #[test]
+    fn approval_detail_never_reaches_stored_or_broadcast_copies_and_resolves_once() {
+        let (store, thread) = thread_fixture();
+        let approval = ApprovalRequest {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            turn_id: Uuid::now_v7(),
+            tool_call_id: None,
+            tool_name: "Bash".into(),
+            input: serde_json::json!({ "command": "API_KEY=detail-value-1 make deploy", "region": "eu" }),
+            summary: "run: API_KEY=detail-value-1 make deploy".into(),
+            suggestions: vec![],
+            created_at: Utc::now(),
+            questions: Vec::new(),
+        };
+        store.approval_insert(&approval).unwrap();
+        let (stored, resolved) = store.approval_get(approval.id).unwrap().unwrap();
+        assert!(!resolved);
+        assert_eq!(stored.input["command"], "API_KEY=[redacted] make deploy");
+        assert_eq!(stored.summary, "run: API_KEY=[redacted] make deploy");
+        assert_eq!(store.approvals_pending(Some(thread.id)).unwrap()[0].input, stored.input);
+        // The broadcast event copy is redacted at the same boundary, and a
+        // copy read back from the log is too.
+        let event =
+            store.event_append(thread.id, Some(approval.turn_id), EventPayload::ApprovalRequested { approval: approval.clone() }).unwrap();
+        let EventPayload::ApprovalRequested { approval: shown } = &event.payload else { unreachable!() };
+        assert_eq!(shown.input["command"], "API_KEY=[redacted] make deploy");
+        let read = store.events_for_thread(thread.id).unwrap();
+        let EventPayload::ApprovalRequested { approval: shown } = &read.last().unwrap().payload else { unreachable!() };
+        assert_eq!(shown.input["command"], "API_KEY=[redacted] make deploy");
+        // Exactly one settler wins; the second changes nothing.
+        assert!(store.approval_resolve(approval.id, &ApprovalDecision::AllowOnce).unwrap());
+        assert!(!store.approval_resolve(approval.id, &ApprovalDecision::Deny { reason: None }).unwrap());
+        assert_eq!(store.approval_decision(approval.id).unwrap(), Some(ApprovalDecision::AllowOnce));
     }
 
     fn thread_fixture() -> (Store, Thread) {

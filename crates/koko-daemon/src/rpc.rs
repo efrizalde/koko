@@ -2579,7 +2579,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             {
                 require_thread_project(state, &ctx.principal, approval.thread_id)?;
             }
-            state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
+            // Settled by this surface or already settled by another: both
+            // are success, and the card's state reaches every surface as
+            // the one `ApprovalResolved` event. Only a decision that could
+            // not be delivered at all is an error.
+            let _ = state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
             ok(Empty {})
         }
         RequestsProgress::NAME => {

@@ -643,6 +643,9 @@ struct Inner {
     /// taken once the turn has ended, lands before the next turn's "before"
     /// and before a revert.
     checkpoint_locks: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// One answer at a time per approval card, so two surfaces answering
+    /// at once settle it exactly once (`respond_approval_as`).
+    approval_locks: std::sync::Mutex<HashMap<ApprovalId, Arc<Mutex<()>>>>,
     workspace_ops: Mutex<()>,
     question_answers: Mutex<()>,
     lead_commands: Mutex<()>,
@@ -876,6 +879,15 @@ struct DaemonApproval {
     /// The operation that used this card's one-time answer. Only a retry of that
     /// operation may reuse the card; any other call with the same key opens a new one.
     consumed_by: Option<Uuid>,
+}
+
+/// How an answer to a request landed. Two surfaces can answer the same
+/// card at nearly the same time: exactly one settles it, and the other is
+/// told it was already settled, with nothing changed by its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalOutcome {
+    Settled,
+    AlreadySettled,
 }
 
 /// How a daemon-owned approval card was answered.
@@ -1811,6 +1823,7 @@ impl Orchestrator {
                 commands: std::sync::Mutex::new(()),
                 session_admission: Mutex::new(HashMap::new()),
                 checkpoint_locks: std::sync::Mutex::new(HashMap::new()),
+                approval_locks: std::sync::Mutex::new(HashMap::new()),
                 workspace_ops: Mutex::new(()),
                 question_answers: Mutex::new(()),
                 lead_commands: Mutex::new(()),
@@ -2235,8 +2248,9 @@ impl Orchestrator {
             });
             for a in self.inner.store.approvals_pending(Some(t.id))? {
                 let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
-                self.inner.store.approval_resolve(a.id, &decision)?;
-                self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
+                if self.inner.store.approval_resolve(a.id, &decision)? {
+                    self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
+                }
             }
             // A restart is not the agent's failure: end the turn as interrupted and
             // leave the thread idle so its queue keeps draining. A schedule run cut off this way
@@ -5600,56 +5614,113 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub async fn respond_approval(&self, approval_id: ApprovalId, decision: ApprovalDecision) -> Result<()> {
+    pub async fn respond_approval(&self, approval_id: ApprovalId, decision: ApprovalDecision) -> Result<ApprovalOutcome> {
         self.respond_approval_as(approval_id, decision, None).await
+    }
+
+    /// The lock that serializes answers to one card. Entries no caller
+    /// holds are dropped, as with `checkpoint_lock`, so the map tracks
+    /// cards being answered rather than every card ever raised.
+    fn approval_lock(&self, approval_id: ApprovalId) -> Arc<Mutex<()>> {
+        let mut locks = self.inner.approval_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.retain(|id, lock| *id == approval_id || Arc::strong_count(lock) > 1);
+        locks.entry(approval_id).or_default().clone()
+    }
+
+    /// Whether a settler other than an answering surface has claimed this
+    /// card: a daemon card with its decision already set, or a card in
+    /// neither the daemon map nor the provider-pending map (claimed by a
+    /// withdrawal, a turn end, a timeout, or a daemon finish, each of
+    /// which records its decision next). A card a surface can see is
+    /// always in one of the two maps until a settler claims it.
+    async fn approval_claimed_elsewhere(&self, live: &LiveSession, approval_id: ApprovalId) -> bool {
+        {
+            let approvals = live.daemon_approvals.lock().await;
+            if let Some(entry) = approvals.get(&approval_id) {
+                return entry.decision.borrow().is_some();
+            }
+        }
+        !live.pending.lock().await.contains_key(&approval_id)
     }
 
     /// Answer a request. `answered_by` names a delegating agent answering for the user.
     /// A `koko_answers` response (normalized answers, attachments included) is turned
     /// into the harness's own response first.
+    ///
+    /// Answers to one card run one at a time under its lock, so concurrent
+    /// surfaces settle it exactly once: the first answer that lands is the
+    /// decision, and a later one changes nothing and reports
+    /// [`ApprovalOutcome::AlreadySettled`] rather than an error, whatever
+    /// decision it carried. An answer that fails to deliver settles
+    /// nothing, and the next surface may still answer.
     pub(super) async fn respond_approval_as(
         &self,
         approval_id: ApprovalId,
         decision: ApprovalDecision,
         answered_by: Option<RequestAnswerer>,
-    ) -> Result<()> {
+    ) -> Result<ApprovalOutcome> {
         if answered_by.is_none() {
             // A person answering cancels a running drain (#305).
             self.inner.drain.cancel_for_interaction();
         }
+        let _answering = self.approval_lock(approval_id).lock_owned().await;
         let (approval, resolved) = self.inner.store.approval_get(approval_id)?.ok_or_else(|| anyhow!("approval not found"))?;
         if resolved {
-            return Err(anyhow!("This request was already answered."));
+            return Ok(ApprovalOutcome::AlreadySettled);
         }
-        let decision = self.native_answer(&approval, decision)?;
-        approval.validate_decision(&decision).map_err(|message| anyhow!(message))?;
         let live =
             self.inner.sessions.lock().await.get(&approval.thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
-        // Release the map before touching other state; restoring the thread
-        // status reads it again.
-        let daemon_owned = {
+        if self.approval_claimed_elsewhere(&live, approval_id).await {
+            return Ok(ApprovalOutcome::AlreadySettled);
+        }
+        let decision = match self.native_answer(&approval, decision).and_then(|decision| {
+            approval.validate_decision(&decision).map_err(|message| anyhow!(message))?;
+            Ok(decision)
+        }) {
+            Ok(decision) => decision,
+            Err(error) => {
+                // Another settler claimed the card while this answer was
+                // being read: it is already settled, not an error.
+                let settled = self.inner.store.approval_get(approval_id)?.is_some_and(|(_, resolved)| resolved)
+                    || self.approval_claimed_elsewhere(&live, approval_id).await;
+                if settled {
+                    return Ok(ApprovalOutcome::AlreadySettled);
+                }
+                return Err(error);
+            }
+        };
+        // A daemon-owned card settles in the daemon: claim the recorded
+        // decision and hand it to the waiting tool under the same lock the
+        // daemon's own settlers claim through, so exactly one decision is
+        // ever recorded or delivered.
+        let daemon_settled = {
             let approvals = live.daemon_approvals.lock().await;
             match approvals.get(&approval_id) {
-                Some(entry) if entry.decision.borrow().is_some() => return Err(anyhow!("approval already resolved")),
+                Some(entry) if entry.decision.borrow().is_some() => return Ok(ApprovalOutcome::AlreadySettled),
                 Some(entry) => {
+                    if !self.inner.store.approval_resolve(approval_id, &decision)? {
+                        return Ok(ApprovalOutcome::AlreadySettled);
+                    }
                     entry.decision.send_replace(Some(decision.clone()));
                     true
                 }
                 None => false,
             }
         };
-        if daemon_owned {
+        if daemon_settled {
             live.touch();
-            self.inner.store.approval_resolve(approval_id, &decision)?;
             self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
             self.restore_running_after_approval(approval.thread_id, &live).await?;
             self.inbound_retire_if_idle(approval.thread_id).await;
-            return Ok(());
+            return Ok(ApprovalOutcome::Settled);
         }
         // Claim the card first: the flip below reads the active turn, and
         // holding `pending` across that would invert the event pump's lock
-        // order (turn, then pending). A failed delivery puts it back.
-        let request_id = live.pending.lock().await.remove(&approval_id).ok_or_else(|| anyhow!("approval no longer pending"))?;
+        // order (turn, then pending). A failed delivery puts it back. No
+        // pending entry means another settler claimed it first.
+        let Some(request_id) = live.pending.lock().await.remove(&approval_id) else {
+            return Ok(ApprovalOutcome::AlreadySettled);
+        };
         live.touch();
         // Approving the provider's own plan prompt inside the plan turn
         // that asked it leaves Plan before the answer is delivered, so the
@@ -5671,14 +5742,18 @@ impl Orchestrator {
             live.pending.lock().await.insert(approval_id, request_id);
             return Err(error.into());
         }
-        self.inner.store.approval_resolve(approval_id, &decision)?;
-        self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
+        // The recorded decision is claimed exactly once; only the settler
+        // that claims it announces the resolution.
+        let settled = self.inner.store.approval_resolve(approval_id, &decision)?;
+        if settled {
+            self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
+        }
         if let Some(flip) = &plan_flip {
             self.finish_plan_approval_flip(&approval, flip, &live).await?;
         }
         self.restore_running_after_approval(approval.thread_id, &live).await?;
         self.inbound_retire_if_idle(approval.thread_id).await;
-        Ok(())
+        Ok(if settled { ApprovalOutcome::Settled } else { ApprovalOutcome::AlreadySettled })
     }
 
     /// A plan approval in flight: what it changed, so a failed delivery
@@ -5971,11 +6046,16 @@ impl Orchestrator {
         if entry.decision.borrow().is_some() {
             return Ok(false);
         }
+        // Claim the recorded decision exactly once; only the settler that
+        // claims it announces the resolution. The waiting tool is told
+        // either way, so it never hangs on a card another settler closed.
+        let settled = self.inner.store.approval_resolve(card, &decision)?;
         entry.decision.send_replace(Some(decision.clone()));
-        self.inner.store.approval_resolve(card, &decision)?;
-        self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: card, decision, answered_by: None })?;
+        if settled {
+            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: card, decision, answered_by: None })?;
+        }
         self.restore_running_after_approval(thread_id, live).await?;
-        Ok(true)
+        Ok(settled)
     }
 
     /// Spend a card's one-time answer on `operation`. False when another
@@ -6047,9 +6127,11 @@ impl Orchestrator {
                 continue;
             }
             let decision = ApprovalDecision::Deny { reason: Some("turn ended".into()) };
+            let settled = self.inner.store.approval_resolve(id, &decision)?;
             entry.decision.send_replace(Some(decision.clone()));
-            self.inner.store.approval_resolve(id, &decision)?;
-            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            if settled {
+                self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            }
         }
         let mut pending = live.pending.lock().await;
         let ids = pending.keys().copied().collect::<Vec<_>>();
@@ -6062,8 +6144,9 @@ impl Orchestrator {
             if let Some(provider_id) = pending.remove(&id) {
                 let _ = live.session.respond_permission(&provider_id, &decision).await;
             }
-            self.inner.store.approval_resolve(id, &decision)?;
-            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            if self.inner.store.approval_resolve(id, &decision)? {
+                self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            }
         }
         Ok(())
     }
@@ -8440,12 +8523,13 @@ impl Orchestrator {
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
                         tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
                     }
-                    self.inner.store.approval_resolve(approval.id, &decision)?;
-                    self.emit(
-                        thread_id,
-                        Some(turn_id),
-                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
-                    )?;
+                    if self.inner.store.approval_resolve(approval.id, &decision)? {
+                        self.emit(
+                            thread_id,
+                            Some(turn_id),
+                            EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                        )?;
+                    }
                     return Ok(());
                 }
                 if !asks_user(&tool_name) && self.allows_without_asking(&thread)? {
@@ -8523,8 +8607,9 @@ impl Orchestrator {
                     pending.remove(&approval_id);
                     // Keep the true cause (a timeout nobody confirmed is not a decline).
                     let decision = ApprovalDecision::Deny { reason: Some(cause.unwrap_or_else(|| "withdrawn by provider".into())) };
-                    self.inner.store.approval_resolve(approval_id, &decision)?;
-                    self.emit(thread_id, turn_id, EventPayload::ApprovalResolved { approval_id, decision, answered_by: None })?;
+                    if self.inner.store.approval_resolve(approval_id, &decision)? {
+                        self.emit(thread_id, turn_id, EventPayload::ApprovalResolved { approval_id, decision, answered_by: None })?;
+                    }
                     if pending.is_empty()
                         && let Some(mut thread) = self.inner.store.thread_get(thread_id)?
                         && thread.status == ThreadStatus::AwaitingApproval
@@ -9735,8 +9820,8 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     use super::{
-        AGENT_UPDATE_FAILED_SUBJECT, AGENT_UPDATE_TIMED_OUT_SUBJECT, ActiveTurn, AgentUpdateRefused, LiveSession, Orchestrator,
-        SessionActivityTime, SteerTracker, generic_runtime_task, generic_runtime_task_for_provider, output_indicates_running,
+        AGENT_UPDATE_FAILED_SUBJECT, AGENT_UPDATE_TIMED_OUT_SUBJECT, ActiveTurn, AgentUpdateRefused, ApprovalOutcome, LiveSession,
+        Orchestrator, SessionActivityTime, SteerTracker, generic_runtime_task, generic_runtime_task_for_provider, output_indicates_running,
     };
     use crate::config::Paths;
     use crate::settings::SettingsStore;
@@ -11176,7 +11261,10 @@ mod tests {
                 .unwrap();
         assert_eq!(retry, ConsentAnswer::Session);
         assert_eq!(live.daemon_approvals.lock().await.len(), 1);
-        assert!(fixture.orchestrator.respond_approval(approval_id, ApprovalDecision::AllowOnce).await.is_err());
+        assert_eq!(
+            fixture.orchestrator.respond_approval(approval_id, ApprovalDecision::AllowOnce).await.unwrap(),
+            ApprovalOutcome::AlreadySettled
+        );
         fixture.orchestrator.resolve_finished_requests(thread.id, turn_id, &live).await.unwrap();
         assert!(live.daemon_approvals.lock().await.is_empty());
     }
