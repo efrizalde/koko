@@ -1698,9 +1698,12 @@ mod tests {
         std::fs::write(base.join("outside.ts"), "x").unwrap();
         std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
-        for path in ["../outside.ts", ".env", "missing.ts", "src", "node_modules/pkg/index.js", "blob.bin", "latin1.txt"] {
+        for path in ["../outside.ts", ".env", "missing.ts", "src", "node_modules/pkg/index.js", "blob.bin"] {
             assert!(write_file(&root, path, "x".into(), None).await.is_err(), "{path} must not be writable");
         }
+        // A legacy-encoded file is writable now (#167), in its own encoding.
+        write_file(&root, "latin1.txt", "café\n".into(), None).await.unwrap();
+        assert_eq!(std::fs::read(root.join("latin1.txt")).unwrap(), b"caf\xe9\n");
         assert!(write_file(&root, "src/app.ts", "x".repeat(super::MAX_WRITE_BYTES + 1), None).await.is_err());
         #[cfg(unix)]
         {
