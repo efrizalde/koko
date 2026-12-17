@@ -102,13 +102,7 @@ function ManageAccess({ writes }: { writes: boolean }) {
       </Section>
       <Section
         title="Paired devices"
-        footer={
-          !writes
-            ? "This connection can see paired devices but cannot change access."
-            : tokens?.length
-              ? "Swipe or touch and hold a device to revoke, restore or delete it."
-              : null
-        }
+        footer={writes && tokens?.length ? "Swipe or touch and hold a device to revoke, restore or delete it." : null}
       >
         {tokens === null ? null : tokens.length === 0 ? (
           <Empty variant="inline" title="No paired devices." />

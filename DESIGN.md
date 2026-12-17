@@ -313,6 +313,13 @@ Key characteristics:
 - **One primary per surface.** Every card, sheet, and screen has at most
   one commit action; quieter actions step down (secondary, ghost, or the
   deliberately muted agent-action style) so the primary stays findable.
+- **One action, one control.** Every visible element earns its place: an
+  action appears once per surface (a clickable row or title needs no extra
+  Open button), and labels, badges, icons, and explanatory text never repeat
+  what a neighbouring element already says. Prefer improving or removing an
+  existing element over adding one; intentional duplication (such as a mobile
+  swipe plus its long-press menu) stays only where it demonstrably aids
+  discoverability, keyboard access, or safety.
 - **Elevation is a step, not a shadow.** Resting surfaces separate by
   small surface-value steps and hairlines. Shadows belong to floating
   layers only (menus, dialogs, sheets, toasts).

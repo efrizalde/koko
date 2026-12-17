@@ -542,7 +542,7 @@ function DeviceAccess({ close }: { close: () => void }) {
         {!access.writes && <Caption color={t.textTertiary}>This connection can see paired devices but cannot change access. Manage paired devices on that computer.</Caption>}
         {revoked.length > 0 && <>
           <Disclosure testId="paired-devices-revoked" label={`${revoked.length} revoked`} open={showRevoked} toggle={() => setShowRevoked(!showRevoked)} />
-          {showRevoked && <Group testId="paired-devices-revoked-list">{revoked.map(device => <GroupRow key={device.id} icon={PHONE} title={device.label} caption={`Revoked${device.role ? ` · ${device.role}` : ''}`}>
+          {showRevoked && <Group testId="paired-devices-revoked-list">{revoked.map(device => <GroupRow key={device.id} icon={PHONE} title={device.label} caption={device.role ? ROLES.find(r => r.value === device.role)?.label ?? device.role : undefined}>
             {access.writes && <>
               <Button variant="ghost" size="sm" testId={`restore-${device.id}`} onClick={() => void run('restore the device', async () => { await client.call('access.tokens.restore', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: false } : d)) })}>Restore</Button>
               <Button variant="ghost" size="sm" danger testId={`delete-${device.id}`} onClick={() => void run('delete the device', async () => { await client.call('access.tokens.delete', { token_id: device.id }); setDevices(list => list.filter(d => d.id !== device.id)) })}>Delete</Button>
