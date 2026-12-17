@@ -22,7 +22,7 @@ const cursor=item('design@cursor-public',{provider:'cursor',enabled:null,source:
 const VIEW: PluginsNetworkView={machines:[
  {id:'macbook',name:'MacBook',is_self:true,state:'reported',inventory:{plugins:[review,deploy,npm,cursor],warnings:["cursor: Cached plugins only; manage active installations in Cursor."],jobs:[]},detail:null},
  {id:'os-kdi',name:'os-kdi',is_self:false,state:'reported',inventory:{plugins:[{...review,version:'1.8.0',enabled:false,fingerprint:'old'}],warnings:[],jobs:[]},detail:null},
- {id:'satyamas',name:'satyamas',is_self:false,state:'reported',inventory:{plugins:[review],warnings:[],jobs:[]},detail:null},
+ {id:'satyamas',name:'satyamas',is_self:false,state:'reported',inventory:{plugins:[],warnings:[],jobs:[],occupied:[{provider:'claude-code',id:review.id,path:'/home/satyamas/.claude/plugins/cache/team-tools/code-review',fingerprint:'folder1'}]},detail:null},
  {id:'vps',name:'VPS',is_self:false,state:'offline',inventory:null,detail:null},
 ]}
 let mode='page'
@@ -53,7 +53,7 @@ writeFileSync(path.join(process.env.KOKO_DATA_DIR, 'daemon.token'), 'fixture', {
 connect()
 
 
-const MODES=['page','sheet','result']
+const MODES=['page','sheet','sheet-folder','result']
 function Fixture(){
  useApp(s=>s.statusDetail)
  const t=useTheme(),[selected,choose]=useState(mode)
@@ -62,7 +62,7 @@ function Fixture(){
  {selected==='page'?<virtual-list testId="settings-content" style={{flexGrow:1,minHeight:0}}>
  <div key="heading" style={{display:'flex',justifyContent:'center',padding:30}}><div style={{display:'flex',flexDirection:'column',width:680,gap:9}}><Label color={t.text} size={28} weight={600}>Plugins</Label><Label color={t.textSecondary} size={14} lineHeight={22}>Your agents’ plugins and marketplaces across machines. Review what they bring, then choose where to install them.</Label></div></div>
  <Plugins inlineSheet /><div key="bottom" style={{height:40}} />
- </virtual-list>:<div style={{display:'flex',flexDirection:'column',flexGrow:1,justifyContent:'center',paddingBottom:20}}><CopyPluginSheet key={selected} inline view={VIEW} rows={pluginRows(VIEW).filter(r=>r.plugin.id===review.id)} targetId="os-kdi" close={()=>{}} /></div>}
+ </virtual-list>:<div style={{display:'flex',flexDirection:'column',flexGrow:1,justifyContent:'center',paddingBottom:20}}><CopyPluginSheet key={selected} inline view={VIEW} rows={pluginRows(VIEW).filter(r=>r.plugin.id===review.id)} targetId={selected==='sheet-folder'?'satyamas':'os-kdi'} close={()=>{}} /></div>}
  <Label color={t.textTertiary} size={10} style={{padding:6}}>Native fixture · all actions stay in memory</Label></div>
 }
 render(<ThemeProvider><Fixture /></ThemeProvider>,{title:'Plugins',width:1120,height:1080,focus:false,onKeyDown:onWindowKeyDown})

@@ -257,3 +257,18 @@ test('a pinch zooms about its centre in direct steps, within the range', () => {
   for (let i = 0; i < 60; i++) c.pinch(-0.5, 600, 300)
   expect(c.snapshot().fitted).toBe(true)
 })
+
+test('a fit-range picture clamps at 50% and 300%, and only overflows (pannable) past the viewport', () => {
+  const c = make({ image: { width: 2400, height: 1600 }, pad: 24, fitRange: { min: 0.5, max: 3 } })
+  expect(c.snapshot()).toMatchObject({ fitted: true, percent: 100, pannable: false })
+  for (let i = 0; i < 12; i++) c.step(1)
+  expect(c.snapshot().percent).toBe(300)
+  expect(c.snapshot().pannable).toBe(true)
+  // The laid-out box grows with zoom, so a vector surface re-renders at this size.
+  expect(c.snapshot().box.width).toBeCloseTo(c.snapshot().stage.width * 3)
+  c.fit()
+  expect(c.snapshot()).toMatchObject({ fitted: true, percent: 100, pannable: false })
+  for (let i = 0; i < 12; i++) c.step(-1)
+  expect(c.snapshot().percent).toBe(50)
+  expect(c.snapshot().pannable).toBe(false)
+})

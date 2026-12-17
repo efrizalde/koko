@@ -36,7 +36,7 @@ function harness() {
       native.text = native.text.slice(0, edit.start) + edit.text + native.text.slice(edit.end); native.edits.push(edit.text)
       native.selection = { start: edit.start + edit.text.length, end: edit.start + edit.text.length }
     },
-    setInputDecorations() {}, hitTestInputDecoration() { return null },
+    setInputDecorations() {}, hitTestInputDecoration(): string | null { return null },
     addLayoutObserver() { return 1 }, removeLayoutObserver() {}, isLayoutObserverActive() { return false },
   }
   const root = createRoot(renderer)
@@ -257,4 +257,25 @@ test('plain printable single-char keyUp skips redundant native selection reads',
   h.fire({ elementId: id, eventType: 'keyUp', key: 'x' })
   expect(h.native.reads).toBe(afterChange)
   expect(decorations).toBe(initDecorations)
+})
+
+test('a click on a painted token chip reports its raw token', () => {
+  const h = harness()
+  let id = 0
+  const clicks: string[] = []
+  const ref: { current: TokenTextareaHandle | null } = { current: null }
+  const refs: TokenReference[] = [{ token: '@pasted1', label: 'pasted1', icon: 'i' }]
+  function ChipEditor() {
+    const [val, setVal] = useState('see @pasted1')
+    return <TokenTextarea testId="composer" editorRef={ref} nativeRef={element => { if (element) id = element.id }} value={val} references={refs}
+      onChange={e => setVal(e.value ?? '')} onTokenClick={token => clicks.push(token)} />
+  }
+  h.renderer.hitTestInputDecoration = () => 'token:0:@pasted1'
+  h.render(<ChipEditor />)
+  h.fire({ elementId: id, eventType: 'click', x: 12, y: 8 })
+  expect(clicks).toEqual(['@pasted1'])
+  // A click on ordinary text reports nothing.
+  h.renderer.hitTestInputDecoration = () => null
+  h.fire({ elementId: id, eventType: 'click', x: 12, y: 8 })
+  expect(clicks).toEqual(['@pasted1'])
 })

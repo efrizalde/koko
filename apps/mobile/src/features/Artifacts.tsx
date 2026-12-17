@@ -115,7 +115,7 @@ export function Artifacts({ thread }: { thread: Thread }) {
           <InsetGroup>
             {views.map(({ seq, item }) => {
               const menu: MenuItem[] = [
-                ...(item.path ? [{ title: "Preview", icon: "doc.text" as const, onPress: () => preview(item.path!, item.title) }] : []),
+                ...(item.path ? [{ title: "Preview", icon: "eye" as const, onPress: () => preview(item.path!, item.title) }] : []),
                 ...(item.url
                   ? [
                       { title: "Open in Claude", icon: "arrow.up.right" as const, onPress: () => open(item.url!) },
@@ -126,7 +126,7 @@ export function Artifacts({ thread }: { thread: Thread }) {
                   ? [
                       {
                         title: item.url ? "Ask to update publication" : "Check publishing options",
-                        icon: "sparkles" as const,
+                        icon: "wand.and.stars" as const,
                         disabled: busy,
                         onPress: () => void publish(item.path!, item.url),
                       },
@@ -147,7 +147,7 @@ export function Artifacts({ thread }: { thread: Thread }) {
                   title={item.title}
                   subtitle={[STATUS_WORD[item.status] ?? "Check publication result", item.path].filter(Boolean).join(" · ")}
                   subtitleLines={1}
-                  leading="doc.text"
+                  leading="square.stack.3d.down.right"
                   chevron={!!(item.path || item.url)}
                   menu={menu}
                   onPress={item.path ? () => preview(item.path!, item.title) : item.url ? () => open(item.url!) : undefined}
@@ -166,7 +166,7 @@ export function Artifacts({ thread }: { thread: Thread }) {
         </>
       ) : (
         <Empty
-          icon="doc.text"
+          icon="square.stack.3d.down.right"
           title="No artifacts yet"
           detail={
             claude
@@ -182,7 +182,7 @@ export function Artifacts({ thread }: { thread: Thread }) {
             <ListRow
               title="Open a file by path"
               subtitle="Preview HTML, Markdown or SVG"
-              leading="doc.badge.plus"
+              leading="text.page.badge.magnifyingglass"
               chevron={!fileOpen}
               onPress={() => setFileOpen((v) => !v)}
             />

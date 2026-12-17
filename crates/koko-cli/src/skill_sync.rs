@@ -32,7 +32,7 @@ pub enum SkillsCmd {
         /// The harness folders it goes to. The folders it is in on the sending machine when left out.
         #[arg(long = "home", value_delimiter = ',')]
         homes: Vec<String>,
-        /// Replace a different version the target has. The old folder is kept in Koko's data folder there.
+        /// Replace a different version, or an ordinary folder with the skill's name, on the target. The old folder is kept in Koko's data folder there.
         #[arg(long)]
         replace: bool,
         /// Copy every skill the target lacks, each from a machine that has it.
@@ -95,7 +95,12 @@ pub async fn run(client: &Client, cmd: SkillsCmd, json: bool) -> Result<()> {
                             None => format!("{} {}", copy.home, short(copy.hash.as_deref())),
                         })
                         .collect();
-                    println!("    {:<20} {}", names.get(on.machine_id.as_str()).copied().unwrap_or(&on.machine_id), copies.join(", "));
+                    let occupied: Vec<String> = on.occupied.iter().map(|item| format!("{} folder", item.home)).collect();
+                    println!(
+                        "    {:<20} {}",
+                        names.get(on.machine_id.as_str()).copied().unwrap_or(&on.machine_id),
+                        [copies.join(", "), occupied.join(", ")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
+                    );
                 }
                 let missing: Vec<&str> = view
                     .machines
@@ -161,10 +166,24 @@ pub async fn run(client: &Client, cmd: SkillsCmd, json: bool) -> Result<()> {
                             .and_then(|skill| skill.machines.iter().find(|on| on.machine_id == machine.id))
                             .map(|on| on.copies.iter().filter_map(|copy| copy.hash.clone()).collect())
                             .unwrap_or_default();
+                        let occupied = if replace {
+                            skill
+                                .and_then(|skill| skill.machines.iter().find(|on| on.machine_id == machine.id))
+                                .map(|on| {
+                                    on.occupied
+                                        .iter()
+                                        .map(|item| SkillOrdinaryReplace { home: item.home, fingerprint: item.fingerprint.clone() })
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
                         SkillCopyTarget {
                             machine: machine.id.clone(),
                             homes: homes.clone(),
                             replaces: if replace { theirs } else { Vec::new() },
+                            replaces_ordinary: occupied,
                         }
                     })
                     .collect();

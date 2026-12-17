@@ -5,7 +5,8 @@ import path from 'node:path'
 import type { ReactNode } from 'react'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
-const { PopupLayer } = await import('./Menu.tsx')
+const { PopupLayer, popupGlassFill } = await import('./Menu.tsx')
+const { materialFor, themeFor } = await import('../theme.ts')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -56,4 +57,24 @@ test('a leaving popup answers no keys or outside presses', () => {
   h.fire(h.find('popup'), { eventType: 'mouseDownOutside' })
   expect(keys).toEqual(['enter'])
   expect(outside).toEqual([1])
+})
+
+test('a dense popup (a submenu over its parent picker) is near-opaque on translucent windows, both themes', () => {
+  const alpha = (css: string) => Number(css.match(/[\d.]+/g)![3] ?? 1)
+  for (const variant of ['dark', 'light'] as const) {
+    // Whole-window glass: the dense float, never the frost-menu tint the parent would read through.
+    const g = materialFor(variant, 'window', 90, 90, null).glass
+    const t = themeFor(variant, 'window', false, false)
+    expect(popupGlassFill('menu', true, g, t)).toBe(g.denseFloat)
+    expect(alpha(popupGlassFill('menu', true, g, t))).toBeGreaterThanOrEqual(0.92)
+    expect(popupGlassFill('menu', true, g, t)).not.toBe(g.frostMenu)
+    // Sidebar only: the dense popover fill, likewise near-opaque.
+    const sidebarG = materialFor(variant, 'sidebar', 90).glass
+    const sidebarT = themeFor(variant, 'sidebar', false, false)
+    expect(popupGlassFill('menu', true, sidebarG, sidebarT)).toBe(sidebarT.glass.dense)
+    expect(alpha(popupGlassFill('menu', true, sidebarG, sidebarT))).toBeGreaterThanOrEqual(0.92)
+    // A tooltip keeps the same dense treatment; a plain menu keeps the frost path.
+    expect(popupGlassFill('tooltip', false, g, t)).toBe(g.denseFloat)
+    expect([g.frostMenu, g.denseFloat]).toContain(popupGlassFill('menu', false, g, t))
+  }
 })

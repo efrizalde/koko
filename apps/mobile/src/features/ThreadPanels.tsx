@@ -14,6 +14,7 @@ import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 import { limitPanelActive, recoveryTimeLabel, waitingUntil } from "../state/errorCardModel";
 import { setLimitPanelActive } from "../state/limitPanel";
+import { rememberArmedSwitch, takeArmedSwitch } from "../state/armedSwitch";
 
 const PERMISSION_NAMES: Record<string, string> = {
   supervised: "Ask before acting",
@@ -54,12 +55,26 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     fetchedAt.current = now;
     let alive = true;
     rpc("threads.target.get", { thread_id: id })
-      .then((result) => alive && setTarget(result))
+      .then((result) => {
+        rememberArmedSwitch(id, result);
+        if (alive) setTarget(result);
+      })
       .catch(() => alive && setTarget(null));
     return () => {
       alive = false;
     };
   }, [id, thread]);
+  // Leaving the thread without sending lapses its armed harness switch
+  // (#218), like Cancel; the daemon checks the arm's identity, so a pick
+  // made after reopening survives this signal. No new control: Cancel
+  // stays the one action on the panel.
+  useEffect(() => {
+    if (!id) return;
+    return () => {
+      const armedId = takeArmedSwitch(id);
+      if (armedId) void rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: armedId }).catch(() => {});
+    };
+  }, [id]);
   const panelActive = limitPanelActive(target);
   useEffect(() => {
     if (!id) return;
@@ -69,8 +84,8 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
   if (!thread || !target) return null;
   return (
     <>
-      {!!pendingNextTurn(thread, target) && <ArmedSwitch thread={thread} target={target} onApplied={setTarget} />}
-      {!!target.pending_permission_mode && <PermissionChange thread={thread} target={target} onApplied={setTarget} />}
+      {!!pendingNextTurn(thread, target) && <ArmedSwitch thread={thread} target={target} onApplied={(next) => { rememberArmedSwitch(thread.id, next); setTarget(next); }} />}
+      {!!target.pending_permission_mode && <PermissionChange thread={thread} target={target} onApplied={(next) => { rememberArmedSwitch(thread.id, next); setTarget(next); }} />}
       {panelActive && <LimitRecovery thread={thread} target={target} />}
     </>
   );

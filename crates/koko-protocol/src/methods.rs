@@ -650,6 +650,16 @@ pub struct ProvidersListResult {
     /// Configured server names only; credentials never leave the daemon.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub coordinator_mcp_servers: std::collections::BTreeMap<ProviderKind, Vec<String>>,
+    /// When this catalog was last checked (#478). A seeded last-known catalog
+    /// carries its original time, so staleness is visible, not silent.
+    /// Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// This answer is the seeded last-known catalog and a background refresh
+    /// is still running (#478): read again shortly for the fresh catalog
+    /// instead of treating the seed as final. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refreshing: bool,
 }
 method!(ProvidersList, "providers.list", Some(Scope::OrchestrationRead), ProvidersListParams, ProvidersListResult);
 
@@ -1201,6 +1211,13 @@ pub struct ThreadTargetState {
     /// an account that only follows project or global defaults).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_next_turn: bool,
+    /// Identity of this armed harness switch (#218), present only while the
+    /// stored target is another harness than the thread runs. A client that
+    /// closes the thread without sending lapses exactly this arm
+    /// (`threads.target.lapse_armed`); a newer pick mints a new identity, so
+    /// a late close signal can never cancel a pick made after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed_switch_id: Option<String>,
     /// Only the native session owned by this resolved account/configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
@@ -1231,6 +1248,20 @@ pub struct ThreadTargetState {
 }
 method!(ThreadsTargetGet, "threads.target.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadTargetState);
 method!(ThreadsTargetSet, "threads.target.set", Some(Scope::OrchestrationOperate), ThreadTargetParams, ThreadTargetState);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadTargetLapseParams {
+    pub thread_id: ThreadId,
+    /// The `armed_switch_id` the closing client saw. Anything else (a newer
+    /// pick, a same-harness pending pick, an already-sent switch) is a no-op.
+    pub armed_switch_id: String,
+}
+method!(
+    ThreadsTargetLapseArmed,
+    "threads.target.lapse_armed",
+    Some(Scope::OrchestrationOperate),
+    ThreadTargetLapseParams,
+    ThreadTargetState
+);
 method!(ThreadsPermissionsApply, "threads.permissions.apply", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Thread);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsSwitchContinueParams {
@@ -2208,8 +2239,11 @@ method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), Thre
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
 /// Params of the transient `threads.workspace_progress` notification, sent while
-/// `threads.create` prepares worktrees: before each repository and once at the
-/// end. Single-repo worktree threads send it too (`total: 1`). Not an event.
+/// a thread's worktrees are prepared: before creation starts, throttled while
+/// git reports checkout or fetch progress, and once at the end with
+/// `finished`. Single-repo worktree threads send it too (`total: 1`). Not an
+/// event; clients keep only the newest value per thread and clear it on
+/// `finished`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsWorkspaceProgress {
     pub thread_id: ThreadId,
@@ -2224,6 +2258,29 @@ pub struct ThreadsWorkspaceProgress {
     /// of `total` while it runs; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// Display name of the repository being prepared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What is happening now: `"preparing"`, `"fetching"`, `"checking-out"`,
+    /// or `"seeding"`. Absent on the final update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Percent of the current phase git has reported (0-100), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// Files or objects handled in the current phase, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_done: Option<u64>,
+    /// Files or objects the current phase will handle, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_total: Option<u64>,
+    /// Bytes transferred in the current phase, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    /// The preparation ended (success, failure, or cancellation): clear any
+    /// progress shown for this thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// Skip the rest of a thread's workspace preparation seeding
@@ -3036,6 +3093,41 @@ pub struct QueueListResult {
     /// clears the hold on the next dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<QueueBlocked>,
+    /// Threads whose queue is paused after the latest turn stopped, failed,
+    /// or hit a usage limit, until the person resumes it (`queue.resume`),
+    /// sends manually, or empties the queue. Derived by the daemon from the
+    /// latest turn's settlement and its persisted acknowledgement, so it
+    /// survives reload and restart; clients only render it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<QueueHold>,
+}
+
+/// Why a thread's queued follow-ups are paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueHoldReason {
+    Stopped,
+    Failed,
+    UsageLimit,
+}
+
+/// One thread's paused queue, naming the settled turn that paused it. The
+/// turn id is the acknowledgement key: resuming it can never acknowledge a
+/// newer turn's hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueHold {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub reason: QueueHoldReason,
+}
+
+/// Resume a paused queue: acknowledge the named settled turn and dispatch
+/// the queued follow-ups in order. A stale turn id (a newer turn settled
+/// since the client read the hold) changes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueResumeParams {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
 }
 
 /// One queued message the daemon is holding, and why, in words for the row.
@@ -3085,6 +3177,7 @@ method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
+method!(QueueResume, "queue.resume", Some(Scope::OrchestrationOperate), QueueResumeParams, Empty);
 
 /// Take (or renew) an edit lock on one queued follow-up. Each edit session
 /// carries its own `session_id`; the daemon binds the lock to the calling
@@ -4978,9 +5071,19 @@ method!(GitStatusMethod, "git.status", Some(Scope::OrchestrationRead), GitStatus
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogParams {
     pub thread_id: ThreadId,
-    /// Newest commits to return. Defaults to 30, capped at 200.
+    /// Newest commits to return. Defaults to 30, capped at 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Matching commits to skip before the page, for paging older history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Walk every branch, remote, and tag instead of only HEAD's history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_branches: bool,
+    /// Search message text, author, or hash prefix. Graph lanes keep
+    /// their unfiltered context; only matching commits are returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {
@@ -4989,6 +5092,33 @@ pub struct GitLogEntry {
     /// Author date, RFC 3339.
     pub date: String,
     pub subject: String,
+    /// Parent hashes, first parent first; empty for a root commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    /// Branch, remote, and tag labels on this commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// The full commit message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// This commit's lane in the branch graph.
+    #[serde(default)]
+    pub lane: u32,
+    /// Lanes merging into this commit from above, its own included when claimed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incoming: Vec<u32>,
+    /// Lanes passing straight through this row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<u32>,
+    /// Lanes leaving toward the parents, first parent first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outgoing: Vec<u32>,
+    /// Lanes this row's graph spans.
+    #[serde(default)]
+    pub lane_count: u32,
+    /// HEAD points at this commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_head: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogResult {
@@ -4997,6 +5127,9 @@ pub struct GitLogResult {
     /// The branch these commits belong to, when HEAD names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Another page of matching commits follows this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_more: bool,
 }
 method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogResult);
 
@@ -8374,6 +8507,7 @@ registry!(
     AccountsRemove,
     ThreadsTargetGet,
     ThreadsTargetSet,
+    ThreadsTargetLapseArmed,
     ThreadsPermissionsApply,
     ThreadsSwitchContinue,
     HarnessUpdatesList,
@@ -8456,6 +8590,7 @@ registry!(
     QueueRemove,
     QueueMove,
     QueueMerge,
+    QueueResume,
     QueueEditLock,
     QueueEditUnlock,
     ThreadsPinsSet,

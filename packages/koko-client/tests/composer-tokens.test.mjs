@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStructuredTextParts, nextAttachmentLabel } from "../src/composerTokens.ts";
+import { buildStructuredTextParts, nextAttachmentLabel, nextPastedLabel } from "../src/composerTokens.ts";
 
 const attachment = (id) => ({ type: "attachment", asset_id: id, name: `${id}.png`, media_type: "image/png", size: 1 });
 
@@ -9,6 +9,12 @@ test("a mentioned attachment rides right after its first inline label", () => {
     { token: "@image1", part: attachment("a") },
     { token: "@image2", part: attachment("b") },
   ];
+  const pasted = { type: "attachment", asset_id: "p", name: "pasted-text.txt", media_type: "text/plain", size: 8 };
+  assert.deepEqual(buildStructuredTextParts("explain @pasted1 please", new Set(), [], [], [{ token: "@pasted1", part: pasted }]), [
+    { type: "text", text: "explain @pasted1" },
+    pasted,
+    { type: "text", text: " please" },
+  ]);
   const parts = buildStructuredTextParts("use @image1 as bg, @image2 as logo; keep @image1 soft. not @image10", new Set(), [], [], references);
   assert.deepEqual(parts, [
     { type: "text", text: "use @image1" },
@@ -22,6 +28,8 @@ test("a mentioned attachment rides right after its first inline label", () => {
 test("attachment labels fill the first free number per kind", () => {
   assert.equal(nextAttachmentLabel("image/png", ["image1", "image3"]), "image2");
   assert.equal(nextAttachmentLabel("application/pdf", ["image1"]), "file1");
+  assert.equal(nextPastedLabel(["pasted1", "pasted3"]), "pasted2");
+  assert.equal(nextPastedLabel([]), "pasted1");
 });
 
 import { createComposerMentionReference, structuredSegments } from "../src/composerTokens.ts";

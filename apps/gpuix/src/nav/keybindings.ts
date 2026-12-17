@@ -8,14 +8,19 @@
 // chord string or null for explicitly unbound) so the settings recorder
 // (#35) has one store to write. A chord reads `mod+shift+q`, `alt+q`, or a
 // bare printable key like `q`; `mod` is ⌘ on macOS and Ctrl elsewhere, as
-// every other shortcut in the app.
+// every other shortcut in the app. `ctrl` is the exception: literal Control
+// on every platform, for the reasoning-effort pair (#494), whose shipped
+// chords must leave ⌘, (Settings) and the zoom chords free on macOS too.
 import { useSyncExternalStore } from 'react'
 import { load, save } from '../shell/persist.ts'
-import { isOtherCommand, isPrimary, type KeyMods } from '../platform/keys.ts'
+import { isMacKeys, type KeyMods } from '../platform/keys.ts'
 
 export interface Chord {
   key: string
+  /** The platform primary: ⌘ on macOS, Ctrl elsewhere. */
   mod: boolean
+  /** Literal Control on every platform; off macOS it is the same key as `mod`. */
+  ctrl: boolean
   alt: boolean
   shift: boolean
 }
@@ -63,44 +68,82 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
 ]
 
+/** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period
+ *  raises by one step on every platform, so ⌘, keeps Settings and the zoom
+ *  chords stay free. The composer handler (`Composer.tsx`) owns the surface
+ *  guards; the pair is listed and rebindable like every other command, and a
+ *  shipped default yields to an explicit binding on the same chord. */
+export const EFFORT_COMMANDS: readonly BindableCommand[] = [
+  { id: 'lower-reasoning-effort', label: 'Lower reasoning effort', defaultChord: 'ctrl+shift+,', context: 'Composer' },
+  { id: 'raise-reasoning-effort', label: 'Raise reasoning effort', defaultChord: 'ctrl+shift+.', context: 'Composer' },
+]
+
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
-/** Parse `mod+shift+q` / `alt+q` / `q`; null when the string names no chord. */
+/**
+ * The key a chord names, from a typed character: Shift turns the comma key
+ * into `<` and the period key into `>` on many layouts, so both spellings
+ * name the same key and the pair stays distinguishable (#494). Without
+ * Shift, `<` and `>` are their own keys (some layouts type them bare).
+ */
+export function chordKeyName(key: string, shift: boolean): string {
+  const name = key.toLowerCase()
+  if (!shift) return name
+  return name === '<' ? ',' : name === '>' ? '.' : name
+}
+
+/** Parse `mod+shift+q` / `ctrl+shift+,` / `alt+q` / `q`; null when the string names no chord. */
 export function parseChord(text: string | null | undefined): Chord | null {
   if (!text) return null
   const parts = text.toLowerCase().split('+').map((part) => part.trim()).filter(Boolean)
   if (!parts.length) return null
-  const key = parts[parts.length - 1]!
   const mods = parts.slice(0, -1)
   if (mods.some((mod) => !['mod', 'cmd', 'ctrl', 'alt', 'shift'].includes(mod))) return null
-  if (['mod', 'cmd', 'ctrl', 'alt', 'shift'].includes(key)) return null
+  const rawKey = parts[parts.length - 1]!
+  if (['mod', 'cmd', 'ctrl', 'alt', 'shift'].includes(rawKey)) return null
+  const shift = mods.includes('shift')
   return {
-    key,
-    mod: mods.some((mod) => mod === 'mod' || mod === 'cmd' || mod === 'ctrl'),
+    key: chordKeyName(rawKey, shift),
+    mod: mods.some((mod) => mod === 'mod' || mod === 'cmd'),
+    ctrl: mods.includes('ctrl'),
     alt: mods.includes('alt'),
-    shift: mods.includes('shift'),
+    shift,
   }
 }
 
 export function formatChord(chord: Chord): string {
-  return [...(chord.mod ? ['mod'] : []), ...(chord.alt ? ['alt'] : []), ...(chord.shift ? ['shift'] : []), chord.key].join('+')
+  return [...(chord.mod ? ['mod'] : []), ...(chord.ctrl ? ['ctrl'] : []), ...(chord.alt ? ['alt'] : []), ...(chord.shift ? ['shift'] : []), chord.key].join('+')
 }
 
-/** Whether a key event is exactly this chord: modifiers exact, the other command key never held. */
-export function chordMatches(chord: Chord, event: { key?: string | null; modifiers?: KeyMods }): boolean {
+/**
+ * Whether two chords are the same press on this platform. Off macOS `mod`
+ * and `ctrl` are both the Control key, so a shipped `ctrl+shift+,` and a
+ * binding recorded there as `mod+shift+,` are one chord; on macOS ⌘ and ⌃
+ * stay distinct.
+ */
+export function sameChord(a: Chord, b: Chord): boolean {
+  if (a.key !== b.key || a.alt !== b.alt || a.shift !== b.shift) return false
+  return isMacKeys() ? a.mod === b.mod && a.ctrl === b.ctrl : (a.mod || a.ctrl) === (b.mod || b.ctrl)
+}
+
+/** Whether a key event is exactly this chord: modifiers exact, no extra command key held. */
+export function chordMatches(chord: Chord, event: { key?: string | null; keyChar?: string | null; modifiers?: KeyMods }): boolean {
   const m = event.modifiers
-  if ((event.key ?? '').toLowerCase() !== chord.key) return false
-  if (isOtherCommand(m)) return false
-  return isPrimary(m) === chord.mod && !!m?.alt === chord.alt && !!m?.shift === chord.shift
+  if (!!m?.alt !== chord.alt || !!m?.shift !== chord.shift) return false
+  if (isMacKeys() ? !!m?.cmd !== chord.mod || !!m?.ctrl !== chord.ctrl : !!m?.ctrl !== (chord.mod || chord.ctrl) || !!m?.cmd) return false
+  // The reported key and the typed character can disagree on a shifted
+  // punctuation key (`,` against `<`); either spelling names the key.
+  return [event.key, event.keyChar].some((name) => !!name && chordKeyName(name, chord.shift) === chord.key)
 }
 
 /** The chord as key caps for `Kbd` (macOS glyphs; converted off macOS there). */
 export function chordCaps(chord: Chord): string[] {
   return [
     ...(chord.mod ? ['⌘'] : []),
+    ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
     chord.key.length === 1 ? chord.key.toUpperCase() : chord.key,
@@ -143,8 +186,7 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
 
 /** The built-in a chord collides with, if any. */
 export function builtinCollision(chord: Chord): string | null {
-  const text = formatChord(chord)
-  return BUILTIN_CHORDS.find((builtin) => builtin.chord === text)?.label ?? null
+  return BUILTIN_CHORDS.find((builtin) => sameChord(parseChord(builtin.chord)!, chord))?.label ?? null
 }
 
 const FUNCTION_KEY = /^f([1-9]|1[0-9]|2[0-4])$/
@@ -166,22 +208,38 @@ export interface ChordVerdict {
  */
 export function validateChord(chord: Chord): ChordVerdict {
   if (MODIFIER_KEYS.has(chord.key)) return { ok: false, error: 'Press a key with the modifier, not the modifier alone.' }
-  if (!chord.mod && !chord.alt && !FUNCTION_KEY.test(chord.key)) {
+  if (!chord.mod && !chord.ctrl && !chord.alt && !FUNCTION_KEY.test(chord.key)) {
     return { ok: false, error: chord.key.length === 1
       ? `That would stop “${chord.key.toUpperCase()}” from typing. Add a modifier, or use a function key.`
       : 'Add a modifier, or use a function key.' }
   }
-  if (!chord.mod && chord.alt && chord.key.length === 1) {
+  if (!chord.mod && !chord.ctrl && chord.alt && chord.key.length === 1) {
     return { ok: true, warning: `Alt+${chord.key.toUpperCase()} types a character on some keyboard layouts. This binding would take that keystroke instead.` }
   }
   return { ok: true }
 }
 
-/** The chord a key event records, or null for a modifier press or the other command key. */
+/**
+ * The chord a key event records, or null for a modifier press or the
+ * Windows / Super key off macOS (the shell keeps it). On macOS ⌘ records
+ * as `mod` and ⌃ as literal `ctrl`, so the effort pair re-records as
+ * itself; off macOS Control is the primary and records as `mod`, which
+ * `sameChord` still reads as the shipped `ctrl` chord there. A shifted
+ * comma or period records under its unshifted name (`chordKeyName`).
+ */
 export function chordFromEvent(event: { key?: string | null; modifiers?: KeyMods }): Chord | null {
-  const key = (event.key ?? '').toLowerCase()
-  if (!key || MODIFIER_KEYS.has(key) || isOtherCommand(event.modifiers)) return null
-  return { key, mod: isPrimary(event.modifiers), alt: !!event.modifiers?.alt, shift: !!event.modifiers?.shift }
+  const raw = (event.key ?? '').toLowerCase()
+  if (!raw || MODIFIER_KEYS.has(raw)) return null
+  const m = event.modifiers
+  if (!isMacKeys() && m?.cmd) return null
+  const shift = !!m?.shift
+  return {
+    key: chordKeyName(raw, shift),
+    mod: isMacKeys() ? !!m?.cmd : !!m?.ctrl,
+    ctrl: isMacKeys() ? !!m?.ctrl : false,
+    alt: !!m?.alt,
+    shift,
+  }
 }
 
 /**
@@ -258,7 +316,7 @@ export function commandChord(id: string): Chord | null {
 
 /** Bind (or, with null, explicitly unbind) a command. The recorder (#35) writes through here. */
 export function setCommandBinding(id: string, chord: string | null) {
-  bindings = { ...bindings, [id]: chord ? formatChord(parseChord(chord) ?? { key: chord, mod: false, alt: false, shift: false }) : null }
+  bindings = { ...bindings, [id]: chord ? formatChord(parseChord(chord) ?? { key: chord, mod: false, ctrl: false, alt: false, shift: false }) : null }
   save('koko.keybindings', bindings)
   emit()
 }
@@ -294,8 +352,21 @@ export function resetAllBindings() {
 
 /** Another bindable command already holding this chord, if any. */
 export function conflictingCommand(id: string, chord: Chord): BindableCommand | null {
-  const text = formatChord(chord)
-  return BINDABLE_COMMANDS.find((command) => command.id !== id && commandChord(command.id) && formatChord(commandChord(command.id)!) === text) ?? null
+  return BINDABLE_COMMANDS.find((command) => command.id !== id && commandChord(command.id) && sameChord(commandChord(command.id)!, chord)) ?? null
+}
+
+/**
+ * A command the person explicitly bound to the chord this event presses,
+ * other than the named commands: a shipped default yields to it (#494), so
+ * a binding made before a default existed keeps its chord. Defaults never
+ * claim through here; only the person's own bindings do.
+ */
+export function customChordClaim(event: { key?: string | null; keyChar?: string | null; modifiers?: KeyMods }, except: readonly string[]): BindableCommand | null {
+  return BINDABLE_COMMANDS.find((command) => {
+    if (except.includes(command.id) || !isCustomized(command.id)) return false
+    const chord = commandChord(command.id)
+    return !!chord && chordMatches(chord, event)
+  }) ?? null
 }
 
 /** Move a chord to `id`: the command that held it becomes unassigned. */
@@ -322,12 +393,11 @@ export interface ChordOwners {
  * means the chord is unassigned and free to record.
  */
 export function chordOwners(chord: Chord): ChordOwners {
-  const text = formatChord(chord)
   return {
     commands: BINDABLE_COMMANDS
-      .filter((command) => commandChord(command.id) && formatChord(commandChord(command.id)!) === text)
+      .filter((command) => commandChord(command.id) && sameChord(commandChord(command.id)!, chord))
       .map((command) => ({ command, custom: isCustomized(command.id) })),
-    builtins: BUILTIN_CHORDS.filter((builtin) => builtin.chord === text).map((builtin) => builtin.label),
+    builtins: BUILTIN_CHORDS.filter((builtin) => sameChord(parseChord(builtin.chord)!, chord)).map((builtin) => builtin.label),
   }
 }
 
@@ -336,7 +406,10 @@ export function searchCommands(query: string): BindableCommand[] {
   if (!needle) return [...BINDABLE_COMMANDS]
   return BINDABLE_COMMANDS.filter((command) => {
     const chord = commandChord(command.id)
-    const haystack = [command.label, command.context, chord ? formatChord(chord) : 'unassigned'].join(' ').toLowerCase()
+    // A literal-Control chord also answers to its `mod` spelling, the way it
+    // records off macOS.
+    const spellings = chord ? [formatChord(chord), formatChord(chord).replace('ctrl+', 'mod+')] : ['unassigned']
+    const haystack = [command.label, command.context, ...spellings].join(' ').toLowerCase()
     return needle.split(/\s+/).every((word) => haystack.includes(word))
   })
 }

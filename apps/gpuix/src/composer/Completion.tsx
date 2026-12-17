@@ -71,7 +71,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { copyKey, copySkillHere, isCopying, useCopies } from './copyHere.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
-import { removalEdit, standingTokens, type Range } from './attached.ts'
+import { attachmentQuery, inPromptOrder, removalEdit, standingTokens, type Range } from './attached.ts'
 import { getState, localClient, machineOfProjectId, ownProjectId, projectClientOrNull, threadClientOrNull, useApp } from '../state.ts'
 import { useMachineLive } from '../machines/away.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -241,7 +241,8 @@ export function useCompletion({
   const scope = useMemo(() => (mention ? parseMentionQuery(mention.query) : null), [mention])
   const term = scope ? scope.term : null
   const mentionKey = mention ? `@${mention.start}` : null
-  const filter: MentionFilter = scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
+  const attachmentsOnly = attachmentQuery(mention?.query ?? null)
+  const filter: MentionFilter = attachmentsOnly ? 'all' : scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
   // The directory picker behind the Folders chip: the folder being browsed, rooted at the project (or the thread's
   // worktree). A new `@` starts back at the root; drilling never attaches, only the picker's Use row does.
   const [browse, setBrowse] = useState<{ key: string; dir: string }>({ key: '', dir: '' })
@@ -497,12 +498,13 @@ export function useCompletion({
         plugin: rankSkills(skills, term, 12, 'plugin').map((s) => ({ id: `plugin:${s.path}`, type: 'plugin' as const, skill: s })),
       }
       if (filter !== 'all') return byKind[filter]
-      const attached: Item[] = attachments
+      const attached = attachments
         .filter((a) => a.part.type === 'attachment')
         .map((a) => ({ label: a.token.slice(1), name: a.part.type === 'attachment' ? a.part.name : '', mediaType: a.part.type === 'attachment' ? a.part.media_type : '' }))
         .map((a) => ({ ...a, title: attachmentViews?.get(a.label)?.title ?? a.name, preview: attachmentViews?.get(a.label)?.preview ?? null }))
-        .filter((a) => fuzzyScore(a.label, term) != null || fuzzyScore(a.name, term) != null)
+        .filter((a) => attachmentsOnly || fuzzyScore(a.title, term) != null || fuzzyScore(a.label, term) != null || fuzzyScore(a.name, term) != null)
         .map((a) => ({ id: `attachment:${a.label}`, type: 'attachment' as const, ...a }))
+      if (attachmentsOnly) return inPromptOrder(text, attached)
       // A few of each kind; when only one kind matches, all of it.
       const filled = MENTION_KINDS.filter((kind) => byKind[kind].length > 0).length + (attached.length ? 1 : 0)
       const cap = filled > 1 ? MENTION_ALL_PER_KIND : Infinity
@@ -522,12 +524,12 @@ export function useCompletion({
     ].sort((a, b) => a.score - b.score || a.kind - b.kind).slice(0, 16)
     const first = ranked[0]?.kind ?? 0
     return [...ranked.filter((row) => row.kind === first), ...ranked.filter((row) => row.kind !== first)].map(({ item }) => item).concat(elsewhere)
-  }, [mention, term, filter, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
+  }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
   const wants = (kind: MentionKind) => filter === 'all' || filter === kind
   const pullsLoading = !!hash && pullList.key !== pullKey
-  const loading = hash
+  const loading = attachmentsOnly ? false : hash
     ? pullsLoading
     : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
@@ -541,7 +543,7 @@ export function useCompletion({
     : mention && term !== null
       ? loading
         ? 'Searching…'
-        : mentionEmptyText(filter, term, !!projectId)
+        : attachmentsOnly ? 'No attachments in this draft' : mentionEmptyText(filter, term, !!projectId)
       : loading
         ? 'Loading agent skills…'
         : skill
@@ -573,12 +575,12 @@ export function useCompletion({
     ...listed.flatMap((item) => { const token = tokenOf(item); return token ? [token] : [] }),
   ])]
   const attachedIds = useMemo(() => {
-    if (listed.length === 0) return EMPTY_IDS
+    if (!listed.length || attachmentsOnly) return EMPTY_IDS
     const standing = standingTokens(text, knownTokens(), trigger)
     return new Set(listed.filter((item) => { if (item.type === 'folder' && item.browse && item.browse !== 'use') return false; const token = tokenOf(item); return !!token && standing.has(token) }).map((item) => item.id))
   },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [listed, text, mention?.start, skill?.start, slash?.start, hash?.start, caret, mentionRefs, threadRefs, pullRefs, mentioned, picked, attachments])
+    [listed, attachmentsOnly, text, mention?.start, skill?.start, slash?.start, hash?.start, caret, mentionRefs, threadRefs, pullRefs, mentioned, picked, attachments])
 
   // The @ list leads with what the draft already carries, as one group (#246). The highlight still starts where it did: on the
   // first row of the unsorted list, wherever that row moved to.
@@ -835,7 +837,7 @@ export function useCompletion({
       grouped={!mention || filter === 'all'}
       attached={attachedIds}
       attachedCount={attachedCount}
-      chips={mention ? chips : []}
+      chips={mention && !attachmentsOnly ? chips : []}
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
@@ -1117,6 +1119,7 @@ function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: 
   const t = useTheme()
   const tail = (text: string, mono = false) => <Label color={muted(t, mono ? 0.4 : 0.45)} size={13} truncate style={{ flexShrink: 0, maxWidth: '38%' }} {...(mono ? { font: FONT_MONO } : {})}>{text}</Label>
   switch (item.type) {
+    case 'attachment': return tail('@' + item.label, true)
     case 'thread': {
       const age = threadAgeLabel(item.thread.updated_at)
       return tail(age ? `${threadAgentLabel(item.thread)} · ${age}` : threadAgentLabel(item.thread))
