@@ -2,6 +2,26 @@
 
 Base 5b94fa01 with concurrent packaging, Mermaid and transcript edits left in place. Node 24.22.1, Bun 1.4.4. The installed CLI reports 0.2.8, the checkout 0.2.7. Installed daemon measurements cannot establish a checkout speedup. No production daemon was restarted. All times below are milliseconds unless stated otherwise.
 
+## Correction to the streaming results
+
+The original 8.4–13.0 FPS samples did not check whether the release dialog was open. Do not use them as the baseline for ordinary chat or evidence of a DirectX bug. The same fresh-profile launch reproduced a visible dialog and 13.2 display changes/s, with p95 150.3 ms, render p95 25.0 ms and layout p95 17.2 ms. A control with the version already recorded reached 57.7/s and p95 16.8 ms. System load and display cadence varied.
+
+The device ID was the only other saved preference in the reproduction. It was written before the delayed release check, making first launch look like an upgrade. The desktop now records the version on an empty profile before connecting. Existing installations still run the delayed upgrade check, including older profiles that have no version marker. The new startup check reads preferences synchronously and writes on first install. This does not fix an already-open dialog or change how ordinary returning profiles render.
+
+Run `bun perf/audit-stream.ts` from apps/gpuix with KOKO_PRESENTMON set as described below. The default uses a new empty profile. Use `--upgrade` to seed an old version and wait for the dialog before sampling. The benchmark checks the saved marker and final dialog state. Six successful fresh launches after the fix had no release dialog. Two launches during an unrelated, incomplete workRun edit failed before rendering and were retried.
+
+| Fresh launch after fix, six trials | Median | Range |
+|---|---:|---:|
+| PresentMon display changes/s | 59.5 | 45.9–66.4 |
+| Display interval p95, ms | 33.4 | 33.36–33.43 |
+| Shell ready, ms | 3,576 | 2,891–4,602 |
+| Last marker delay, ms | 658 | 640–698 |
+| Process CPU time, seconds | 3.30 | 2.89–3.86 |
+
+The trace includes 8 ms and 17 ms intervals even though Windows reported 60 Hz during a separate check. Rates above 60 are trace estimates. The display did not sustain a 16.7 ms frame budget. These six runs include three with additional upgrade-only diagnostic code that did not execute on fresh launch. End working sets were 279–287 MB. Each sample covers a short stream and cannot establish long-session behavior.
+
+The two upgrade checks reached 49.6 and 11.3 changes/s with display p95 of 50 and 267 ms respectively. The latter recorded layout p95 of 98 ms. Profiling the dialog without its 36 links reduced layout p95 to 8.5 ms in one diagnostic run. Keeping the links and caching the viewport gave inconsistent results, including incorrect scroll bounds in one experiment. No visual or caching experiment shipped. The next renderer test should isolate repeated link layout during real upgrades, checking wrapped text, scrolling, zoom, focus and window resizing.
+
 ## Findings ranked by impact
 
 1. **Provider retries, confirmed in this conversation.** Twelve retry notices in the local event store through the initial inspection. Seven reported serverOverloaded, five reported responseStreamDisconnected. Eleven carried the explicit model capacity message, one reported Windows connection reset 10054. The Codex driver forwards willRetry notices. These are upstream errors. The shared live and restored transcript now distinguishes capacity from a broken link, preserving retry counts without displaying raw error details. No automatic model change or duplicate send.
