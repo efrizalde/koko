@@ -52,6 +52,7 @@ mod idle_compaction;
 pub(crate) mod image_capability;
 pub(crate) mod image_validation;
 pub(crate) mod inbound;
+mod keep_awake_work;
 mod lead;
 mod lead_git;
 mod lead_proposals;
@@ -16435,5 +16436,6 @@ for line in sys.stdin:
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
     include!("orchestrator/harness_switch_tests.rs");
+    include!("orchestrator/keep_awake_work_tests.rs");
     include!("orchestrator/queue_hold_tests.rs");
 }
