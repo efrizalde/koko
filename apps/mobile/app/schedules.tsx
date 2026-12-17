@@ -6,7 +6,7 @@ import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Alert, FlatList, RefreshControl, View } from "react-native";
 import { problemFor, useMachineView } from "../src/state/runtime";
-import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList } from "../src/state/schedules";
+import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";
 import { groupByMachine, scheduleRow, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { ListRow, SectionHeader, type SwipeAction } from "../src/ui/List";
@@ -85,6 +85,7 @@ function ScheduleRow({ schedule, keeper, project, last }: { schedule: ListedSche
   return (
     <ListRow
       title={schedule.name}
+      meta={row.unseenFailed ? `${row.unseenFailed} unseen` : undefined}
       subtitle={subtitle}
       subtitleLines={2}
       preview={row.detail || undefined}
@@ -96,7 +97,7 @@ function ScheduleRow({ schedule, keeper, project, last }: { schedule: ListedSche
         )
       }
       dimmed={schedule.unavailable}
-      label={[schedule.name, subtitle, row.detail].filter(Boolean).join(", ")}
+      label={[schedule.name, subtitle, row.detail, row.unseenFailed ? `${row.unseenFailed} unseen failed ${row.unseenFailed === 1 ? "run" : "runs"}` : ""].filter(Boolean).join(", ")}
       onPress={() => openEditor(schedule)}
       menu={menu}
       menuTitle={schedule.name}
@@ -118,8 +119,11 @@ export default function SchedulesScreen() {
   useFocusEffect(
     useCallback(() => {
       void loadSchedules(machines);
+      // Live changes from each keeping machine update rows in place while the list is open.
+      const unwatch = watchSchedules(machines);
       // Read again when a machine comes or goes, not on every change of the view.
       // eslint-disable-next-line react-hooks/exhaustive-deps
+      return unwatch;
     }, [reachable]),
   );
 

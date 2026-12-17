@@ -127,3 +127,36 @@ test("a toggle made while the saved list loads merges instead of replacing it", 
     { kind: "claude-code", id: "haiku" },
   ]);
 });
+
+const { favoriteEntries, removeFavoriteModel } = await import("../src/state/favoriteModelsModel.ts");
+
+test("favorites from other agents and accounts resolve, unavailable ones stay listed", () => {
+  const agents = [
+    { kind: "claude-code", display_name: "Claude Code", available: true, instances: ["default", "work"], models: [{ id: "opus", display_name: "Opus" }] },
+    { kind: "codex", display_name: "Codex", available: false, unavailable_reason: "Codex is not installed", instances: ["default"], models: [{ id: "gpt-5.5", display_name: "GPT-5.5" }] },
+  ];
+  const favorites = [
+    { kind: "claude-code", id: "opus", instance: "work", effort: "high" },
+    { kind: "codex", id: "gpt-5.5" },
+    { kind: "claude-code", id: "gone-model" },
+    { kind: "claude-code", id: "opus", instance: "deleted-account" },
+    { kind: "other-agent", id: "mystery" },
+  ];
+  const entries = favoriteEntries(favorites, agents);
+  assert.deepEqual(entries.map((e) => [e.favorite.id, e.available]), [
+    ["opus", true],
+    ["gpt-5.5", false],
+    ["gone-model", false],
+    ["opus", false],
+    ["mystery", false],
+  ]);
+  assert.equal(entries[0].row.display_name, "Opus");
+  assert.equal(entries[0].agent.display_name, "Claude Code");
+  assert.match(entries[1].unavailableReason, /not installed/);
+  assert.match(entries[2].unavailableReason, /no longer listed/);
+  assert.match(entries[3].unavailableReason, /Account/);
+  assert.match(entries[4].unavailableReason, /not on this computer/);
+  // Unstarring works for any agent's favorite and leaves the rest in order.
+  assert.deepEqual(removeFavoriteModel(favorites, favorites[1]).map((f) => f.id), ["opus", "gone-model", "opus", "mystery"]);
+  assert.deepEqual(removeFavoriteModel(favorites, favorites[0]).length, 4);
+});

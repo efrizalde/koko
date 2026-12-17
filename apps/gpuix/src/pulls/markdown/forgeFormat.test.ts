@@ -92,3 +92,26 @@ describe('forgeFormat', () => {
     expect(out).toContain('> [!WARNING]\n> **Watch out**\n>\n> First line  \n> Second line')
   })
 })
+
+describe('commit references stand alone', () => {
+  const url = 'https://github.com/acme/api/pull/1'
+  test('UUIDs, filenames, paths, tags, ranges, and emails do not link', () => {
+    const input = [
+      'id 123e4567-e89b-12d3-a456-426614174000 and file deadbeef.png',
+      'path abcdef01/index.ts and tag deadbeef-rc1',
+      'range deadbeef..cafebabe and mail deadbeef@example.com',
+      'windows abcdef01\\index.ts stays plain',
+    ].join('\n')
+    const out = formatForgeMarkdown(input, { url })
+    expect(out).not.toContain('/commit/')
+    expect(out).toContain('123e4567-e89b-12d3-a456-426614174000')
+    expect(out).toContain('deadbeef.png')
+  })
+  test('standalone short and full references still link, sentence period aside', () => {
+    const full = 'a'.repeat(0) + '0123456789abcdef0123456789abcdef01234567'
+    const out = formatForgeMarkdown(`Fixed in abc1234. See (${full}), or "abc1234" next.`, { url })
+    expect(out).toContain('[`abc1234`](https://github.com/acme/api/commit/abc1234).')
+    expect(out).toContain(`([\`0123456\`](https://github.com/acme/api/commit/${full})),`)
+    expect(out).toContain('"[`abc1234`](https://github.com/acme/api/commit/abc1234)"')
+  })
+})

@@ -108,7 +108,7 @@ export interface ComposerData {
    * touching it would fold under the edit, so merge actions wait for it. */
   queuedEditing: Record<ThreadId, string>
   /** The branches of a project's checkout; `machineId` is unset for the machine the user is at. `fetching` while the remotes are fetched. */
-  branches: { projectId: ProjectId; machineId?: MachineId | undefined; result: GitBranchesResult; fetching?: boolean } | null
+  branches: { projectId: ProjectId; machineId?: MachineId | undefined; result: GitBranchesResult; fetching?: boolean; failed?: boolean } | null
   draft: DraftChoices
   favorites: FavoriteModel[]
   recents: Record<string, string[]>
@@ -981,7 +981,7 @@ function adoptNewChat(paneId: string, from: ThreadId, to: ThreadId, sendId: stri
 
 /** Lists the branches at once (local, then remote-tracking), then again after fetching every remote. */
 export async function loadBranches(projectId: ProjectId, machineId?: MachineId) {
-  const empty = { projectId, machineId, result: { current: null, branches: [] } }
+  const empty = { projectId, machineId, result: { current: null, branches: [] }, failed: true }
   // A project only an offline machine has: the branch chip waits with no branches instead of failing.
   const pick = () => (machineId ? clientFor(machineId) : projectClient(projectId))
   const client = (() => { try { return need(pick()) } catch { return null } })()

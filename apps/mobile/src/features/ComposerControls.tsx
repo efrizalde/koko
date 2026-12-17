@@ -51,7 +51,7 @@ import {
   type ModelChoice,
 } from "../../../../packages/koko-client/src/models";
 import { useFavoriteModels } from "../state/favoriteModels";
-import { favoriteRowsInOrder } from "../state/favoriteModelsModel";
+import { favoriteEntries, favoriteRowsInOrder, type FavoriteEntry } from "../state/favoriteModelsModel";
 import { onlyFullAccess, permissionLockNote } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
 
@@ -265,7 +265,7 @@ export function ComposerOptions({
   const idle = !thread || thread.status === "idle" || thread.status === "failed";
   // A provider subagent's harness and model belong to its parent.
   const canSwitchAgent = !thread?.subagent && idle;
-  const { favorites, toggleFavorite } = useFavoriteModels();
+  const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
   // The account menu reads the accounts list for identity and sign-in state;
   // listing probes each account, so it loads once when the sheet opens.
   const { accounts: accountSummaries } = useAccounts();
@@ -293,6 +293,18 @@ export function ComposerOptions({
   });
   const otherChoices = visibleModels.filter((choice) => !favoriteChoices.includes(choice));
   const searching = modelQuery.trim().length > 0;
+  // Favorites pinned under another agent or account: listed with their agent named, choosable in
+  // one tap, and kept visible (marked unavailable) when their agent, account, or model is gone.
+  const crossFavorites = favoriteEntries(favorites, providers).filter(
+    (entry) => entry.favorite.kind !== kind || (entry.favorite.instance ?? "default") !== instance,
+  );
+  const shownCrossFavorites = searching
+    ? crossFavorites.filter((entry) =>
+        `${entry.row?.display_name ?? entry.favorite.id} ${entry.agent?.display_name ?? entry.favorite.kind}`
+          .toLowerCase()
+          .includes(modelQuery.trim().toLowerCase()),
+      )
+    : crossFavorites;
   // One harness can route the same model name through several backends.
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
   const catalogEfforts =
@@ -407,6 +419,88 @@ export function ComposerOptions({
         Keyboard.dismiss();
       }
     });
+  };
+  /** One tap on a favorite from another agent or account: agent, account, model, effort, and speed together. */
+  const chooseFavorite = (entry: FavoriteEntry) => {
+    if (!entry.available || !entry.agent || !entry.row || busy || !canSwitchAgent) return;
+    const target = providers.find((item) => item.kind === entry.favorite.kind);
+    if (!target) return;
+    const inst = entry.favorite.instance ?? "default";
+    const row = findModel(target.models ?? [], entry.row.id) ?? entry.row;
+    const speedVariant = favoriteSpeedVariant(row, row.id, entry.favorite);
+    const offered = (speedVariant?.efforts?.length ? speedVariant.efforts : row.efforts) ?? [];
+    const stored = favoriteEffort(entry.favorite, offered);
+    const chosenModel = speedVariant?.id ?? row.id;
+    const chosenEffort = stored ?? speedVariant?.default_effort ?? row.default_effort ?? "";
+    const permission = target.supported_permission_modes.includes(mode) ? mode : target.supported_permission_modes[0] ?? "supervised";
+    if (!thread) {
+      setDraft({
+        provider: target.kind,
+        instance: inst,
+        model: chosenModel,
+        effort: chosenEffort,
+        ...(onlyFullAccess(target) ? {} : { permission }),
+      });
+      setModelQuery("");
+      return;
+    }
+    void act(async () => {
+      if (coordinator)
+        await switchCoordinator({
+          provider: { kind: target.kind, instance: inst },
+          model: chosenModel,
+          ...(chosenEffort ? { effort: chosenEffort } : {}),
+          permission_mode: permission,
+        });
+      else {
+        await rpc("threads.target.set", {
+          thread_id: thread.id,
+          target: { provider: { kind: target.kind, instance: inst }, model: chosenModel, effort: chosenEffort },
+          inherit_account: false,
+        });
+        await Promise.all([refresh(), loadThread(thread.id)]);
+      }
+      showToast(`Switch to ${target.display_name} on send`);
+    });
+    setModelQuery("");
+  };
+  const crossFavoriteRow = (entry: FavoriteEntry) => {
+    const title = entry.row?.display_name ?? entry.favorite.id;
+    const inst = entry.favorite.instance ?? "default";
+    const detail = [
+      entry.agent?.display_name ?? providerDisplayName(entry.favorite.kind),
+      inst !== "default" ? accountLabel(inst, false) : null,
+      entry.favorite.effort ? effortWord(entry.favorite.effort) : null,
+      entry.favorite.speed ? "Fast" : null,
+      entry.unavailableReason ?? (!canSwitchAgent ? "Finish or stop the current turn to switch agents" : null),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <ListRow
+        key={`${entry.favorite.kind}/${inst}/${entry.favorite.id}`}
+        title={title}
+        subtitle={detail || undefined}
+        leading={<ProviderMark kind={entry.favorite.kind} size={22} />}
+        disabled={busy || !entry.available || !canSwitchAgent}
+        dimmed={!entry.available}
+        label={`${title}, favorite on ${detail}`}
+        onPress={() => chooseFavorite(entry)}
+        trailing={
+          <Tap
+            label={`Unstar ${title}`}
+            selected
+            disabled={busy}
+            feedback="none"
+            hitSlop={8}
+            onPress={() => removeFavorite(entry.favorite)}
+            style={{ width: 36, height: 44, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name="star.fill" size={19} color={colors.warning} />
+          </Tap>
+        }
+      />
+    );
   };
   const modelRow = (m: ModelChoice) => {
     const row = catalogRow(m);
@@ -677,14 +771,20 @@ export function ComposerOptions({
           fill={colors.surface}
           onSubmit={() => customId && !visibleModels.length && chooseModel(customId, null, true)}
         />
-        {favoriteChoices.length > 0 && !searching ? (
+        {(favoriteChoices.length > 0 || shownCrossFavorites.length > 0) && !searching ? (
           <>
             <SectionHeader title="Favorites" inset first />
-            <InsetGroup>{favoriteChoices.map(modelRow)}</InsetGroup>
+            <InsetGroup>
+              {favoriteChoices.map(modelRow)}
+              {shownCrossFavorites.map(crossFavoriteRow)}
+            </InsetGroup>
             {otherChoices.length > 0 && <InsetGroup>{otherChoices.map(modelRow)}</InsetGroup>}
           </>
-        ) : visibleModels.length > 0 ? (
-          <InsetGroup>{[...favoriteChoices, ...otherChoices].map(modelRow)}</InsetGroup>
+        ) : visibleModels.length > 0 || shownCrossFavorites.length > 0 ? (
+          <InsetGroup>
+            {[...favoriteChoices, ...otherChoices].map(modelRow)}
+            {shownCrossFavorites.map(crossFavoriteRow)}
+          </InsetGroup>
         ) : null}
         {customId && modelOffered(refusals, customId, model) && (
           <InsetGroup>
