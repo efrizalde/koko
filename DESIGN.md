@@ -608,12 +608,19 @@ artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme. A diagram opened in a
 tab is the expanded view: the picture sits on the shared zoom surface
 (drag and two-finger scroll pan, pinch and modifier-scroll zoom about
-the pointer, double click toggles fit/100%, plain and primary-modified
+the pointer, double click toggles fit/200%, plain and primary-modified
 +/-/0 and arrows while the tab holds the keyboard, all instant under
-Reduce Motion), with one grouped icon-only toolbar floating over it:
-the zoom readout with Fit (the reset) and 100%, zoom out/in, then
-source, copy source, copy image (in the theme it was rendered in) and
-full screen, short labels in tooltips and accessible names. Decision
+Reduce Motion), with one grouped toolbar floating over it: the zoom
+percentage, zoom out/in, then source, copy source, copy image (in the
+theme it was rendered in) and full screen, short labels in tooltips
+and accessible names. A diagram's percentage reads against fit (100%
+is the whole diagram in view) over a 50–300% range, and the percentage
+itself is the reset-to-fit control, so no separate Fit toggle repeats
+it; while the picture overflows, dragging pans with a grab cursor
+clamped to the overflow. Zoom grows the layout size so the vector
+re-renders sharp instead of scaling a raster. Full screen is opaque
+and keeps its own zoom, so closing it returns to the tab view
+unchanged. Decision
 nodes read apart from steps by the interaction accent's soft tint and
 edge as well as their diamond shape, in both themes; branch labels sit
 on a canvas-coloured halo plate off their line; database nodes are
