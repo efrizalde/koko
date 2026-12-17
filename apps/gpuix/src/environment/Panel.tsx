@@ -337,8 +337,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       branch: (folders.length > 0 || git?.is_git) && <>{folders.length > 0 && <Menu testId="environment-git-folder" width={260} trigger={() => <DetailRow decorative icon={folder ? N.folder : N.repo} label={folder ? folder.alias : 'Main folder'}
         trailing={<>{folder && hint(folder.access === 'read_only' ? 'Read only' : folder.worktree ? 'Own worktree' : 'Shared checkout')}{chevron}</>} />}>
         <MenuLabel>Git acts on</MenuLabel>
-        <MenuItem id="main" icon={N.repo} label="Main folder" description={rootId ? undefined : 'Selected'} onSelect={() => setRootId(null)} />
-        {folders.map(f => <MenuItem key={f.root_id} id={`folder-${f.root_id}`} icon={N.folder} label={f.alias} description={f.root_id === rootId ? 'Selected' : f.effective_path} onSelect={() => setRootId(f.root_id)} />)}
+        <MenuItem id="main" icon={A.mainFolder} motion="mainFolder" label="Main folder" description={rootId ? undefined : 'Selected'} onSelect={() => setRootId(null)} />
+        {folders.map(f => <MenuItem key={f.root_id} id={`folder-${f.root_id}`} icon={A.foldersPicker} motion="foldersPicker" label={f.alias} description={f.root_id === rootId ? 'Selected' : f.effective_path} onSelect={() => setRootId(f.root_id)} />)}
       </Menu>}
       {git?.is_git && <Menu testId="environment-branch" width={260} panel={{ maxHeight: Math.min(352, height), overflow: 'scroll' }} trigger={() => <DetailRow decorative icon={N.branch} label={branch ?? 'Detached HEAD'}
         trailing={<>{group ? hint(repoBadge(count)) : (git.ahead > 0 || git.behind > 0) && hint(`↑${git.ahead}  ↓${git.behind}`)}{chevron}</>} />}>
@@ -346,7 +346,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         {branch && <MenuItem id="copy" icon={A.copyBranchName} label="Copy branch name" description={branch} onSelect={() => copyText(branch)} />}
         {web && <MenuItem id="remote" icon={A.openRepositoryEnv} label="Open repository" onSelect={() => openWeb(web)} />}
         {!thread.subagent && <MenuItem id="fork" icon={A.forkWorktreeEnv} label="Fork to a worktree…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
-        <MenuItem id="history" icon={A.showCommitHistory} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />}
+        <MenuItem id="history" icon={A.showCommitHistory} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
         {!group && !thread.worktree && !thread.subagent && !folder && <BranchChoices {...props} runGit={runGit} writable={canWrite && !dirty.files && thread.status === 'idle'} />}
       </Menu>}</>,
       repository: group ? groupRows('repository') : <Repositories {...props} showEmpty={hidden.repository === false} web={web} runGit={runGit} writable={canWrite} />,
