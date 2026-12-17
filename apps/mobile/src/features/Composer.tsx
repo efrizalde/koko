@@ -1233,10 +1233,15 @@ export const Composer = memo(function Composer({
     }
   }
   const draftEmpty =
-    !text.trim() && !attachments.length && !uploads.length && !selectedParts.length;
+    !text.trim() &&
+    !attachments.length &&
+    !uploads.length &&
+    !selectedParts.length &&
+    !foldedPastes.length;
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
-   * as their uploaded parts with their labels, mention chips as the parts
+   * as their uploaded parts with their labels, folded large pastes (#41)
+   * ride anchored in the text, mention chips as the parts
    * the text's tokens stand for, and the entry names the machine the
    * uploads live on. A file still uploading refuses the stash rather than
    * being left behind; a full stash refuses instead of dropping the oldest.
@@ -1261,6 +1266,7 @@ export const Composer = memo(function Composer({
         ...uploads.map((upload) => ({ part: upload.result!, label: upload.meta.label })),
       ],
       selectedParts,
+      ...(foldedPastes.length ? { foldedPastes } : {}),
       owner: uploadOwner,
       ...(machineId ? { machineId } : {}),
       ...(thread ? { threadId: thread.id } : {}),
@@ -1277,6 +1283,8 @@ export const Composer = memo(function Composer({
     setText("");
     setAttachments([]);
     setSelectedParts([]);
+    setFoldedPastes([]);
+    setPasteNoticeId(null);
     setStaleAssets(new Set());
     setError("");
     moveCaret(0);
@@ -1303,6 +1311,8 @@ export const Composer = memo(function Composer({
     setError("");
     setText(entry.text);
     setSelectedParts(entry.selectedParts);
+    setFoldedPastes(entry.foldedPastes ?? []);
+    setPasteNoticeId(null);
     setAttachments(entry.attachments);
     setStaleAssets(new Set());
     moveCaret(entry.text.length);

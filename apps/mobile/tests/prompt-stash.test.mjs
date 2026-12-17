@@ -188,3 +188,71 @@ test("attachments verify in place on the same machine and transfer across machin
   assert.equal(stashAttachmentAction("machine-a", undefined), "verify");
   assert.equal(stashAttachmentAction(undefined, undefined), "verify");
 });
+
+test("a folded large paste rides the stash, paste-only drafts included", () => {
+  const paste = {
+    id: "paste-a",
+    name: "pasted-text.txt",
+    text: "first log line\nsecond log line",
+    bytes: 30,
+    lines: 2,
+    at: 0,
+  };
+  const only = entry("only", { text: "", foldedPastes: [paste] });
+  assert.deepEqual(parsePromptStash(serializePromptStash([only])), [only]);
+  assert.equal(stashPreview(only), "pasted-text.txt");
+  // Anchored in surrounding text, the anchor and the chip come back whole.
+  const anchored = entry("anchored", {
+    text: "look at this log please",
+    foldedPastes: [{ ...paste, at: 13 }],
+  });
+  assert.deepEqual(parsePromptStash(serializePromptStash([anchored])), [anchored]);
+  assert.equal(stashPreview(anchored), "look at this log please");
+  // Entries stashed before folded pastes rode the stash still parse as-is.
+  assert.deepEqual(parsePromptStash(serializePromptStash([entry("old")])), [entry("old")]);
+});
+
+test("a stored folded paste is re-measured and its anchor clamped", () => {
+  const stored = entry("stored", {
+    text: "short",
+    foldedPastes: [
+      {
+        id: "paste-a",
+        name: "pasted-text.txt",
+        text: "é\nline",
+        bytes: 999,
+        lines: 99,
+        at: 500,
+      },
+    ],
+  });
+  const [parsed] = parsePromptStash(JSON.stringify([stored]));
+  // 'é' is two UTF-8 bytes; the stored size and line count are not trusted.
+  assert.equal(parsed.foldedPastes[0].bytes, 7);
+  assert.equal(parsed.foldedPastes[0].lines, 2);
+  assert.equal(parsed.foldedPastes[0].at, 5);
+});
+
+test("a broken folded paste drops its entry instead of restoring short", () => {
+  const paste = {
+    id: "paste-a",
+    name: "pasted-text.txt",
+    text: "log",
+    bytes: 3,
+    lines: 1,
+    at: 0,
+  };
+  const mixed = JSON.stringify([
+    entry("good", { text: "", foldedPastes: [paste] }),
+    entry("no-text-in-paste", { foldedPastes: [{ ...paste, text: "" }] }),
+    entry("no-anchor", { foldedPastes: [{ ...paste, at: "here" }] }),
+    entry("duplicate-chip", {
+      foldedPastes: [paste, { ...paste, name: "pasted-text-2.txt" }],
+    }),
+    entry("not-a-list", { foldedPastes: paste }),
+  ]);
+  assert.deepEqual(
+    parsePromptStash(mixed).map((held) => held.id),
+    ["good"],
+  );
+});
