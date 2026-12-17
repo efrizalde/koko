@@ -693,6 +693,13 @@ the pending update. A check that finds a release downloads and
 verifies it in the background, so installing starts at once once
 confirmed.
 
+**Waiting that only the app holds.** A send queued in the outbox for an away machine reads
+"Waiting for {machine}" and survives the app closing. A chat held in the app itself (its
+attachments are too large to queue) reuses that one waiting line with its cost attached,
+"Waiting for {machine} · keep Koko open to send its attachments", in the bubble, the background
+note, and the disabled composer. No second control or badge: the difference is durability, so
+the words carry it, and a held wait never reads as safely queued.
+
 **Failed starts and read-only threads.** A new chat whose agent fails to start keeps its tab and
 its prompt bubble, with a failure row naming it as label plus detail ("This chat could not
 start", then what to do) and short Retry / Edit / Dismiss actions. Retry reuses the same chat;
