@@ -4,8 +4,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { searchSettings, SETTINGS_SECTIONS, type SettingsTabEntry } from './sections.ts'
-import { aimAt, land, pendingSection } from './anchor.ts'
+import { searchSettings, SETTINGS_CONTROLS, SETTINGS_SECTIONS, type SettingsTabEntry } from './sections.ts'
+import { aimAt, land, landControl, pendingControl, pendingSection } from './anchor.ts'
 
 // The tab labels and descriptions as `SettingsScreen` shows them; keywords
 // there are tab-level only now that section words live in the index.
@@ -34,7 +34,7 @@ const top = (query: string) => searchSettings(query, TABS)[0]
 describe('searchSettings', () => {
   test('a section keyword lands on that section, naming its tab', () => {
     expect(top('keep awake')).toEqual({ kind: 'section', tab: 'background', tabLabel: 'Background activity', section: 'background', title: 'Background' })
-    expect(top('wrap lines')).toMatchObject({ kind: 'section', tab: 'general', section: 'files' })
+    expect(top('wrap lines')).toMatchObject({ kind: 'control', tab: 'general', section: 'files', control: 'wrap-lines' })
     expect(top('theme')).toMatchObject({ kind: 'section', tab: 'appearance', section: 'theme' })
     expect(top('worktree')).toMatchObject({ kind: 'section', tab: 'general', section: 'general-worktrees' })
     expect(top('unassigned')).toMatchObject({ kind: 'section', tab: 'keyboard', section: 'keyboard-shortcuts' })
@@ -43,7 +43,7 @@ describe('searchSettings', () => {
   test('a former name lands on the setting’s new home', () => {
     expect(top('orchestration')).toMatchObject({ kind: 'section', tab: 'agents', section: 'coordinator-defaults' })
     expect(top('auto compact')).toMatchObject({ kind: 'section', tab: 'agents', section: 'compaction' })
-    expect(top('harness')).toMatchObject({ kind: 'section', tab: 'agents' })
+    expect(top('harness')).toMatchObject({ kind: 'control', tab: 'agents', control: 'harness-updates' })
   })
 
   test('an exact tab name opens the tab, ahead of same-named sections', () => {
@@ -65,6 +65,29 @@ describe('searchSettings', () => {
     const ids = SETTINGS_SECTIONS.map((entry) => entry.id)
     expect(new Set(ids).size).toBe(ids.length)
     for (const entry of SETTINGS_SECTIONS) expect(TABS.some((tab) => tab.id === entry.tab)).toBe(true)
+  })
+
+  test('a control title, option, or alias lands on the control row', () => {
+    expect(top('Interface size')).toMatchObject({ kind: 'control', control: 'interface-size', section: 'size', tab: 'appearance' })
+    expect(top('side by side')).toMatchObject({ kind: 'control', control: 'diff-layout' })
+    expect(top('zoom')).toMatchObject({ kind: 'control', control: 'interface-size' })
+    expect(top('full access')).toMatchObject({ kind: 'control', control: 'default-permissions' })
+  })
+
+  test('every control entry is on a row in the source, in a real section', () => {
+    let source = ''
+    for (const name of readdirSync(import.meta.dir)) {
+      if (name.endsWith('.tsx') && !name.includes('.fixture.') && !name.includes('.test.')) {
+        source += readFileSync(path.join(import.meta.dir, name), 'utf8')
+      }
+    }
+    const ids = SETTINGS_CONTROLS.map((entry) => entry.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    for (const entry of SETTINGS_CONTROLS) {
+      expect(source.includes(`searchId="${entry.id}"`), entry.id).toBe(true)
+      const section = SETTINGS_SECTIONS.find((item) => item.id === entry.section)
+      expect(section?.tab, entry.id).toBe(entry.tab)
+    }
   })
 
   test('every indexed id is on a section in the source', () => {
@@ -97,5 +120,24 @@ describe('landing', () => {
     // A second landing for the same section does nothing.
     land('compaction', () => calls.push('scroll-again'))
     expect(calls).toEqual(['scroll', 'focus'])
+  })
+
+  test('a control lands itself; a hidden control falls back to its section', async () => {
+    const calls: string[] = []
+    aimAt('size', 'interface-size')
+    expect(pendingControl()).toBe('interface-size')
+    land('size', () => calls.push('section'))
+    landControl('interface-size', () => calls.push('row'), () => calls.push('focus'))
+    expect(calls).toEqual(['row'])
+    expect(pendingSection()).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    expect(calls).toEqual(['row', 'focus'])
+    // Hidden row: nothing lands the control, so the section takes it.
+    aimAt('size', 'missing-row')
+    land('size', () => calls.push('section'))
+    expect(calls).toEqual(['row', 'focus'])
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    expect(calls).toEqual(['row', 'focus', 'section'])
+    expect(pendingControl()).toBeNull()
   })
 })
