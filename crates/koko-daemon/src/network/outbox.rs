@@ -108,6 +108,14 @@ impl RemoteHub for NetworkHub {
         self.target_of(id)
     }
 
+    fn target_removed(&self, id: &str) -> bool {
+        let Some(membership) = self.network.membership() else { return false };
+        if id == membership.machine_id() {
+            return false;
+        }
+        membership.projection().entry(id).is_some_and(|entry| entry.removed.is_some())
+    }
+
     fn members(&self) -> Vec<MemberView> {
         let Some(membership) = self.network.membership() else { return Vec::new() };
         let me = membership.machine_id();
@@ -156,7 +164,14 @@ impl RemoteHub for NetworkHub {
 
     async fn call(&self, target: &str, method: &str, params: Value) -> Result<Value, CallFailure> {
         let Some(info) = self.target_of(target) else {
-            return Err(CallFailure::Gone("That machine is not in your network any more.".into()));
+            // Only an authoritative removal is final. Absence from the member
+            // list (not yet synced, network unavailable) is retryable, so a
+            // wait is never settled on it.
+            return Err(if self.target_removed(target) {
+                CallFailure::Gone("That machine is not in your network any more.".into())
+            } else {
+                CallFailure::Offline("That machine is not in your network yet.".into())
+            });
         };
         if info.paused {
             return Err(CallFailure::Offline(format!("{} is paused", info.name)));
