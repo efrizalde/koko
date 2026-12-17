@@ -3,6 +3,9 @@
 import {
   AiSparklesIcon,
   Attachment01Icon,
+  Bookmark01Icon,
+  ClipboardCopyIcon,
+  GitCompareIcon,
   Cancel01Icon,
   Clock01Icon,
   Comment01Icon,
@@ -61,8 +64,12 @@ export const G = {
   file: glyph(File01Icon),
   /** `WorkflowIcon` = WorkflowSquare01 (compact, reconnect, activity). */
   workflow: glyph(WorkflowSquare01Icon),
-  /** `ChangesIcon`: the plain pencil (Edit03), matching the Environment panel. */
-  changes: glyph(Edit03Icon),
+  /** `ChangesIcon`: a compare glyph, distinct from the edit pencil. */
+  changes: glyph(GitCompareIcon),
+  /** Stashed prompts: a bookmark, not the note glyph. */
+  stash: glyph(Bookmark01Icon),
+  /** Copy an attachment preview: a clipboard, not copy-message. */
+  copyPreview: glyph(ClipboardCopyIcon),
   /** `FoldersIcon` = FolderLibrary at the folder stroke. */
   folders: glyph(FolderLibraryIcon, 2),
   star: glyph(StarIcon),

@@ -31,6 +31,7 @@ import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { mermaidAvailable, renderMermaid, type DiagramImage } from './mermaid.ts'
 import { diagramBody, diagramLabel, diagramNote, diagramPlaceholderHeight, type DiagramStatus } from './mermaidFallback.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
@@ -107,9 +108,9 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{diagramLabel(diagram.status)}</Label>}
       </div>
-      {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={T.expand} size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
-      {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} size="sm" onClick={copyDiagramImage} /></Tip>}
-      <CopyAction text={code} testId="code-copy" />
+      {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={A.openDiagram} motion="openDiagram" size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
+      {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>}
+      <CopyAction code text={code} testId="code-copy" />
     </div>
     {body === 'image'
       ? <div testId="diagram-canvas" role="img" aria-label="Mermaid diagram" style={{ display: 'flex', flexDirection: 'column', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
@@ -129,13 +130,15 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
 })
 
 /** A diagram opened as a tab (#391): the rendered picture on the shared zoom surface, or its source
- * while it renders or fails. One grouped toolbar floats over it: the zoom readout with Fit (the
- * reset) and 100%, zoom out/in buttons, then source, copy source, copy image and full screen, all
- * icon-only with short tooltip labels. Drag pans, pinch and modifier-scroll zoom about the pointer,
- * double click toggles fit/100%, and while the tab holds the keyboard +/-/0 and the arrows work
- * plain as well as with the primary modifier (`ZoomController.key`); motion follows Reduce Motion
- * through the controller. Full screen is the same pane edge to edge in the window (Escape leaves),
- * keeping the zoom it had. */
+ * while it renders or fails. One grouped toolbar floats over it: the zoom percentage (50–300% of
+ * fit, 100% at fit, click to reset to fit), zoom out/in buttons, then source, copy source, copy
+ * image and full screen, icon-only with short tooltip labels. Drag pans with a grab cursor while
+ * the picture overflows, clamped to that overflow; pinch and modifier-scroll zoom about the
+ * pointer, double click toggles fit/200%, and while the tab holds the keyboard +/-/0 and the
+ * arrows work plain as well as with the primary modifier (`ZoomController.key`); motion follows
+ * Reduce Motion through the controller. Zoom grows the layout size, so the vector re-renders sharp
+ * instead of scaling a raster. Full screen is the same pane edge to edge on an opaque surface
+ * (Escape leaves) with its own zoom, so closing it returns to the tab view unchanged. */
 export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((event: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }) => boolean) | null } | null }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
@@ -145,25 +148,29 @@ export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((e
   const [source, setSource] = useState(false)
   const [full, setFull] = useState(false)
   const windowSize = useNativeWindowSize()
-  // The owner keeps the controller, so going full screen and back keeps the zoom and pan.
-  const controller = useZoomController({ image: image ? { width: image.width, height: image.height } : null, viewport: { width: 1, height: 1 }, origin: { x: 0, y: 0 }, scaleFactor: windowSize.scaleFactor, reduced: REDUCED_MOTION })
+  // The tab and full screen keep separate controllers (separate zoom and pan): closing full
+  // screen returns to the tab view exactly as it was left.
+  const config = { image: image ? { width: image.width, height: image.height } : null, viewport: { width: 1, height: 1 }, origin: { x: 0, y: 0 }, scaleFactor: windowSize.scaleFactor, reduced: REDUCED_MOTION, fitRange: { min: 0.5, max: 3 } }
+  const tabController = useZoomController(config)
+  const fullController = useZoomController(config)
+  const controller = full ? fullController : tabController
   useEffect(() => {
     if (!full) return
     noteFullscreenLayer(true)
     return () => noteFullscreenLayer(false)
   }, [full])
   const toolbar = () => <>
-    <Tip label="Zoom out" side="bottom" size={24}><IconButton testId="mermaid-zoom-out" label="Zoom out" icon={MINUS} size="sm" onClick={() => controller.step(-1)} /></Tip>
-    <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={PLUS} size="sm" onClick={() => controller.step(1)} /></Tip>
+    <Tip label="Zoom out" side="bottom" size={24}><IconButton testId="mermaid-zoom-out" label="Zoom out" icon={MINUS} motion="zoomOut" size="sm" onClick={() => controller.step(-1)} /></Tip>
+    <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={A.zoomIn} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
     <div style={{ width: 1, height: 16, backgroundColor: t.borderLight, marginLeft: 2, marginRight: 2 }} />
-    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={SOURCE} size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
-    <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copy} size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
-    <Tip label="Copy image" side="bottom" size={24}><IconButton testId="mermaid-tab-copy-image" label="Copy image" icon={IMAGE} size="sm" onClick={copyDiagramImage} /></Tip>
-    <Tip label={full ? 'Exit full screen' : 'Full screen'} side="bottom" size={24}><IconButton testId="mermaid-tab-fullscreen" label={full ? 'Exit full screen' : 'Full screen'} icon={full ? EXIT_FULL : FULL_SCREEN} size="sm" onClick={() => setFull(v => !v)} /></Tip>
+    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={A.diagramSource} motion="diagramSource" size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
+    <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copySource} motion="copySource" size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
+    <Tip label="Copy image" side="bottom" size={24}><IconButton testId="mermaid-tab-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>
+    <Tip label={full ? 'Exit full screen' : 'Full screen'} side="bottom" size={24}><IconButton testId="mermaid-tab-fullscreen" label={full ? 'Exit full screen' : 'Full screen'} icon={full ? EXIT_FULL : FULL_SCREEN} motion={full ? 'exitFullscreen' : 'fullscreen'} size="sm" onClick={() => setFull(v => !v)} /></Tip>
   </>
   const pane = image
     ? <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
-        <ZoomPane src={image.path} label="Mermaid diagram" size={{ width: image.width, height: image.height }} testId="mermaid-tab" controller={controller} keys={full ? null : keys} toolbar={toolbar} />
+        <ZoomPane src={image.path} label="Mermaid diagram" size={{ width: image.width, height: image.height }} testId="mermaid-tab" controller={controller} keys={full ? null : keys} toolbar={toolbar} vector />
         {source && <div testId="mermaid-tab-source-view" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', padding: 24, paddingTop: 56, overflow: 'hidden', backgroundColor: t.surface }}>
           {lineChunks(code).slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="mermaid" wrap={false} />)}
         </div>}
@@ -171,7 +178,7 @@ export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((e
     : <div style={{ display: 'flex', flexDirection: 'column', alignSelf: 'stretch', flexGrow: 1, minHeight: 0, padding: 24, gap: 8 }}>
         <Label color={muted(t)} style={{ whiteSpace: 'normal' }}>{diagram.status === 'loading' ? diagramLabel('loading') : diagramNote(diagram.status)}</Label>
         {lineChunks(code).slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="mermaid" wrap={false} />)}
-        <div style={{ position: 'absolute', top: 12, right: 12 }}><CopyAction text={code} testId="mermaid-tab-copy" /></div>
+        <div style={{ position: 'absolute', top: 12, right: 12 }}><CopyAction code text={code} testId="mermaid-tab-copy" /></div>
       </div>
   if (full && image) return <PopupLayer still material="none" position={{ x: 0, y: 0 }} priority={4} testId="mermaid-fullscreen" tabIndex={0}
     onKeyDown={(e: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean }; preventDefault?: () => void }) => { if (e.key === 'escape') setFull(false); else if (controller.key(e)) e.preventDefault?.() }}

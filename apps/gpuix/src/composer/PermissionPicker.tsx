@@ -13,6 +13,7 @@ import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { useFooterFit } from './footerWidth.tsx'
 import { usePaneCompact } from '../state.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface ModeInfo {
   mode: PermissionMode
@@ -22,9 +23,9 @@ interface ModeInfo {
 }
 
 export const MODES: ModeInfo[] = [
-  { mode: 'supervised', label: 'Ask for approval', description: 'Always ask before editing files or running commands', icon: G.lock },
-  { mode: 'accept-edits', label: 'Approve edits', description: 'Edit files freely, ask before running commands', icon: G.pencil },
-  { mode: 'auto', label: 'Approve for me', description: 'Only ask for actions detected as potentially unsafe', icon: G.shieldCheck },
+  { mode: 'supervised', label: 'Ask for approval', description: 'Always ask before editing files or running commands', icon: A.askApproval },
+  { mode: 'accept-edits', label: 'Approve edits', description: 'Edit files freely, ask before running commands', icon: A.approveEdits },
+  { mode: 'auto', label: 'Approve for me', description: 'Only ask for actions detected as potentially unsafe', icon: A.approveForMe },
   { mode: 'full-access', label: 'Full access', description: 'Unrestricted access to the internet and any file on your computer', icon: G.lockOpen },
 ]
 
@@ -98,6 +99,7 @@ export function PermissionPicker({
         <PickerChip
           bare
           truncate
+          motion="permissionPicker"
           open={open}
           chevron={showLabel}
           label={info.label}

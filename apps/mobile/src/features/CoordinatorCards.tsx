@@ -209,7 +209,7 @@ export function GitApprovalCard({ approval, input }: { approval: ApprovalRequest
   const checks = merge ? checksLabel(input.checks) : null;
   return (
     <CardShell
-      icon={input.op === "merge_pr" ? "arrow.triangle.pull" : "arrow.up"}
+      icon={input.op === "merge_pr" ? "arrow.triangle.pull" : input.op === "open_pr" ? "arrow.up.doc" : "arrowshape.up"}
       title={<CardText parts={copy.title} tone="ink" variant="label" />}
       detail={copy.detail.length ? <CardText parts={copy.detail} /> : undefined}
     >
@@ -246,7 +246,7 @@ export function CoordinatorCardLine({ parts, decision }: { parts: readonly CardT
   return (
     <View style={[styles.line, { gap: 8, paddingVertical: 8 }]} accessibilityLabel={cardPartsText(parts)}>
       <Icon
-        name={outcome === "done" ? "checkmark.circle" : outcome === "pending" ? "circle.dotted" : "exclamationmark.circle"}
+        name={outcome === "done" ? "checkmark.circle.fill" : outcome === "pending" ? "circle.dotted" : "exclamationmark.circle"}
         size={14}
         color={outcome === "done" ? colors.positive : outcome === "declined" ? colors.negative : colors.secondary}
       />

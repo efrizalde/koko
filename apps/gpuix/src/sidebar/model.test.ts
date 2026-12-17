@@ -193,6 +193,20 @@ describe('the Older group and the Archived row', () => {
     expect(keys(buildRows(input([thread('done')])))).toEqual(['done'])
   })
 
+  test('an unseen mention leads Active and no fold buries its group (#443)', () => {
+    const mention = (group: string, at: string) => ({ id: `${group}:m`, group_id: group, message_id: 'm', turn_id: 't', seq: 1, role: 'assistant' as const, preview: '@you', at })
+    const options = { ...activity, mentionReminders: [mention('older', '2026-11-02T00:00:00Z'), mention('snoozed', '2026-11-03T00:00:00Z')] }
+    const threads = [thread('plain'), old('older'), thread('snoozed', { snoozed_indefinitely: true } as Partial<Thread>)]
+    const rows = buildRows(input(threads, { nav: options, now: Date.parse('2026-11-04T00:00:00Z') }))
+    // Mentions first, newest first; neither Settled nor Snoozed claims a mentioned group.
+    expect(keys(rows)).toEqual(['activity:active', 'snoozed', 'older', 'plain'])
+    expect(rows.find((row) => row.key === 'older')).toMatchObject({ settle: undefined })
+    // Project view: the mentioned group stays out of Older too.
+    const projectRows = buildRows(input(threads, { nav: { ...nav, mentionReminders: options.mentionReminders, olderOpen: { p: true } } }))
+    expect(keys(projectRows)).toContain('older')
+    expect(keys(projectRows)).not.toContain('p:older')
+  })
+
   test('the coordinator stays ahead of pins, never duplicates in Older, and suppresses creation even when hidden', () => {
     const threads = [thread('pin', { pinned: true }), old('lead', { coordinator_project_id: 'p' }), old('other')]
     const rows = buildRows(input(threads, { nav: { ...nav, olderOpen: { p: true } } }))

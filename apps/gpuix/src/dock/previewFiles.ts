@@ -108,6 +108,45 @@ export function sortTableRows(rows: string[][], column: number, direction: 'asc'
     .map(({ cells }) => cells)
 }
 
+/** A rectangular cell selection in a table preview: the anchor cell and the cell the selection extends to. */
+export interface CellSelection {
+  anchorRow: number
+  anchorColumn: number
+  focusRow: number
+  focusColumn: number
+}
+
+/** The inclusive bounds of a selection, whichever corner the anchor sits in. */
+export function selectionBounds(selection: CellSelection) {
+  return {
+    firstRow: Math.min(selection.anchorRow, selection.focusRow),
+    lastRow: Math.max(selection.anchorRow, selection.focusRow),
+    firstColumn: Math.min(selection.anchorColumn, selection.focusColumn),
+    lastColumn: Math.max(selection.anchorColumn, selection.focusColumn),
+  }
+}
+
+/**
+ * The selected cells as tab-separated text, ready to paste into a spreadsheet.
+ * Values keep their spelling (a CSV cell is data, not Markdown); only tabs and
+ * line breaks inside a cell flatten to spaces, since either would split the
+ * paste into extra cells. A cell a spreadsheet would read as a formula gets a
+ * leading apostrophe, the same guard transcript table copy uses.
+ */
+export function selectedCellsTsv(rows: string[][], selection: CellSelection): string {
+  const { firstRow, lastRow, firstColumn, lastColumn } = selectionBounds(selection)
+  const field = (cell: string) => {
+    const text = cell.replace(/[\t\r\n]+/g, ' ')
+    // A plain negative number stays a number; `-2+3` is a formula, `-2` is data.
+    const formula = /^\s*[=+@]/.test(text) || (/^\s*-/.test(text) && !NUMBER.test(text.trim()))
+    return formula ? `'${text}` : text
+  }
+  return rows
+    .slice(firstRow, lastRow + 1)
+    .map((cells) => Array.from({ length: lastColumn - firstColumn + 1 }, (_, i) => field(cells[firstColumn + i] ?? '')).join('\t'))
+    .join('\n')
+}
+
 /** One SVG file as a drawable picture, or the reason it stays source. Never the raw markup. */
 export function sanitizeSvgFile(source: string, dark: boolean, ink: string): SvgFenceResult {
   return renderSvgFence(source, dark, ink)

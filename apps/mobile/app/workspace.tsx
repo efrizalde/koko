@@ -152,13 +152,13 @@ export default function Workspace() {
               <InsetGroup>
                 <ListRow
                   title={thread.pinned ? "Unpin thread" : "Pin thread"}
-                  leading="pin"
+                  leading={thread.pinned ? "pin.slash" : "pin"}
                   onPress={() => void run(() => togglePinThread(thread))}
                 />
                 {thread.status !== "archived" && isSnoozed(thread) ? (
                   <ListRow
                     title={`Wake thread (snoozed ${wakeLabel(thread)})`}
-                    leading="bell"
+                    leading="bell.fill"
                     onPress={() => void run(() => wakeThread(thread))}
                   />
                 ) : null}
@@ -180,7 +180,7 @@ export default function Workspace() {
                 />
                 <ListRow
                   title="Hand off to another agent"
-                  leading="arrow.triangle.swap"
+                  leading="arrow.left.arrow.right"
                   chevron
                   onPress={() => router.push({ pathname: "/configure", params: { threadId: thread.id, handoff: "1" } })}
                 />
@@ -199,7 +199,7 @@ export default function Workspace() {
                 <ListRow
                   title="Release agent session"
                   subtitle="Frees resources; your next message resumes it"
-                  leading="pause.circle"
+                  leading="stop.circle"
                   onPress={() => void run(() => rpc("threads.release", { thread_id: thread.id }), "Session released")}
                 />
                 {thread.status === "archived" ? (

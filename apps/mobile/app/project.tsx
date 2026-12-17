@@ -207,7 +207,7 @@ export default function ProjectPage() {
         <ListRow title="Pull requests" leading="arrow.triangle.pull" chevron onPress={() => router.push({ pathname: "/pulls", params: { projectId: project.id } })} />
         <ListRow
           title="Browse files"
-          leading="folder"
+          leading="folder.badge.gearshape"
           chevron
           onPress={() => router.push({ pathname: "/workspace", params: { projectId: project.id, tab: "Files" } })}
         />

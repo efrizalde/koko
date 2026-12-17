@@ -101,6 +101,13 @@ expression: schema_for!(FilesSendParams)
                 "type": "string"
               }
             },
+            "replaces_ordinary": {
+              "description": "Ordinary folders the user agreed to replace, by home and fingerprint; rechecked on landing.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SkillOrdinaryReplace"
+              }
+            },
             "kind": {
               "type": "string",
               "const": "skill"
@@ -153,6 +160,22 @@ expression: schema_for!(FilesSendParams)
           "type": "string",
           "const": "omp"
         }
+      ]
+    },
+    "SkillOrdinaryReplace": {
+      "description": "The user's agreement to replace one ordinary folder: only the folder with this fingerprint, in\nthis home, may be set aside for the skill. Rechecked immediately before the write.",
+      "type": "object",
+      "properties": {
+        "home": {
+          "$ref": "#/$defs/SkillHome"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "home",
+        "fingerprint"
       ]
     }
   }

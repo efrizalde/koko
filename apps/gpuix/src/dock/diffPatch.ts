@@ -1,7 +1,8 @@
 // Pure patch work for the diff pane's display options: hiding
-// whitespace-only changes, finding text across files, and pairing lines for
-// the side-by-side layout. Everything reads the unified patch the daemon
-// sent; nothing here re-runs git.
+// whitespace-only changes, finding text across files, pairing lines for
+// the side-by-side layout, and word-level segments inside a paired line.
+// Everything reads the unified patch the daemon sent; nothing here
+// re-runs git.
 import { parseUnifiedDiff, type DiffLine } from '../shared/lib/diff.ts'
 
 const squeeze = (text: string) => text.replace(/\s+/g, '')
@@ -129,4 +130,87 @@ export function diffViewport(patch: string) {
     start = end + 1
   }
   return { bounded: rows > 200, columns }
+}
+
+export interface WordSegment {
+  text: string
+  changed: boolean
+}
+
+const WORD_TOKEN = /[\p{L}\p{N}_$]+|\s+|./gsu
+/** Lines past this many tokens keep the plain row tint: the LCS table stays bounded. */
+const WORD_TOKEN_CAP = 240
+
+function mergeSegments(tokens: readonly string[], changed: ReadonlySet<number>): WordSegment[] {
+  const out: WordSegment[] = []
+  tokens.forEach((text, i) => {
+    const last = out[out.length - 1]
+    if (last && last.changed === changed.has(i)) last.text += text
+    else out.push({ text, changed: changed.has(i) })
+  })
+  return out
+}
+
+/**
+ * Word-level segments for one removed/added line pair (#302): tokens the
+ * two lines share stay plain, the rest read as changed. A pair with too
+ * little in common (a rewrite, not an edit) or past the token cap returns
+ * plain segments, so the highlight never claims the whole line changed
+ * token by token when the row tint already says that.
+ */
+export function wordDiffSegments(removed: string, added: string): { removed: WordSegment[]; added: WordSegment[] } {
+  const plain = { removed: [{ text: removed, changed: false }], added: [{ text: added, changed: false }] }
+  const a = removed.match(WORD_TOKEN) ?? []
+  const b = added.match(WORD_TOKEN) ?? []
+  if (!a.length || !b.length || a.length > WORD_TOKEN_CAP || b.length > WORD_TOKEN_CAP) return plain
+  // LCS lengths, row by row; only the table is kept for the backtrack.
+  const table: Uint16Array[] = [new Uint16Array(b.length + 1)]
+  for (let i = 1; i <= a.length; i++) {
+    const row = new Uint16Array(b.length + 1)
+    const prev = table[i - 1]!
+    for (let j = 1; j <= b.length; j++) row[j] = a[i - 1] === b[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, row[j - 1]!)
+    table.push(row)
+  }
+  const shared = table[a.length]![b.length]!
+  // Whitespace-only sharing is not an edit worth picking out.
+  const sharedWords = (() => {
+    let n = 0
+    let i = a.length
+    let j = b.length
+    while (i > 0 && j > 0) {
+      if (a[i - 1] === b[j - 1]) { if (a[i - 1]!.trim()) n++; i--; j-- }
+      else if (table[i - 1]![j]! >= table[i]![j - 1]!) i--
+      else j--
+    }
+    return n
+  })()
+  if (!sharedWords || shared / Math.max(a.length, b.length) < 0.25) return plain
+  const keptA = new Set<number>()
+  const keptB = new Set<number>()
+  let i = a.length
+  let j = b.length
+  while (i > 0 && j > 0) {
+    if (a[i - 1] === b[j - 1]) { keptA.add(i - 1); keptB.add(j - 1); i--; j-- }
+    else if (table[i - 1]![j]! >= table[i]![j - 1]!) i--
+    else j--
+  }
+  const changedA = new Set(a.map((_, n) => n).filter((n) => !keptA.has(n)))
+  const changedB = new Set(b.map((_, n) => n).filter((n) => !keptB.has(n)))
+  return { removed: mergeSegments(a, changedA), added: mergeSegments(b, changedB) }
+}
+
+/**
+ * Segments per line of one hunk, keyed by the line object: each run of
+ * removals pairs index-by-index with the additions after it (the split
+ * layout's pairing), and unpaired lines get no entry.
+ */
+export function hunkWordSegments(lines: readonly DiffLine[]): Map<DiffLine, WordSegment[]> {
+  const out = new Map<DiffLine, WordSegment[]>()
+  for (const row of splitRows(lines)) {
+    if (!row.left || !row.right || row.left.kind !== 'del' || row.right.kind !== 'add') continue
+    const segments = wordDiffSegments(row.left.text, row.right.text)
+    out.set(row.left, segments.removed)
+    out.set(row.right, segments.added)
+  }
+  return out
 }

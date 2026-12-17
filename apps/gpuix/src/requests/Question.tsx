@@ -41,6 +41,7 @@ import { DeadlineHint, usePauseController } from './Deadline.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
 import { clearQuestionDraft, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** "Wait for me": a quiet pill after the countdown; the question then waits with no deadline (`requests.act hold`). Gone once held. */
 function WaitForMe({ approvalId, disabled }: { approvalId: string; disabled: boolean }) {
@@ -276,8 +277,8 @@ function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boo
   if (off) return button(false)
   return (
     <Menu testId="question-attach-menu" side="top" align="end" minWidth={200} fit="switch" rootStyle={{ flexGrow: 0, flexShrink: 0 }} trigger={button}>
-      <MenuItem id="image" icon={G.image} label="Image…" testId="question-attach-image" onSelect={image} />
-      {process.platform === 'darwin' && <MenuItem id="window" icon={ICONS.window} label="Window capture…" testId="question-attach-window" onSelect={window} />}
+      <MenuItem id="image" icon={A.attachImageAnswer} label="Image…" testId="question-attach-image" onSelect={image} />
+      {process.platform === 'darwin' && <MenuItem id="window" icon={A.windowCapture} label="Window capture…" testId="question-attach-window" onSelect={window} />}
       <MenuItem id="file" icon={G.file} label="File…" testId="question-attach-file" onSelect={file} />
     </Menu>
   )
@@ -590,7 +591,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
                 <text style={{ color: k.t.text, fontSize: 13, lineHeight: 18, minWidth: 0, userSelect: 'text' }}>{s.secret ? 'Hidden answer' : answersFor(s).join('\n')}</text>
                 {attachmentsFor(s).length > 0 && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0 }}>{`With ${attachmentsFor(s).map((item) => item.name).join(', ')}`}</text>}
               </div>
-              <IconButton icon={T.pencil} label={`Edit answer to ${splitQuestion(s.title, s.header).title}`} size="sm" onClick={() => goto(index)} />
+              <IconButton icon={A.editAnswer} label={`Edit answer to ${splitQuestion(s.title, s.header).title}`} size="sm" onClick={() => goto(index)} />
             </div>
           ))}
         </Well>

@@ -1,13 +1,14 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
 import { useImperativeHandle, useMemo, useRef, useEffect, useState, type Ref } from 'react'
 import { DecoratedTextarea } from '../native/decorated-input.tsx'
-import { nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
+import { decoratedInputCapabilities, nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
 import { useTheme } from '../ui.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { alpha, tinted } from '../transcript/kit.tsx'
 import { RichHistory, textEdit } from '../notes/rich-text.ts'
 import { CHIP_ICON_SIZE, CHIP_PAD, editTokenText, snapToChips, tokenDisplayOffset, tokenSourceOffset, tokenText, type TokenReference, type TokenText } from './token-text.ts'
 import { writeClipboardText, writeClipboardTextSync } from '../platform/os.ts'
+import { pasteInk } from './token-icons.ts'
 import { chordKeys } from '../native/local-build.ts'
 
 export interface TokenTextareaHandle {
@@ -26,6 +27,8 @@ interface Props extends TextareaProps {
   onEditorError?: (message: string) => void
   /** A source range painted with the accent wash (the run the secret catcher caught); ignored where it touches a chip. */
   wash?: { start: number; end: number } | null
+  /** A click on a painted token chip, with the raw token (`@pasted1`). */
+  onTokenClick?: (token: string) => void
 }
 const historyDoc = (text: string) => ({ text, marks: [], lines: [] })
 const EMPTY_DECORATIONS: InputDecoration[] = []
@@ -38,6 +41,7 @@ const EDITOR_KEYS = chordKeys(['mod+c', 'mod+x', 'mod+z', 'ctrl+y', 'backspace',
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
   const t = useTheme()
   const accent = t.v('--color-accent-blue')
+  const pasteColor = pasteInk(t)
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
   // Memoized: a new projection object on every render would also rebuild `decorations` below, which the decorated input
@@ -161,9 +165,12 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
     return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
-      return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style: { color: accent, fontWeight: 500 }, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
+      const style = /^@(?:image|file|audio|pasted)\d+$/.test(span.token)
+        ? { color: pasteColor, fontWeight: 500, backgroundColor: alpha(pasteColor, 0.14), borderRadius: 4, backgroundOutsetX: 1 }
+        : { color: accent, fontWeight: 500 }
+      return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
     }), ...washMarks]
-  }, [projection, references, wash, accent])
+  }, [projection, references, wash, accent, pasteColor])
   return <DecoratedTextarea {...props} value={projection.text}
     ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
     decorations={decorations}
@@ -181,7 +188,17 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
       composing.current = !!range?.composing
       caret.current = null
     }}
-    onClick={event => { adopt(event); rememberSelection(); props.onClick?.(event) }}
+    onClick={event => {
+      adopt(event); rememberSelection()
+      if (props.onTokenClick && node.current && event.x !== undefined && event.y !== undefined) {
+        try {
+          const hit = decoratedInputCapabilities(renderer).hitTestInputDecoration(node.current.id, event.x, event.y)
+          const token = hit && /^token:\d+:(.*)$/s.exec(hit)
+          if (token) props.onTokenClick(token[1]!)
+        } catch {}
+      }
+      props.onClick?.(event)
+    }}
     onKeyUp={event => {
       adopt(event)
       if (!composing.current && references.length === 0 && !wash && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {

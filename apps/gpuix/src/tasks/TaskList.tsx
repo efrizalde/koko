@@ -15,6 +15,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { Icon } from '../icons.tsx'
 import { ProjectDot } from '../notes/kit.tsx'
 import { N } from '../nav/glyphs.ts'
+import { DOCK_ICONS } from '../dock/icons.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { raisedFill, useGlass } from '../platform/glass.ts'
 import type { GlassTokens } from '../theme.ts'
@@ -27,7 +28,7 @@ import { openTask, pick, prefs, quickAdd, setTasks, taskState, useTasks } from '
 
 /** `.tk-btn add`: a plus at the row's end. A creation affordance, so it is always on screen. */
 function AddButton({ testId, onClick, inset = 0 }: { testId: string; onClick: () => void; inset?: number }) {
-  return <IconButton testId={testId} icon="plus" label="Add task" glyph={14} onClick={onClick} style={{ marginRight: -inset }} />
+  return <IconButton testId={testId} icon={DOCK_ICONS.taskAdd} motion="addTask" label="Add task" glyph={14} onClick={onClick} style={{ marginRight: -inset }} />
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   dismissGroupMentions,
   mentionCountsByGroup,
   mentionPreview,
+  newestMentionAtByGroup,
   mentionReminderFromEvent,
   MENTION_REMINDERS_PER_GROUP,
   orderedMentionReminders,
@@ -89,4 +90,10 @@ test("the list orders newest first and persisted junk is dropped", () => {
   expect(orderedMentionReminders(list).map((r) => r.id)).toEqual(["g2:m3", "g1:m2", "g1:m1"]);
   expect(parseMentionReminders([reminder("g1", 1), { id: 3 }, null, "x"])).toEqual([reminder("g1", 1)]);
   expect(parseMentionReminders("nope")).toEqual([]);
+});
+
+test("the newest mention per group keys the list rules", () => {
+  const list = [reminder("g1", 1), reminder("g1", 3), reminder("g2", 2)];
+  expect(newestMentionAtByGroup(list)).toEqual({ g1: "2026-12-14T03:00:00.000Z", g2: "2026-12-14T02:00:00.000Z" });
+  expect(newestMentionAtByGroup([])).toEqual({});
 });

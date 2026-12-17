@@ -204,7 +204,7 @@ export default function FileScreen() {
                     },
                     {
                       title: "Copy path",
-                      icon: "link",
+                      icon: "doc.on.doc",
                       onPress: () => {
                         void Clipboard.setStringAsync(path);
                         showToast("Path copied");

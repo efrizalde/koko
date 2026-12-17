@@ -779,14 +779,17 @@ impl Orchestrator {
             if let Some(parent_dir) = dir.parent() {
                 std::fs::create_dir_all(parent_dir).map_err(internal)?;
             }
-            if let Err(error) = repo.worktree_add(&dir, branch, Some(commit)).await {
+            let progress = self.workspace_progress(thread_id, 1);
+            progress.announce(0, None, Some(project.name.clone()), "preparing");
+            if let Err(error) = self.worktree_add_reported(&progress, repo, &dir, branch, Some(commit)).await {
                 // The branch is already here (pushed to origin and fetched, or left by a try that died): use it if it is the fork.
                 let known = repo.rev_parse(&format!("refs/heads/{branch}")).await.ok();
                 if known.as_deref() != Some(commit) {
                     return Err(conflict(format!("Could not create the worktree on {branch}: {error:#}")));
                 }
-                repo.worktree_add_existing(&dir, branch).await.map_err(internal)?;
+                self.worktree_add_existing_reported(&progress, repo, &dir, branch).await.map_err(internal)?;
             }
+            progress.finish(1);
         }
         Ok(dir.to_string_lossy().into_owned())
     }

@@ -65,6 +65,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
 import { compareKey, type CompareSelection } from './compare.ts'
+import { effortRange } from './effortStep.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { halo, planets, trails, ULTRA_AURA_REST, ultraSky, ultraSurge, universe, type SkyLayerStyle } from './effortSky.ts'
@@ -257,7 +258,7 @@ export function ModelPicker(props: ModelPickerProps) {
         }}
         style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}
       >
-        {props.trigger ? props.trigger(open) : <PickerChip bare truncate open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
+        {props.trigger ? props.trigger(open) : <PickerChip bare truncate motion="modelPicker" open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
           {props.label(t.text)}
         </PickerChip>}
       </div>
@@ -1210,13 +1211,15 @@ const ModelFooter = memo(function ModelFooter({
   onEffortChange: (effort: string) => Promise<boolean>
 }) {
   const variant = selectedVariant(current, model)
-  const modelEfforts = variant?.efforts?.length ? variant.efforts : current?.efforts
-  const catalogEfforts = modelEfforts?.length || (model && current) ? modelEfforts ?? [] : fallbackEfforts ?? []
-  const defaultEffort = variant?.default_effort ?? current?.default_effort ?? null
-  const effortValue = effort ?? selectorEffort(current, model) ?? defaultEffort
-  // Refused steps leave the slider; a refused current effort stays as a
-  // dimmed step that cannot be committed again (#337).
-  const { steps: efforts, refused: refusedSteps } = offerableEfforts(catalogEfforts, refusals, [variant?.id, current?.id, model], effortValue)
+  // The range the effort keys step through too (`effortStep.ts`): refused
+  // steps leave the slider; a refused current effort stays as a dimmed
+  // step that cannot be committed again (#337).
+  const range = effortRange({ current, model, effort, fallbackEfforts, refusals })
+  const catalogEfforts = range.catalogEfforts
+  const defaultEffort = range.defaultEffort
+  const effortValue = range.value
+  const efforts = range.steps
+  const refusedSteps = range.refused
   const ultra = ultraParameter(current)
   const ultraSwitch = ultra && parameterSwitch(ultra)
   const parameters = current?.parameters ?? []
@@ -1635,21 +1638,21 @@ export function EffortSlider({
         </Tip>
         <div style={{ flexGrow: 1 }} />
         <Tip label={fastTip} side="top" size={24} priority={tipPriority}>
-          <IconButton testId="fast-toggle" label={fastTip} size="sm" icon={G.boltOutline}
+          <IconButton testId="fast-toggle" label={fastTip} size="sm" icon={G.boltOutline} motion="bolt"
             disabled={disabled || !fast || fast.disabled} active={fast?.active} onClick={fast?.onToggle}
             style={fast?.active ? { backgroundColor: fastColors.bg } : undefined}>
             {fast?.active ? <Icon source={G.bolt} size={14} color={fastColors.accent} style={{ pointerEvents: 'none' }} /> : null}
           </IconButton>
         </Tip>
         <Tip label={boostTip} side="top" size={24} priority={tipPriority}>
-          <IconButton testId="effort-ultracode" label={boostTip} size="sm" icon={G.spark} disabled={disabled || !onToggleUltra} active={ultra}
+          <IconButton testId="effort-ultracode" label={boostTip} size="sm" icon={G.spark} motion="spark" disabled={disabled || !onToggleUltra} active={ultra}
             onClick={onToggleUltra} style={ultra ? { backgroundColor: ultraStyle.pillBg } : undefined}>
             {ultra ? <Icon source={G.spark} size={14} color={ultraStyle.accent} style={{ pointerEvents: 'none' }} /> : null}
           </IconButton>
         </Tip>
         <div style={{ width: 1, height: 14, backgroundColor: t.border }} />
         <Tip label="Reset effort and model options" side="top" size={24} priority={tipPriority}>
-          <IconButton testId="effort-reset" label="Reset to defaults" size="sm" icon={G.reset} disabled={disabled || !onReset} onClick={onReset} />
+          <IconButton testId="effort-reset" label="Reset to defaults" size="sm" icon={G.reset} motion="resetDefaults" disabled={disabled || !onReset} onClick={onReset} />
         </Tip>
       </div>
 

@@ -140,6 +140,74 @@ export function fenceRunText(section: string): string | null {
   return body.trim() ? body : null;
 }
 
+export type StreamingTail = { rich: string; held: string };
+
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
+const HEADING_LINE = /^#{1,6}(?:\s|$)/;
+const QUOTE_LINE = /^ {0,3}>/;
+const LIST_LINE = /^\s*(?:[-*+]|\d+[.)])(?:\s|$)/;
+const PIPE_LINE = /\|/;
+const RULE_LINE = /^\s*(?:[-*_]\s*){2,}$/;
+
+/**
+ * Split a reply that is still streaming into the part that may render richly
+ * and the unfinished trailing line held back as plain text (#206). A line is
+ * unfinished until its newline lands; rendering it richly mid-line makes a
+ * table resize column by column, a list reflow around its bullet, and a
+ * heading change size token by token. Completed lines stay rich, so a table
+ * keeps the widths its completed rows earned and only the partial row waits
+ * below it as the text it is. A half-arrived table delimiter holds its header
+ * with it, since the header alone would flicker between prose and table.
+ * Plain prose is already stable, so it is never held. Code inside an unclosed
+ * fence stays live exactly as written. Once the reply settles (finished,
+ * stopped, or errored) nothing is held, so a block cut off mid-line renders
+ * in its final form and is never hidden.
+ */
+export function streamingTail(text: string, settled: boolean): StreamingTail {
+  const whole = { rich: text, held: "" };
+  if (settled || !text || text.endsWith("\n")) return whole;
+  const lines = text.split("\n");
+  const last = lines[lines.length - 1]!;
+  if (!last.trim()) return whole;
+  // Inside an unclosed fence the code shows live; only its opener line waits.
+  let fence = "";
+  for (const line of lines.slice(0, -1)) {
+    const marker = FENCE_LINE.exec(line);
+    if (!marker) continue;
+    if (!fence) fence = marker[1]!;
+    else if (marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = "";
+  }
+  if (fence) return whole;
+  // The trailing block: the lines since the last blank line.
+  let blockStart = lines.length - 1;
+  while (blockStart > 0 && lines[blockStart - 1]!.trim()) blockStart--;
+  const block = lines.slice(blockStart);
+  const holdFrom = (lineIndex: number): StreamingTail => {
+    const at = lines.slice(0, lineIndex).reduce((sum, line) => sum + line.length + 1, 0);
+    return { rich: text.slice(0, at), held: text.slice(at) };
+  };
+  const isTable =
+    block.length >= 2 &&
+    block[0]!.includes("|") &&
+    /^\s*\|?[\s:|-]+$/.test(block[1]!) &&
+    block[1]!.includes("-");
+  if (isTable) return holdFrom(block.length === 2 ? blockStart : lines.length - 1);
+  if (
+    HEADING_LINE.test(last) ||
+    QUOTE_LINE.test(last) ||
+    LIST_LINE.test(last) ||
+    PIPE_LINE.test(last) ||
+    RULE_LINE.test(last) ||
+    FENCE_LINE.test(last)
+  )
+    return holdFrom(lines.length - 1);
+  // A continuation line of a list or quote belongs to that block, so it waits
+  // with the same plain reading instead of reflowing the block around it.
+  if (block.length > 1 && (LIST_LINE.test(block[0]!) || QUOTE_LINE.test(block[0]!)))
+    return holdFrom(lines.length - 1);
+  return whole;
+}
+
 /** Column widths: 180 pt at least so a cell wraps readably, wider only for a long unbreakable word. */
 export function tableColumnWidths(rows: string[][]): number[] {
   const columns = Math.max(0, ...rows.map((row) => row.length));

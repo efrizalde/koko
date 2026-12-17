@@ -41,10 +41,20 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
     })
     return () => { mounted.current = null; stop() }
   }, [renderer, node])
+  const atomicCount = useRef(0)
   const encoded = decorations.length === 0 ? '[]' : JSON.stringify(decorations)
   useEffect(() => {
+    const count = decorations.reduce((n, d) => d.atomic ? n + 1 : n, 0)
+    const addedChip = count > atomicCount.current
+    atomicCount.current = count
     if (encoded === '[]' && lastApplied.current === '[]' && !needsRetry.current) return
     apply(true)
+    // A clipboard paste may finish uploading before the host commits the
+    // replacement text. There may be no further key-up to retry the chip.
+    if (addedChip) {
+      const retry = setTimeout(() => { currentApply.current(true) }, 32)
+      return () => clearTimeout(retry)
+    }
   }, [renderer, props.value, encoded])
   // One stable callback: forwards to the caller's ref and records our own node.
   const outer = useRef<unknown>(null)

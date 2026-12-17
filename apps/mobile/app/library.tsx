@@ -239,7 +239,7 @@ export default function Library() {
     ...spaceMenu,
     {
       title: "Agent",
-      icon: "sparkles",
+      icon: "person.2",
       subtitle: agentName ?? "All agents",
       children: [
         { title: "All agents", checked: !filter.agent, onPress: () => setFilter((f) => ({ ...f, agent: null })) },
@@ -269,12 +269,12 @@ export default function Library() {
       : []),
     {
       title: "Show archived",
-      icon: "archivebox",
+      icon: "archivebox.fill",
       checked: filter.archived,
       onPress: () => setFilter((f) => ({ ...f, archived: !f.archived, scope: "all" })),
     },
     ...(attention.length
-      ? [{ title: "Mark all as read", icon: "checkmark.circle" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
+      ? [{ title: "Mark all as read", icon: "envelope.open" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
       : []),
     {
       title: "Go to",
@@ -401,7 +401,7 @@ export default function Library() {
           }
           ListEmptyComponent={
             <Empty
-              icon={filter.query ? "magnifyingglass" : filter.archived ? "archivebox" : "text.bubble"}
+              icon={filter.query ? "magnifyingglass" : filter.archived ? "archivebox.fill" : "text.bubble"}
               title={empty.title}
               detail={empty.detail}
               action={

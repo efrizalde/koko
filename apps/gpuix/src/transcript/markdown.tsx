@@ -63,6 +63,7 @@ import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.
 import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -675,8 +676,8 @@ export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExp
     <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>{part.language === 'mermaid' ? 'Mermaid source' : part.language || 'text'}</Label>
     {onExpand && <Button testId="code-expand" variant="ghost" size="sm" onClick={onExpand}>{expanded ? 'Show less' : 'Show more'}</Button>}
     {runThreadId && <RunCodeAction text={part.text} language={part.language} threadId={runThreadId} />}
-    <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} glyph={13} size="sm" active={wrap} onClick={onWrap} />
-    <CopyAction text={part.text} testId="code-copy" />
+    <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} motion="wrapLines" glyph={13} size="sm" active={wrap} onClick={onWrap} />
+    <CopyAction code text={part.text} testId="code-copy" />
   </div>
 })
 
@@ -866,12 +867,12 @@ function useChatLinkHandler() {
   const overlays = (
     <>
       {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => { fileMenuCheck.current++; setFileMenu(null) }}>
-        <MenuItem id="open-diff" testId="reply-file-open-diff" label="Open diff" icon={DOCK_ICONS.changes}
+        <MenuItem id="open-diff" testId="reply-file-open-diff" label="Open diff" icon={DOCK_ICONS.changes} motion="openDiff"
           detail={fileMenu.diffPath === undefined ? '…' : fileMenu.diffPath === null ? 'No changes' : undefined}
           disabled={!fileMenu.diffPath}
           onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
-        <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
-        <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
+        <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
+        <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}
@@ -1056,7 +1057,7 @@ export const SuggestionBlock = memo(function SuggestionBlock({ code, range }: { 
       <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>
         {range ? `Suggested change (${range})` : 'Suggested change'}
       </Label>
-      <CopyAction text={code} testId="code-copy" />
+      <CopyAction code text={code} testId="code-copy" />
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 9.6, paddingRight: 9.6, paddingTop: 6, paddingBottom: 8, minWidth: 0, ...(addTint ? { backgroundColor: addTint } : {}) }}>
       <code softWrap code={display || '+ '} theme={addTheme} style={{ minWidth: 0, userSelect: 'text' }} />

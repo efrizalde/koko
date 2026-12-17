@@ -7,6 +7,7 @@ import { useAddProject } from '../sidebar/rows.tsx'
 import { useNav } from '../nav/store.ts'
 import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
+import { DOCK_ICONS } from '../dock/icons.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { ContextMenu, MenuItem, Tip } from '../nav/overlay.tsx'
@@ -20,6 +21,7 @@ import { motion } from '@gpuix/react'
 import { DISCLOSURE, EASE } from '../motion/tokens.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
 import { CountPop } from './CountPop.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function TasksSidebar() {
   const t = useTheme()
@@ -83,7 +85,7 @@ export function TasksSidebar() {
           Tasks
         </Label>
         <Tip label="New task · C" side="bottom">
-          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="task-new" icon={N.newThread} label="New task" glyph={16} onClick={() => quickAdd()} /></div>
+          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="task-new" icon={A.newTask} motion="newTask" label="New task" glyph={16} onClick={() => quickAdd()} /></div>
         </Tip>
       </div>
       <div style={{ paddingLeft: 10, paddingRight: 10, paddingBottom: 10 }}>
@@ -126,7 +128,7 @@ export function TasksSidebar() {
           </div>
           <div style={{ flexGrow: 1 }} />
           <Tip label="Add project" side="right">
-            <div style={{ display: 'flex', marginRight: -4, marginBottom: -3, opacity: hover || !rows.some((r) => r.visible) ? 1 : 0 }}><IconButton testId="task-add-project" size="sm" icon={N.plus} label="Add project" onClick={() => { void addProject() }} /></div>
+            <div style={{ display: 'flex', marginRight: -4, marginBottom: -3, opacity: hover || !rows.some((r) => r.visible) ? 1 : 0 }}><IconButton testId="task-add-project" size="sm" icon={A.addProjectTasks} motion="addProjectTasks" label="Add project" onClick={() => { void addProject() }} /></div>
           </Tip>
         </div>
         {rows.map(({ project, pinned, visible }) => (

@@ -1,7 +1,8 @@
 // Display-option patch work: whitespace-only hunks fold away, find counts
-// content lines only, and split rows pair removals with additions.
+// content lines only, split rows pair removals with additions, and word
+// segments pick out the changed tokens inside a paired line.
 import { expect, test } from 'bun:test'
-import { diffViewport, findInPatch, hideWhitespaceOnly, patchCopyVerdict, splitRows } from './diffPatch.ts'
+import { diffViewport, findInPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, wordDiffSegments } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -86,4 +87,40 @@ test('diff viewport counts context and leaves long lines horizontally scrollable
   expect(diffViewport(' context\n'.repeat(200) + '+edit').bounded).toBe(true)
   expect(diffViewport('+' + 'x'.repeat(500))).toEqual({ bounded: false, columns: 500 })
   expect(diffViewport('@@ -1 +1 @@\n-abc\n+\t界').columns).toBe(6)
+})
+
+test('word segments pick out only the changed tokens', () => {
+  const { removed, added } = wordDiffSegments('const b = 2', 'const b = 3')
+  expect(removed).toEqual([
+    { text: 'const b = ', changed: false },
+    { text: '2', changed: true },
+  ])
+  expect(added).toEqual([
+    { text: 'const b = ', changed: false },
+    { text: '3', changed: true },
+  ])
+  // Segments always reassemble the original line.
+  const pair = wordDiffSegments('return render(oldName, count)', 'return render(newName, count + 1)')
+  expect(pair.removed.map((s) => s.text).join('')).toBe('return render(oldName, count)')
+  expect(pair.added.map((s) => s.text).join('')).toBe('return render(newName, count + 1)')
+  expect(pair.removed.filter((s) => s.changed).map((s) => s.text)).toEqual(['oldName'])
+  expect(pair.added.filter((s) => s.changed).map((s) => s.text)).toContain('newName')
+})
+
+test('a rewrite or an overlong line stays plain, never token-by-token noise', () => {
+  const rewrite = wordDiffSegments('alpha beta gamma delta', 'one two three four five six')
+  expect(rewrite.removed).toEqual([{ text: 'alpha beta gamma delta', changed: false }])
+  expect(rewrite.added).toEqual([{ text: 'one two three four five six', changed: false }])
+  const long = `${'word '.repeat(300)}end`
+  expect(wordDiffSegments(long, `${long}!`).removed).toEqual([{ text: long, changed: false }])
+  expect(wordDiffSegments('', 'new line').added).toEqual([{ text: 'new line', changed: false }])
+})
+
+test('hunk word segments pair removals with additions and skip the rest', () => {
+  const file = parseUnifiedDiff(PATCH)[0]!
+  const segments = hunkWordSegments(file.hunks[0]!.lines)
+  const changed = [...segments.values()].flat().filter((s) => s.changed).map((s) => s.text)
+  expect(changed).toEqual(['2', '3'])
+  // Context lines and unpaired lines carry no entry.
+  expect(segments.size).toBe(2)
 })

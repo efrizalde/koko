@@ -30,6 +30,7 @@ import { CheckMark, muted, PickerItem, PickerLabel, PickerMenu, PickerSeparator 
 import { loadBranches, patchDraft, useComposer } from './store.ts'
 import { GroupBranchChip, ReposChip } from './GroupTray.tsx'
 import { isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export const COMPOSER_RADIUS = 19.2
 
@@ -103,7 +104,7 @@ function AttachedTaskChip({ task, onRemove }: { task: TaskItem; onRemove?: () =>
       style={{ paddingRight: 4 }}
     >
       <Label color={c.chip.selFg} size={13} lineHeight={18} weight={500} truncate style={{ maxWidth: 220 }}>{`${task.key} · ${task.title || 'Untitled task'}`}</Label>
-      <IconButton testId="draft-attached-task-remove" size="sm" icon={N.x} glyph={12} color={c.chip.selFg} label={`Remove ${task.key} from message`} onClick={() => onRemove?.()} style={{ width: 20, height: 20 }} />
+      <IconButton testId="draft-attached-task-remove" size="sm" icon={A.removeTask} motion="removeTask" glyph={12} color={c.chip.selFg} label={`Remove ${task.key} from message`} onClick={() => onRemove?.()} style={{ width: 20, height: 20 }} />
     </PickerChip>
   )
 }
@@ -161,9 +162,9 @@ export function WorkspaceTrayChip({ inline, useWorktree, isGit, checkoutHint, on
       sideOffset={8}
       width={256}
       trigger={(open) => inline ? (
-        <Tip label={useWorktree ? 'New worktree' : 'Checkout'} size={28}><div style={{ display: 'flex' }}><PickerChip bare icon={useWorktree ? G.worktree : G.laptop} open={open} chevron={false} /></div></Tip>
+        <Tip label={useWorktree ? 'New worktree' : 'Checkout'} size={28}><div style={{ display: 'flex' }}><PickerChip bare icon={useWorktree ? A.checkoutWorktree : A.checkoutLocal} motion="checkoutPicker" open={open} chevron={false} /></div></Tip>
       ) : (
-        <PickerChip bare icon={useWorktree ? G.worktree : G.laptop} open={open} truncate maxWidth={256}>{useWorktree ? 'New worktree' : 'Checkout'}</PickerChip>
+        <PickerChip bare icon={useWorktree ? A.checkoutWorktree : A.checkoutLocal} motion="checkoutPicker" open={open} truncate maxWidth={256}>{useWorktree ? 'New worktree' : 'Checkout'}</PickerChip>
       )}
     >
       <PickerLabel>Run in</PickerLabel>
@@ -277,7 +278,7 @@ export function BranchTrayChip({
         setQuery('')
         if (open) onOpen()
       }}
-      trigger={(open) => <PickerChip testId="tray-branch-chip" bare icon={G.branch} open={open} chevron={!inline} truncate maxWidth={inline ? 132 : 256}>{shown}</PickerChip>}
+      trigger={(open) => <PickerChip testId="tray-branch-chip" bare icon={A.branchPicker} motion="branchPicker" open={open} chevron={!inline} truncate maxWidth={inline ? 132 : 256}>{shown}</PickerChip>}
     >
       <div style={{ display: 'flex', alignItems: 'center' }}>
         <PickerLabel>{useWorktree ? 'Fork the worktree from' : 'Branch'}</PickerLabel>
@@ -356,7 +357,7 @@ export function ProjectPickChip({ projectId, projects, onPick }: { projectId: Pr
       align="start"
       sideOffset={8}
       minWidth={224}
-      trigger={(open) => <PickerChip bare icon={G.folder} open={open} truncate maxWidth={256}>{current?.name ?? 'Choose a project'}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={A.folderPicker} motion="folderPicker" open={open} truncate maxWidth={256}>{current?.name ?? 'Choose a project'}</PickerChip>}
     >
       <PickerLabel>Run in</PickerLabel>
       {projects.map((p) => (

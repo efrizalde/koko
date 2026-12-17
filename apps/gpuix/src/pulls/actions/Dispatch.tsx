@@ -18,6 +18,7 @@ import { Label, useTheme } from '../../ui.tsx'
 import { column, row } from '../../usage/controls.tsx'
 import { prCall } from '../client.ts'
 import { markStarted, observe } from './watch.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 /** Look for the run a dispatch made for about 15 s: GitHub lists it a few seconds after accepting the dispatch. */
 async function findDispatched(target: ActionsRepo, workflow: string, ref: string, since: number): Promise<number | null> {
@@ -78,7 +79,7 @@ export function Dispatch({ target, workflows, defaultBranch, ownBranch, initial,
 
   return <div testId="actions-dispatch" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ ...row, gap: 6, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} label="Back to runs" onClick={onClose} />}
+      {showBack && <IconButton icon={A.backRuns} motion="backRuns" label="Back to runs" onClick={onClose} />}
       <Label color={t.text} size={14} weight={500} style={{ paddingLeft: showBack ? 0 : 8 }}>{gitlab ? 'Run pipeline' : 'Run workflow'}</Label>
     </div>
     <div style={{ ...column, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>

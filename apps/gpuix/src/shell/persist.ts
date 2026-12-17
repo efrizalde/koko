@@ -151,6 +151,32 @@ export function takeStateFileNotice(): { title: string; description: string } | 
 const serialized = new Map<string, string>()
 let writeQueue: Promise<void> = Promise.resolve()
 
+/**
+ * The state file's JSON body, composed from each key's cached serialization.
+ * `save` already stringified the value it was given (to tell a change from a
+ * repeat), and the drafts value can hold up to 100 drafts with inline
+ * attachment bytes, so stringifying the whole store again at flush time
+ * doubled that work on every typing pause. Keys never saved this session
+ * (read back from the file at startup) are stringified once and cached.
+ * Values are treated as immutable once saved: mutating a saved object in
+ * place is only picked up when it is saved again, which refreshes its cache
+ * entry. Keys whose value has no JSON form are dropped, as
+ * `JSON.stringify` on the whole store dropped them.
+ */
+export function serializeStateFile(store: Record<string, unknown>, cache: Map<string, string>): string {
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(store)) {
+    let json = cache.get(key)
+    if (json === undefined) {
+      json = JSON.stringify(value)
+      if (json === undefined) continue
+      cache.set(key, json)
+    }
+    parts.push(`${JSON.stringify(key)}:${json}`)
+  }
+  return `{${parts.join(',')}}`
+}
+
 function prepareFlush(): { target: string; body: string } | null {
   clearTimeout(timer)
   timer = undefined
@@ -161,7 +187,7 @@ function prepareFlush(): { target: string; body: string } | null {
     if (!warned) { warned = true; console.error(`gpuix persist: automation run, not writing ${file}`) }
     return null
   }
-  return { target: file, body: JSON.stringify(data) }
+  return { target: file, body: serializeStateFile(data, serialized) }
 }
 
 /** Write pending changes now. Process exit calls this synchronously. */
@@ -226,6 +252,7 @@ export function save(key: string, value: unknown) {
     if (nextJson === prevJson) return
     store[key] = value
     if (nextJson !== undefined) serialized.set(key, nextJson)
+    else serialized.delete(key)
   }
   dirty = true
   hookExit()

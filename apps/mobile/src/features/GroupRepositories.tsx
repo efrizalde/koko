@@ -164,7 +164,7 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
         })}
         <ListRow
           title={GROUP_COPY.addRepositories}
-          leading="plus"
+          leading="folder.badge.plus"
           onPress={() => router.push({ pathname: "/add-project", params: { projectId: project.id } })}
         />
       </InsetGroup>
@@ -175,7 +175,7 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
         <ListRow
           title={missing.length ? GROUP_COPY.notSetUp : "AGENTS.md and CLAUDE.md"}
           subtitle={missing.length ? GROUP_COPY.notSetUpDetail(project.name) : `In ${project.name}. Koko never edits them after creating them.`}
-          leading="doc.text"
+          leading="doc.plaintext"
           value={missing.length ? (creating ? GROUP_COPY.creating : GROUP_COPY.createFilesEllipsis) : undefined}
           disabled={!state || creating}
           onPress={missing.length ? createInstructions : undefined}

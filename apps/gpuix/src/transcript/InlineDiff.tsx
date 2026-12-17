@@ -40,9 +40,9 @@ export const InlineDiffHeader = memo(function InlineDiffHeader({ text, wrap, onW
     <Label color={t.green} size={12}>{'+' + added}</Label>
     <Label color={t.red} size={12}>{'−' + removed}</Label>
     {expanded && !collapsed && onExpand && <Button testId="code-expand" variant="ghost" size="sm" onClick={onExpand}>Show less</Button>}
-    {!collapsed && <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} glyph={13} size="sm" active={wrap} onClick={onWrap} />}
+    {!collapsed && <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} motion="wrapLines" glyph={13} size="sm" active={wrap} onClick={onWrap} />}
     <CopyAction text={text} testId="code-copy" />
-    <IconButton testId="diff-full" label="Open full diff" icon={T.expand} glyph={14} size="sm" onClick={() => setFull(true)} />
+    <IconButton testId="diff-full" label="Open full diff" icon={T.expand} motion="openFullDiff" glyph={14} size="sm" onClick={() => setFull(true)} />
     {full && <FullPatch chunks={chunks} wrap={wrap} text={text} title={name} close={() => setFull(false)} />}
   </div>
 })
@@ -70,8 +70,8 @@ function FullPatch({ chunks, text, wrap, title, close }: { chunks: string[]; tex
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', paddingRight: 16, gap: 6 }}>
       {hunks.length > 1 && <>
         <Label color={t.textSecondary} size={12}>{'Hunk ' + (current + 1) + ' of ' + hunks.length}</Label>
-        <IconButton testId="diff-prev" label="Previous hunk" icon={N.arrowUp} size="sm" disabled={current === 0} onClick={() => jump(current - 1)} />
-        <IconButton testId="diff-next" label="Next hunk" icon={N.arrowDown} size="sm" disabled={current >= hunks.length - 1} onClick={() => jump(current + 1)} />
+        <IconButton testId="diff-prev" label="Previous hunk" icon={N.arrowUp} motion="prevHunk" size="sm" disabled={current === 0} onClick={() => jump(current - 1)} />
+        <IconButton testId="diff-next" label="Next hunk" icon={N.arrowDown} motion="nextHunk" size="sm" disabled={current >= hunks.length - 1} onClick={() => jump(current + 1)} />
       </>}
       <CopyAction text={text} />
     </div>

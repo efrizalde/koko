@@ -23,7 +23,7 @@ fn request(p: &MachinePlugin, from: Option<String>, to: String) -> PluginsCopyPa
         provider: p.provider,
         id: p.id.clone(),
         from,
-        to: vec![PluginCopyTarget { machine: to, replaces: None }],
+        to: vec![PluginCopyTarget { machine: to, replaces: None, replaces_ordinary: None }],
         confirmed: p.fingerprint.clone(),
     }
 }
