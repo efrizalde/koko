@@ -133,6 +133,7 @@ async fn start_result(mode: &str, startup_ms: Option<&str>) -> (tempfile::TempDi
         binary: Some(binary),
         env,
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;

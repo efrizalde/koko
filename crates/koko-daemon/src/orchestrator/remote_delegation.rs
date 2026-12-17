@@ -1540,6 +1540,7 @@ impl Orchestrator {
             parent_notified: true,
         };
         let thread = Thread {
+            roots: Vec::new(),
             id: child_id,
             project_id: project.id,
             title: child_title(params.title.as_deref(), &task),

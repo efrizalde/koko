@@ -291,6 +291,7 @@ impl Orchestrator {
                 let parent = self.subagent_parent(&router, root, task);
                 let now = Utc::now();
                 let thread = Thread {
+                    roots: Vec::new(),
                     id: Uuid::now_v7(),
                     project_id: root_thread.project_id,
                     title: clip_title(&task.title, 160),

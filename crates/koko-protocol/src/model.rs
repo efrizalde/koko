@@ -540,6 +540,34 @@ impl RootAccess {
             _ => None,
         }
     }
+
+    /// The narrower of two grants: a choice, a parent or a project edit can only take access away.
+    pub fn narrowest(self, other: RootAccess) -> RootAccess {
+        if self == RootAccess::ReadWrite && other == RootAccess::ReadWrite { RootAccess::ReadWrite } else { RootAccess::ReadOnly }
+    }
+}
+
+/// A thread's record of one additional folder, fixed when the thread starts (#997).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRoot {
+    pub root_id: ProjectRootId,
+    /// The alias when the thread started; history keeps it after a rename or removal.
+    pub alias: String,
+    /// The folder the project named when the thread started.
+    pub source_path: String,
+    /// Where this thread works in it: `source_path` in local mode, the thread's worktree of it in
+    /// worktree mode.
+    pub effective_path: String,
+    /// The access this thread was given: never wider than the project's at start.
+    pub access: RootAccess,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git: bool,
+    /// This thread's worktree of the folder's checkout (worktree mode, Git, read and write).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeInfo>,
+    /// Branch the worktree forked from, or the branch checked out at start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
 }
 
 /// One additional folder of a project (#997): a Git checkout or a plain folder anywhere on the
@@ -834,6 +862,11 @@ pub struct Thread {
     /// that holds one worktree per included member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<ThreadMember>,
+    /// The project's additional folders this thread may use (#997), fixed when it starts and never
+    /// widened afterwards: a later project edit can only narrow what a resumed session gets. Empty
+    /// for threads of projects without additions and for threads from before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<ThreadRoot>,
     /// Set when another machine started this thread (a remote delegation, a forwarded call). Only a
     /// daemon sets it, from the live session, and it never changes. Absent for work the user started here.
     #[serde(default, skip_serializing_if = "Option::is_none")]

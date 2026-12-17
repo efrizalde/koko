@@ -657,6 +657,7 @@ async fn spawn_fake(root: &Path, fake: &Fake<'_>) -> Result<SpawnedSession> {
         binary: Some(binary),
         env: [("FAKE_GROK", fake.scenario)].iter().chain(fake.env).map(|(key, value)| (key.to_string(), value.to_string())).collect(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;

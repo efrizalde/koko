@@ -300,6 +300,7 @@ impl Orchestrator {
             None => {
                 self.create_thread_with_id(
                     methods::ThreadsCreateParams {
+                        roots: None,
                         pin_account: false,
                         project_id: Some(project_id),
                         provider: params.provider,
@@ -566,6 +567,7 @@ impl Orchestrator {
         let thread = self
             .create_thread_with_id(
                 methods::ThreadsCreateParams {
+                    roots: None,
                     pin_account: false,
                     project_id: Some(project_id),
                     provider: params.provider.clone(),
@@ -1730,6 +1732,7 @@ mod tests {
         fn manual_run(&self, task: &TaskItem) -> Thread {
             let now = Utc::now();
             let thread = Thread {
+                roots: Vec::new(),
                 id: Uuid::now_v7(),
                 project_id: self.project.id,
                 title: task.title.clone(),

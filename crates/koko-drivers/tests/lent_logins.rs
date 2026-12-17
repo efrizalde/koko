@@ -94,6 +94,7 @@ fn config(binary: &Path, cwd: &Path, env: HashMap<String, String>) -> SessionCon
         binary: Some(binary.to_path_buf()),
         env,
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     }
 }
 

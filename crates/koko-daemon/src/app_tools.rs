@@ -719,6 +719,7 @@ mod tests {
             };
             store.project_insert(&project).unwrap();
             let make_thread = |id| Thread {
+                roots: Vec::new(),
                 id,
                 project_id: project.id,
                 title: "Fixture".into(),

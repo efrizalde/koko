@@ -368,6 +368,7 @@ impl Lending {
         let thread = client(&self.b)
             .await
             .call::<ThreadsCreate>(ThreadsCreateParams {
+                roots: None,
                 pin_account: true,
                 project_id: Some(project.id),
                 provider: ProviderInstance { kind: ProviderKind::Codex, instance: self.local_account.clone() },

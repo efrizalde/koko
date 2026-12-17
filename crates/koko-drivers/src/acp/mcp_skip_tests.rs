@@ -116,6 +116,7 @@ async fn run(caps: &str, bridge: Option<NativeToolBridge>, turns: usize) -> (Vec
         binary: Some(binary),
         env: [("FAKE_MCP".to_string(), caps.to_string())].into_iter().collect(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;

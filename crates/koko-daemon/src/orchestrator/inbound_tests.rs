@@ -245,6 +245,7 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
     let own = |title: &str, origin: Option<Origin>| {
         let now = chrono::Utc::now();
         Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: title.into(),
@@ -628,6 +629,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
         .state
         .orchestrator
         .create_thread(methods::ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(inbound.project_id),
             provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -806,6 +808,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
     let record = |title: &str| {
         let now = chrono::Utc::now();
         Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: fixture.project.id,
             title: title.into(),

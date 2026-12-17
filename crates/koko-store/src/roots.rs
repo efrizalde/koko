@@ -361,4 +361,71 @@ mod tests {
         let grp = store.project_get(group).unwrap().unwrap();
         assert_eq!((grp.members.len(), grp.roots.len(), grp.id), (2, 0, group));
     }
+
+    #[test]
+    fn a_thread_keeps_the_folders_it_started_with() {
+        use koko_protocol::{PermissionMode, ProviderInstance, ProviderKind, Thread, ThreadRoot, ThreadStatus};
+        let (store, project) = store_with_project();
+        let now = Utc::now();
+        let started = ThreadRoot {
+            root_id: Uuid::new_v4(),
+            alias: "docs".into(),
+            source_path: "/elsewhere/docs".into(),
+            effective_path: "/elsewhere/docs".into(),
+            access: RootAccess::ReadOnly,
+            is_git: false,
+            worktree: None,
+            base_branch: None,
+        };
+        let mut thread = Thread {
+            roots: vec![started.clone()],
+            id: Uuid::now_v7(),
+            project_id: project.id,
+            title: "Folders".into(),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: PermissionMode::Supervised,
+            status: ThreadStatus::Idle,
+            worktree: None,
+            cwd: project.path.clone(),
+            provider_session_id: None,
+            pinned: false,
+            created_at: now,
+            updated_at: now,
+            last_seq: 0,
+            parent_thread_id: None,
+            coordinator_project_id: None,
+            origin: None,
+            inbound: None,
+            moved: None,
+            older_at: None,
+            keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
+            archived_with: None,
+            latest_reply_preview: None,
+            read_only: false,
+            subagent: None,
+            delegation: None,
+            members: Vec::new(),
+            forked_from: None,
+            diff_layout: None,
+            interaction_mode: Default::default(),
+            branch: None,
+            tags: Vec::new(),
+            quoted_from: None,
+            comparison_group_id: None,
+        };
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(store.thread_get(thread.id).unwrap().unwrap().roots, vec![started.clone()]);
+
+        // A later write, even one claiming wider access, never changes what the thread was given.
+        thread.roots[0].access = RootAccess::ReadWrite;
+        thread.title = "Renamed".into();
+        store.thread_upsert(&thread).unwrap();
+        let read = store.thread_get(thread.id).unwrap().unwrap();
+        assert_eq!((read.title.as_str(), read.roots), ("Renamed", vec![started]));
+    }
 }

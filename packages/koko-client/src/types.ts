@@ -382,6 +382,26 @@ export interface ProjectRoot {
   status: MemberStatus;
 }
 
+/** A thread's record of one additional folder, fixed when the thread starts and never widened. */
+export interface ThreadRoot {
+  root_id: ProjectRootId;
+  alias: string;
+  /** The project folder it came from. */
+  source_path: string;
+  /** Where the agent works on it: the folder itself, or its worktree. */
+  effective_path: string;
+  access: RootAccess;
+  is_git?: boolean;
+  worktree?: WorktreeInfo | null;
+  base_branch?: string | null;
+}
+
+/** One additional folder chosen for a new thread; `access` may only narrow the project's. */
+export interface ThreadRootChoice {
+  root_id: ProjectRootId;
+  access?: RootAccess | null;
+}
+
 export type RootProblemKind =
   | "not_absolute"
   | "not_found"
@@ -569,6 +589,8 @@ export interface Thread {
    * `worktree.path` and `cwd` are the container holding one worktree per member.
    */
   members?: ThreadMember[];
+  /** Additional project folders this thread may use, fixed when it starts (#997). Absent: only its working folder. */
+  roots?: ThreadRoot[];
   /**
    * Set when another machine started this thread (a remote delegation). Only a daemon sets it,
    * from the live session, and it never changes. Absent for work the user started here.
@@ -2722,6 +2744,8 @@ export interface ThreadsCreateParams {
   message_id?: MessageId;
   /** Group projects, worktree mode: member paths to include. Omit for all; ignored in local mode. */
   members?: string[];
+  /** Additional folders for the thread (#997). Omit for every folder at the project's access; `[]` for the main folder only. */
+  roots?: ThreadRootChoice[];
   /** Group projects: base branch per member path (worktree fork point, or the branch a local checkout switches to). */
   base_branches?: Record<string, string>;
   /** The selection this chat was started from (#290); the quoted text travels in `message`. */

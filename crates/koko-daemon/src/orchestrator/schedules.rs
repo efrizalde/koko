@@ -2150,6 +2150,7 @@ impl Orchestrator {
         let provider = self.schedule_provider_here(&launch.provider);
         // Boxed, as the calls above: inline, these futures made this one big enough to overflow a 2 MB stack.
         let thread = Box::pin(self.create_thread(methods::ThreadsCreateParams {
+            roots: None,
             pin_account: provider.instance != "default",
             project_id: Some(project_id),
             provider,

@@ -893,7 +893,7 @@ impl AgentDriver for CodexDriver {
             "approvalPolicy": policy.approval,
             "approvalsReviewer": policy.reviewer,
             "sandbox": policy.sandbox,
-            "config": thread_config(),
+            "config": thread_config(&config.additional_dirs),
         });
         if let Some(bridge) = config.native_tool_bridge.as_ref() {
             params["dynamicTools"] = Value::Array(
@@ -945,6 +945,12 @@ impl AgentDriver for CodexDriver {
         // back to after Full access.
         if let Some(sandbox) = resp.get("sandbox").filter(|sandbox| sandbox["type"] == "workspaceWrite") {
             session.state.lock().await.configured_sandbox = Some(sandbox.clone());
+        } else if writable_dirs(&config.additional_dirs).next().is_some() {
+            // Started in Full access: leaving it must still reach the thread's writable folders.
+            session.state.lock().await.configured_sandbox = Some(json!({
+                "type": "workspaceWrite",
+                "writableRoots": writable_dirs(&config.additional_dirs).collect::<Vec<_>>(),
+            }));
         }
         session.bind_thread(thread_id, model).await;
         let usage_session = session.clone();
@@ -1036,8 +1042,20 @@ fn sandbox_policy_for(mode: PermissionMode, configured: Option<&Value>) -> Value
 
 /// Per-thread config for this process: Codex 0.152 made the plan tool opt-in.
 /// Older versions ignore the key and keep the tool on.
-fn thread_config() -> Value {
-    json!({ "tools.update_plan.enabled": true })
+fn thread_config(dirs: &[crate::AdditionalDir]) -> Value {
+    let mut config = json!({ "tools.update_plan.enabled": true });
+    // Codex's workspace sandbox reads anywhere, so a read-only folder needs nothing; a
+    // writable one joins the sandbox's writable roots (#997). The override replaces any
+    // `writable_roots` from config.toml for this thread only.
+    let writable: Vec<String> = writable_dirs(dirs).collect();
+    if !writable.is_empty() {
+        config["sandbox_workspace_write.writable_roots"] = json!(writable);
+    }
+    config
+}
+
+fn writable_dirs(dirs: &[crate::AdditionalDir]) -> impl Iterator<Item = String> + '_ {
+    dirs.iter().filter(|dir| dir.writable).map(|dir| dir.path.to_string_lossy().into_owned())
 }
 
 /// The kind of Codex approval "Allow for this session" answers, the way T3
@@ -3645,6 +3663,7 @@ wait
                 binary: Some(binary),
                 env: HashMap::from([("REQUESTS".into(), requests.to_string_lossy().into_owned())]),
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             })
             .await
             .unwrap();
@@ -3697,6 +3716,7 @@ wait
             binary: Some(binary),
             env: HashMap::new(),
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         })
         .await;
         let error = match result {
@@ -4105,6 +4125,7 @@ mod gap_tests {
             binary: Some(binary),
             env,
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         }
     }
 
@@ -4689,7 +4710,13 @@ printf 'Versioned title\n' > "$last"
     /// Item 10: the plan tool is on, and a plan update is a plan tool call.
     #[tokio::test]
     async fn plan_updates_are_plan_tool_calls() {
-        assert_eq!(thread_config()["tools.update_plan.enabled"], true);
+        assert_eq!(thread_config(&[])["tools.update_plan.enabled"], true);
+        assert!(thread_config(&[]).get("sandbox_workspace_write.writable_roots").is_none());
+        let dirs = [
+            crate::AdditionalDir { path: "/work/api".into(), writable: true },
+            crate::AdditionalDir { path: "/refs/specs".into(), writable: false },
+        ];
+        assert_eq!(thread_config(&dirs)["sandbox_workspace_write.writable_roots"], json!(["/work/api"]));
         let (session, mut rx) = echo_session(PermissionMode::Supervised);
         let plan = json!([{ "step": "Read the driver", "status": "completed" }, { "step": "Fix it", "status": "inProgress" }]);
         session

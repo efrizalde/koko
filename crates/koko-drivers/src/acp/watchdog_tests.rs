@@ -127,6 +127,7 @@ async fn a_wedged_prompt_fails_at_the_budget_despite_housekeeping_and_the_sessio
         binary: Some(binary),
         env: [(turn::INACTIVITY_ENV.to_string(), "1".to_string())].into_iter().collect(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;

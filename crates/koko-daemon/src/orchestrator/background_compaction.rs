@@ -779,6 +779,7 @@ impl Orchestrator {
             binary: provider_settings.binary.map(std::path::PathBuf::from),
             env: provider_settings.env.into_iter().collect(),
             compaction: self.compaction_launch(&thread.provider),
+            additional_dirs: Vec::new(),
         };
         let spawned = driver.spawn(config).await;
         if let Some(handle) = &borrowed {

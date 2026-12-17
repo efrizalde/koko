@@ -739,6 +739,7 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
     run_git(&fixture.root, &["checkout", "-q", &main]);
 
     let create = |base_branch: Option<&str>, fresh_base: bool| methods::ThreadsCreateParams {
+        roots: None,
         pin_account: false,
         project_id: Some(fixture.project.id),
         provider: ProviderInstance::default_for(ProviderKind::Codex),

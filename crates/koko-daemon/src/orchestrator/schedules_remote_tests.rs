@@ -325,6 +325,7 @@ mod schedule_remote_tests {
         node.state
             .orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: Some(project_id),
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -612,6 +613,7 @@ mod schedule_home_tests {
             .state
             .orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: Some(pair.project_a.id),
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),

@@ -41,6 +41,7 @@ fn project(store: &Store) -> Project {
 fn thread(p: &Project) -> Thread {
     let now = Utc::now();
     Thread {
+        roots: Vec::new(),
         id: Uuid::now_v7(),
         project_id: p.id,
         title: "t".into(),
