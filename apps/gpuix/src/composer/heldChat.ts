@@ -15,7 +15,8 @@ export interface HeldAttachment {
   size: number
 }
 
-export type HeldOutcome = { state: 'created' } | { state: 'failed'; error: string }
+/** A failed hold carries the error itself; the surface words it (`sendFailure`, `toastProblem`). */
+export type HeldOutcome = { state: 'created' } | { state: 'failed'; error: unknown }
 
 /** The attachment is no longer on this machine: the hold fails naming the file, never retries. */
 export class MissingAttachmentError extends Error {
@@ -91,7 +92,7 @@ export function createHeldChats(deps: HeldChatDeps) {
       settle(threadId, entry, { state: 'created' })
     } catch (error) {
       if (isAway(error)) return // The machine dropped again: the next return retries the whole copy.
-      settle(threadId, entry, { state: 'failed', error: error instanceof Error ? error.message : String(error) })
+      settle(threadId, entry, { state: 'failed', error })
     } finally {
       entry.attempting = false
     }

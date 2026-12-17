@@ -103,7 +103,7 @@ test('a missing local attachment fails plainly, naming the file, and never creat
   expect(h.created).toEqual([])
   expect(h.outcomes).toHaveLength(1)
   expect(h.outcomes[0]).toMatchObject({ state: 'failed' })
-  if (h.outcomes[0]?.state === 'failed') expect(h.outcomes[0].error).toContain('b.bin')
+  if (h.outcomes[0]?.state === 'failed') expect((h.outcomes[0].error as Error).message).toContain('b.bin')
   expect(h.held.size()).toBe(0)
 })
 
@@ -112,7 +112,8 @@ test('a create the machine refuses fails with its reason', async () => {
   h.setCreate(async () => { throw new Error('no such project on that machine') })
   h.hold('thread-5')
   await h.arrive()
-  expect(h.outcomes).toEqual([{ state: 'failed', error: 'no such project on that machine' }])
+  expect(h.outcomes).toHaveLength(1)
+  if (h.outcomes[0]?.state === 'failed') expect((h.outcomes[0].error as Error).message).toBe('no such project on that machine')
 })
 
 test('holding the same thread twice is one wait, reported once', async () => {

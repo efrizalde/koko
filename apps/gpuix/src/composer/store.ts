@@ -1064,18 +1064,18 @@ function holdCreate(machineId: MachineId, params: ThreadsCreateParams & { thread
   })
   heldChats.hold(machineId, params, (outcome) => {
     // Delivery or failure through the same bubble a queued send resolves (`composer/outbox.ts`).
-    const chat = newChats.heldOutcome(params.thread_id, outcome)
+    const chat = newChats.heldOutcome(params.thread_id, outcome.state === 'failed' ? { state: 'failed', error: sendFailure(outcome.error) } : outcome)
     if (!chat) {
       // A background start has no bubble to resolve: the list catches up, or the failure is toasted.
       if (outcome.state === 'created') void refreshLists().catch(() => {})
-      else void import('../shell/toasts.tsx').then(({ toast }) => toast.error('The held chat could not start', { description: outcome.error })).catch(() => {})
+      else void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(outcome.error, { action: 'start the held chat' })).catch(() => {})
       return
     }
     if (outcome.state === 'created') {
       updatePending(params.thread_id, chat.messageId, { state: 'accepted', held: false })
       void refreshLists().catch(() => {})
     } else {
-      updatePending(params.thread_id, chat.messageId, { state: 'failed', held: false, error: asSendFailure(outcome.error), dismissed: false })
+      updatePending(params.thread_id, chat.messageId, { state: 'failed', held: false, error: sendFailure(outcome.error), dismissed: false })
     }
   })
   return { queued: { held: true } }
