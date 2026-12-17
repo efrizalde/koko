@@ -1,7 +1,7 @@
 // Questions and input forms in the request family: blocking questions from a harness (`UserInputPanel`), the form-shaped
 // requests (`ui_select`, `ui_confirm`, `ui_input`, `ui_editor`, MCP elicitation) and non-blocking async questions.
 // A question is the card's title, with the rest of its Markdown as a body. Its options are the family's numbered rows; the
-// last row, "Something else…", becomes the answer field in place. The focused option's preview sits beside the rows when the
+// last row, "Something else…" (or "Add a note…" beside a picked option), becomes the answer field in place. The focused option's preview sits beside the rows when the
 // card is at least 640 pt wide, else under the focused row. Attach adds an image, a window capture or a file to the answer (the
 // "Point for me" kinds, `attach.ts`), which the daemon passes to the agent as paths. Spec: `.koko-artifacts/ade-69-71/qcard/`.
 import { FencedMarkdown } from '../transcript/markdown.tsx'
@@ -80,6 +80,16 @@ interface Spec {
 type Held = UserInputAttachment & { key: string }
 
 const plain = (label: string) => [{ text: label }]
+
+/** The answer values one question sends, in order. A single choice that accepts a
+ *  written answer may send its picked option and then its note; an exact or secret
+ *  question sends the pick alone. Multi-choice is unchanged. */
+export function questionAnswers(spec: Pick<Spec, 'multiple' | 'custom' | 'secret'>, selected: string[], customText: string): string[] {
+  const note = customText.trim()
+  if (spec.multiple) return note ? [...selected, note] : selected
+  if (selected.length && note && spec.custom && !spec.secret) return [selected[0]!, note]
+  return selected.length ? selected : note ? [note] : []
+}
 
 /** A line that starts a Markdown block (a list, heading, quote, table or fence), never part of the title. */
 const BLOCK = /^\s*([-+*]\s|\d+[.)]\s|#|>|\||```|~~~)/
@@ -291,6 +301,13 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     return kept?.custom ? [[q.id, kept.custom]] : []
   })))
   const [touched, setTouched] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => (savedAnswer(q)?.touched ? [[q.id, true]] : []))))
+  // A pick the user made themselves (a click or a digit), not the arrival row or an
+  // arrow passing over it. Only an explicit pick survives opening the note field, so
+  // typing a note on arrival still answers with the note alone, as before.
+  const [explicit, setExplicit] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => {
+    const kept = savedAnswer(q)
+    return kept?.touched && kept.selected.length ? [[q.id, true]] : []
+  })))
   const [step, setStep] = useState(() => {
     if (!saved) return 0
     const open = specs.findIndex((q) => {
@@ -333,11 +350,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   const reviewing = step === specs.length
   const q = specs[step]
   const draft = (s: Spec) => custom[s.id]?.trim() ?? ''
-  const answersFor = (s: Spec): string[] => {
-    const picked = selected[s.id] ?? []
-    if (s.multiple) return draft(s) ? [...picked, draft(s)] : picked
-    return picked.length ? picked : draft(s) ? [draft(s)] : []
-  }
+  const answersFor = (s: Spec): string[] => questionAnswers(s, selected[s.id] ?? [], custom[s.id] ?? '')
   const attachmentsFor = (s: Spec): Held[] => attached[s.id] ?? []
   // A question that takes a written answer may be answered with attachments alone ("which looks right?" → a screenshot).
   const answered = (s: Spec) => answersFor(s).length > 0 || (s.custom && attachmentsFor(s).length > 0)
@@ -371,8 +384,9 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     if (!q || fieldRow < 0) return
     setCursor(fieldRow)
     setEditing(true)
-    // In single choice the typed answer replaces the picked one.
-    if (!q.multiple) setSelected((current) => ({ ...current, [q.id]: [] }))
+    // An explicitly picked option stays, and the field is its note. Without one,
+    // the typed answer replaces the arrival row, as before.
+    if (!q.multiple && !explicit[q.id]) setSelected((current) => ({ ...current, [q.id]: [] }))
   }
   const closeField = () => {
     if (!q?.options.length) return
@@ -388,14 +402,19 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     setExpanded(false)
     if (index === fieldRow) {
       if (how === 'choose') openField()
-      else if (!q.multiple) setSelected((current) => ({ ...current, [q.id]: [] }))
       return
     }
     setEditing(false)
     const option = q.options[index]
     if (!option) return
     const current = selected[q.id] ?? []
-    if (!q.multiple) setSelected({ ...selected, [q.id]: [option.label] })
+    if (!q.multiple) {
+      // Choosing the picked option again drops it where a note can stand alone,
+      // leaving a note-only answer; choosing any option marks the pick explicit.
+      const drop = how === 'choose' && hasField(q) && !!explicit[q.id] && current.includes(option.label)
+      setSelected({ ...selected, [q.id]: drop ? [] : [option.label] })
+      if (how === 'choose') setExplicit((marks) => ({ ...marks, [q.id]: !drop }))
+    }
     else if (how === 'choose') setSelected({ ...selected, [q.id]: current.includes(option.label) ? current.filter((v) => v !== option.label) : [...current, option.label] })
   }
   const onKey = (e: { key?: string; modifiers?: { cmd?: boolean } }): boolean => {
@@ -464,9 +483,10 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     </>
   } else hint = <HintText>The agent is waiting for your answer.</HintText>
 
+  const noteBesidePick = !!q && !q.multiple && !!explicit[q.id] && (selected[q.id] ?? []).length > 0
   const field = q && fieldRow >= 0 && (
     <TextArea
-      label="Your answer" testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder="Type your answer" minRows={1} maxRows={4}
+      label={noteBesidePick ? 'Add a note' : 'Your answer'} testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder={noteBesidePick ? 'Add a note' : 'Type your answer'} minRows={1} maxRows={4}
       style={{ fontSize: 13, fontWeight: 400 }} disabled={busy}
       interceptKeys={['enter', 'escape']}
       onChange={(v) => { pause.touch(); setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true })); setCustom((current) => ({ ...current, [q.id]: v })) }}
@@ -498,8 +518,9 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
       {fieldRow >= 0 && (
         <OptionRow
           key="free" n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
-          label={plain(draft(q) ? custom[q.id]!.trim() : 'Something else…')} muted
-          highlighted={!q.multiple && !editing && !(selected[q.id] ?? []).length && !!draft(q)} checked={q.multiple && !!draft(q)}
+          label={plain(draft(q) ? custom[q.id]!.trim() : noteBesidePick ? 'Add a note…' : 'Something else…')} muted
+          highlighted={!q.multiple && !editing && !!draft(q)} checked={q.multiple && !!draft(q)}
+          enterHint={!(selected[q.id] ?? []).length}
           cursor={q.multiple && cursor === fieldRow && !editing} focused={ring && cursor === fieldRow && !editing} disabled={busy} dim={busy}
           lead={q.multiple ? <DigitKey n="+" highlighted={editing || !!draft(q)} /> : undefined}
           field={editing ? field : undefined}

@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import type { ApprovalRequest } from '../../../../packages/koko-client/src/types.ts'
 import { chosenAnswers, expiredQuestion, recordText, replyInChatMessage, requestRecord } from '../../../../packages/koko-client/src/requestCards.ts'
-import { pendingKind } from '../../../../packages/koko-client/src/userInput.ts'
+import { pendingKind, questionResponse } from '../../../../packages/koko-client/src/userInput.ts'
 import { pendingBadge } from '../../../../packages/koko-client/src/threadAttention.ts'
-import { elicitationContent, splitQuestion } from './Question.tsx'
+import { elicitationContent, questionAnswers, splitQuestion } from './Question.tsx'
 
 const question = (extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
   id: 'a1', thread_id: 't1', turn_id: 'u1', tool_name: 'AskUserQuestion', summary: 'Which palette?', suggestions: [], created_at: '2026-10-23T10:00:00Z',
@@ -81,5 +81,39 @@ describe('elicitation form answers', () => {
     expect(elicitationContent(entries, ['api_key'], {}, {})).toEqual({ name: 'Ada', api_key: '', count: 3 })
     // Typed plain fields win over defaults; untouched optional fields are left out.
     expect(elicitationContent(entries, [], { name: 'Grace', note: 'hi' }, { password: 'hunter2' })).toEqual({ name: 'Grace', password: 'hunter2', count: 3, note: 'hi' })
+  })
+})
+
+describe('a single choice with a note', () => {
+  const single = { multiple: false, custom: true, secret: false }
+  test('the card sends the option first and the note second', () => {
+    expect(questionAnswers(single, ['Grid'], ' collapse under 900 pt ')).toEqual(['Grid', 'collapse under 900 pt'])
+    expect(questionAnswers(single, ['Grid'], '')).toEqual(['Grid'])
+    expect(questionAnswers(single, [], 'Do C instead')).toEqual(['Do C instead'])
+    // Exact and secret questions never carry a note; multi-choice is unchanged.
+    expect(questionAnswers({ ...single, custom: false }, ['Grid'], 'note')).toEqual(['Grid'])
+    expect(questionAnswers({ ...single, secret: true }, ['Grid'], 'note')).toEqual(['Grid'])
+    expect(questionAnswers({ multiple: true, custom: true, secret: false }, ['A', 'B'], 'note')).toEqual(['A', 'B', 'note'])
+  })
+
+  test('the legacy response keeps the option exact and puts the note beside it', () => {
+    const approval = question({ input: { questions: [{ question: 'Which palette?', options: [{ label: 'Warm' }, { label: 'Cool' }] }] }, questions: [] })
+    expect(questionResponse(approval, [['Warm', 'but softer']])).toEqual({
+      answers: { 'Which palette?': 'Warm' },
+      annotations: { 'Which palette?': { notes: 'but softer' } },
+    })
+    expect(questionResponse(approval, [['Warm']])).toEqual({ answers: { 'Which palette?': 'Warm' } })
+    expect(questionResponse(approval, [['Neither']])).toEqual({ answers: { 'Which palette?': 'Neither' } })
+    expect(() => questionResponse(approval, [['Neither', 'nor that']])).toThrow('Choose one answer')
+    const exact = question({ tool_name: 'request_user_input', input: { questions: [{ id: 'c', question: 'Which?', isOther: false, options: [{ label: 'Blue' }] }] }, questions: [] })
+    expect(() => questionResponse(exact, [['Blue', 'darker']])).toThrow('Choose one answer')
+  })
+
+  test('the record shows the note after its option', () => {
+    const decision = {
+      decision: 'submit' as const,
+      response: { answers: { 'Which palette?': 'Warm' }, annotations: { 'Which palette?': { notes: 'but softer\nAttached image: /a/b' } } },
+    }
+    expect(chosenAnswers(question(), decision)).toEqual(['Warm', 'but softer'])
   })
 })
