@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -170,4 +170,19 @@ test('previous and next turn ship unbound and are searchable in settings', () =>
   }
   expect(searchCommands('previous turn').map(command => command.id)).toContain('previous-turn')
   expect(searchCommands('next turn').map(command => command.id)).toContain('next-turn')
+})
+
+test('press-to-find names the owner, custom or default, built-in, or nobody', () => {
+  resetAllBindings()
+  expect(chordOwners(parseChord('mod+o')!)).toEqual({
+    commands: [{ command: expect.objectContaining({ id: 'recent-thread-switcher' }), custom: false }],
+    builtins: [],
+  })
+  expect(chordOwners(parseChord('mod+k')!)).toEqual({ commands: [], builtins: ['Search'] })
+  expect(chordOwners(parseChord('mod+shift+q')!)).toEqual({ commands: [], builtins: [] })
+  setCommandBinding('cite-selection', 'mod+k')
+  const shadow = chordOwners(parseChord('mod+k')!)
+  expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
+  expect(shadow.builtins).toEqual(['Search'])
+  resetAllBindings()
 })
