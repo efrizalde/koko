@@ -24,6 +24,7 @@ import { RepoBadge } from '../groups/RepoBadge.tsx'
 import { ProblemRow } from '../kit/Problem.tsx'
 import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
+import { dropFilesOnRow } from './fileDrop.ts'
 import { nameIsTruncated } from './projectNameTooltip.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
@@ -525,7 +526,8 @@ export const ProjectHeader = memo(function ProjectHeader({
     setNameTruncated(nameIsTruncated(box, full))
   }, [hover, rowFocus.focused, project.name, renderer])
   const group = isGroupProject(project)
-  const fill = ink(t, active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
+  const [fileOver, setFileOver] = useState(false)
+  const fill = ink(t, fileOver ? 0.16 : active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
   const [name, setName] = useState(project.name)
   // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
   const editableFocus = useEditableFocusNote()
@@ -567,6 +569,12 @@ export const ProjectHeader = memo(function ProjectHeader({
           onMouseUp={endProjectPending}
           onMouseLeave={(e) => { if (!leftSource(e, renderer)) return; trackProjectDrag(e, true); endProjectPending() }}
           onAuxClick={menu.onAuxClick}
+          onFileDragChange={(e) => setFileOver(hasDraft && !renaming && !!e.hovered)}
+          onFileDrop={(e) => {
+            setFileOver(false)
+            if (!hasDraft || renaming) return
+            if (dropFilesOnRow(`project:${project.id}`, e.paths) > 0) newThread(project.id)
+          }}
           onClick={() => {
             if (renaming || consumeProjectDrag(project.id)) return
             if (active) toggleProject(project.id)
@@ -581,7 +589,7 @@ export const ProjectHeader = memo(function ProjectHeader({
             paddingRight: actionInset(hasCoordinator ? 2 : 3) - 1,
             cursor: 'pointer',
             backgroundColor: fill,
-            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(fileOver || rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...pressRow(t, fill),
           }}
         >
@@ -834,9 +842,10 @@ export const ThreadRow = memo(function ThreadRow({
     icon: settle === 'settle' ? N.circleCheck : N.backToParent,
     run: () => void setThreadSettled(remote, settle === 'settle').catch(e => toastProblem(e, { action: `${settle} the thread`, projectId: thread.project_id })),
   }
+  const [fileOver, setFileOver] = useState(false)
   const reveal = hover && !renaming && !tagging
   const showToggle = childCount > 0 && (depth > 0 || hover)
-  const fill = selected ? accentActive(t) : reveal ? accent(t) : undefined
+  const fill = fileOver ? accentActive(t) : selected ? accentActive(t) : reveal ? accent(t) : undefined
   const pendingPop = usePopOnChange(!!badge)
   const wasRevealed = useWasRevealed(reveal)
   const tree = useRowTree({ depth, last, rails, open: nested && childrenOpen && childCount > 0, toggle: childCount > 0, anchor: 16 })
@@ -864,6 +873,12 @@ export const ThreadRow = memo(function ThreadRow({
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
           onAuxClick={menu.onAuxClick}
+          onFileDragChange={(e) => setFileOver(!renaming && !tagging && !!e.hovered)}
+          onFileDrop={(e) => {
+            setFileOver(false)
+            if (renaming || tagging) return
+            if (dropFilesOnRow(`thread:${thread.id}`, e.paths) > 0) openThread(thread.id)
+          }}
           onClick={() => {
             if (!consumeThreadDrag(thread.id) && !renaming && !tagging) openThread(thread.id)
           }}
@@ -880,7 +895,7 @@ export const ThreadRow = memo(function ThreadRow({
             cursor: 'pointer',
             userSelect: 'none',
             backgroundColor: fill,
-            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(fileOver || rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...(remote.offline ? { opacity: 0.5 } : {}),
             ...pressRow(t, fill ?? accent(t)),
           }}
