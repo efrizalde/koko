@@ -424,7 +424,7 @@ export interface DraftExtras {
   task?: TaskItem | null
   placeholder?: string
   onEmptyDown?: () => boolean
-  focusRef?: (focus: () => void) => void
+  focusRef?: (focus: () => void) => void | (() => void)
   /** The send has a thread id: record where the prompt was, before the page switches. */
   onLaunch?: (threadId: string, snapshot: ComposerSnapshot | undefined) => void
   /** The send started the task's run. */
@@ -862,7 +862,7 @@ export interface ComposerViewProps {
   /** ↓ in an empty editor with no completion open; true when it moved focus elsewhere (the new chat's pick-up). */
   onEmptyDown?: () => boolean
   /** Receives a function that focuses the editor (focus comes back from the pick-up). */
-  focusRef?: (focus: () => void) => void
+  focusRef?: (focus: () => void) => void | (() => void)
   /** The placeholder's entrance (the thread composer holds it while a prompt flies off the card). */
   placeholderEnter?: PaintTransformProps
   /** The machine chip of a new chat (`composer/MachinePicker.tsx`), before the agent and model chips. */
@@ -1106,7 +1106,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     visible: () => true,
   }), [pane.id])
   const stableFocusEditor = useCallback(() => focusEditorRef.current(), [])
-  useEffect(() => { props.focusRef?.(stableFocusEditor) }, [props.focusRef, stableFocusEditor])
+  useEffect(() => props.focusRef?.(stableFocusEditor), [props.focusRef, stableFocusEditor])
 
   const attachmentRefs = useMemo<AttachmentReference[]>(
     () => attachments.map((a) => ({ token: `@${a.label}`, part: { type: 'attachment', asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size } })),

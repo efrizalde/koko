@@ -38,16 +38,14 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { N } from './glyphs.ts'
 import { containsPoint, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
 import { pointerNav } from './store.ts'
+import { noteDialogOpen, noteMenuOpen } from './overlayState.ts'
+export { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { observeElementBounds } from '../native/layout.ts'
 
 export { muted }
 
-// Open-surface counters for the stray-typing guard (#255): while a menu or a
-// dialog is open it owns the keyboard, so typing must not move to the composer.
-let openMenus = 0
-let openDialogs = 0
-export const navMenuOpen = () => openMenus > 0
-export const navDialogOpen = () => openDialogs > 0
+// Open-surface counters live in `overlayState.ts` (the stray-typing and
+// re-open focus guards read them without importing these components).
 
 // ---- menus ----
 //
@@ -341,8 +339,7 @@ export function Menu({
   const shown = open || leaving
   useEffect(() => {
     if (!shown) return
-    openMenus++
-    return () => { openMenus-- }
+    return noteMenuOpen()
   }, [shown])
   useEffect(() => {
     if (!shown) { setFlipped(false); return }
@@ -451,10 +448,7 @@ export function ContextMenu({
   }, [onClose, input.key])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
-  useEffect(() => {
-    openMenus++
-    return () => { openMenus-- }
-  }, [])
+  useEffect(() => noteMenuOpen(), [])
   // The layer carries the panel's radius, as `FloatingLayer` does, or it paints square corners.
   return (
     // It opens down and right from the pointer, so it grows from its top-left corner.
@@ -1048,10 +1042,7 @@ export function Dialog({
   const size = useWindowSize({ intervalMs: 250 })
   const { renderer } = useGpuix()
   const [returnFocus] = useState(() => renderer?.getFocusedElementId?.())
-  useEffect(() => {
-    openDialogs++
-    return () => { openDialogs-- }
-  }, [])
+  useEffect(() => noteDialogOpen(), [])
   const focusTarget = useRef(finalFocus)
   focusTarget.current = finalFocus
   useLayoutEffect(() => () => {

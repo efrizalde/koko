@@ -34,4 +34,5 @@ let dialog: Dialog | null = null
 const listeners = new Set<() => void>()
 export type WorkspaceDialog = NonNullable<typeof dialog>
 export function showDialog(next: Dialog | null) { dialog = next; for (const listener of listeners) listener() }
+export const dialogOpen = () => dialog !== null
 export function useDialog() { return useSyncExternalStore((fn) => { listeners.add(fn); return () => { listeners.delete(fn) } }, () => dialog) }

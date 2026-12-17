@@ -43,6 +43,7 @@ import { activeTab, CHAT, tabKey, type Tab } from './model.ts'
 import { closeTabAction, keepTab, openTab, registerHostedPane } from './open.ts'
 import { useThreadRecord } from './Strip.tsx'
 import { ChatHidden, DocumentKeys, type DocumentKey } from './hidden.ts'
+import { registerDocumentFocus } from './documentFocus.ts'
 
 /**
  * A leaf's content: `children` is its conversation page. A document tab is drawn over it; the chat stays mounted underneath
@@ -67,7 +68,7 @@ export function GroupContent({ leafId, children }: { leafId: string; children: R
       </div>
     )}
     {doc && (
-      <DocumentHost key={key} testId={`tab-body-${key}`} onUsed={preview ? () => keepTab(leafId, key) : undefined}>
+      <DocumentHost key={key} leafId={leafId} testId={`tab-body-${key}`} onUsed={preview ? () => keepTab(leafId, key) : undefined}>
         <ErrorBoundary label="this tab">
           <TabBody leafId={leafId} threadId={group.threadId!} tab={tab}>{children}</TabBody>
         </ErrorBoundary>
@@ -79,11 +80,13 @@ export function GroupContent({ leafId, children }: { leafId: string; children: R
 /** A document tab's box. It takes keyboard focus when it opens, so typing never lands in the hidden chat's composer. A preview
  *  tab the reader scrolls or types in is kept (single click → italic tab → permanent once used). */
 
-export function DocumentHost({ testId, onUsed, children }: { testId: string; onUsed?: () => void; children: ReactNode }) {
+export function DocumentHost({ testId, leafId, onUsed, children }: { testId: string; leafId?: string; onUsed?: () => void; children: ReactNode }) {
   const renderer = useGpuixRequired()
   const [node, setNode] = useState<PublicInstance | null>(null)
   const keys = useRef<((event: DocumentKey) => boolean) | null>(null)
   useEffect(() => { if (node) renderer.focusElement?.(node.id) }, [node, renderer])
+  // Re-opening the thread returns focus to the document on top (#771).
+  useEffect(() => leafId && node ? registerDocumentFocus(leafId, () => renderer.focusElement?.(node.id)) : undefined, [leafId, node, renderer])
   return <div ref={setNode} testId={testId} tabIndex={-1} onScroll={onUsed}
     onKeyDown={(event: DocumentKey & { preventDefault(): void }) => { if (keys.current?.(event)) { event.preventDefault(); return } onUsed?.() }}
     style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', position: 'relative' }}><DocumentKeys.Provider value={keys}>{children}</DocumentKeys.Provider></div>
