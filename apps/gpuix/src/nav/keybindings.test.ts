@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -156,10 +156,10 @@ test('conflicts are named, a replace moves the chord, and reset restores default
 
 test('search finds unassigned commands, not only bound ones', () => {
   resetAllBindings()
-  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn'])
+  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(6)
+  expect(searchCommands('')).toHaveLength(7)
 })
 
 test('previous and next turn ship unbound and are searchable in settings', () => {
@@ -185,4 +185,17 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
   expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
   expect(shadow.builtins).toEqual(['Search'])
   resetAllBindings()
+})
+
+test('toggle thread read/unread ships unbound beside the thread commands', () => {
+  resetAllBindings()
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['toggle-thread-read'])
+  expect(THREAD_COMMANDS[0]!.defaultChord).toBeNull()
+  expect(THREAD_COMMANDS[0]!.context).toBe('Thread')
+  expect(commandChord('toggle-thread-read')).toBeNull()
+  expect(searchCommands('toggle unread').map(command => command.id)).toContain('toggle-thread-read')
+  setCommandBinding('toggle-thread-read', 'mod+shift+r')
+  expect(formatChord(commandChord('toggle-thread-read')!)).toBe('mod+shift+r')
+  resetAllBindings()
+  expect(commandChord('toggle-thread-read')).toBeNull()
 })

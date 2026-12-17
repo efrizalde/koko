@@ -37,7 +37,8 @@ import type { EventPayload } from '@gpuix/react'
 import { closeFocusedTab, toggleDock } from '../dock/store.ts'
 import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
-import { goToNextAttention, markThreadUnread } from './attention.ts'
+import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
+import { chordMatches, commandChord } from './keybindings.ts'
 import { getNav, setNav } from './store.ts'
 import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
@@ -207,12 +208,25 @@ function shortcut(event: EventPayload): boolean {
   return false
 }
 
+/** The assignable read/unread toggle (#50): unbound by default; a bound chord
+ *  acts on the open thread on the same surface as the built-in mark-unread
+ *  chord, and is consumed only when the marker actually flips. */
+function toggleReadShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('toggle-thread-read')
+  if (!chord || !chordMatches(chord, event)) return false
+  const id = getState().selectedId
+  return !!id && toggleThreadRead(id)
+}
+
 export function onWindowKeyDown(event: EventPayload) {
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
+  if (toggleReadShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
