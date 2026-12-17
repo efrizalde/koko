@@ -5855,6 +5855,8 @@ export interface MachineCard {
   /** Learned by the serving daemon: online less than about 22 hours on most recent days. Absent when false. */
   often_offline?: boolean;
   harnesses?: HarnessSummary[];
+  /** The machine's local IANA time zone, from its presence (#732). Absent on older daemons. */
+  time_zone?: string | null;
   /** Capability name (`delegate`, `files`, ...) to whether the machine this card is served from may use it. */
   allow?: Record<string, boolean>;
   added_by?: MachineId | null;
@@ -6114,6 +6116,8 @@ export interface PeerPresence {
   network_protocol: number;
   features: string[];
   harnesses: HarnessSummary[];
+  /** The machine's local IANA time zone (#732). Absent on older daemons. */
+  time_zone?: string | null;
   load?: number | null;
   battery?: number | null;
   at: DateTime;

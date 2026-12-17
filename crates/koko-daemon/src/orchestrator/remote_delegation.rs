@@ -63,6 +63,8 @@ pub struct RemoteTarget {
     pub paused: bool,
     /// The features it listed in its last presence, `None` until one arrived.
     pub features: Option<Vec<String>>,
+    /// Its local IANA time zone from presence (#732), `None` until one arrived or from an older daemon.
+    pub time_zone: Option<String>,
 }
 
 /// A member of the network as `koko_machines` shows it (design §6.3). Never carries an address or a key.

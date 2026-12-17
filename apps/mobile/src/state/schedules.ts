@@ -19,17 +19,21 @@ export interface ScheduleMachine {
   name: string;
   /** Not reachable now: its saved copy is shown. */
   offline: boolean;
+  /** Its local IANA time zone from presence (#732), before its schedule list has loaded. */
+  timeZone?: string;
 }
 
 interface State {
   schedules: ListedSchedule[];
+  /** Each keeper's local zone, as its last list result reported it (#732). */
+  zones: Record<MachineId, string>;
   loaded: boolean;
   /** Each machine's failed read, by machine id. */
   errors: Record<MachineId, ProblemModel>;
 }
 
 let lists: Record<MachineId, { schedules: Schedule[]; offline: boolean }> = {};
-let state: State = { schedules: [], loaded: false, errors: {} };
+let state: State = { schedules: [], zones: {}, loaded: false, errors: {} };
 let generation = 0;
 const listeners = new Set<() => void>();
 function publish(patch: Partial<State> = {}) {
@@ -92,7 +96,7 @@ onEnvironmentReset(() => {
   for (const watch of watches.values()) watch.off();
   watches.clear();
   lists = {};
-  state = { schedules: [], loaded: false, errors: {} };
+  state = { schedules: [], zones: {}, loaded: false, errors: {} };
   listeners.forEach((fn) => fn());
 });
 
@@ -100,7 +104,7 @@ onEnvironmentReset(() => {
 export function scheduleMachines(): ScheduleMachine[] {
   const hub = machineHub();
   const machines = hub.view().machines;
-  if (machines.length) return machines.map((m) => ({ machineId: m.machineId, name: m.name, offline: m.offline }));
+  if (machines.length) return machines.map((m) => ({ machineId: m.machineId, name: m.name, offline: m.offline, timeZone: m.timeZone }));
   const id = hub.primaryMachineId ?? activeEnvironment()?.id;
   return id ? [{ machineId: id, name: activeEnvironment()?.name ?? "your computer", offline: false }] : [];
 }
@@ -110,6 +114,7 @@ export async function loadSchedules(machines = scheduleMachines()) {
   const token = ++generation;
   let again = false;
   const errors: Record<MachineId, ProblemModel> = {};
+  const zones: Record<MachineId, string> = { ...state.zones };
   // A machine that left the phone takes its rows with it.
   for (const id of Object.keys(lists)) if (!machines.some((m) => m.machineId === id)) delete lists[id];
   await Promise.all(
@@ -127,6 +132,7 @@ export async function loadSchedules(machines = scheduleMachines()) {
         if (token !== generation) return;
         again = again || finished.again;
         lists[machine.machineId] = { schedules: finished.schedules, offline: false };
+        if (result.time_zone) zones[machine.machineId] = result.time_zone;
         listCache().put(machine.machineId, "schedules", finished.schedules);
       } catch (error) {
         const finished = finishScheduleRead(machine.machineId, read, []);
@@ -142,7 +148,7 @@ export async function loadSchedules(machines = scheduleMachines()) {
       }
     }),
   );
-  if (token === generation) publish({ loaded: true, errors });
+  if (token === generation) publish({ loaded: true, errors, zones });
   // A change confirmed during this read gets one follow-up read, so fields
   // the replay does not carry (a new name, say) land without another event.
   if (again && token === generation) await loadSchedules(machines);

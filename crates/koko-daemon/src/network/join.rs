@@ -421,6 +421,7 @@ fn fallback_card(target: &Candidate) -> MachineCard {
         last_seen_at: None,
         relay_via: None,
         harnesses: Vec::new(),
+        time_zone: None,
         allow: Default::default(),
         added_by: None,
         added_via: Some(JoinVia::Code),
