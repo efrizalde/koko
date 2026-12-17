@@ -3,6 +3,7 @@ import {
   attentionItems,
   belowFoldAttention,
   canMarkUnread,
+  markAllReadTargets,
   mergeUnread,
   ownManualMark,
   attentionKind,
@@ -165,4 +166,24 @@ test("dismissed waiting threads do not raise the pill", () => {
     { thread: thread({ id: "w", status: "awaiting-approval" }), visible: false },
   ];
   expect(belowFoldAttention(rows, { attentionDismissals: { w: 10 } })).toBeNull();
+});
+
+test("a mark-all-as-read sweep takes awake unread threads in scope only", () => {
+  const now = FAILED_AT;
+  const threads = [
+    thread({ id: "here", status: "idle" }),
+    thread({ id: "snoozed", status: "idle", snoozed_until: new Date(now + 60_000).toISOString() }),
+    thread({ id: "indefinite", status: "idle", snoozed_indefinitely: true }),
+    thread({ id: "woke", status: "idle", snoozed_until: new Date(now - 60_000).toISOString() }),
+    thread({ id: "elsewhere", status: "idle" }),
+    thread({ id: "read", status: "idle" }),
+    thread({ id: "archived", status: "archived" }),
+    thread({ id: "child", status: "idle", parent_thread_id: "here" }),
+  ];
+  const unread = { here: true, snoozed: true, indefinite: true, woke: true, elsewhere: true, archived: true, child: true };
+  const targets = markAllReadTargets(threads, { unread, now }, (t) => t.id !== "elsewhere");
+  expect(targets.map((t) => t.id)).toEqual(["here", "woke"]);
+  // Nothing unread in scope: the sweep is empty, which is the dimmed state.
+  expect(markAllReadTargets(threads, { unread: { snoozed: true }, now })).toEqual([]);
+  expect(markAllReadTargets(threads, { now })).toEqual([]);
 });
