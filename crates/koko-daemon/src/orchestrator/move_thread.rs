@@ -598,6 +598,7 @@ impl Orchestrator {
             from_thread: thread.id,
             from_title: thread.title.clone(),
             tags: thread.tags.clone(),
+            goal: self.inner.store.thread_goal(thread.id).ok().flatten(),
             items: history.items,
             omitted: history.omitted,
         };
@@ -1144,6 +1145,7 @@ impl Orchestrator {
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         self.inner.store.thread_set_tags(thread.id, &thread.tags).map_err(internal)?;
         let created = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
+        self.adopt_thread_goal(thread.id, params.goal.clone()).map_err(internal)?;
         let mut thread = Thread { last_seq: created.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         self.move_ensure_history(&thread, params, from, &from_name).map_err(internal)?;
