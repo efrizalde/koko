@@ -30,7 +30,7 @@ import { T } from './glyphs.ts'
 import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { mermaidAvailable, renderMermaid, type DiagramImage } from './mermaid.ts'
-import { diagramLabel, diagramNote, type DiagramStatus } from './mermaidFallback.ts'
+import { diagramBody, diagramLabel, diagramNote, diagramPlaceholderHeight, type DiagramStatus } from './mermaidFallback.ts'
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
@@ -90,7 +90,14 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
   }, [renderer, mounted])
   const image = diagram.status === 'ready' ? diagram.image : null
   const copyDiagramImage = useCopyDiagramImage(image, dark)
-  const showImage = !!image && !source
+  const body = diagramBody(diagram.status, source)
+  // The reserved box is immediate; its label waits a beat so a fast render never flashes it.
+  const [labelled, setLabelled] = useState(false)
+  useEffect(() => {
+    if (body !== 'placeholder') { setLabelled(false); return }
+    const timer = setTimeout(() => setLabelled(true), 180)
+    return () => clearTimeout(timer)
+  }, [body])
   const inner = Math.max(40, width - 2 * CANVAS.side)
   const imageHeight = image ? Math.min(CANVAS.maxHeight, inner * image.height / image.width) : 0
   const outline = ink(t, 0.1)
@@ -104,11 +111,17 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
       {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} size="sm" onClick={copyDiagramImage} /></Tip>}
       <CopyAction text={code} testId="code-copy" />
     </div>
-    {showImage
+    {body === 'image'
       ? <div testId="diagram-canvas" role="img" aria-label="Mermaid diagram" style={{ display: 'flex', flexDirection: 'column', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
         <img testId="diagram-image" src={image!.path} alt="Mermaid diagram" objectFit="contain" style={{ width: inner, height: imageHeight, borderRadius: 6, borderWidth: 1, borderColor: outline }} />
       </div>
-      : chunks.slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="mermaid" wrap={false} />)}
+      : body === 'placeholder'
+        ? <div testId="diagram-placeholder" role="status" aria-label="Rendering diagram" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: inner, height: diagramPlaceholderHeight(inner, CANVAS.maxHeight), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
+            {labelled && <Label color={muted(t)}>{diagramLabel('loading')}</Label>}
+          </div>
+        </div>
+        : chunks.slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="mermaid" wrap={false} />)}
     {diagramNote(diagram.status) && <div testId="diagram-note" role="status" style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 8 }}>
       <Label color={muted(t)} lineHeight={21} style={{ whiteSpace: 'normal' }}>{diagramNote(diagram.status)}</Label>
     </div>}
