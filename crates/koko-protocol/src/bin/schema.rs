@@ -305,6 +305,8 @@ fn main() {
     method::<TokensList>(&mut methods);
     method::<TokensRevoke>(&mut methods);
     method::<TokensRevokeAll>(&mut methods);
+    method::<TokensRestore>(&mut methods);
+    method::<TokensDelete>(&mut methods);
     method::<AccessStepUpRequest>(&mut methods);
     method::<AccessStepUpConfirm>(&mut methods);
     method::<GitStatusMethod>(&mut methods);

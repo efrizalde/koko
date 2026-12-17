@@ -378,6 +378,26 @@ test("a token the machine revoked is replaced by a fresh one through a member", 
   set.dispose();
 });
 
+test("a host that revoked this device with no member to mint through is terminal: key dropped, no background retries", async () => {
+  const { world, set, clock, creds } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { b: "dead" },
+  });
+  world.host(T, "b", { rejectToken: () => true });
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "unpaired");
+  assert.equal(set.connection("b").error.code, "unpaired");
+  assert.equal(creds.tokens.has("b"), false, "the dead key is dropped");
+  const probesBefore = probesTo(world, T).length;
+  const clientsBefore = world.clients.length;
+  await clock.advance(30 * 60_000);
+  await set.networkChanged();
+  await clock.advance(30 * 60_000);
+  assert.equal(probesTo(world, T).length, probesBefore, "background work does not knock again");
+  assert.equal(world.clients.length, clientsBefore, "no route is retried as if unreachable");
+  set.dispose();
+});
+
 test("a refused token that another window already replaced is not discarded, and nothing is minted", async () => {
   const { world, set, creds } = setup({
     records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],

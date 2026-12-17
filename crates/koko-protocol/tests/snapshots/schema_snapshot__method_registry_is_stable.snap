@@ -206,6 +206,8 @@ expression: names
 - access.tokens.list
 - access.tokens.revoke
 - access.tokens.revoke_all
+- access.tokens.restore
+- access.tokens.delete
 - access.step_up.request
 - access.step_up.confirm
 - git.status

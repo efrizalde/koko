@@ -7020,6 +7020,8 @@ export interface Methods {
   "access.tokens.list": [Empty, { tokens: TokenInfo[] }];
   "access.tokens.revoke": [{ token_id: string }, Empty];
   "access.tokens.revoke_all": [{ except_self?: boolean }, { revoked: number }];
+  "access.tokens.restore": [{ token_id: string }, Empty];
+  "access.tokens.delete": [{ token_id: string }, Empty];
   "access.step_up.request": [{ reason?: string }, StepUpRequestResult];
   "access.step_up.confirm": [StepUpConfirmParams, StepUpConfirmResult];
   "projects.add": [ProjectsAddParams, Project];

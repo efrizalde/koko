@@ -1,6 +1,7 @@
 import { Children, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { parsePairingInvitation, pairingInvitation, normalizeDaemonUrl } from '../../../../packages/koko-client/src/address.ts'
 import { isPrivateCleartext } from '../../../../packages/koko-client/src/machineRoutes.ts'
+import { deviceAccess } from '../../../../packages/koko-client/src/deviceAccess.ts'
 import type { ClientRole, Exposure, PairingCreateResult, TailscaleAccessMode, TokenInfo } from '../../../../packages/koko-client/src/types.ts'
 import { Dialog } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -411,6 +412,8 @@ function DeviceAccess({ close }: { close: () => void }) {
       setExposureBusy(false)
     }
   }
+  // One writes value for the status line, the switch and the device rows below.
+  const access = deviceAccess(client.info?.scopes)
   const paired = devices.filter(d => d.label !== 'bootstrap')
   const active = paired.filter(d => !d.revoked)
   const revoked = paired.filter(d => d.revoked)
@@ -435,7 +438,7 @@ function DeviceAccess({ close }: { close: () => void }) {
               testId="environment-tailscale"
               aria-label="Reachable over Tailscale"
               checked={exposure.tailscale}
-              disabled={exposureBusy || (!exposure.tailscale && !canEnableTailscale(exposure))}
+              disabled={exposureBusy || !access.writes || (!exposure.tailscale && !canEnableTailscale(exposure))}
               onCheckedChange={tailscale => void applyExposure(tailscale, tailscale ? defaultEnableMode(exposure) : undefined)}
             />
           </GroupRow>
@@ -529,16 +532,22 @@ function DeviceAccess({ close }: { close: () => void }) {
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Paired devices" detail={active.length ? String(active.length) : undefined}>
-          {active.length > 1 && <Button variant="ghost" size="sm" danger testId="revoke-all" onClick={() => void run('revoke the paired devices', async () => { await client.call('access.tokens.revoke_all', { except_self: true }); setDevices(list => list.map(d => d.label === 'bootstrap' ? d : { ...d, revoked: true })) })}>Revoke all</Button>}
+          {access.writes && active.length > 1 && <Button variant="ghost" size="sm" danger testId="revoke-all" onClick={() => void run('revoke the paired devices', async () => { await client.call('access.tokens.revoke_all', { except_self: true }); setDevices(list => list.map(d => d.label === 'bootstrap' ? d : { ...d, revoked: true })) })}>Revoke all</Button>}
         </GroupTitle>
         {active.length
           ? <Group testId="paired-devices">{active.map(device => <GroupRow key={device.id} icon={PHONE} title={device.label} caption={deviceCaption(device)}>
-              <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} onClick={() => void run('revoke the device', async () => { await client.call('access.tokens.revoke', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: true } : d)) })}>Revoke</Button>
+              {access.writes && <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} onClick={() => void run('revoke the device', async () => { await client.call('access.tokens.revoke', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: true } : d)) })}>Revoke</Button>}
             </GroupRow>)}</Group>
           : <div style={{ display: 'flex', paddingLeft: 2 }}><Caption>No devices yet. Create an invitation, then open it on the device you want to connect.</Caption></div>}
+        {!access.writes && <Caption color={t.textTertiary}>This connection can see paired devices but cannot change access. Manage paired devices on that computer.</Caption>}
         {revoked.length > 0 && <>
           <Disclosure testId="paired-devices-revoked" label={`${revoked.length} revoked`} open={showRevoked} toggle={() => setShowRevoked(!showRevoked)} />
-          {showRevoked && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16 }}>{revoked.map(device => <Caption key={device.id} color={t.textTertiary}>{`${device.label}${device.role ? ` · ${device.role}` : ''}`}</Caption>)}</div>}
+          {showRevoked && <Group testId="paired-devices-revoked-list">{revoked.map(device => <GroupRow key={device.id} icon={PHONE} title={device.label} caption={device.role ? ROLES.find(r => r.value === device.role)?.label ?? device.role : undefined}>
+            {access.writes && <>
+              <Button variant="ghost" size="sm" testId={`restore-${device.id}`} onClick={() => void run('restore the device', async () => { await client.call('access.tokens.restore', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: false } : d)) })}>Restore</Button>
+              <Button variant="ghost" size="sm" danger testId={`delete-${device.id}`} onClick={() => void run('delete the device', async () => { await client.call('access.tokens.delete', { token_id: device.id }); setDevices(list => list.filter(d => d.id !== device.id)) })}>Delete</Button>
+            </>}
+          </GroupRow>)}</Group>}
         </>}
       </div>
     </DialogBody>
