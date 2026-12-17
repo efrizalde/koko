@@ -225,7 +225,7 @@ fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
     let (counts, after) = counts.split_once(')')?;
     let (done, total) = counts.split_once('/')?;
     let bytes_done = after.trim().strip_prefix(',').and_then(|tail| {
-        let mut parts = tail.trim().split_whitespace();
+        let mut parts = tail.split_whitespace();
         let value: f64 = parts.next()?.parse().ok()?;
         let unit = parts.next()?;
         let scale = match unit {

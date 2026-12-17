@@ -325,9 +325,14 @@ struct WorkspaceProgressState {
 }
 
 impl WorkspaceProgress {
-    fn send(&self, state: &WorkspaceProgressState, phase: Option<&str>, report: Option<&koko_git::CheckoutProgress>) {
+    fn send(
+        sender: &tokio::sync::broadcast::Sender<methods::ThreadsWorkspaceProgress>,
+        state: &WorkspaceProgressState,
+        phase: Option<&str>,
+        report: Option<&koko_git::CheckoutProgress>,
+    ) {
         // No receivers just means no client is connected.
-        let _ = self.sender.send(methods::ThreadsWorkspaceProgress {
+        let _ = sender.send(methods::ThreadsWorkspaceProgress {
             thread_id: state.thread_id,
             done: state.done,
             total: state.total,
@@ -355,7 +360,7 @@ impl WorkspaceProgress {
         state.name = name;
         state.last_sent = std::time::Instant::now();
         state.last_report = None;
-        self.send(&state, Some(phase), None);
+        Self::send(&self.sender, &state, Some(phase), None);
     }
 
     /// The same repository moving to a new phase (seeding after checkout).
@@ -366,7 +371,7 @@ impl WorkspaceProgress {
         }
         state.last_sent = std::time::Instant::now();
         state.last_report = None;
-        self.send(&state, Some(phase), None);
+        Self::send(&self.sender, &state, Some(phase), None);
     }
 
     /// Git's own checkout or fetch report, throttled and de-duplicated.
@@ -380,7 +385,7 @@ impl WorkspaceProgress {
         }
         state.last_sent = std::time::Instant::now();
         state.last_report = Some((report.phase, report.percent));
-        self.send(&state, Some(report.phase), Some(&report));
+        Self::send(&self.sender, &state, Some(report.phase), Some(&report));
     }
 
     /// The terminal update: clients clear this thread's progress.
@@ -393,7 +398,7 @@ impl WorkspaceProgress {
         state.current = None;
         state.name = None;
         state.finished = true;
-        self.send(&state, None, None);
+        Self::send(&self.sender, &state, None, None);
     }
 }
 
@@ -404,7 +409,8 @@ impl Drop for WorkspaceProgress {
             state.current = None;
             state.name = None;
             state.finished = true;
-            self.send(state, None, None);
+            let sender = self.sender.clone();
+            Self::send(&sender, state, None, None);
         }
     }
 }
