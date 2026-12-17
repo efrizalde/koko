@@ -129,8 +129,7 @@ impl Orchestrator {
         // continuation actually went out. A send that fails partway queues
         // only the held input that never reached the provider, so input the
         // agent already received is not delivered again as a follow-up.
-        let mut sent = 0;
-        for (message_id, message) in prompts {
+        for (sent, (message_id, message)) in prompts.into_iter().enumerate() {
             if let Err(error) = live.session.send_message(&message_id, &message).await {
                 tracing::warn!(%thread_id, %turn_id, %error, "the refreshed login's continuation could not be sent");
                 let mut wait = wait;
@@ -138,7 +137,6 @@ impl Orchestrator {
                 self.fail_login_recovery(thread_id, live, wait).await;
                 return;
             }
-            sent += 1;
         }
         let _ = self.emit(
             thread_id,
