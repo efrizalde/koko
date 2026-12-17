@@ -2713,16 +2713,15 @@ const ComposerFooter = memo(function ComposerFooter({
 export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
-  const t = useTheme()
-  const steerStop = running && steering
-  const glyph = steerStop ? t.surface : inactive ? c.disabled.fg : c.send.fg
+  const colors = running ? c.destructive : inactive ? c.disabled : c.send
+  const glyph = colors.fg
   const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
     <Tip label={label}>
-      <RoundButton accent={steerStop ? t.link : undefined} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
+      <RoundButton fill={colors.bg} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
         {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
-        <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
-          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stop} size={10} color={glyph} /> : <Icon name="send" size={20} color={glyph} />}
+        <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 22, height: 22 }}>
+          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stopOutline} size={16} color={glyph} /> : <Icon name="send" size={22} color={glyph} />}
         </SwapOnChange>
       </RoundButton>
     </Tip>
@@ -2737,16 +2736,10 @@ function rgbOf(color: string): [number, number, number] {
   return [r, g, b]
 }
 
-/**
- * Direction C Send (`useControls().send`): a 32 px circle (28 in a split pane) in the accent tint with the tinted glyph; an inactive
- * Send drops to the disabled fill and glyph. Stop is the same circle. It still grows to 1.05 on hover and squashes on press.
- */
-function RoundButton({ children, accent, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
+function RoundButton({ children, fill, disabled, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
   disabled?: boolean
-  accent?: string
-  /** Looks switched off (a Send with nothing to send); a sending Send is disabled but keeps its tint. */
-  inactive?: boolean
+  fill: string
   onClick?: () => void
   /** The tooltip trigger's handlers (`Tip` clones them onto its child). */
   onMouseEnter?: () => void
@@ -2784,7 +2777,7 @@ function RoundButton({ children, accent, disabled, inactive, onClick, onMouseEnt
         height: size,
         borderRadius: size / 2,
         flexShrink: 0,
-        backgroundColor: accent ?? (inactive ? c.disabled.bg : c.send.bg),
+        backgroundColor: fill,
         cursor: disabled ? 'default' : 'pointer',
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}

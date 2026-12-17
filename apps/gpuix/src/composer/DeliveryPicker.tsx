@@ -78,10 +78,10 @@ export function RunningControls({
     return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setContentW(event.rect.width) })
   }, [renderer, canSteer])
   const text = deliveryLabel(sending, steering)
-  const fg = steering ? c.chip.selFg : t.text
+  const fg = t.text
   // `steering` already folds in the held modifier, so steering in Queue mode means the modifier is held right now.
   const expanded = deliveryExpanded({ hover, focus, menuOpen, held: steering && mode === 'queue', sending })
-  const glyph = steering ? c.chip.selFg : expanded ? t.text : t.iconSecondary
+  const glyph = steering || expanded ? t.text : t.iconSecondary
   const icon = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0, pointerEvents: 'none' }}>
       {sending ? <Spinner size={12} color={fg} /> : <Icon source={steering ? G.pointer : G.clock} size={14} color={glyph} style={{ pointerEvents: 'none' }} />}
@@ -133,7 +133,7 @@ export function RunningControls({
           onMouseLeave={() => setHover(false)}
           style={{
             display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, borderRadius: RADIUS.pill, cursor: 'pointer',
-            backgroundColor: open ? c.chip.open : steering ? c.chip.selBg : hover ? c.chip.hover : 'rgba(0, 0, 0, 0)',
+            backgroundColor: open ? c.chip.open : steering ? c.ink(0.12) : hover ? c.chip.hover : 'rgba(0, 0, 0, 0)',
             ...(focus ? { outlineWidth: 2, outlineColor: c.focus, outlineOffset: -2 } : {}),
           }}
         >
@@ -151,7 +151,7 @@ export function RunningControls({
               style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, flexShrink: 0, paddingLeft: 10 }}
             >
               {showLabel && <Label color={fg} size={13} lineHeight={18} weight={500}>{text}</Label>}
-              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? c.chip.selFg : t.iconSecondary} />
+              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? t.text : t.iconSecondary} />
             </div>
           </motion.div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, pointerEvents: 'none' }}>

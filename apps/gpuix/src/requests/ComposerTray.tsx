@@ -392,13 +392,13 @@ function Clock({ startedAt, endedAt }: { startedAt: number; endedAt: number | nu
   const t = useTheme()
   return <Elapsed startedAt={startedAt} endedAt={endedAt} size={12} tabular color={ink(t, 0.42)} />
 }
-function IconAction({ label, glyph, size = 12, onClick, busy = false, testId }: { label: string; glyph: string; size?: number; onClick: () => void; busy?: boolean; testId: string }) {
+function IconAction({ label, glyph, color, size = 12, onClick, busy = false, testId }: { label: string; glyph: string; color?: string; size?: number; onClick: () => void; busy?: boolean; testId: string }) {
   const t = useTheme()
   const focus = useRowFocus()
   // Busy: the same button, disabled, with a spinner in place of its glyph.
   return busy
     ? <IconButton testId={testId} label={label} icon={glyph} size="sm" disabled {...focus}><Spinner size={12} color={ink(t, 0.45)} /></IconButton>
-    : <IconButton testId={testId} label={label} icon={glyph} glyph={size} size="sm" onClick={onClick} {...focus} />
+    : <IconButton testId={testId} label={label} icon={glyph} glyph={size} color={color} size="sm" onClick={onClick} {...focus} />
 }
 
 const SubagentRow = memo(function SubagentRow({ thread }: { thread: Thread }) {
@@ -411,7 +411,7 @@ const SubagentRow = memo(function SubagentRow({ thread }: { thread: Thread }) {
   const canStop = phase === 'working' && info.capabilities?.stop !== false
   const actions = canBackground || canStop ? <>
     {canBackground && <IconAction testId={`subagent-background-${thread.id}`} label={`Run ${thread.title || 'subagent'} in background`} glyph={G.background} size={13} onClick={() => void controlSubagent(thread, 'background')} />}
-    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stop} size={9} onClick={() => void controlSubagent(thread, 'stop')} />}
+    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stopOutline} color={t.red} size={14} onClick={() => void controlSubagent(thread, 'stop')} />}
   </> : undefined
   const tree = useTreeSlot()
   return (
@@ -444,7 +444,7 @@ const TaskRow = memo(function TaskRow({ task, threadId }: { task: RuntimeTask; t
   const name = summary.text || 'background task'
   const stop = () => { setAsked(true); void stopRuntimeTask(task).then(ok => { if (!ok) setAsked(false) }) }
   const actions = stopping || (task.capabilities.stop && isActiveTask(task))
-    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stop} size={9} busy={stopping} onClick={stop} />
+    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stopOutline} color={t.red} size={14} busy={stopping} onClick={stop} />
     : undefined
   return (
     <Row testId={`runtime-task-${task.id}`} onOpen={() => showDock(threadId, 'activity')} glyph={<Icon source={process ? G.terminal : task.kind === 'agent' ? T.robot : G.workflow} size={14} color={ink(t, 0.5)} />}
