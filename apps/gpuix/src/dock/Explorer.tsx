@@ -307,6 +307,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
       </TreeHost>
       </div>
       {menu && <ContextMenu at={menu.at} onClose={() => setMenu(null)} testId="dock-file-menu">
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-new-tab" label="Open in new tab" testId="dock-file-open-new-tab" onSelect={() => { setSelected(menu.row.path); openDockFile(threadId, `file:${rootKind}:${menu.row.path}`) }} />}
         {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, { kind: 'file', root: rootKind, path: menu.row.path })} />}
         {/* `files.send` reads the project's checkout, so a worktree's row would send the main checkout's file of that name. */}
         <SendToMenu thread={rootKind === 'project' ? thread : undefined} path={menu.row.path} />
