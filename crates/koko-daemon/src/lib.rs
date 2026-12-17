@@ -86,6 +86,7 @@ mod settings;
 mod settings_share;
 mod settle;
 mod skill_frame;
+mod skill_read;
 mod skills;
 mod state;
 mod storage;

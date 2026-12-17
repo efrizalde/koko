@@ -14,6 +14,7 @@ import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { glyph, Icon } from '../icons.tsx'
 import { DOCK_ICONS } from '../dock/icons.ts'
 import { N } from '../nav/glyphs.ts'
+import { G } from '../composer/glyphs.ts'
 import { T } from '../transcript/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
@@ -88,6 +89,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'mermaid': return { ...common, label: tab.title || 'Diagram', icon: ICONS.diagram }
       case 'svg': return { ...common, label: tab.title || 'Picture', icon: ICONS.image }
       case 'image': return { ...common, label: tab.label || base(tab.source), icon: ICONS.image, tooltip: tab.source }
+      case 'skill': return { ...common, label: tab.name, icon: G.skill, tooltip: `Skill · ${tab.name}` }
       case 'thread': {
         const child = children[tab.id] ?? threads.find((th) => th.id === tab.id) ?? getThreadOpen(tab.id)?.thread ?? undefined
         const phase = child ? subagentThreadPhase(child) : null

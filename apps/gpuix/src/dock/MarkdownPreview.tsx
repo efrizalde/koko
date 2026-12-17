@@ -37,7 +37,7 @@ function inlineLabelSource(label: string): string {
   return label.replace(/^(\d{1,9})([.)])(?=\s)/, '$1\\$2')
 }
 
-export function MarkdownPreview({ source, threadId, file, editable = false, conflicted = false, onChange }: {
+export function MarkdownPreview({ source, threadId, file, editable = false, conflicted = false, outline = true, onChange }: {
   source: string
   threadId?: string
   file: string
@@ -45,6 +45,8 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   editable?: boolean
   /** The buffer's file changed on disk: task checkboxes stay read-only until Overwrite / Reload decides. */
   conflicted?: boolean
+  /** Offer the headings rail; a page with its own rail (a skill's) leaves it out. */
+  outline?: boolean
   onChange?: (next: string) => void
 }) {
   const t = useTheme()
@@ -110,7 +112,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   const tops = useRef<(number | undefined)[]>([])
   const listTop = useRef(0)
 
-  const hasOutline = headings.length >= 2
+  const hasOutline = outline && headings.length >= 2
   const narrow = width > 0 && width < OUTLINE_MIN_WIDTH
   const showRail = hasOutline && !narrow && !prefs.hidden
   const showStrip = hasOutline && !narrow && prefs.hidden
