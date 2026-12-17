@@ -1536,7 +1536,21 @@ impl Orchestrator {
     }
 
     /// Run now: one run outside the timing. Waits until it started (or was skipped) and returns it.
+    /// This is the local caller's shape (#497): it can watch the launch finish.
     pub async fn schedule_run_now(&self, id: ScheduleId) -> Result<ScheduleRun> {
+        self.schedule_run_now_inner(id, false).await
+    }
+
+    /// Run now for a caller on another machine or device (#497): answer as soon as the run is
+    /// accepted, with its record persisted and the change broadcast, and launch in the background.
+    /// A slow pre-run check or turn start then cannot outlast the link and read as a failure that
+    /// invites a duplicate run; progress arrives through the normal schedule changes, and a run
+    /// cut off after acceptance settles through the restart recovery like any other.
+    pub async fn schedule_run_now_accepted(&self, id: ScheduleId) -> Result<ScheduleRun> {
+        self.schedule_run_now_inner(id, true).await
+    }
+
+    async fn schedule_run_now_inner(&self, id: ScheduleId, return_on_accept: bool) -> Result<ScheduleRun> {
         let schedule = self.inner.store.schedule_get(id)?.ok_or(ScheduleError::NotFound)?;
         if let Some(repo) = &schedule.repo
             && !repo.approved()
@@ -1617,11 +1631,20 @@ impl Orchestrator {
             output: None,
         };
         let message_id = Uuid::now_v7();
+        let run_id = run.id;
         let claimed = self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id });
         // The claimed run counts itself from here; the reservation only covered the claim.
         *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
         if !claimed? {
             return Err(ScheduleError::NotFound.into());
+        }
+        // The accepted run is visible before it launches (#497), not only once the launch lands.
+        self.publish_schedule(id);
+        if return_on_accept {
+            let this = self.clone();
+            tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
+            // The persisted record, as accepted: starting, with its run id.
+            return self.inner.store.schedule_run_get(run_id)?.ok_or_else(|| ScheduleError::NotFound.into());
         }
         // Boxed: the launch future is large enough to overflow a test thread's stack when inlined into callers.
         Ok(Box::pin(self.schedule_launch(&schedule, run, message_id)).await)

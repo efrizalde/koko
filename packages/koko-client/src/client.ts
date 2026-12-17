@@ -76,6 +76,25 @@ export class ConnectionClosedError extends Error {
   }
 }
 
+/**
+ * A request that was sent and never answered: it timed out, or the connection dropped while it
+ * was in flight. The machine may have acted on it, so the outcome is unknown and repeating the
+ * call blind can do the work twice (#497). A failure before sending (offline, queued past its
+ * deadline, refused as busy) is a plain `ConnectionClosedError` or `OfflineError` instead.
+ */
+export class OutcomeUnknownError extends ConnectionClosedError {
+  constructor(message = "This computer did not answer this request. Reconnect and check its state before retrying") {
+    super(message);
+    this.name = "OutcomeUnknownError";
+  }
+}
+
+/** Whether `error` is a sent-but-unanswered request, whose outcome is unknown (#497). */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return error instanceof OutcomeUnknownError
+    || (typeof error === "object" && error !== null && (error as { name?: unknown }).name === "OutcomeUnknownError");
+}
+
 /** Why a client stopped for good: the machine refused its credential. */
 export type ClientFailure = "auth";
 
@@ -401,7 +420,8 @@ export class KokoClient {
             );
           },
           reject,
-          () => this.unanswered(),
+          // Queued past its deadline: never sent, so a plain failure, not an unknown outcome.
+          () => this.unanswered(false),
         );
       };
       attempt(0);
@@ -415,8 +435,8 @@ export class KokoClient {
   private notConnected() {
     return new ConnectionClosedError("Reconnect to this computer before trying again");
   }
-  private unanswered() {
-    return new ConnectionClosedError(
+  private unanswered(sent: boolean) {
+    return sent ? new OutcomeUnknownError() : new ConnectionClosedError(
       "This computer did not answer this request. Reconnect and check its state before retrying",
     );
   }
@@ -430,7 +450,7 @@ export class KokoClient {
       const timer = setTimeout(
         () => {
           this.pending.delete(id);
-          reject(this.unanswered());
+          reject(this.unanswered(true));
         },
         Math.max(1, timeoutMs),
       );
@@ -713,9 +733,12 @@ export class KokoClient {
       socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
       socket.close();
     }
+    // Calls already sent may have been acted on: their outcome is unknown, unlike the queued
+    // and backing-off calls below, which were never sent (#497).
+    const sentError = error instanceof OutcomeUnknownError ? error : new OutcomeUnknownError(error.message);
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(error);
+      pending.reject(sentError);
     }
     this.pending.clear();
     this.scheduler.abortAll(error);

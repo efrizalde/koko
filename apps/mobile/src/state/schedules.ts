@@ -4,7 +4,7 @@
 // action (pause, resume, run now, create, edit, delete, move, approve) goes to the keeping machine, which checks the
 // phone's access as it does the desktop's.
 import { useSyncExternalStore } from "react";
-import type { MachineId, Schedule, ScheduleDraft, SchedulesChangedNotification, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
+import { isOutcomeUnknown, type MachineId, type Schedule, type ScheduleDraft, type SchedulesChangedNotification, type ScheduleRun, type ScheduleTiming, type SchedulesPreviewResult } from "./protocol";
 import { listCache } from "./listCache";
 import { problemModel, type ProblemModel } from "./problems";
 import { activeEnvironment, machineHub, onEnvironmentReset, rpc } from "./runtime";
@@ -229,9 +229,20 @@ export async function setScheduleEnabled(schedule: ListedSchedule, enabled: bool
   }
 }
 
-/** One run outside its timing, on the machine that keeps it; the next due time stays. Throws what the machine said. */
+/**
+ * One run outside its timing, on the machine that keeps it; the next due time stays. The keeper
+ * answers on accept (#497), so the run may still be starting. Throws what the machine said; a
+ * sent-but-unanswered request throws an outcome-unknown error after refreshing the list, so the
+ * caller never reads it as a plain failure worth an immediate re-run.
+ */
 export async function runScheduleNow(schedule: ListedSchedule): Promise<ScheduleRun> {
-  const run = await rpc("schedules.run", { id: schedule.id }, schedule.holder);
+  let run: ScheduleRun;
+  try {
+    run = await rpc("schedules.run", { id: schedule.id }, schedule.holder);
+  } catch (error) {
+    if (isOutcomeUnknown(error)) void loadSchedules();
+    throw error;
+  }
   // The row's last run follows; a full read also brings the daemon's own changes.
   const { holder, unavailable: _unavailable, ...saved } = schedule;
   put({ ...saved, last_run: run }, holder);

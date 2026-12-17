@@ -6,6 +6,7 @@ import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Alert, FlatList, RefreshControl, View } from "react-native";
 import { problemFor, useMachineView } from "../src/state/runtime";
+import { isOutcomeUnknown } from "../src/state/protocol";
 import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";
 import { groupByMachine, scheduleRow, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
 import { HeaderActions } from "../src/ui/ActionMenu";
@@ -48,12 +49,24 @@ function pause(schedule: ListedSchedule, enabled: boolean) {
 }
 
 function runNow(schedule: ListedSchedule) {
-  void act("run the schedule", async () => {
-    const run = await runScheduleNow(schedule);
-    const threadId = run.thread_id;
-    if (run.outcome === "started" && threadId) showToast(`${schedule.name} started`, { title: "Open", onPress: () => openThread(threadId) });
-    else showToast(run.reason ?? "The run didn’t start");
-  });
+  void (async () => {
+    try {
+      const run = await runScheduleNow(schedule);
+      const threadId = run.thread_id;
+      if (run.outcome === "starting") showToast(`${schedule.name} starting`);
+      else if (run.outcome === "started" && threadId) showToast(`${schedule.name} started`, { title: "Open", onPress: () => openThread(threadId) });
+      else showToast(run.reason ?? "The run didn’t start");
+    } catch (e) {
+      // Sent and unanswered (#497): it may already be running on the keeper, whose list is
+      // refreshing. Never a plain failure, and no re-run offered as if nothing happened.
+      if (isOutcomeUnknown(e)) {
+        showToast(`${schedule.name}: outcome unknown. It may already be running; check the list before running it again.`);
+        return;
+      }
+      const problem = problemFor(e, "run the schedule");
+      Alert.alert(problem.title, problem.body, [{ text: "OK" }]);
+    }
+  })();
 }
 
 /** The actions a row offers, or the one line that says why it can't be changed now. */

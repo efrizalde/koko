@@ -390,7 +390,7 @@ export function plainSentence(text: string): string | null {
 /** The problem an error from an older daemon, or from the client itself, most likely is. */
 function legacyProblem(error: unknown, message: string): Problem {
   const name = error && typeof error === "object" ? (error as { name?: unknown }).name : undefined
-  if (name === "OfflineError" || name === "ConnectionClosedError") {
+  if (name === "OfflineError" || name === "ConnectionClosedError" || name === "OutcomeUnknownError") {
     // An `OfflineError` from the machine set says whose it is: "SatyaMas is offline. Try again when it reconnects."
     const machine = name === "OfflineError" ? /^(.+?) is offline\b/i.exec(message)?.[1] : undefined;
     return { kind: "offline", ...(machine && machine.length <= 64 && machine !== "This machine" ? { subject: machine } : {}), detail: message, retryable: true };

@@ -265,3 +265,13 @@ test("a failed row names the recorded reason and badges unseen failures", () => 
   assert.equal(failedReason(schedule({ last_run: { ...run, outcome: "started" } })), "");
   assert.equal(scheduleRow(schedule(), "fedora", "Asia/Jakarta").unseenFailed, 0);
 });
+
+test("a sent-but-unanswered run-now reads as outcome unknown and refreshes, never a plain failure (#497)", () => {
+  const state = readFileSync(new URL("../src/state/schedules.ts", import.meta.url), "utf8");
+  assert.match(state, /isOutcomeUnknown\(error\)\) void loadSchedules\(\)/, "the list refreshes on an unknown outcome");
+  for (const screen of ["../app/schedules.tsx", "../app/schedule-edit.tsx"]) {
+    const source = readFileSync(new URL(screen, import.meta.url), "utf8");
+    assert.match(source, /outcome unknown/, screen);
+    assert.match(source, /outcome === "starting"/, `${screen} names an accepted run as starting`);
+  }
+});
