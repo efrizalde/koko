@@ -316,15 +316,19 @@ function ThreadListRowView({
     );
     mark = <StatusGlyph phase={state.phase as StatusPhase} size={12} animated={state.phase === "working" || state.phase === "waiting"} />;
     const kind = thread.delegation ? delegationRoleLabel(thread.delegation.role) : "Subagent";
-    subtitle = preview.prFact ? `${kind} · ${state.word} · ${preview.prFact}` : `${kind} · ${state.word}`;
-    label = [untitled(thread), `${kind} · ${state.word}`, preview.prSpoken, preview.spoken].filter(Boolean).join(", ");
+    // A cached row from an offline machine is dimmed and says Offline; its last status word is
+    // stale until the machine catches up, so it stays hidden rather than claiming Done/Working.
+    subtitle = home?.offline ? `${kind} · Offline` : preview.prFact ? `${kind} · ${state.word} · ${preview.prFact}` : `${kind} · ${state.word}`;
+    label = [untitled(thread), home?.offline ? `${kind} · Offline` : `${kind} · ${state.word}`, preview.prSpoken, preview.spoken].filter(Boolean).join(", ");
   } else {
     const attention = threadAttention(thread, attentionSignals(list));
-    badge = attention.badge;
-    const running = threadHasActivity(thread, ctx.activity ?? appActivity);
-    const waiting = attention.kind === "blocked" || thread.status === "awaiting-approval";
-    const failed = attention.kind === "failed";
-    const word = waiting ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
+    const stale = !!home?.offline;
+    badge = stale ? null : attention.badge;
+    unread = !stale && attention.unread;
+    const running = !stale && threadHasActivity(thread, ctx.activity ?? appActivity);
+    const waiting = !stale && (attention.kind === "blocked" || thread.status === "awaiting-approval");
+    const failed = !stale && attention.kind === "failed";
+    const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -332,7 +336,7 @@ function ThreadListRowView({
     ) : failed ? (
       <StatusGlyph phase="failed" />
     ) : (
-      <AgentMark thread={thread} unread={attention.unread} />
+      <AgentMark thread={thread} unread={unread} />
     );
     mark = waiting ? (
       <StatusGlyph phase="waiting" size={12} animated />
@@ -343,7 +347,6 @@ function ThreadListRowView({
     ) : (
       <ProviderMark kind={thread.provider.kind} size={12} />
     );
-    unread = attention.unread;
     const withProject = ctx.variant === "list" || ctx.showProject;
     const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
     // A thread another machine started by a fork or a delegation says where it came from.
@@ -359,7 +362,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 
