@@ -109,30 +109,6 @@ function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: Th
           Cancel
         </Button>
       </View>
-      {until && (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Button
-            size="medium"
-            onPress={() => router.push({ pathname: "/composer-options", params: { section: "model", threadId: thread.id } })}
-          >
-            Switch model
-          </Button>
-          <Button
-            size="medium"
-            busy={busy}
-            onPress={() => {
-              setBusy(true);
-              setError("");
-              rpc("threads.interrupt", { thread_id: thread.id })
-                .then(() => loadThread(thread.id))
-                .catch((e) => setError(errorText(e, "cancel the wait")))
-                .finally(() => setBusy(false));
-            }}
-          >
-            Cancel wait
-          </Button>
-        </View>
-      )}
       <ErrorBanner error={error} />
     </Panel>
   );
@@ -256,6 +232,30 @@ function LimitRecovery({ thread, target }: { thread: Thread; target: ThreadTarge
             }}
           >
             Switch and continue
+          </Button>
+        </View>
+      )}
+      {until && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Button
+            size="medium"
+            onPress={() => router.push({ pathname: "/composer-options", params: { section: "model", threadId: thread.id } })}
+          >
+            Switch model
+          </Button>
+          <Button
+            size="medium"
+            busy={busy}
+            onPress={() => {
+              setBusy(true);
+              setError("");
+              rpc("threads.interrupt", { thread_id: thread.id })
+                .then(() => loadThread(thread.id))
+                .catch((e) => setError(errorText(e, "cancel the wait")))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Cancel wait
           </Button>
         </View>
       )}
