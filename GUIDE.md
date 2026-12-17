@@ -7,6 +7,7 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Inspect a thread from the shell | [Terminal commands](#command-line) |
 | Bring back a native session | [Import and continue](#resume-a-conversation-started-elsewhere) |
 | Give an agent the right amount of access | [Permissions](#full-access) |
+| Work across repositories and folders elsewhere | [Project folders](#project-folders) |
 | Organize an ongoing project | [Coordinator](#the-project-coordinator) |
 | Run from a phone or another desktop | [Device pairing](#connect-to-another-machine-over-tailscale) |
 | Understand disk use | [Storage](#check-storage) |
@@ -34,6 +35,43 @@ sequenceDiagram
     Host-->>App: Project the transcript and changed files
     App-->>Dev: Show the result for review
 ```
+
+<a id="project-folders"></a>
+
+## Work across folders in other locations
+
+A project can include more folders than its main one: a service in another checkout, a shared design system, or a folder of specs. They can be anywhere on the daemon's machine. Koko records each one where it is and never moves or copies its files. A project can have up to 63 additional folders.
+
+Open the project's **Folders**: on the desktop, use **Add projects or folders…** in the project's menu, or the same command in the palette; on the phone, use **Folders** on the project's screen. Then add the folders, and choose an access for each:
+
+| Access | What an agent can do |
+| :--- | :--- |
+| Read and write | Read and edit the folder. This is the default for a Git checkout. |
+| Read only | Read the folder. Edits are refused. This is the default for a plain folder. |
+
+A new chat gets every folder that can be reached, at the project's access. The composer's **Folders** chip chooses fewer folders, or narrower access, for a single chat. Once a chat starts, its folders stay fixed. Later project edits can take a folder or access away from the chat, but never add one. The agent is told each folder's path and access.
+
+- **Harnesses.** Claude Code and Codex receive additional folders, and both enforce read-only access. Other harnesses don't receive them, so the default leaves the folders out, and an explicit choice is refused.
+- **Full access** can't keep a folder read-only, so read-only folders stay out of a Full access chat.
+- **Worktree chats** never write to a folder's shared checkout. Each read-write Git folder gets the chat's own worktree, on the chat's `koko/<thread>` branch. A plain folder can't be isolated, so it is read only. Removing the chat's worktree removes these worktrees too. Their work is kept first in the folder repository's `refs/koko/worktree-recovery/<thread>/folders/<folder>` refs.
+- **Files, search, terminals and Git.** In the Explorer, the folder switcher opens a folder's files, and **Open a terminal in** starts a terminal there. In the environment panel, **Git acts on** chooses which folder the status, commit, push and staging rows use. A read-only folder shows its status, but refuses commits, pushes and staging.
+
+From a shell:
+
+```sh
+koko projects folders list <project>
+koko projects folders add <project> ~/src/api ~/docs/specs --read-only
+koko projects folders access <project> specs read-write
+koko projects folders remove <project> specs
+koko new -p <project> --folder api --folder specs:ro "Update the checkout flow and its spec."
+koko new -p <project> --no-folders "Only the main folder this time."
+koko git <thread> --folder api
+koko commit <thread> --folder api -m "Add the checkout route"
+```
+
+`--folder` takes a folder's alias or id. Add `:ro` for read only. Older daemons without folder support reject these commands with a message, and nothing is changed.
+
+**Mixed versions.** Each part works only where the daemon advertises it: `projects.roots.v1` for the folder list and new-chat choices, `projects.roots.files.v1` for files, search and terminals, and `projects.roots.git.v1` for folder worktrees and Git. An app connected to an older daemon hides these controls. An older app connected to a newer daemon gives new chats the project's default folders, and doesn't show the folder views. Removing a folder from a project never deletes its files.
 
 <a id="command-line"></a>
 
