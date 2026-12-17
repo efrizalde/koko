@@ -119,11 +119,11 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...style,
       }}
     >
-      {busy ? <Spinner size={12} color={fg} /> : icon ? <div paintTransform={iconMotionTransform(motion, !off && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={g.glyph} color={fg} /></div> : null}
+      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused))} style={{ pointerEvents: 'none' }} /> : null}
       {labelNode}
       {kbd && <Label color={fg} size={g.font - 1} lineHeight={g.line} weight={500} style={{ opacity: 0.55, marginLeft: 2, pointerEvents: 'none' }}>{shortcutLabel(kbd)}</Label>}
       {trailing}
-      {iconAfter && <div paintTransform={iconMotionTransform(motion, !off && (hover || focused))} style={{ display: 'flex', flexShrink: 0, opacity: 0.7, pointerEvents: 'none' }}><Icon source={glyphSource(iconAfter)} size={13} color={fg} /></div>}
+      {iconAfter && <Icon source={glyphSource(iconAfter)} size={13} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused))} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
       {chevron && <Icon source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
     </div>
   )

@@ -99,7 +99,7 @@ export function PickerChip({ children, icon, motion, mark, dot, lead, secondary,
         ...style,
       }}
     >
-      {icon && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={size === 'sm' ? 13 : 14} color={glyphColor} /></div>}
+      {icon && <Icon source={glyphSource(icon)} size={size === 'sm' ? 13 : 14} color={glyphColor} paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ pointerEvents: 'none' }} />}
       {mark && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><ProviderMark kind={mark} size={size === 'sm' ? 12 : 14} /></div>}
       {dot && <div style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot, flexShrink: 0, pointerEvents: 'none' }} />}
       {lead && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{lead}</div>}

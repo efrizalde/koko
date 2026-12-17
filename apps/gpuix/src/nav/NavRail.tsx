@@ -161,7 +161,7 @@ function RailButton({
           ...(active ? {} : { hover: { backgroundColor: railHover(t) } }),
         }}
       >
-        <div paintTransform={iconMotionTransform(motion, hover || active)} style={{ display: 'flex', flexShrink: 0 }}><Icon source={icon} size={18} color={active || hover ? t.text : railIdle(t)} /></div>
+        <Icon source={icon} size={18} color={active || hover ? t.text : railIdle(t)} paintTransform={iconMotionTransform(motion, hover || active)} />
         {testId === 'rail-tasks' && <TasksReviewDot />}
       </div>
     </Tip>

@@ -1104,7 +1104,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
         }}
       >
         <GlassEdge radius={16} color={g.frostHighlight} />
-        <div paintTransform={iconMotionTransform('scrollBottom', hover && visible)} style={{ display: 'flex', flexShrink: 0 }}><Icon source={T.arrowDown} size={14} color={t.text} /></div>
+        <Icon source={T.arrowDown} size={14} color={t.text} paintTransform={iconMotionTransform('scrollBottom', hover && visible)} />
       </div>
     </Presence>
   )
