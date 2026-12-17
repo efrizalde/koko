@@ -67,6 +67,7 @@ mod read_gate;
 #[cfg(test)]
 mod remote_tests;
 mod requests;
+mod route_auth;
 mod rpc;
 #[cfg(test)]
 mod sync_tests;
