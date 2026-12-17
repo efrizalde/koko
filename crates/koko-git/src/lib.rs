@@ -303,7 +303,7 @@ async fn run_tree(
                 let Some(pipe) = pipe.as_mut() else { return };
                 let mut pending: Vec<u8> = Vec::new();
                 let mut chunk = [0u8; 8192];
-                let mut handle = |segment: &[u8], into: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+                let handle = |segment: &[u8], into: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
                     let text = String::from_utf8_lossy(segment);
                     match parse_checkout_progress(&text) {
                         Some(progress) => callback(progress),
