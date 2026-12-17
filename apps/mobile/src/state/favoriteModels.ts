@@ -15,6 +15,7 @@ import {
 import type { ProviderModel } from "../../../../packages/koko-client/src/types.ts";
 import {
   mergeLoadedFavorites,
+  removeFavoriteModel,
   parseFavoriteModels,
   serializeFavoriteModels,
 } from "./favoriteModelsModel.ts";
@@ -78,5 +79,10 @@ export function useFavoriteModels() {
     },
     [],
   );
-  return { favorites: current, toggleFavorite };
+  const removeFavorite = useCallback((favorite: FavoriteModel) => {
+    if (!loaded) toggledBeforeLoad = true;
+    publish(removeFavoriteModel(favorites, favorite));
+    save();
+  }, []);
+  return { favorites: current, toggleFavorite, removeFavorite };
 }
