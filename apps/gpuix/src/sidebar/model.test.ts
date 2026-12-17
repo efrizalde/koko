@@ -64,6 +64,14 @@ describe('buildRows in a space', () => {
     expect(open[4]).toMatchObject({ projectName: 'a', count: 3, frame: 'only' })
   })
 
+  test('an activity row names the subfolder project, not the repository it is listed under', () => {
+    const sub = { ...thread('tsub', 'a'), ownProjectName: 'packages-web' } as unknown as Thread
+    const rows = buildRows({ ...input('s1'), threads: [sub, thread('troot', 'a')], nav: { ...nav, sidebarView: 'activity' as const } })
+    const byKey = new Map(rows.filter(row => row.kind === 'thread').map(row => [row.key, row]))
+    expect(byKey.get('tsub')).toMatchObject({ activityProject: projects[0], activityProjectName: 'packages-web' })
+    expect(byKey.get('troot')).not.toHaveProperty('activityProjectName')
+  })
+
   test('holds only its projects and their threads, and keeps Recents', () => {
     const rows = buildRows(input('s1'))
     expect(kinds(rows)).toEqual(['project:a', 'thread:ta', 'project:c', 'no-threads', 'recents', 'thread:chat'])

@@ -13,6 +13,7 @@ import { addWindowKeyHandler } from '../nav/keys.ts'
 import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { openSaveToNote } from '../notes/store.ts'
 import { clearNativeSelection } from '../platform/os.ts'
+import { copyText } from './store.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { focusPane, getPaneState } from '../state.ts'
 import { hostLeaf } from '../tabs/open.ts'
@@ -89,15 +90,17 @@ export function installSelectionKeys(): () => void {
       clearNativeSelection()
       return true
     }
-    // Copying the selection collapses the bar (and the selection) once the
-    // native copy has read it, so the next drag starts clean.
+    // Copying takes the cleaned selection text (a boundary selection carries no following
+    // block marker), then collapses the bar so the next drag starts clean.
     if (event.key === 'c' && isPrimaryChord(event.modifiers)) {
+      copyText(selection.text)
       setTimeout(() => {
         if (getQuoteSelection() === selection) {
           clearQuoteSelection()
           clearNativeSelection()
         }
       }, 0)
+      return true
     }
     return false
   })

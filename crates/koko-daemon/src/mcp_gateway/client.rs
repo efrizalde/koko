@@ -536,8 +536,16 @@ impl Http {
     fn new(url: String, headers: BTreeMap<String, String>) -> Result<Self> {
         let mut map = reqwest::header::HeaderMap::new();
         for (name, value) in headers {
+            // Last line of defence: a case-variant duplicate must never silently replace the
+            // header already in the map, and a value must stay within the configured cap.
+            if value.len() > super::MAX_HEADER_VALUE_BYTES {
+                bail!("The {name} header value is too long (at most {} bytes).", super::MAX_HEADER_VALUE_BYTES);
+            }
             let name =
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()).with_context(|| format!("{name} is not a valid header name"))?;
+            if map.contains_key(&name) {
+                bail!("The {name} header is set more than once with different cases. Keep one of them.");
+            }
             let mut value = reqwest::header::HeaderValue::from_str(&value)
                 .map_err(|_| anyhow!("The {name} header has a character HTTP can't carry."))?;
             value.set_sensitive(true);

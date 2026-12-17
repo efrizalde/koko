@@ -65,6 +65,9 @@ import type { FindRowInfo } from './find/jump.ts'
 import { useFindJump } from './find/useFindJump.ts'
 import { usePinJumpLanding } from './transcript/usePinJump.ts'
 import { listScrollTop } from './native/listScroll.ts'
+import { addWindowKeyHandler } from './nav/keys.ts'
+import { chordMatches, commandChord } from './nav/keybindings.ts'
+import { stepTurn } from './transcript/turnStep.ts'
 
 export { markdownTheme } from './transcript/kit.tsx'
 
@@ -236,6 +239,23 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     },
     get: () => activeIdRef.current,
   }), [])
+  // Bound previous/next-turn chords step prompt to prompt from anywhere in the thread view,
+  // composer included; at either end the key passes through. The jump itself is the rail's.
+  const turnJumpRef = useRef<(id: string) => void>(() => {})
+  const railIdsRef = useRef<string[]>([])
+  railIdsRef.current = railItems.map(item => item.id)
+  useEffect(() => addWindowKeyHandler((event) => {
+    if (pane.frozen || getFocusedPaneId() !== pane.id) return false
+    for (const [id, direction] of [['previous-turn', -1], ['next-turn', 1]] as const) {
+      const chord = commandChord(id)
+      if (!chord || !chordMatches(chord, event)) continue
+      const target = stepTurn(railIdsRef.current, activeIdRef.current, direction)
+      if (!target) return false
+      turnJumpRef.current(target)
+      return true
+    }
+    return false
+  }), [pane])
   const nearTop = useRef(false)
   // Reaching the top asks for one page. A page from inside a long turn adds
   // nothing to the screen, so it does not use up that intent while the reader
@@ -685,6 +705,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     renderer.scrollToItem?.(target, index + lead, 0)
     setJump(old => ({ id, index, generation: (old?.generation ?? 0) + 1 }))
   }, [mountWindow, renderer, setActiveId, showScrollbar])
+  turnJumpRef.current = onJumpRail
 
   return (
     <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
