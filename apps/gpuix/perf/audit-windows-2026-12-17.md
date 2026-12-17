@@ -1,0 +1,70 @@
+# Koko performance audit, Windows, 17 December 2026
+
+Base 5b94fa01 with concurrent packaging, Mermaid and transcript edits left in place. Node 24.22.1, Bun 1.4.4. The installed CLI reports 0.2.8, the checkout 0.2.7. Installed daemon measurements cannot establish a checkout speedup. No production daemon was restarted. All times below are milliseconds unless stated otherwise.
+
+## Findings ranked by impact
+
+1. **Provider retries, confirmed in this conversation.** Twelve retry notices in the local event store through the initial inspection. Seven reported serverOverloaded, five reported responseStreamDisconnected. Eleven carried the explicit model capacity message, one reported Windows connection reset 10054. The Codex driver forwards willRetry notices. These are upstream errors. The shared live and restored transcript now distinguishes capacity from a broken link, preserving retry counts without displaying raw error details. No automatic model change or duplicate send.
+2. **Chat frame pacing, high confidence on this machine.** The production React scratch window emitted 150 deltas at a requested 25 Hz. One build-free sample with the local addon reached the shell in 5,168 and the linked conversation in 5,463. Over 7.33 s to final painted marker, 513 submissions averaged 70.0/s. Intervals p50/p95/p99/max were 8.53/52.92/66.52/90.90. 145 exceeded 16.7 and 109 exceeded 33. Native render p95 was 50.17, including layout p95 38.98. CPU delta 5.73 s, working set 282.6 to 289.6 MB. CPU and memory snapshots include sampler overhead. The installed addon with the same checkout reached 68.4/s, p95 52.59, 106 over 33. This misses stable 60 FPS. The last marker arrived about 1.3 s after the nominal six-second stream, including smooth reveal and automation. A build-overlap run is excluded. Layout is a priority for native profiling. These numbers alone cannot attribute it to a specific component.
+3. **History, release store benchmark.** Built in 4m33s. Synthetic SQLite data included 300 short threads and a 1,000-turn thread with 120,000 total events. Fixture setup took 33.98 s. Text append 0.217, threads list 1.38, per-thread activity loop 75.94, previews 14.85. Long thread cold fold 215.26, side state 21.74, runtime tasks 44.01, usage 14.18, pending questions 0.052, commands 0.038. Live projection 44.66, isolated fold clone 50.87 and size serialization 48.00. Independent trials cannot be summed. Full replay 516.07 versus bounded last 500 events 4.17 are different workloads. The store uses partial indexes for side state. Full replay still decodes owned events and JSON. Benchmark ran during other verification, so these are screening measurements. Profile projection clone and serialization under an isolated daemon before changing recovery or history semantics.
+4. **Heartbeat and discovery, confirmed synchronous subprocess.** The installed daemon passed readiness. A local authenticated client handshake took 240.1, then 100 sequential daemon.info calls took 66.63 median, 146.91 p95 and 219.46 max during tests. rpc.rs launched hostname.exe on every call. An optimized Rust harness using the actual helper and NoWindow implementation measured 20 subprocess calls at 35.79 median and 39.73 p95. After caching the successful name, 100,000 warm calls averaged 57 ns including the returned String. This is the helper alone. Cold calls still spawn, failures retry, concurrent first reads may race. Windows retains the name until restart. Other platforms read on demand.
+5. **Model picker, controlled synthetic benchmark.** Mobile ComposerOptions ran a full findModel scan for each choice. The literal ID index preserves the first duplicate, excludes the empty default and leaves variant resolution for selected models intact. For 2,000 rows the median full lookup pass fell from 6.90 to 0.30 including index construction. The component memoizes the index by catalog identity. It assumes catalog arrays are replaced when IDs change.
+6. **Flapping WebSockets, reproduced independently.** After four brief verified connections, the old client opened socket five inside one second. Now it waits 2–4 seconds at that stage, with the existing jitter and cap. A connection stable for 20 seconds restores the 250–500 ms initial retry. Explicit network changes can still trigger immediate attempts. This trades some reconnect speed on unstable links for fewer handshakes. Heartbeat silence, replay limits, revocation and identity checks are unchanged.
+
+## Search and rendering measurements
+
+The desktop already had a folding cache. Moved it into the common search implementation used by mobile, with weak model keys, field invalidation and a 64-provider bound. Four ordered buckets preserve ties without per-result score objects or sorting. Results below use 120 calls including one cold call, 10% accented names and six broad queries. CPU is process CPU over the batch. RSS is a process snapshot, not a heap or leak measurement.
+
+| Runtime, rows | Cold before → after | Median | p95 | CPU ms | RSS MB |
+|---|---:|---:|---:|---:|---:|
+| Node, 100 | 1.43 → 2.03 | 0.106 → 0.026 | 0.539 → 0.081 | below useful resolution | 80.4 → 77.9 |
+| Node, 2,000 | 4.62 → 6.63 | 2.80 → 0.276 | 4.23 → 0.717 | 359 → 94 | 87.3 → 85.1 |
+| Bun, 2,000 | 5.20 → 6.59 | 2.01 → 0.253 | 3.65 → 0.636 | 485 → 109 | 54.8 → 48.4 |
+
+Cold search pays for the index. A repeat Node run reached 10.62 cold and 0.213 median. These are shared function results, not Hermes measurements or a desktop picker speedup.
+
+The four-loader native fixture ran 180 sequential synthetic keys against the shared search function. Two baseline runs with the original shared module and two changed runs used native submission timestamps. Startup to automation readiness was 904/876 before and 900/1,020 after. Input to observed counter p95 was 17.57/17.74 before and 17.72/17.79 after. Submission rates were 119.9/108.5 before and 101.7/96.3 after, with interval p95 11.41/16.64 before and 17.53/17.99 after. No interval exceeded 33. Cadence varied substantially. This experiment shows no reliable visible gain and a possible cadence regression. It does not measure display scanout. The real desktop picker had a separate cache before this change.
+
+## Other boundaries
+
+- Installed CLI and Git process costs during tests, 11 trials each, median/max. Version 62.56/78.18, info 97.18/117.59, Git status 91.91/102.28 and diff stat 109.46/131.51. Git commands measure this checkout, not an entire checkpoint operation.
+- Production-defined Bun bundle using Windows entrypoints, external native addon and resource plugin, without executable packaging. First and second builds 455 and 364. Main JS 9,604,801 bytes, Mermaid worker 1,017,014. Largest input modules include pele 729 KB, Hugeicons barrel 673 KB and React reconciler 408 KB. Input bytes precede tree shaking. Rebuild time does not measure hot reload.
+- Rust client, protocol, Git, drivers, store and daemon compiled in the focused Cargo check. The CLI exercised daemon info and readiness. The Codex error branch and shared connection tests cover different links. Other provider services, physical mobile hardware, tailnet, long-duration leaks, GPU presentation, cold OS boot and development hot reload remain unverified. adb listed no devices.
+- The previous static audit predates scoped composer snapshot caching, streamWordCount, selection gating and desktop search caching. BoundedMarkdown still splits growing text and collects definitions. The native measurements do not prove a JS parser bottleneck.
+
+## Reproduction and scope
+
+Run node packages/koko-client/tests/model-search.bench.mjs and repeat with bun. From apps/gpuix run bun perf/audit-frame.ts and bun perf/audit-stream.ts with the patched Windows addon. The latter uses the production React app and a scratch RPC fixture. Run cargo run --release -p koko-store --example profile_store_hot_paths with KOKO_DB unset because the example replaces its target. Use node scripts/dev-verify.mjs --run with Git for Windows OpenSSL first on PATH. Expo route declarations were regenerated locally. The mobile Lightbox source test accepts LF and CRLF. The Unix-only worktree fixture helper now shares its callers’ platform guard.
+
+Changes cover daemon rpc.rs and orchestrator/worktree_tests.rs, shared client client.ts, models.ts and transcript.ts plus their tests and benchmark, desktop ModelPicker.tsx, removal of composer/modelSearch.ts, WorkWindow.test.tsx, native/frame-harness.ts and perf/audit-*.ts(x), mobile ComposerControls.tsx and attachment-budget.test.mjs. Existing unrelated worktree edits are excluded from attribution.
+
+## Verification receipt
+
+- **Risk** 60/100 (T2 Crate + Contract) for 29 worktree paths including concurrent changes.
+- **Checks** Both scorer commands ran. The T2 run passed cargo fmt --all --check in 19.4 s and cargo clippy -p koko-daemon --all-targets -- -D warnings in 171.2 s. cargo nextest run -p koko-daemon failed after 448.4 s including compilation. The first failure uses /data/accounts/claude/a1 as an absolute Windows path. The verifier stopped there. The separate T1 run passed desktop pnpm typecheck (10.4 s), bun test (75.3 s, 3,001 passed, 31 skipped), shared Node tests (6.0 s, 1,136 passed), mobile pnpm typecheck (15.0 s) and pnpm test (23.5 s, 771 passed).
+- **Confidence** The verifier reports 0% local for the failed T2 run, with downstream workspace and cross-OS checks left for CI. The JS-only receipt reports 85%. These numbers are verifier labels, not measured coverage.
+- **Follow-up** With --no-fail-fast -j 4 the daemon ran 2,308 tests in 1,068.75 s, with 2,286 passes including the hostname regression, 22 failures and 10 skips. Nextest flagged two account login tests as leaky. This flag alone cannot diagnose a heap leak. Serial retry of the failures took 63.30 s and left 19 failures. Two machine info checks reported missing hardware memory data. No clean baseline daemon suite was run, so the remaining failures cannot all be classified as pre-existing.
+
+### Daemon failures and serial retest
+- FAIL `account_commands::tests::a_directory_account_gets_a_direct_command_with_its_directory`
+- FAIL `account_commands::tests::a_plain_secret_value_in_the_environment_also_uses_the_runtime_shim`
+- FAIL `account_commands::tests::duplicate_and_reserved_names_are_reported`
+- FAIL `account_commands::tests::regenerate_writes_shims_and_removes_renamed_or_removed_accounts`
+- FAIL `account_commands::tests::secret_environment_uses_the_runtime_shim_and_never_reaches_a_file`
+- FAIL `account_login::flow_tests::a_browser_login_offers_its_loopback_redirect_to_another_machine`
+- FAIL `github::commit_push_tests::stage_unstage_and_discard_work_per_file`
+- FAIL `github::commit_push_tests::stash_create_list_apply_pop_and_drop`
+- FAIL `mcp_gateway::tests::a_scope_revoked_during_a_start_blocks_the_pending_call`
+- FAIL `native_tools_mcp::tests::the_page_route_takes_only_a_session_token_from_the_process_holding_the_connection`
+- FAIL `network::gap_tests::a_new_project_gets_its_repository_identity_and_machines_info_reports_it`
+- PASS `network::group_sync::tests::repositories_added_on_both_machines_at_once_both_survive`
+- FAIL `network::machine_info::tests::this_machine_reports_a_cpu_and_its_memory`
+- FAIL `orchestrator::provision::tests::env_files_get_an_owner_only_acl_on_windows`
+- FAIL `orchestrator::tests::a_worktree_fork_starts_from_the_boundary_files`
+- FAIL `orchestrator::tests::diff_sources_compare_what_their_labels_say`
+- FAIL `orchestrator::tests::file_restore_rewind_restores_the_tree`
+- PASS `orchestrator::tests::schedule_remote_tests::a_group_schedule_goes_to_the_synced_group_while_its_repositories_differ`
+- PASS `orchestrator::tests::schedule_remote_tests::a_run_on_an_older_machine_stays_started_and_says_why`
+- FAIL `orchestrator::tests::schedule_tests::removing_the_file_retires_its_schedules_and_keeps_their_history`
+- FAIL `policy::tests::a_restricted_caller_may_use_the_threads_own_folder_but_no_other`
+- FAIL `provider_assets::tests::codex_accounts_share_history_and_keep_auth_private`

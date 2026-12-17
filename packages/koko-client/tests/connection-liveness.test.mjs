@@ -246,3 +246,34 @@ test("a live-only subscription expects no replay, so no progress bound cuts its 
   assert.deepEqual(logs, []);
   client.close();
 });
+
+test("short-lived successful handshakes keep backing off until the connection stabilizes", async (t) => {
+  const daemon = fakeDaemon();
+  daemon.holdProbes = false;
+  let now = 0;
+  const { client } = connect(daemon, { now: () => now });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    client.connect();
+    await new Promise(setImmediate);
+    for (let i = 0; i < 3; i++) {
+      daemon.sockets.at(-1).onclose({ code: 1006 });
+      // A network change can force an immediate retry despite the scheduled delay.
+      await client.checkConnection();
+      await new Promise(setImmediate);
+      assert.equal(client.status, "open");
+    }
+    daemon.sockets.at(-1).onclose({ code: 1006 });
+    t.mock.timers.tick(1000);
+    assert.equal(daemon.sockets.length, 4);
+    t.mock.timers.tick(3000);
+    await new Promise(setImmediate);
+    assert.equal(client.status, "open");
+    now += 60_000;
+    daemon.sockets.at(-1).onclose({ code: 1006 });
+    t.mock.timers.tick(500);
+    assert.equal(daemon.sockets.length, 6);
+  } finally {
+    client.close();
+  }
+});

@@ -7,7 +7,6 @@ import { PaneProvider } from '../state.ts'
 import { closeFind, getFind, openFind, selectFind } from '../find/store.ts'
 import { WorkWindow, WorkViewport } from './WorkWindow.tsx'
 import { createBoundedMemo, streamWordCount } from './streamPerf.ts'
-import { searchModelsCached } from '../composer/modelSearch.ts'
 import { searchModels } from '../../../../packages/koko-client/src/models.ts'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -86,9 +85,7 @@ test('stream cache limits retained text and recomputes changed chunks', () => {
 
 test('model search matches client ranking after a provider catalog update', () => {
   const models = [{ id: 'a', display_name: 'Écho-4' }, { id: 'echo', display_name: 'Echo 5' }]
-  for (const query of ['echo', 'Écho', '4', '  ', 'echo 5']) {
-    expect(searchModelsCached(models, query)).toEqual(searchModels(models, query))
-  }
+  expect(searchModels(models, 'echo')).toEqual([models[1]!, models[0]!])
   models[0]!.display_name = 'Beta'
-  expect(searchModelsCached(models, 'beta')).toEqual([models[0]!])
+  expect(searchModels(models, 'beta')).toEqual([models[0]!])
 })
