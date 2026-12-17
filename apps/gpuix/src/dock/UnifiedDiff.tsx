@@ -1,17 +1,32 @@
-import { memo, useMemo } from 'react'
+// The unified diff body. At rest it is the native diff element (row
+// virtualization, its own horizontal scroller). With word-level changes
+// on (#302) the parsed patch renders directly instead, like the split
+// layout, so paired lines can pick out their changed words; the native
+// element's wordDiff stays omitted (see `native/diff.ts`). The word body
+// keeps the same contract: both line-number gutters, markers, a row
+// click for line comments, long lines horizontally scrollable, and a
+// 600-row cap with an explicit show-all.
+import { memo, useMemo, useState } from 'react'
 import { desktopDiffTheme } from '../native/diff.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
-import { MONO_ADVANCE, type Theme } from '../theme.ts'
-import { diffViewport } from './diffPatch.ts'
+import { FONT_MONO, MONO_ADVANCE, over, type Theme } from '../theme.ts'
+import { parseUnifiedDiff, type DiffLine } from '../shared/lib/diff.ts'
+import { alpha } from '../transcript/kit.tsx'
+import { Label } from '../ui.tsx'
+import { diffViewport, hunkWordSegments } from './diffPatch.ts'
+import { WordDiffText } from './WordDiff.tsx'
 import type { DiffSettings } from './diffSettings.ts'
 
 const SIZE = 13
+const ROW_CAP = 600
 
-export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, pickLine, t, viewportWidth }: {
+export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pickLine, t, viewportWidth }: {
   viewportWidth: number
   path: string
   patch: string
   palette: DiffSettings['palette']
+  /** Pick out changed words inside paired lines (#302). */
+  wordDiff?: boolean
   pickLine: (side: 'new' | 'old', line: number) => void
   t: Theme
 }) {
@@ -24,6 +39,7 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, pic
   // converts vertical wheel ticks to horizontal movement on wide patches.
   // Reserve space for the two line-number gutters, marker and row padding.
   const minWidth = Math.ceil(columns * SIZE * MONO_ADVANCE) + 140
+  if (wordDiff) return <WordUnifiedDiff path={path} patch={patch} palette={palette} pickLine={pickLine} t={t} viewportWidth={viewportWidth} minWidth={minWidth} />
   return <div style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: t.textTertiary }}>
     <diff testId={`dock-native-diff-${path}`} patch={patch} theme={theme}
       scroll={bounded} {...(bounded ? PR_SCROLL_LAYOUT : {})}
@@ -33,4 +49,64 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, pic
         else if (oldLine) pickLine('old', oldLine)
       }} />
   </div>
+})
+
+const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pickLine, t, viewportWidth, minWidth }: {
+  path: string
+  patch: string
+  palette: DiffSettings['palette']
+  pickLine: (side: 'new' | 'old', line: number) => void
+  t: Theme
+  viewportWidth: number
+  minWidth: number
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const file = useMemo(() => parseUnifiedDiff(patch)[0], [patch])
+  const add = palette === 'colorblind' ? '#0072B2' : t.green
+  const del = palette === 'colorblind' ? '#D55E00' : t.red
+  if (!file) return <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>
+  const totalRows = file.hunks.reduce((n, hunk) => n + hunk.lines.length, 0)
+  let budget = expanded ? Number.POSITIVE_INFINITY : ROW_CAP
+  const row = (line: DiffLine, segments: ReturnType<typeof hunkWordSegments>) => {
+    const bg = line.kind === 'add' ? over(alpha(add, 0.08), t.v('--background')) : line.kind === 'del' ? over(alpha(del, 0.08), t.v('--background')) : undefined
+    const lineSegments = segments.get(line)
+    return (
+      <div
+        onClick={() => { if (line.newNo) pickLine('new', line.newNo); else if (line.oldNo) pickLine('old', line.oldNo) }}
+        style={{ display: 'flex', minWidth: 0, backgroundColor: bg, cursor: 'pointer' }}
+      >
+        <Label color={t.textTertiary} size={11} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line.oldNo ?? ''}</Label>
+        <Label color={t.textTertiary} size={11} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line.newNo ?? ''}</Label>
+        <Label color={line.kind === 'add' ? add : line.kind === 'del' ? del : t.textTertiary} size={12} style={{ width: 12, flexShrink: 0 }}>{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}</Label>
+        <div style={{ flexGrow: 1, minWidth: 0, overflow: 'hidden' }}>
+          {lineSegments
+            ? <WordDiffText segments={lineSegments} color={line.kind === 'add' ? add : del} size={SIZE} lineHeight={SIZE * 1.65} />
+            : <text style={{ color: t.text, fontSize: SIZE, lineHeight: SIZE * 1.65, fontFamily: FONT_MONO, userSelect: 'text', whiteSpace: 'pre' } as never}>{line.text}</text>}
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: t.textTertiary }}>
+      <div testId={`dock-word-diff-${path}`} style={{ display: 'flex', flexDirection: 'column', width: Math.max(viewportWidth, minWidth), flexShrink: 0 }}>
+        {file.hunks.map((hunk, hi) => {
+          const shown = hunk.lines.slice(0, Math.max(0, budget))
+          budget -= shown.length
+          if (!shown.length) return null
+          const segments = hunkWordSegments(hunk.lines)
+          return (
+            <div key={hi} style={{ display: 'flex', flexDirection: 'column' }}>
+              <Label color={t.textTertiary} size={11} style={{ paddingLeft: 8, paddingTop: 3, paddingBottom: 3, backgroundColor: t.v('--color-background-elevated-secondary') }}>{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${hunk.header ? ` ${hunk.header}` : ''}`}</Label>
+              {shown.map((line, li) => <div key={li}>{row(line, segments)}</div>)}
+            </div>
+          )
+        })}
+        {!expanded && totalRows > ROW_CAP && (
+          <div role="button" aria-label="Show all rows" onClick={() => setExpanded(true)} style={{ display: 'flex', justifyContent: 'center', paddingTop: 6, paddingBottom: 6, cursor: 'pointer' }}>
+            <Label color={t.textSecondary} size={11}>{`Show all ${totalRows} rows`}</Label>
+          </div>
+        )}
+      </div>
+    </div>
+  )
 })

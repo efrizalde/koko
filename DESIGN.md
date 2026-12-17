@@ -647,7 +647,12 @@ are per-device reader choices on both platforms: mobile Settings ›
 Appearance › Diffs offers the colorblind palette (blue additions,
 vermillion removals, a solid edge bar for additions and a dashed one for
 removals, so they differ by more than hue) and hiding whitespace-only
-hunks, applied to every mobile diff as soon as they change.
+hunks, applied to every mobile diff as soon as they change. On desktop
+the same display menu carries word-level changes: one checkbox, off by
+default, that picks out the changed words inside a paired removed/added
+line with a stronger tint and semibold (weight as well as hue) in both
+layouts; a rewrite with little in common stays a plain row tint, and
+toggling never resets per-file open state.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
