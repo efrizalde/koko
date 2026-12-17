@@ -735,6 +735,9 @@ Don't:
 - Don't toast a page failure, and don't duplicate a failure as both a
   toast and an inline card.
 - Don't make assistant prose into chat bubbles.
+- Don't give one action two visible controls, or repeat the same
+  information across label, badge, tooltip, and icon without a
+  distinct purpose for each copy (see Design Judgment).
 - Don't use tertiary text for information the reader must act on; it is
   for timestamps, counts, and disabled states.
 
@@ -958,6 +961,55 @@ Open questions (need an owner decision, not a guess):
 - Should the two accent roles unify, and if so, which one wins?
 - Is one shared DESIGN.md (this file) the right shape as the apps
   grow, or should per-platform documents split out later?
+
+## Design Judgment
+
+Design quality is mandatory, not a polish pass after implementation.
+Before a user-facing change, read this document, inspect the existing
+patterns and controls on the surface, name the user's goal there, and
+choose the smallest clearest interaction that serves it. A proposed
+interface is a starting point to judge, never something to implement
+blindly.
+
+- **Redundancy-aware: one action, one visible control.** If a title or
+  row is already clickable, it does not also get an Open button. The
+  same information is not repeated across a label, badge, tooltip, and
+  icon unless each copy serves a distinct purpose. Explanatory text
+  never compensates for an unclear design; fix the design instead.
+  Prefer improving an existing control over adding a new one, and
+  removal over addition. Distinct actions stay visibly separate.
+  Intentional redundancy is allowed only when it is demonstrably
+  better for the user, and the pull request says why.
+- **Every element earns its place.** Hierarchy first: the primary
+  action is understandable at a glance, secondary actions stay quiet.
+  Avoid unnecessary containers, cards, borders, icons, pills, and
+  accents. Account for loading, empty, error, disabled, and completed
+  states, narrow widths, long content, and both themes. Reuse tokens
+  and existing primitives before inventing new ones. Preserve
+  keyboard access, accessibility labels, discoverability, and safety
+  affordances; compactness never trades them away silently.
+- **Autonomy inside the surface.** Small, reversible, in-surface
+  improvements that follow this document do not need separate
+  approval. When a proposal is redundant, ship the better alternative
+  and explain the choice in the pull request instead of implementing
+  the redundant version. No unrelated redesigns, no removing
+  meaningful function, no silent workflow changes; consequential or
+  ambiguous calls escalate to the owner.
+- **Final rendered review.** When rendering is possible, review the
+  actual result before calling a change ready: is anything removable,
+  are there duplicate controls, is the primary action obvious, is it
+  consistent with neighbouring surfaces, and does it still read clean
+  when repeated at scale? Fix what the review finds within scope and
+  re-verify the remaining interactions. A reusable principle learned
+  this way is recorded in this document.
+- **Design Decisions in UI pull requests.** Every UI pull request
+  body carries a short `Design Decisions` section: what was chosen,
+  what was deliberately not added or was removed, any intentional
+  redundancy and its justification, and honest visual verification
+  (what was rendered and checked, and what was not). This sits
+  alongside the `Design confidence` line below.
+
+The goal is maximum usability with the minimum unnecessary interface.
 
 ## UI Workflow
 
