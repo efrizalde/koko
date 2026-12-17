@@ -228,7 +228,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
       </View>
       {isCoordinatorThread(thread) && thread && (
         <IconButton
-          name="folder"
+          name="book.pages"
           label="Project brief, setup and memory"
           onPress={() =>
             router.push({ pathname: "/project-space", params: { projectId: thread.coordinator_project_id! } })
@@ -275,7 +275,7 @@ function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void
           boxShadow: "0 2px 10px #00000026",
         }}
       >
-        <Icon name="arrow.down" size={16} />
+        <Icon name="arrow.down.to.line" size={16} />
       </Tap>
     </Animated.View>
   );

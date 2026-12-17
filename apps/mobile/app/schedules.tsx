@@ -65,7 +65,7 @@ function actions(schedule: ListedSchedule, row: ScheduleRowModel): MenuItem[] {
     { title: schedule.unavailable ? "View" : "Edit", icon: "pencil", onPress: () => openEditor(schedule) },
   ];
   if (row.blocked) items.push({ title: "Can’t change it now", subtitle: row.blocked, icon: "exclamationmark.circle", disabled: true });
-  if (row.canRun) items.push({ title: "Run now", icon: "play.circle", onPress: () => runNow(schedule) });
+  if (row.canRun) items.push({ title: "Run now", icon: "play.fill", onPress: () => runNow(schedule) });
   if (row.canPause) items.push({ title: "Pause", icon: "pause.circle", onPress: () => pause(schedule, false) });
   if (row.canResume) items.push({ title: "Resume", icon: "play.circle", onPress: () => pause(schedule, true) });
   const lastThread = schedule.last_run?.thread_id;
@@ -175,7 +175,7 @@ export default function SchedulesScreen() {
       <HeaderActions
         buttons={[
           {
-            icon: "plus",
+            icon: "calendar.badge.plus",
             label: "New schedule",
             onPress: () => router.push("/schedule-edit"),
           },

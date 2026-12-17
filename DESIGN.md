@@ -897,9 +897,15 @@ anatomy where stock controls would break the language.
 - **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
   name space (a missing Android mapping is a type error). Regular
   weight, monochrome token tints; status glyphs pair shape with colour
-  so meaning never rides on colour alone. One glyph per action on a
-  surface, and Material names are unique per icon name, so a state pair
-  (pin / pin.fill, star / star.fill) reads as two shapes on Android too.
+  so meaning never rides on colour alone. One glyph, one meaning, on
+  every surface: distinct actions, destinations, and states get distinct
+  glyph shapes, never the same shape told apart by tint, motion, or the
+  label beside it; the same action keeps the same glyph everywhere, and
+  the same verb on a different object (Copy path, Copy code) is the same
+  action. `ui/iconMeanings.ts` registers the one meaning per glyph and
+  tests pin coverage and uniqueness, so a new meaning needs a new shape.
+  Material names are unique per icon name, so a state pair (pin /
+  pin.fill, star / star.fill) reads as two shapes on Android too.
   Icon buttons answer the finger at the glyph: turning glyphs turn,
   directional glyphs lean where they point, the rest rely on the target
   scale alone; a glyph swap settles in once. No icon loops (loaders

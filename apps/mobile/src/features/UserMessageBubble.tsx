@@ -73,18 +73,18 @@ function bubbleMenu(
       : []),
     ...(text.trim()
       ? [
-          { title: "Quote", icon: "text.bubble" as const, onPress: () => quoteMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
+          { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
           { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
         ]
       : []),
     ...(text.trim() && shareImage
-      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId, true) }]
+      ? [{ title: "Share as image", icon: "square.and.arrow.up" as const, onPress: () => void shareImage(text, threadId, true) }]
       : []),
     ...(text.trim()
       ? [
           {
             title: "Save to note",
-            icon: "doc.badge.plus" as const,
+            icon: "note.text.badge.plus" as const,
             onPress: () => {
               const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
               void createNote({ projectId, body: text })

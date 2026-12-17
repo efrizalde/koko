@@ -369,9 +369,9 @@ function ThreadListRowView({
     menu.push(...threadMenuItems(thread, { refresh: () => refresh(home?.machineId), onError: ctx.onError, older }));
     // Mark unread is hidden while the thread waits or errored: it already asks for the reader.
     if (attention.unread)
-      menu.splice(1, 0, { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) });
+      menu.splice(1, 0, { title: "Mark as read", icon: "envelope.open", onPress: () => markRead(thread.id) });
     else if (canMarkUnread(thread, attentionSignals()))
-      menu.splice(1, 0, { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
+      menu.splice(1, 0, { title: "Mark as unread", icon: "envelope.badge", onPress: () => markUnread(thread.id) });
     if (attention.kind === "blocked" || attention.kind === "failed")
       menu.splice(2, 0, { title: "Dismiss", icon: "xmark.circle", onPress: () => dismissAttention([thread]) });
 

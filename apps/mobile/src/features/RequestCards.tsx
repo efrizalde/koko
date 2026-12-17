@@ -194,7 +194,7 @@ function StatusLine({ text, trailing, done = false }: { text: string; trailing?:
   const { colors } = useTheme();
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }} accessibilityLiveRegion="polite">
-      <Icon name={done ? "checkmark.circle" : "clock"} size={15} color={done ? colors.positive : colors.secondary} />
+      <Icon name={done ? "checkmark.circle.fill" : "clock"} size={15} color={done ? colors.positive : colors.secondary} />
       <T variant="subhead" tone="secondary" style={{ flex: 1 }}>
         {text}
       </T>
@@ -291,7 +291,7 @@ export function LoginRequestCard({ approval, input }: { approval: ApprovalReques
   if (view === "done")
     return (
       <RequestCardShell>
-        <RequestHeader icon="checkmark.circle" tone="positive" title={`${loginDoneTitle(input.service, progress?.account)} on ${computer}`} chip={chip} />
+        <RequestHeader icon="checkmark.circle.fill" tone="positive" title={`${loginDoneTitle(input.service, progress?.account)} on ${computer}`} chip={chip} />
         <StatusLine done text={`${agent} is continuing.`} />
       </RequestCardShell>
     );
@@ -311,7 +311,7 @@ export function LoginRequestCard({ approval, input }: { approval: ApprovalReques
               </Text>
               <Button
                 size="medium"
-                icon={copied ? "checkmark" : "doc.on.doc"}
+                icon={copied ? "checkmark.circle.fill" : "doc.on.doc"}
                 onPress={() => {
                   void Clipboard.setStringAsync(progress.user_code!).then(() => {
                     setCopied(true);
@@ -601,7 +601,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
   if (view === "done")
     return (
       <RequestCardShell>
-        <RequestHeader icon="checkmark.circle" tone="positive" title={permissionGrantedTitle(input)} chip={chip} />
+        <RequestHeader icon="checkmark.circle.fill" tone="positive" title={permissionGrantedTitle(input)} chip={chip} />
         <StatusLine done text={`${agent} is continuing.`} />
       </RequestCardShell>
     );
@@ -727,7 +727,7 @@ function PickBrowser({ approval, folder }: { approval: ApprovalRequest; folder: 
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, minHeight: 44 }}>
         {!!path && (
           <Tap label="Up one folder" onPress={() => setPath(path.split("/").slice(0, -1).join("/"))} style={{ alignItems: "center" }}>
-            <Icon name="chevron.left" size={16} color={colors.accent} />
+            <Icon name="arrow.uturn.up" size={16} color={colors.accent} />
           </Tap>
         )}
         <T variant="code" tone="secondary" numberOfLines={1} ellipsizeMode="head" style={{ flex: 1 }}>

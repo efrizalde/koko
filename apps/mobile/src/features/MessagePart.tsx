@@ -51,7 +51,7 @@ function TextAttachmentLine({
         onPress={() => setPreviewing(true)}
         style={[styles.line, { paddingHorizontal: 2 }]}
       >
-        <Icon name="doc.text" size={15} />
+        <Icon name="doc.plaintext" size={15} />
         <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
           {part.name}
         </T>

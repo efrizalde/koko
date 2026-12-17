@@ -699,7 +699,7 @@ export function ComposerOptions({
         {efforts.length > 1 && (
           <ListRow
             title="Reasoning effort"
-            leading="sparkles"
+            leading="gauge.with.dots.needle.33percent"
             value={effortWord(effort)}
             valueMenu={efforts.map((e) => ({
               title: effortWord(e),
@@ -795,7 +795,7 @@ export function ComposerOptions({
               title={`Use “${customId}”`}
               mono
               subtitle={isRefusedModel(refusals, customId) ? "Not available for this agent" : "Custom model ID"}
-              leading="plus"
+              leading="cpu"
               disabled={busy || isRefusedModel(refusals, customId)}
               onPress={() => chooseModel(customId, null, true)}
             />

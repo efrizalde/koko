@@ -613,7 +613,7 @@ export function Page({
  * free height. `inline`: an empty group; one quiet footnote line.
  */
 export function Empty({
-  icon = "sparkle",
+  icon = "tray",
   title,
   detail,
   action,

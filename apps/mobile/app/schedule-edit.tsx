@@ -697,7 +697,7 @@ function EditorForm({
             />
             <ListRow
               title="Agent"
-              leading="sparkle"
+              leading="person.2"
               value={agentValue}
               disabled={readOnly}
               valueMenu={
@@ -915,7 +915,7 @@ function EditorForm({
                       run.outcome === "failed" ? (
                         <Icon name="exclamationmark.circle" size={20} color={colors.negative} />
                       ) : run.outcome === "succeeded" || run.outcome === "started" ? (
-                        <Icon name="checkmark.circle" size={20} color={colors.positive} />
+                        <Icon name="checkmark.circle.fill" size={20} color={colors.positive} />
                       ) : (
                         <Icon name="clock" size={20} color={colors.muted} />
                       )

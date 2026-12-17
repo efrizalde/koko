@@ -79,9 +79,9 @@ export function taskMenuItems(
   return [
     task.status !== "done"
       ? { title: "Mark done", icon: "checkmark.circle", onPress: () => changeStatus(task, "done") }
-      : { title: "Move to To do", icon: "circle", onPress: () => changeStatus(task, "todo") },
-    { title: "Status", icon: "circle.lefthalf.filled", children: statusMenuItems(task) },
-    { title: "Priority", icon: "chart.bar", children: priorityMenuItems(task) },
+      : { title: "Move to To do", icon: "arrow.uturn.backward", onPress: () => changeStatus(task, "todo") },
+    { title: "Status", icon: "list.bullet.circle", children: statusMenuItems(task) },
+    { title: "Priority", icon: "flag", children: priorityMenuItems(task) },
     run
       ? { title: `Open run ${run.number}`, icon: "text.bubble", onPress: () => openThread(run.thread_id) }
       : { title: "Send to agent…", icon: "paperplane", onPress: () => openSend(task.id) },

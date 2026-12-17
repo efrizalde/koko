@@ -19,21 +19,21 @@ const SPACE_GLYPHS: Record<string, IconName> = {
   building: "building.2",
   team: "person.3",
   user: "person",
-  rocket: "paperplane",
-  target: "target",
+  rocket: "paperplane.fill",
+  target: "scope",
   idea: "lightbulb",
   code: "chevron.left.forwardslash.chevron.right",
   terminal: "terminal",
-  cpu: "cpu",
+  cpu: "cpu.fill",
   server: "server.rack",
   database: "cylinder.split.1x2",
   robot: "brain",
   atom: "atom",
   lab: "flask",
   book: "book",
-  pen: "pencil",
+  pen: "pencil.tip",
   paint: "paintbrush",
-  camera: "camera",
+  camera: "camera.fill",
   music: "music.note",
   game: "gamecontroller",
   puzzle: "puzzlepiece.extension",
@@ -42,9 +42,9 @@ const SPACE_GLYPHS: Record<string, IconName> = {
   leaf: "leaf",
   coffee: "cup.and.saucer",
   heart: "heart",
-  star: "star",
+  star: "star.leadinghalf.filled",
   flash: "bolt",
-  shield: "shield",
+  shield: "shield.fill",
   wallet: "creditcard",
 };
 
@@ -115,7 +115,7 @@ export function SpaceTile({
           {initials}
         </T>
       ) : (
-        <Icon name="sparkle" size={size * 0.6} color={swatch.fg} />
+        <Icon name="square.stack.3d.up" size={size * 0.6} color={swatch.fg} />
       )}
     </View>
   );

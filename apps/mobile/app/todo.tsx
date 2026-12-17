@@ -126,7 +126,7 @@ function QuickAdd({
         style={[type.body, { letterSpacing: 0, color: colors.ink, flex: 1, minHeight: 48 }]}
       />
       {text.trim() ? (
-        <IconButton name="arrow.up" label="Add task" onPress={submit} disabled={busy} color={colors.accent} />
+        <IconButton name="plus.circle.fill" label="Add task" onPress={submit} disabled={busy} color={colors.accent} />
       ) : destinations ? (
         <MenuButton
           items={destinations.items}
@@ -414,13 +414,13 @@ export default function Tasks() {
                 title: "View",
                 inline: true,
                 children: [
-                  { title: "List", icon: "list.bullet", checked: view === "list", onPress: () => setView("list") },
+                  { title: "List", icon: "list.bullet.rectangle", checked: view === "list", onPress: () => setView("list") },
                   { title: "Board", icon: "rectangle.split.3x1", checked: view === "board", onPress: () => setView("board") },
                 ],
               },
               {
                 title: "Select tasks",
-                icon: "checkmark.circle",
+                icon: "checkmark.square",
                 disabled: !connected || !visible.length,
                 onPress: () => setSelecting(true),
               },

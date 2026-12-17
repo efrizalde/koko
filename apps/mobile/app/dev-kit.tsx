@@ -174,7 +174,7 @@ export default function DevKit() {
   if (!__DEV__) return <Redirect href="/" />;
   const noteItems: MenuItem[] = [
     { title: "Pin", icon: "pin", onPress: () => showToast("Pinned") },
-    { title: "Move to…", icon: "folder", onPress: () => showToast("Move") },
+    { title: "Move to…", icon: "arrow.right.to.line", onPress: () => showToast("Move") },
     { title: "Copy as Markdown", icon: "doc.on.doc", onPress: () => showToast("Copied as Markdown") },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => showToast("Share") },
     { title: "Delete", icon: "trash", destructive: true, onPress: () => showToast("Note deleted", { title: "Undo", icon: "arrow.uturn.backward", onPress: () => {} }) },
@@ -186,8 +186,8 @@ export default function DevKit() {
   }));
   const taskItems: MenuItem[] = [
     { title: "Mark done", icon: "checkmark.circle", onPress: () => setStatus("Done") },
-    { title: "Status", icon: "circle.lefthalf.filled", children: statusItems },
-    { title: "Priority", icon: "chart.bar", children: ["Urgent", "High", "Medium", "Low", "No priority"].map((title) => ({ title, checked: title === "High", onPress: () => {} })) },
+    { title: "Status", icon: "list.bullet.circle", children: statusItems },
+    { title: "Priority", icon: "flag", children: ["Urgent", "High", "Medium", "Low", "No priority"].map((title) => ({ title, checked: title === "High", onPress: () => {} })) },
     { title: "Send to agent…", icon: "paperplane", onPress: () => {} },
     { title: "Delete task", icon: "trash", destructive: true, onPress: () => {} },
   ];
@@ -247,10 +247,10 @@ export default function DevKit() {
 
         <Section title="Inset group">
           <InsetGroup>
-            <ListRow leading="gearshape" title="Push row" chevron onPress={() => {}} />
-            <ListRow leading="slider.horizontal.3" title="Reasoning effort" value={effort} valueMenu={effortItems} />
-            <ListRow leading="lock.shield" title="Toggle row" trailing={<Toggle value={toggle} onValueChange={setToggle} />} />
-            <ListRow leading="clock" title="With meta" subtitle="Subtitle in subhead secondary, wrapping to a second line when it needs to." meta="3m" onPress={() => {}} />
+            <ListRow leading="gearshape" title="Settings row" chevron onPress={() => {}} />
+            <ListRow leading="gauge.with.dots.needle.33percent" title="Reasoning effort" value={effort} valueMenu={effortItems} />
+            <ListRow leading="lock.shield" title="Permissions row" trailing={<Toggle value={toggle} onValueChange={setToggle} />} />
+            <ListRow leading="clock" title="Time row" subtitle="Subtitle in subhead secondary, wrapping to a second line when it needs to." meta="3m" onPress={() => {}} />
             <ListRow leading="trash" title="Delete project" destructive onPress={() => confirm({ title: "Remove “koko” from Koko?", message: "Its threads stay on your computer.", confirm: "Remove project", onConfirm: () => showToast("Removed") })} />
           </InsetGroup>
           <SectionFooter inset>A footer explains the group in footnote muted.</SectionFooter>
@@ -304,7 +304,7 @@ export default function DevKit() {
               menu={taskItems}
               menuTitle="ADE-12 · Fix recurring bug"
               swipe={{
-                leading: [{ title: "Done", icon: "checkmark", tone: "positive", full: true, onPress: () => setStatus("Done") }],
+                leading: [{ title: "Done", icon: "checkmark.circle", tone: "positive", full: true, onPress: () => setStatus("Done") }],
                 trailing: [
                   { title: "Archive", icon: "archivebox", tone: "neutral", onPress: () => showToast("Archived") },
                   { title: "Delete", icon: "trash", tone: "negative", full: true, onPress: () => showToast("Deleted") },

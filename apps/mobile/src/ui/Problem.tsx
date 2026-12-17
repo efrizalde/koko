@@ -82,7 +82,7 @@ export function Details({ text, center = false }: { text: string; center?: boole
             {text}
           </T>
           <View style={{ position: "absolute", top: 0, end: 0 }}>
-            <IconButton name={copied ? "checkmark" : "doc.on.doc"} label={copied ? "Copied" : "Copy details"} onPress={copy} size={18} color={colors.secondary} />
+            <IconButton name={copied ? "checkmark.circle.fill" : "doc.on.doc"} label={copied ? "Copied" : "Copy details"} onPress={copy} size={18} color={colors.secondary} />
           </View>
         </View>
       )}
@@ -224,7 +224,7 @@ function ModelBanner({ problem, onRetry }: { problem: ProblemModel; onRetry?: ()
  */
 export function showProblemToast(problem: ProblemModel, retry?: () => void) {
   const action = retry
-    ? { title: "Try again", icon: "arrow.clockwise" as const, onPress: retry }
+    ? { title: "Try again", icon: "arrow.counterclockwise" as const, onPress: retry }
     : problem.detail
       ? { title: "Copy details", icon: "doc.on.doc" as const, onPress: () => void Clipboard.setStringAsync(problem.detail).catch(() => {}) }
       : undefined;
