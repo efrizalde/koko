@@ -355,7 +355,7 @@ async fn git_status_refreshes_a_project_registered_before_git_init() {
     let initialized =
         tokio::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&thread.cwd).output().await.unwrap();
     assert!(initialized.status.success());
-    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id }).await.unwrap();
+    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap();
     assert!(status.is_git, "the environment panel discovers the repository");
     assert_eq!(status.branch.as_deref(), Some("main"));
     assert!(
@@ -368,7 +368,7 @@ async fn git_status_refreshes_a_project_registered_before_git_init() {
     assert!(announced.projects.iter().find(|project| project.id == thread.project_id).unwrap().is_git);
     let projects = client.call::<ProjectsList>(ProjectsListParams::default()).await.unwrap();
     assert!(projects.projects.iter().find(|project| project.id == thread.project_id).unwrap().is_git);
-    client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id }).await.unwrap();
+    client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap();
     assert!(matches!(changes.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)), "unchanged Git reads stay quiet");
 }
 
@@ -417,7 +417,7 @@ async fn git_status_of_an_independent_thread_checkout_does_not_mark_the_project_
     thread.cwd = checkout.to_string_lossy().into_owned();
     host.state.store.thread_upsert(&thread).unwrap();
     let client = host.client().await;
-    assert!(client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id }).await.unwrap().is_git);
+    assert!(client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap().is_git);
     assert!(!host.state.store.project_get(thread.project_id).unwrap().unwrap().is_git, "probe the project path, not the thread's checkout");
 }
 
@@ -4287,4 +4287,181 @@ async fn files_and_search_reach_a_projects_folders_and_read_only_ones_refuse_wri
         .unwrap_err()
         .to_string();
     assert!(unknown.contains(&format!("code {}", codes::NOT_FOUND)), "{unknown}");
+}
+
+// Worktree removal requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_on_one_folder() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_V1));
+    let git = |repo: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let (web, api, notes) = (host.root.join("dev/web"), host.root.join("services/api"), host.root.join("design/notes"));
+    for repo in [&web, &api] {
+        std::fs::create_dir_all(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "Fixture"]);
+        git(repo, &["config", "user.email", "fixture@example.test"]);
+        git(repo, &["commit", "--allow-empty", "-qm", "initial"]);
+    }
+    std::fs::create_dir_all(&notes).unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = host.state.orchestrator.add_project(text(&web), Some("Folders fixture".into()), None).unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![
+                RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite },
+                RootDraft { id: None, path: text(&notes), alias: None, access: RootAccess::ReadWrite },
+            ],
+        })
+        .await
+        .unwrap();
+    let (api_id, notes_id) = (saved.roots[0].id, saved.roots[1].id);
+    let thread = client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project.id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            title: Some("Folders in a worktree".into()),
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+        })
+        .await
+        .unwrap();
+
+    // The Git folder gets the chat's own worktree on the chat's branch; the plain folder is read only.
+    let branch = format!("koko/{}", thread.id);
+    let api_root = thread.roots.iter().find(|root| root.root_id == api_id).unwrap();
+    let tree = api_root.worktree.clone().expect("a worktree of the Git folder");
+    assert_eq!((api_root.access, tree.branch.as_str()), (RootAccess::ReadWrite, branch.as_str()));
+    assert_eq!(api_root.effective_path, tree.path);
+    assert_ne!(api_root.effective_path, text(&api));
+    assert_eq!(api_root.base_branch.as_deref(), Some("main"));
+    let notes_root = thread.roots.iter().find(|root| root.root_id == notes_id).unwrap();
+    assert_eq!((notes_root.access, notes_root.worktree.is_none()), (RootAccess::ReadOnly, true));
+
+    // Git acts on the chat's worktree of the folder, never on its shared checkout.
+    std::fs::write(std::path::Path::new(&tree.path).join("routes.rs"), "fn routes() {}\n").unwrap();
+    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: Some(api_id) }).await.unwrap();
+    assert_eq!((status.is_git, status.branch.as_deref(), status.dirty_files), (true, Some(branch.as_str()), 1));
+    assert_eq!(git(&api, &["status", "--porcelain"]), "", "the shared checkout is untouched");
+    let main = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap();
+    assert_eq!(main.dirty_files, 0, "without root_id the main worktree answers");
+
+    // A plain folder has no Git, and a folder outside the chat is not one of its folders.
+    let plain =
+        client.call_raw(GitStatusMethod::NAME, json!({ "thread_id": thread.id, "root_id": notes_id })).await.unwrap_err().to_string();
+    assert!(plain.contains("not a Git repository"), "{plain}");
+    let unknown =
+        client.call_raw(GitCommit::NAME, json!({ "thread_id": thread.id, "root_id": Uuid::new_v4(), "message": "x" })).await.unwrap_err();
+    assert!(unknown.to_string().contains("folder"), "{unknown}");
+
+    let committed = client
+        .call::<GitCommit>(GitCommitParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            message: Some("Add routes".into()),
+            include_unstaged: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(git(&api, &["rev-parse", &branch]), committed.commit);
+    assert_eq!(git(&api, &["log", "-1", "--format=%s", "main"]), "initial");
+
+    // Removing the chat's worktree removes its folder worktrees too, keeping their work.
+    let inspected = client.call::<WorktreeInspect>(WorktreeInspectParams { thread_id: thread.id }).await.unwrap();
+    assert!(!inspected.eligible, "the folder's branch has not landed");
+    let refused = client.call_raw(WorktreeRemove::NAME, json!({ "thread_id": thread.id })).await.unwrap_err().to_string();
+    assert!(refused.contains("unmerged"), "{refused}");
+    client.call::<WorktreeRemove>(WorktreeRemoveParams { thread_id: thread.id, force: true, delete_branch: false }).await.unwrap();
+    assert!(!std::path::Path::new(&tree.path).exists());
+    let kept = git(&api, &["rev-parse", &format!("refs/koko/worktree-recovery/{}/folders/{api_id}/head", thread.id)]);
+    assert_eq!(kept, committed.commit);
+    assert_eq!(git(&api, &["rev-parse", &branch]), committed.commit, "the branch is kept by default");
+}
+
+#[tokio::test]
+async fn git_refuses_a_read_only_folder_for_writes_but_reads_its_status() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let web = host.root.join("dev/web");
+    let docs = host.root.join("docs/site");
+    for repo in [&web, &docs] {
+        std::fs::create_dir_all(repo).unwrap();
+        let output = std::process::Command::new("git").arg("-C").arg(repo).args(["init", "-q", "-b", "main"]).output().unwrap();
+        assert!(output.status.success());
+    }
+    std::fs::write(docs.join("index.md"), "# Docs\n").unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = host.state.orchestrator.add_project(text(&web), Some("Read-only fixture".into()), None).unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![RootDraft { id: None, path: text(&docs), alias: None, access: RootAccess::ReadOnly }],
+        })
+        .await
+        .unwrap();
+    let docs_id = saved.roots[0].id;
+    let thread = client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project.id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(false),
+            base_branch: None,
+            title: None,
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+        })
+        .await
+        .unwrap();
+    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: Some(docs_id) }).await.unwrap();
+    assert_eq!(status.dirty_files, 1);
+    for (method, params) in [
+        (GitCommit::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "message": "Docs" })),
+        (GitStage::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "paths": ["index.md"] })),
+        (GitDiscard::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "paths": ["index.md"] })),
+        (GitPush::NAME, json!({ "thread_id": thread.id, "root_id": docs_id })),
+    ] {
+        let refused = client.call_raw(method, params).await.unwrap_err().to_string();
+        assert!(refused.contains("read-only"), "{method}: {refused}");
+    }
+    assert!(docs.join("index.md").exists(), "a refused discard deletes nothing");
 }

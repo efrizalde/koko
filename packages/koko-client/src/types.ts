@@ -4688,6 +4688,8 @@ export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
 /** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
+/** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
+export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
 
 // ---- ACP agents ----
 
@@ -4912,6 +4914,8 @@ export interface PrChecksSummary { total: number; passed: number; failed: number
 
 export interface GitStatusParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 export interface GitStatus {
@@ -4991,6 +4995,8 @@ export interface GitBranchesResult {
 
 export interface GitCommitParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
+  root_id?: ProjectRootId;
   /** Omit to generate a message. A given message is committed exactly as written. */
   message?: string;
   /** Stage every change first. Omit or true: all changes; false: staged only. */
@@ -4999,6 +5005,8 @@ export interface GitCommitParams {
 
 export interface GitCommitDraftParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 export interface GitCommitDraftResult {
@@ -5008,6 +5016,8 @@ export interface GitCommitDraftResult {
 
 export interface GitPushParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
+  root_id?: ProjectRootId;
   /** Force push (`--force-with-lease`); needs both confirmations naming the branch and remote. */
   force?: boolean;
   confirm_branch?: string;
@@ -5023,6 +5033,8 @@ export interface RepoPush {
 /** Stage, unstage or discard whole files by repository-relative path. The reply is the fresh status. */
 export interface GitPathsParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
+  root_id?: ProjectRootId;
   paths: string[];
 }
 

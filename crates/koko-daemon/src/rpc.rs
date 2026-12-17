@@ -96,6 +96,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features
                 },
@@ -2094,6 +2095,26 @@ fn root_folder(
     Ok((std::path::PathBuf::from(path), access == RootAccess::ReadWrite))
 }
 
+/// `thread` narrowed to one of its additional folders for a Git action (#997): its working
+/// directory becomes the folder's (its own worktree in a worktree chat), as a single checkout.
+/// A folder that is not part of the chat, not a Git checkout or, for `write`, read-only is refused:
+/// the action never falls back to the main checkout.
+fn git_scope(state: &AppState, thread: Thread, root_id: Option<ProjectRootId>, write: bool) -> Result<Thread, RpcError> {
+    let Some(root_id) = root_id else { return Ok(thread) };
+    let project = state.store.project_get(thread.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+    let root = crate::orchestrator::thread_roots::effective(&thread, &project)
+        .into_iter()
+        .find(|root| root.root_id == root_id)
+        .ok_or_else(|| RpcError::not_found("folder"))?;
+    if !root.is_git {
+        return Err(RpcError::invalid_params(format!("{} is not a Git repository.", root.alias)));
+    }
+    if write && root.access != RootAccess::ReadWrite {
+        return Err(RpcError::forbidden("This folder is read-only in this project. Change its access in Folders to edit it."));
+    }
+    Ok(Thread { cwd: root.effective_path, worktree: root.worktree, members: Vec::new(), ..thread })
+}
+
 fn files_root(
     state: &AppState,
     principal: &crate::auth::Principal,
@@ -2372,7 +2393,7 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStatusMethod::NAME => {
             let p: GitStatusParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
             state.orchestrator.refresh_project_git(t.project_id).await.map_err(internal)?;
             if !t.members.is_empty() {
                 return ok(state.orchestrator.group_git_status(&t).await.map_err(internal)?);
@@ -2407,7 +2428,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Committing pauses until it finishes."));
             }
@@ -2439,7 +2460,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitCommitDraft::NAME => {
             let p: GitCommitDraftParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
             // A group generates one message per member at commit time; there is
             // no single draft to prefill without forcing one message on all.
             if !t.members.is_empty() {
@@ -2450,7 +2471,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitPush::NAME => {
             let p: GitPushParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Pushing pauses until it finishes."));
             }
@@ -2467,7 +2488,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
 
         GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
             let p: GitPathsParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Staging pauses until it finishes."));
             }

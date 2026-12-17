@@ -17,12 +17,12 @@ use koko_protocol::{MemberStatus, PermissionMode, Project, ProjectRoot, Provider
 ///
 /// With no `choices` the thread gets every reachable folder at the project's access, cut to
 /// what `kind` and `mode` can honour. Explicit `choices` may only narrow access, and a choice
-/// the harness or mode can't honour is refused rather than dropped. An `isolated` (worktree)
-/// thread reads the folders but does not write to their shared checkouts.
+/// the harness or mode can't honour is refused rather than dropped. A thread that is not
+/// [`Isolation::Shared`] never writes to a folder's shared checkout (see [`Isolation`]).
 pub(crate) fn snapshot(
     project: &Project,
     choices: Option<&[ThreadRootChoice]>,
-    isolated: bool,
+    isolation: Isolation,
     kind: ProviderKind,
     mode: PermissionMode,
 ) -> Result<Vec<ThreadRoot>> {
@@ -54,7 +54,7 @@ pub(crate) fn snapshot(
             alias: root.alias.clone(),
             source_path: root.path.clone(),
             effective_path: root.path.clone(),
-            access: if isolated { RootAccess::ReadOnly } else { access },
+            access: isolation.access(root, access),
             is_git: root.is_git,
             worktree: None,
             base_branch: None,
@@ -68,6 +68,29 @@ pub(crate) fn snapshot(
         bail!(refusal);
     }
     Ok(roots)
+}
+
+/// How a thread's own checkout relates to its additional folders' checkouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Isolation {
+    /// A local chat works in the folders as they are.
+    Shared,
+    /// A worktree chat: each read-write Git folder gets the chat's own worktree
+    /// (`Orchestrator::create_root_worktrees`); a plain folder can't be isolated, so it is read only.
+    OwnWorktrees,
+    /// A worktree thread whose folders get no worktrees of their own (a delegated child or a
+    /// fork): it reads them and writes to none.
+    ReadOnly,
+}
+
+impl Isolation {
+    fn access(self, root: &ProjectRoot, access: RootAccess) -> RootAccess {
+        match self {
+            Isolation::Shared => access,
+            Isolation::OwnWorktrees if root.is_git => access,
+            Isolation::OwnWorktrees | Isolation::ReadOnly => RootAccess::ReadOnly,
+        }
+    }
 }
 
 /// A delegated child's folders: its own default, cut to the parent's at the narrower access,
@@ -272,7 +295,7 @@ mod tests {
             ("specs", RootAccess::ReadOnly, true),
             ("gone", RootAccess::ReadWrite, false),
         ]);
-        let roots = snapshot(&project, None, false, CLAUDE, SUPERVISED).unwrap();
+        let roots = snapshot(&project, None, Isolation::Shared, CLAUDE, SUPERVISED).unwrap();
         let got: Vec<_> = roots.iter().map(|root| (root.alias.as_str(), root.access)).collect();
         assert_eq!(got, [("api", RootAccess::ReadWrite), ("specs", RootAccess::ReadOnly)]);
         assert_eq!(roots[0].effective_path, project.roots[0].path);
@@ -285,41 +308,48 @@ mod tests {
             ThreadRootChoice { root_id: project.roots[1].id, access: Some(RootAccess::ReadWrite) },
             ThreadRootChoice { root_id: project.roots[0].id, access: Some(RootAccess::ReadOnly) },
         ];
-        let roots = snapshot(&project, Some(&choices), false, CLAUDE, SUPERVISED).unwrap();
+        let roots = snapshot(&project, Some(&choices), Isolation::Shared, CLAUDE, SUPERVISED).unwrap();
         let got: Vec<_> = roots.iter().map(|root| (root.alias.as_str(), root.access)).collect();
         assert_eq!(got, [("api", RootAccess::ReadOnly), ("specs", RootAccess::ReadOnly)]);
-        assert!(snapshot(&project, Some(&[]), false, CLAUDE, SUPERVISED).unwrap().is_empty(), "empty means only Main");
+        assert!(snapshot(&project, Some(&[]), Isolation::Shared, CLAUDE, SUPERVISED).unwrap().is_empty(), "empty means only Main");
     }
 
     #[test]
     fn unknown_repeated_or_missing_choices_are_refused() {
         let (_dir, project) = project_with(&[("api", RootAccess::ReadWrite, true), ("gone", RootAccess::ReadOnly, false)]);
         let unknown = [ThreadRootChoice { root_id: Uuid::new_v4(), access: None }];
-        assert!(snapshot(&project, Some(&unknown), false, CLAUDE, SUPERVISED).is_err());
+        assert!(snapshot(&project, Some(&unknown), Isolation::Shared, CLAUDE, SUPERVISED).is_err());
         let twice = [project.roots[0].id; 2].map(|root_id| ThreadRootChoice { root_id, access: None });
-        assert!(snapshot(&project, Some(&twice), false, CLAUDE, SUPERVISED).is_err());
+        assert!(snapshot(&project, Some(&twice), Isolation::Shared, CLAUDE, SUPERVISED).is_err());
         let missing = [ThreadRootChoice { root_id: project.roots[1].id, access: None }];
-        assert!(snapshot(&project, Some(&missing), false, CLAUDE, SUPERVISED).unwrap_err().to_string().contains("can’t be found"));
+        assert!(
+            snapshot(&project, Some(&missing), Isolation::Shared, CLAUDE, SUPERVISED).unwrap_err().to_string().contains("can’t be found")
+        );
     }
 
     #[test]
     fn a_worktree_chat_reads_the_folders_without_writing_to_their_checkouts() {
-        let (_dir, project) = project_with(&[("api", RootAccess::ReadWrite, true)]);
-        let roots = snapshot(&project, None, true, CLAUDE, SUPERVISED).unwrap();
-        assert_eq!(roots[0].access, RootAccess::ReadOnly);
+        let (_dir, mut project) = project_with(&[("api", RootAccess::ReadWrite, true), ("notes", RootAccess::ReadWrite, true)]);
+        project.roots[1].is_git = false;
+        let roots = snapshot(&project, None, Isolation::ReadOnly, CLAUDE, SUPERVISED).unwrap();
+        assert_eq!(roots.iter().map(|root| root.access).collect::<Vec<_>>(), [RootAccess::ReadOnly; 2]);
+        // With worktrees of its own, a Git folder stays writable (in the chat's worktree of it);
+        // a plain folder has no worktree to write to.
+        let roots = snapshot(&project, None, Isolation::OwnWorktrees, CLAUDE, SUPERVISED).unwrap();
+        assert_eq!(roots.iter().map(|root| root.access).collect::<Vec<_>>(), [RootAccess::ReadWrite, RootAccess::ReadOnly]);
     }
 
     #[test]
     fn the_default_leaves_out_what_the_harness_or_mode_cannot_keep_but_a_choice_is_refused() {
         let (_dir, project) = project_with(&[("api", RootAccess::ReadWrite, true), ("specs", RootAccess::ReadOnly, true)]);
-        assert!(snapshot(&project, None, false, ProviderKind::Cursor, SUPERVISED).unwrap().is_empty());
-        let full = snapshot(&project, None, false, CLAUDE, PermissionMode::FullAccess).unwrap();
+        assert!(snapshot(&project, None, Isolation::Shared, ProviderKind::Cursor, SUPERVISED).unwrap().is_empty());
+        let full = snapshot(&project, None, Isolation::Shared, CLAUDE, PermissionMode::FullAccess).unwrap();
         assert_eq!(full.iter().map(|root| root.alias.as_str()).collect::<Vec<_>>(), ["api"]);
 
         let specs = [ThreadRootChoice { root_id: project.roots[1].id, access: None }];
-        assert!(snapshot(&project, Some(&specs), false, CLAUDE, PermissionMode::FullAccess).is_err());
-        assert!(snapshot(&project, Some(&specs), false, ProviderKind::Cursor, SUPERVISED).is_err());
-        assert_eq!(snapshot(&project, Some(&specs), false, ProviderKind::Codex, SUPERVISED).unwrap().len(), 1);
+        assert!(snapshot(&project, Some(&specs), Isolation::Shared, CLAUDE, PermissionMode::FullAccess).is_err());
+        assert!(snapshot(&project, Some(&specs), Isolation::Shared, ProviderKind::Cursor, SUPERVISED).is_err());
+        assert_eq!(snapshot(&project, Some(&specs), Isolation::Shared, ProviderKind::Codex, SUPERVISED).unwrap().len(), 1);
     }
 
     #[test]
@@ -329,7 +359,7 @@ mod tests {
             ("specs", RootAccess::ReadWrite, true),
             ("docs", RootAccess::ReadWrite, true),
         ]);
-        let roots = snapshot(&project, None, false, CLAUDE, SUPERVISED).unwrap();
+        let roots = snapshot(&project, None, Isolation::Shared, CLAUDE, SUPERVISED).unwrap();
         let thread = Thread { roots, ..thread_for(&project) };
         project.roots[0].access = RootAccess::ReadOnly; // narrowed: follows
         project.roots[1].path.push_str("-moved"); // a different folder now: dropped
@@ -347,21 +377,21 @@ mod tests {
     #[test]
     fn a_child_gets_no_folder_and_no_access_its_parent_lacks() {
         let (_dir, project) = project_with(&[("api", RootAccess::ReadWrite, true), ("specs", RootAccess::ReadWrite, true)]);
-        let mut parent = snapshot(&project, None, false, CLAUDE, SUPERVISED).unwrap();
+        let mut parent = snapshot(&project, None, Isolation::Shared, CLAUDE, SUPERVISED).unwrap();
         parent[0].access = RootAccess::ReadOnly;
         parent.pop();
-        let child = inherit(&parent, snapshot(&project, None, false, CLAUDE, SUPERVISED).unwrap(), CLAUDE, SUPERVISED);
+        let child = inherit(&parent, snapshot(&project, None, Isolation::Shared, CLAUDE, SUPERVISED).unwrap(), CLAUDE, SUPERVISED);
         assert_eq!(child.iter().map(|root| (root.alias.as_str(), root.access)).collect::<Vec<_>>(), [("api", RootAccess::ReadOnly)]);
         // In Full access a folder the parent may only read is left out, not loosened.
         let full = PermissionMode::FullAccess;
-        assert!(inherit(&parent, snapshot(&project, None, false, CLAUDE, full).unwrap(), CLAUDE, full).is_empty());
+        assert!(inherit(&parent, snapshot(&project, None, Isolation::Shared, CLAUDE, full).unwrap(), CLAUDE, full).is_empty());
     }
 
     #[test]
     fn the_session_is_told_each_folder_and_its_access() {
         assert_eq!(note(&[]), None);
         let (_dir, project) = project_with(&[("api", RootAccess::ReadWrite, true), ("specs", RootAccess::ReadOnly, true)]);
-        let text = note(&snapshot(&project, None, false, CLAUDE, SUPERVISED).unwrap()).unwrap();
+        let text = note(&snapshot(&project, None, Isolation::Shared, CLAUDE, SUPERVISED).unwrap()).unwrap();
         assert!(text.contains(&format!("- `api`: {} (Git repository, read and write)", project.roots[0].path)), "{text}");
         assert!(text.contains(&format!("- `specs`: {} (folder, read only)", project.roots[1].path)), "{text}");
         assert!(text.contains("never change files in them"), "{text}");
