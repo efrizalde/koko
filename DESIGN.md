@@ -897,7 +897,13 @@ anatomy where stock controls would break the language.
 - **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
   name space (a missing Android mapping is a type error). Regular
   weight, monochrome token tints; status glyphs pair shape with colour
-  so meaning never rides on colour alone.
+  so meaning never rides on colour alone. One glyph per action on a
+  surface, and Material names are unique per icon name, so a state pair
+  (pin / pin.fill, star / star.fill) reads as two shapes on Android too.
+  Icon buttons answer the finger at the glyph: turning glyphs turn,
+  directional glyphs lean where they point, the rest rely on the target
+  scale alone; a glyph swap settles in once. No icon loops (loaders
+  excepted), and Reduce Motion stills all of it.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem

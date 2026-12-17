@@ -27,7 +27,7 @@ const SPACE_GLYPHS: Record<string, IconName> = {
   cpu: "cpu",
   server: "server.rack",
   database: "cylinder.split.1x2",
-  robot: "cpu",
+  robot: "brain",
   atom: "atom",
   lab: "flask",
   book: "book",

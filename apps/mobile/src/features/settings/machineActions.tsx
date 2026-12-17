@@ -81,13 +81,13 @@ export function machineMenu(state: MachineRowState, run: (work: () => Promise<un
           ...(!state.disconnected ? [{ title: "Try again", icon: "arrow.clockwise" as const, onPress: () => run(() => hub.retry(state.id)) }] : []),
           state.disconnected
             ? { title: MACHINES_COPY.reconnect, icon: "arrow.right" as const, onPress: () => run(() => hub.setPaused(state.id, false)) }
-            : { title: MACHINES_COPY.disconnect, icon: "pause.circle" as const, onPress: () => run(() => hub.setPaused(state.id, true)) },
+            : { title: MACHINES_COPY.disconnect, icon: "wifi.slash" as const, onPress: () => run(() => hub.setPaused(state.id, true)) },
         ]),
     ...(gated
       ? [
           { title: "Rename…", icon: "pencil" as const, onPress: () => router.push({ pathname: "/machine-rename", params: { id: state.id, name: state.name } }) },
           state.networkPaused
-            ? { title: MACHINES_COPY.resume, icon: "arrow.right" as const, onPress: () => run(() => pauseOnNetwork(state.id, false)) }
+            ? { title: MACHINES_COPY.resume, icon: "play.circle" as const, onPress: () => run(() => pauseOnNetwork(state.id, false)) }
             : { title: MACHINES_COPY.pause, icon: "pause.circle" as const, onPress: () => pauseFlow(state, run) },
         ]
       : []),
