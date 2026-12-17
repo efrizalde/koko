@@ -31,7 +31,7 @@ import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type T
 import { BoundedMarkdown } from './markdown.tsx'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { useTranscriptDensity, visibleMembers } from './density.ts'
-import { basename, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
+import { basename, fileLabel, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
 
 /** The summary line: 13 px at 22 px, 2 px above and below. */
 const LINE = 22
@@ -273,7 +273,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       testId={`file-chip-${path}`}
       role="link"
       tabIndex={0}
-      aria-label={`Open ${basename(path)}`}
+      aria-label={`Open ${fileLabel(path)}`}
       onClick={() => void open()}
       onKeyDown={(e) => {
         const k = e.key?.toLowerCase()
@@ -287,7 +287,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       <div style={{ display: 'flex', width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: well, flexShrink: 0 }}>
         <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={14} color={color} />
       </div>
-      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{basename(path)}</Label>
+      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
     {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
     </>
