@@ -91,7 +91,7 @@ export function VerdictCard({ assessment: a, pending, error, canAgent, onRequest
       {error && <Label color={t.red} size={12.5} lineHeight={18}>{error}</Label>}
       {a.primary.label && (a.menu.length > 0
         ? <SplitButton block variant={a.primary.kind === 'cancel_auto_merge' || a.primary.kind === 'dequeue' || a.primary.kind === 'none' ? 'secondary' : 'primary'} testId="pr-verdict-primary" menuTestId="pr-verdict-menu" menuLabel="Merge options" keepMenu icon={icon && !primaryOff ? icon : undefined} disabled={primaryOff} onClick={() => request && onRequest(request)} menu={menu}>{label}</SplitButton>
-        : <Button block variant={request ? 'primary' : 'secondary'} testId="pr-verdict-primary" icon={icon} disabled={primaryOff} onClick={() => request && onRequest(request)}>{label}</Button>)}
+        : <Button block variant={request ? 'primary' : 'secondary'} testId="pr-verdict-primary" icon={icon} motion="verdictPrimary" disabled={primaryOff} onClick={() => request && onRequest(request)}>{label}</Button>)}
     </Card>
   )
 }

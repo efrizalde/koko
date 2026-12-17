@@ -62,7 +62,7 @@ export const MathBlock = memo(function MathBlock({ tex, source, showSource, onSo
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={showSource} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{formulaLabel(formula.status)}</Label>}
       </div>
-      <CopyAction text={source} testId="math-copy" />
+      <CopyAction code text={source} testId="math-copy" />
     </div>
     {showImage
       ? <div testId="math-canvas" role="img" aria-label={alt} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>

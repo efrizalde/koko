@@ -379,7 +379,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           ...(group ? [] : [{ value: 'uncommitted', label: 'Uncommitted' }, { value: 'staged', label: 'Staged' }, { value: 'branch', label: 'Branch' }, { value: 'commit', label: 'Commit' }]),
         ]} />
         <div style={{ flexGrow: 1 }} />
-        <Menu align="end" minWidth={240} testId="diff-display-menu" trigger={() => <IconButton icon={N.ellipsis} label="Diff display options" />}>
+        <Menu align="end" minWidth={240} testId="diff-display-menu" trigger={() => <IconButton icon={DOCK_ICONS.display} motion="diffDisplay" label="Diff display options" />}>
           <MenuLabel>Layout for this thread</MenuLabel>
           <MenuItem id="layout-default" testId="layout-default" label={`Default (${settings.layout === 'split' ? 'Side by side' : 'Unified'})`} checked={!thread.diff_layout} onSelect={() => chooseLayout(null)} />
           <MenuItem id="layout-unified" testId="layout-unified" label="Unified" checked={thread.diff_layout === 'unified'} onSelect={() => chooseLayout('unified')} />

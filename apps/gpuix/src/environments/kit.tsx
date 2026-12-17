@@ -12,6 +12,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { N } from '../nav/glyphs.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 const TRIANGLE = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="M1.6 0.4 9.2 5 1.6 9.6Z" fill="#000"/></svg>'
 
@@ -21,7 +22,7 @@ export function DialogHeader({ title, description, onClose }: { title: string; d
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 40, paddingTop: 16, paddingBottom: 4, position: 'relative' }}>
     <Label color={t.text} size={15} lineHeight={18.75} weight={600}>{title}</Label>
     <Label color={t.textSecondary} size={14} lineHeight={22.75}>{description}</Label>
-    <IconButton testId="dialog-close" label="Close" icon={N.x} onClick={onClose} style={{ position: 'absolute', top: 8, right: 8 }} />
+    <IconButton testId="dialog-close" label="Close" icon={A.closeDialog} onClick={onClose} style={{ position: 'absolute', top: 8, right: 8 }} />
   </div>
 }
 

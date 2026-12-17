@@ -59,6 +59,7 @@ import { clientOf, computerId, infoOf, readMachine, refreshAllAccounts, refreshO
 import { borrow, discardBorrow, makeDefault, stopBorrowing, updateMachine } from '../accounts/actions.ts'
 import { canHandoff, featuresOf, handoffSignIn } from '../accounts/adapter.ts'
 import type { MachineAccounts } from '../accounts/unified.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const TERMINAL_COPY: Partial<Record<ProviderKind, string>> = {
   opencode: 'OpenCode asks for an API key. Paste it into the prompt below.',
@@ -672,7 +673,7 @@ function Summary({ queue, view, dismiss, close }: { queue: QueueState; view: Uni
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
 export function CloseX({ onClose }: { onClose: () => void }) {
-  return <IconButton testId="dialog-close" icon={N.x} label="Close" size="lg" onClick={onClose} style={{ position: 'absolute', top: 8, right: 8 }} />
+  return <IconButton testId="dialog-close" icon={A.closeDialog} label="Close" size="lg" onClick={onClose} style={{ position: 'absolute', top: 8, right: 8 }} />
 }
 
 /** Wraps, so a button naming a long machine drops to its own line instead of leaving the sheet. */

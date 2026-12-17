@@ -15,6 +15,7 @@ import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import type { TerminalInfo } from '../../../../packages/koko-client/src/types.ts'
 import { agents, closeSheet, sheetExited } from './agentsStore.ts'
 import { bez } from './motion.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The key that runs the typed command, named the way the keyboard labels it. */
 const RUN_KEY = process.platform === 'darwin' ? 'Return' : 'Enter'
@@ -69,7 +70,7 @@ export function TerminalSheetView({ sheet, onClose, onExit, testId = 'agent-shee
             <Label color={t.text} size={14} lineHeight={19} weight={600} style={{ whiteSpace: 'nowrap' }}>{sheet.title}</Label>
             <Label color={t.textTertiary} size={13} lineHeight={18}>Terminal</Label>
             <div style={{ flexGrow: 1 }} />
-            <Button testId={`${testId}-close`} size="sm" variant="ghost" icon={N.x} label="Close terminal" onClick={onClose} />
+            <Button testId={`${testId}-close`} size="sm" variant="ghost" icon={A.closeTerminal} label="Close terminal" onClick={onClose} />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, marginLeft: 12, marginRight: 12, borderRadius: 12, overflow: 'hidden', backgroundColor: t.surface, borderWidth: 1, borderColor: t.cardEdge }}>
             {sheet.error

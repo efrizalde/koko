@@ -135,9 +135,13 @@ export function mergeIntoCurrent(current: readonly Thread[], local: readonly Thr
 /** Where a new chat's create stands: in flight, queued for a machine that is away, done (the daemon has the thread), or failed. */
 export type NewChatState = "creating" | "waiting" | "created" | "failed";
 
-/** What a create answers when the machine is away and the work went into the outbox instead: the chat waits for it. */
+/**
+ * What a create answers when the machine is away and the work went into the outbox instead: the chat
+ * waits for it. A chat whose attachments are too large to queue is held in the app instead (`held`,
+ * no outbox item): it waits the same way, but only while the app stays open.
+ */
 export interface QueuedCreate {
-  queued: { outboxId: string };
+  queued: { outboxId?: string; held?: boolean };
 }
 export const isQueuedCreate = (value: unknown): value is QueuedCreate => !!value && typeof value === "object" && "queued" in value;
 
@@ -156,6 +160,8 @@ export interface NewChat {
   machineName?: string;
   /** The outbox item holding the create while the machine is away. */
   outboxId?: string;
+  /** Held in this app while the machine is away (attachments too large to queue): closing the app loses the wait. */
+  held?: boolean;
   state: NewChatState;
   error?: string;
   /** The daemon made the thread under another id (it ignored ours): clients move to this one. */
@@ -205,7 +211,7 @@ export function createNewChats(
     };
     const promise = new Promise<Thread | ThreadId | QueuedCreate | void>((resolve) => resolve(chat.create(chat.message, chat.messageId))).then(
       (result) => {
-        if (isQueuedCreate(result)) return settle({ state: "waiting", error: undefined, outboxId: result.queued.outboxId });
+        if (isQueuedCreate(result)) return settle({ state: "waiting", error: undefined, outboxId: result.queued.outboxId, held: !!result.queued.held });
         const id = createdThreadId(result);
         return settle({ state: "created", error: undefined, ...(id && id !== threadId ? { adoptedId: id } : {}) });
       },
@@ -274,6 +280,21 @@ export function createNewChats(
         return next;
       }
       return undefined;
+    },
+    /**
+     * A chat held in the app settled: its machine returned and took it (`created`), or the hold failed
+     * (`failed`, with the line to show). Only a waiting held chat changes; anything else already moved on.
+     */
+    heldOutcome(threadId: ThreadId, outcome: { state: "created" } | { state: "failed"; error: string }): NewChat | undefined {
+      const chat = chats.get(threadId);
+      if (!chat || chat.state !== "waiting" || !chat.held) return undefined;
+      const next: NewChat & { create: NewChatCreate } =
+        outcome.state === "created"
+          ? { ...chat, state: "created", error: undefined, held: false }
+          : { ...chat, state: "failed", error: outcome.error, held: false, thread: { ...chat.thread, status: "failed" } };
+      chats.set(threadId, next);
+      emit();
+      return next;
     },
     /** The daemon lists the thread now: its own copy takes over. That includes a create that failed here
      *  after it reached the daemon (a dropped connection): the thread exists, so it loads like any other. */

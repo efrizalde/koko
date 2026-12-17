@@ -43,7 +43,7 @@ export function MachinePicker({ target, locked }: { target: MachineTarget; locke
       gap={2}
       disabled={locked}
       trigger={(open) => (
-        <PickerChip bare truncate open={open} chevron={showLabel} label={target.auto ? `Run on ${chosen.name}, picked automatically. ${target.reason ?? ''}` : `Run on ${chosen.name}`} lead={<MachineBadge glyph={glyphOfMachine(chosen.machineId)} size={16} />}>
+        <PickerChip bare truncate motion="machinePicker" open={open} chevron={showLabel} label={target.auto ? `Run on ${chosen.name}, picked automatically. ${target.reason ?? ''}` : `Run on ${chosen.name}`} lead={<MachineBadge glyph={glyphOfMachine(chosen.machineId)} size={16} />}>
           {showLabel ? <><Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{chosen.name}</Label>{target.auto && <Label color={t.textSecondary} size={12} lineHeight={18} style={{ flexShrink: 0 }}>Auto</Label>}</> : null}
         </PickerChip>
       )}
