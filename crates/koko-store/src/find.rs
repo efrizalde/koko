@@ -12,6 +12,7 @@ use koko_protocol::methods::{ThreadFindHit, ThreadFindPart, ThreadFindRole};
 use koko_protocol::{ContentPart, EventPayload, EventSeq, ThreadId, TranscriptEntry, TurnId};
 use rusqlite::params;
 use serde_json::{Map, Value};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Store, TOOL_OUTPUT_AT_START_SQL, read_tool_output_at_start};
 
@@ -31,7 +32,11 @@ const SNIPPET_AFTER: usize = 80;
 /// matches the first part of a letter carrying a further mark, and a plain letter never matches inside an
 /// accented one. Both rules are read off the decomposed form alone, so which occurrences exist does not
 /// depend on how either side happened to be stored. The returned range covers
-/// the whole original character(s), however they were stored.
+/// the whole original character(s), however they were stored, widened to whole
+/// grapheme clusters so a highlight never splits an Indic syllable from its
+/// vowel sign or an emoji from its skin-tone modifier, flag partner, or
+/// zero-width-joiner sequence. Widening moves only the range edges; which
+/// matches exist, and how many, is unchanged.
 pub struct FindQuery {
     raw: String,
     needle: String,
@@ -156,6 +161,17 @@ impl FindQuery {
             !(is_hangul_tail(part.ch) && index > 1 && is_hangul_vowel(parts[index - 1].ch) && is_hangul_lead(parts[index - 2].ch))
         };
         let char_index = |byte: usize| byte_at.binary_search(&byte).ok();
+        // Grapheme boundaries of the original text, segmented once so widening
+        // every match stays linear however many matches a long message holds.
+        let mut boundaries: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).collect();
+        boundaries.push(text.len());
+        let widen = |at: usize, up: bool| -> usize {
+            match boundaries.binary_search(&at) {
+                Ok(found) => boundaries[found],
+                Err(found) if up => boundaries.get(found).copied().unwrap_or(text.len()),
+                Err(found) => boundaries[found - 1],
+            }
+        };
         let mut ranges = Vec::new();
         let mut from = 0;
         while let Some(found) = haystack[from..].find(&self.needle) {
@@ -171,8 +187,8 @@ impl FindQuery {
             };
             if whole {
                 let (first, past) = (first.expect("checked"), past.expect("checked"));
-                let origin_start = parts[first..past].iter().map(|part| part.origin_start).min().expect("non-empty match");
-                let origin_end = parts[first..past].iter().map(|part| part.origin_end).max().expect("non-empty match");
+                let origin_start = widen(parts[first..past].iter().map(|part| part.origin_start).min().expect("non-empty match"), false);
+                let origin_end = widen(parts[first..past].iter().map(|part| part.origin_end).max().expect("non-empty match"), true);
                 if !text[origin_start..origin_end].contains('\n') {
                     ranges.push((origin_start, origin_end));
                 }
@@ -616,6 +632,24 @@ mod tests {
         assert!(FindQuery::new("\u{301}", true).unwrap().ranges("café").is_empty());
         assert!(FindQuery::new("i", false).unwrap().ranges("İ").is_empty());
         assert_eq!(FindQuery::new("İ", false).unwrap().ranges("i\u{307}"), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn highlight_ranges_widen_to_whole_grapheme_clusters() {
+        // क़ि is one cluster (base + nukta + vowel sign): matching क़ covers
+        // the vowel sign too, in bytes (3 + 3 + 3).
+        assert_eq!(FindQuery::new("क़", false).unwrap().ranges("क़िताब"), vec![(0, 9)]);
+        // A base emoji query covers its skin-tone modifier, and the count
+        // of matches does not change.
+        assert_eq!(FindQuery::new("👍", false).unwrap().ranges("👍🏽 ok 👍🏽"), vec![(0, 8), (12, 20)]);
+        // A flag highlights whole, never one regional indicator.
+        assert_eq!(FindQuery::new("🇮", false).unwrap().ranges("🇮🇳 flag"), vec![(0, 8)]);
+        // A zero-width-joiner family highlights whole from any member query.
+        let family = "👨\u{200d}👩\u{200d}👧\u{200d}👦";
+        assert_eq!(FindQuery::new("👨", false).unwrap().ranges(&format!("{family} family")), vec![(0, family.len())]);
+        // Match finding itself is unchanged: a query ending inside a
+        // character still refuses, cluster or not.
+        assert!(FindQuery::new("क", false).unwrap().ranges("क्ष").is_empty());
     }
 
     #[test]
