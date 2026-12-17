@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import type { ReactNode } from 'react'
 
-const { Menu, MenuItem, MenuSub, Tip, tipLayout, TIP_MAX_WIDTH, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
+const { Menu, ContextMenu, MenuItem, MenuSub, Tip, tipLayout, TIP_MAX_WIDTH, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -181,6 +181,37 @@ test('Tip centers on measured wrapper bounds when size is omitted', () => {
     const anchored = h.parent(h.parent(tooltip)!)!
     expect(h.types.get(anchored)).toBe('anchored')
     expect(h.custom.get(anchored)?.offset).toEqual({ x: Math.round((680 - tipLayout(LONG_BRANCH_NOTICE).width) / 2), y: 0 })
+  } finally { h.close() }
+})
+
+test('a context menu and its submenu cap at the window width less the snap margin in a narrow window', async () => {
+  const h = harness({ windowSize: { width: 320, height: 600 } })
+  const longLabel = 'A very long localized context menu label that would push the border off screen'
+  try {
+    h.render(<ThemeProvider><ContextMenu at={{ x: 300, y: 40 }} width={320} testId="narrow-menu" onClose={() => {}}>
+      <MenuItem id="long" testId="long" label={longLabel} onSelect={() => {}} />
+      <MenuSub id="wide" testId="wide" label="More actions" width={400}>
+        <MenuItem id="nested" testId="nested" label={longLabel} onSelect={() => {}} />
+      </MenuSub>
+    </ContextMenu></ThemeProvider>)
+    // 320px window less the 8px snap margin on each side; the 320px minimum shrinks with the cap.
+    expect(h.styles.get(h.find('narrow-menu'))).toMatchObject({ maxWidth: 304, minWidth: 304 })
+    const labelNode = h.parent(h.walk().find(id => h.words.get(id) === longLabel)!)!
+    expect(h.styles.get(labelNode)).toMatchObject({ whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', minWidth: 0, flexShrink: 1 })
+    h.fire(h.find('wide'), { eventType: 'click', x: 100, y: 80 })
+    await pause()
+    expect(h.styles.get(h.find('wide-menu'))).toMatchObject({ width: 304, minWidth: 304, maxWidth: 304 })
+  } finally { h.close() }
+})
+
+test('a context menu that already fits keeps its width in a wide window', () => {
+  const h = harness({ windowSize: { width: 1200, height: 800 } })
+  try {
+    h.render(<ThemeProvider><ContextMenu at={{ x: 40, y: 40 }} testId="wide-menu" onClose={() => {}}>
+      <MenuItem id="copy" testId="copy" label="Copy" onSelect={() => {}} />
+    </ContextMenu></ThemeProvider>)
+    expect(h.styles.get(h.find('wide-menu'))).toMatchObject({ minWidth: 192, maxWidth: 1184 })
+    expect(h.styles.get(h.find('wide-menu'))?.width).toBeUndefined()
   } finally { h.close() }
 })
 
