@@ -70,8 +70,8 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
           <Label color={t.text} size={12.5} lineHeight={17} truncate>{quotePreview(quote.text)}</Label>
           <Label color={t.textTertiary} size={11.5} lineHeight={16} style={{ flexShrink: 0 }}>{quoteSourceLabel(quote)}</Label>
         </div>
-        <IconButton testId={`quote-comment-${quote.id}`} label={quote.comment ? 'Edit comment' : 'Add comment'} icon={G.pencil} glyph={12} size="sm" active={editing || !!quote.comment} onClick={onEdit} />
-        <IconButton testId={`quote-remove-${quote.id}`} label="Remove quote" icon={G.x} glyph={12} size="sm" onClick={onRemove} />
+        <IconButton testId={`quote-comment-${quote.id}`} label={quote.comment ? 'Edit comment' : 'Add comment'} icon={G.pencil} motion="edit" glyph={12} size="sm" active={editing || !!quote.comment} onClick={onEdit} />
+        <IconButton testId={`quote-remove-${quote.id}`} label="Remove quote" icon={G.x} motion="remove" glyph={12} size="sm" onClick={onRemove} />
       </div>
       {(quote.side || quote.terminal) && expanded && (
         <div style={{ maxHeight: 160, overflowY: 'scroll', paddingLeft: 21, paddingRight: 6 }}>

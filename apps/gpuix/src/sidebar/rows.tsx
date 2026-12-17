@@ -313,7 +313,7 @@ function AddProjectButton() {
   const groups = useGroupsSupported()
   const [open, setOpen] = useState(false)
   useSidebarRowLease(open)
-  if (!groups) return <SidebarIconButton icon={N.folderAdd} size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
+  if (!groups) return <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
   return (
     <Menu
       open={open}
@@ -425,7 +425,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               align="end"
               minWidth={192}
               testId="sidebar-filter"
-              trigger={() => <SidebarIconButton icon={N.filter} size="sm" glyph={15} label="Filter threads" tooltip={menuOpen ? undefined : 'Filter threads'} active={filtering || (view === 'projects' && hideEmptyProjects)} />}
+              trigger={() => <SidebarIconButton icon={N.filter} motion="filter" size="sm" glyph={15} label="Filter threads" tooltip={menuOpen ? undefined : 'Filter threads'} active={filtering || (view === 'projects' && hideEmptyProjects)} />}
             >
               <MenuLabel>Show</MenuLabel>
               {(['all', 'pinned', 'working'] as const).map((value) => (
@@ -472,7 +472,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               )}
             </Menu>
             <AddProjectButton />
-            {view === 'activity' && <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
+            {view === 'activity' && <SidebarIconButton icon={N.newThread} motion="newThread" size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
         </div>
       </div>
       {sticky && (
@@ -1048,12 +1048,12 @@ export const ThreadRow = memo(function ThreadRow({
                 onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
               {isSnoozed(thread) ? (
-                <SidebarIconButton icon={N.bell} size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
+                <SidebarIconButton icon={N.bell} motion="bell" size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
                   onClick={() => void wakeThread(thread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: thread.project_id }))} />
               ) : settleAction ? (
                 <SidebarIconButton icon={settleAction.icon} size="sm" glyph={15} label={settleAction.label} tooltip={settleAction.label} testId={`${settle}-${thread.id}`} onClick={settleAction.run} />
               ) : !activityView && (
-                <SidebarIconButton icon={N.archive} size="sm" glyph={15} label="Archive" tooltip="Archive" testId={`archive-${thread.id}`}
+                <SidebarIconButton icon={N.archive} motion="archive" size="sm" glyph={15} label="Archive" tooltip="Archive" testId={`archive-${thread.id}`}
                   onClick={() => void archiveThread(thread.id).catch((e) => toastProblem(e, { action: 'archive the thread', projectId: thread.project_id }))} />
               )}
             </div>
@@ -1288,7 +1288,7 @@ export const ChildRow = memo(function ChildRow({
         )}
         <div style={TRAILING}>
           <Reveal show={reveal}>
-            <SidebarIconButton icon={N.x} size="sm" glyph={15} label="Dismiss" tooltip="Dismiss" onClick={() => setLeaveAsked(true)} />
+            <SidebarIconButton icon={N.x} motion="dismiss" size="sm" glyph={15} label="Dismiss" tooltip="Dismiss" onClick={() => setLeaveAsked(true)} />
           </Reveal>
         </div>
       </div>
