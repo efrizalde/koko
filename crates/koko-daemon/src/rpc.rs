@@ -1909,6 +1909,42 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             }
             ok(TokensRevokeAllResult { revoked: revoked.len() })
         }
+        TokensRestore::NAME => {
+            let p: TokensRevokeParams = parse(params)?;
+            if p.token_id == state.bootstrap_token_id {
+                return Err(RpcError::invalid_params("the bootstrap token cannot be restored or deleted"));
+            }
+            let Some(token) = state.store.tokens_list().map_err(internal)?.into_iter().find(|t| t.id == p.token_id) else {
+                return Err(RpcError::not_found("paired device"));
+            };
+            if !token.revoked {
+                return Err(RpcError::invalid_params("this device is not revoked"));
+            }
+            if token.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                return Err(RpcError::invalid_params("this device's access already expired; pair it again"));
+            }
+            // A device revoked on the network stays revoked there: restoring only this
+            // machine's copy would hand back a key the next sync revokes again.
+            if let Some(device) = state.store.token_device(p.token_id).map_err(internal)?
+                && state.network.membership().is_some_and(|m| m.projection().is_device_revoked(&device))
+            {
+                return Err(RpcError::invalid_params("this device was revoked on your network; pair it again"));
+            }
+            if !state.store.token_restore(p.token_id).map_err(internal)? {
+                return Err(RpcError::invalid_params("this device is not revoked"));
+            }
+            ok(Empty {})
+        }
+        TokensDelete::NAME => {
+            let p: TokensRevokeParams = parse(params)?;
+            if p.token_id == state.bootstrap_token_id {
+                return Err(RpcError::invalid_params("the bootstrap token cannot be restored or deleted"));
+            }
+            if !state.store.token_delete(p.token_id).map_err(internal)? {
+                return Err(RpcError::invalid_params("only a revoked device can be deleted; revoke it first"));
+            }
+            ok(Empty {})
+        }
         AccessStepUpRequest::NAME => {
             let _p: StepUpRequestParams = parse_or_default(params)?;
             ok(state.step_up.request(ctx.principal.token_id).map_err(bad)?)

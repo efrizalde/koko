@@ -503,6 +503,8 @@ export const MINT_MAX_INTERVAL_MS = 15 * 60_000;
 const MINT_LATER = Symbol("mint later");
 /** `token` was told by a member that this device's access is confirmed revoked: stop knocking. */
 const REVOKED = Symbol("revoked");
+/** No member is reachable to mint through, so a refusal cannot be confirmed or repaired by minting. */
+const NO_MEMBER = Symbol("no member");
 
 /**
  * Whether a mint refusal is a confirmed revocation, narrowly: the daemon's own words for a
@@ -1668,7 +1670,7 @@ export class MachineSet {
     if (gen !== slot.gen) return { kind: "none" };
     if (first === REVOKED) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
     if (first === MINT_LATER) return { kind: "none", error: mintLaterError(record.name) };
-    if (!first)
+    if (first === NO_MEMBER || !first)
       return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
     let token: string = first;
     let routes = this.candidates(slot);
@@ -1731,10 +1733,27 @@ export class MachineSet {
           const fresh = await this.token(slot, gen);
           if (gen !== slot.gen) return { kind: "none" };
           if (fresh === REVOKED) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
+          // The host itself refused this device's key and no member can mint a replacement
+          // or confirm a rotation: that refusal is terminal, not an unreachable route.
+          // The dead key is already discarded above; background retries stop until the
+          // person pairs again or reconnects by hand.
+          if (fresh === NO_MEMBER) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
           if (fresh === MINT_LATER) return { kind: "none", error: mintLaterError(record.name) };
           if (!fresh) return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
           token = fresh;
           continue;
+        }
+        if (outcome.kind === "revoked") {
+          // A freshly minted key was refused too. Drop it instead of holding a dead key,
+          // and read as unpaired (pair again), never as an unreachable route. The next
+          // attempt is governed by the mint rate limit, so two windows replacing each
+          // other's key still recover without knocking on every route in turn.
+          const { credentials } = this.options;
+          const current = await credentials.get(record.machineId);
+          if (gen !== slot.gen) return { kind: "none" };
+          if (current === token)
+            await (credentials.discard ? credentials.discard(record.machineId) : credentials.delete(record.machineId));
+          return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
         }
         note("unreachable", route);
         break;
@@ -2049,11 +2068,14 @@ export class MachineSet {
    * This device's token for a machine: the saved one, else one minted through a member (§3.4), at most as often as
    * `MINT_MIN_INTERVAL_MS` and its backoff allow (`MINT_LATER` otherwise).
    */
-  private async token(slot: Slot, gen?: number): Promise<string | undefined | typeof MINT_LATER | typeof REVOKED> {
+  private async token(
+    slot: Slot,
+    gen?: number,
+  ): Promise<string | undefined | typeof MINT_LATER | typeof REVOKED | typeof NO_MEMBER> {
     const saved = await this.options.credentials.get(slot.record.machineId);
     if (saved) return saved;
     const member = this.bestMember(slot);
-    if (!member?.inner) return undefined;
+    if (!member?.inner) return NO_MEMBER;
     const now = this.clock.now();
     const wait = slot.mintWaitMs ?? MINT_MIN_INTERVAL_MS;
     if (slot.mintedAt !== undefined && now - slot.mintedAt < wait) return MINT_LATER;

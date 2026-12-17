@@ -290,6 +290,8 @@ mod accounts_write_tests {
             "access.exposure.set",
             "access.tokens.revoke",
             "access.tokens.revoke_all",
+            "access.tokens.restore",
+            "access.tokens.delete",
             "access.step_up.confirm",
             "daemon.shutdown",
         ] {

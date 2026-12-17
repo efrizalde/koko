@@ -709,6 +709,17 @@ impl Store {
         })
     }
 
+    /// Undo a revocation. Only a revoked token can be restored; returns whether one was.
+    pub fn token_restore(&self, id: Uuid) -> Result<bool> {
+        self.with(|c| Ok(c.execute("UPDATE tokens SET revoked = 0 WHERE id = ?1 AND revoked = 1", [id.to_string()])? > 0))
+    }
+
+    /// Remove a revoked token for good. An active token must be revoked first, so deleting
+    /// can never bypass the revocation that reaches the other machines.
+    pub fn token_delete(&self, id: Uuid) -> Result<bool> {
+        self.with(|c| Ok(c.execute("DELETE FROM tokens WHERE id = ?1 AND revoked = 1", [id.to_string()])? > 0))
+    }
+
     pub fn asset_insert(&self, a: &methods::AssetInfo) -> Result<()> {
         self.with(|c| {
             c.execute(
