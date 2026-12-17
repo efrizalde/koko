@@ -898,3 +898,40 @@ async fn rotating_a_secret_outside_settings_restarts_the_server_on_next_use() {
     assert_eq!(status.problem.as_deref(), Some("Restarted after a credential change."));
     gateway.shutdown().await;
 }
+
+#[tokio::test]
+async fn case_variant_headers_and_oversized_values_are_refused() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    let http = |headers: BTreeMap<String, McpGatewayValue>| McpGatewayServer {
+        name: "web".into(),
+        enabled: true,
+        transport: McpGatewayTransport::Http { url: "https://example.com/mcp".into(), headers },
+        scope: McpGatewayScope::default(),
+    };
+    let colliding = http(BTreeMap::from([
+        ("Authorization".into(), McpGatewayValue::plain("Bearer one")),
+        ("authorization".into(), McpGatewayValue::plain("Bearer two")),
+    ]));
+    // Saving refuses, naming both spellings.
+    let error = gateway
+        .save_server(McpGatewaySaveServerParams { server: colliding.clone(), previous_name: None, found: None }, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Authorization") && error.contains("authorization"), "{error}");
+    // A configuration stored before the check fails at endpoint time and sends nothing.
+    let error = gateway.endpoint(&colliding).unwrap_err().to_string();
+    assert!(error.contains("Authorization") && error.contains("authorization"), "{error}");
+    // A value over the cap is refused; a normal long token still saves.
+    let oversized = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(MAX_HEADER_VALUE_BYTES + 1)))]));
+    let error = gateway
+        .save_server(McpGatewaySaveServerParams { server: oversized.clone(), previous_name: None, found: None }, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("too long"), "{error}");
+    assert!(gateway.endpoint(&oversized).is_err());
+    let long_token = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(4096)))]));
+    assert!(gateway.save_server(McpGatewaySaveServerParams { server: long_token, previous_name: None, found: None }, None).await.is_ok());
+}

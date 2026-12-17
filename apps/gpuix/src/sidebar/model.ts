@@ -56,6 +56,8 @@ export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
       childrenOpen: boolean
       nested: boolean
       activityProject?: Project | null
+      /** The thread's own project name when it differs from the listed project's (a subfolder project under its repository). */
+      activityProjectName?: string
       settle?: 'settle' | 'reopen'
       /** Tree connectors (`flatTree`): the last of its siblings, and a bit per outer level whose stem runs on past it. */
       last?: boolean

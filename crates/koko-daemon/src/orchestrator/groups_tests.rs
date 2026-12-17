@@ -350,3 +350,30 @@ async fn group_threads_their_shared_children_and_the_coordinator_get_the_reposit
     let bridge = spawn_bridge(&fixture, &bridges, &thread).await;
     assert_eq!(bridge.coordinator_instructions.as_deref(), Some(note.as_str()));
 }
+
+#[tokio::test]
+async fn a_timed_out_scan_cools_down_that_folder_across_surfaces() {
+    let fixture = Fixture::new();
+    let acme = group_folder(&fixture.root, false);
+    let scan = |path: &std::path::Path| {
+        fixture.orchestrator.scan_repos(methods::ProjectsScanReposParams {
+            path: path.to_string_lossy().into_owned(),
+            include: Vec::new(),
+            depth: Some(1),
+        })
+    };
+    // An ordinary error records no cooldown: the same folder scans right after.
+    assert!(scan(&fixture.root.join("missing")).await.is_err());
+    assert!(scan(&acme).await.is_ok());
+    // A recorded timeout refuses the next candidate scan of that folder, with an
+    // unavailable state instead of another full scan; other folders scan normally.
+    super::groups::record_scan_timeout(&acme, std::time::Instant::now());
+    let refused = scan(&acme).await.expect_err("cooling down");
+    assert!(refused.message.contains("temporarily unavailable"), "{}", refused.message);
+    let other = fixture.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    assert!(scan(&other).await.is_ok());
+    // After the cooldown expires the folder may scan again.
+    super::groups::record_scan_timeout(&acme, std::time::Instant::now() - super::groups::SCAN_COOLDOWN - std::time::Duration::from_secs(1));
+    assert!(scan(&acme).await.is_ok());
+}

@@ -26,6 +26,8 @@ export type StateThread = Thread & {
   machineId?: MachineId
   /** The thread's own project on its machine, when `project_id` was moved to the merged row. */
   ownProjectId?: string
+  /** The own project's name, when it differs from the merged row's project name (a subfolder project listed under its repository). */
+  ownProjectName?: string
   /** The owning machine is not reachable: this is its last cached copy. */
   offline?: boolean
   lastSeenAt?: number
@@ -69,7 +71,7 @@ export interface MergeInput {
 
 export class ListMerger {
   private readonly foreignProjects = new WeakMap<Project, { space: string | null; project: Project }>()
-  private readonly remapped = new WeakMap<Thread, { projectId: string; offline: boolean; lastSeenAt?: number; result: StateThread }>()
+  private readonly remapped = new WeakMap<Thread, { projectId: string; ownName?: string; offline: boolean; lastSeenAt?: number; result: StateThread }>()
 
   merge(input: MergeInput): MergedLists {
     const { view, localProjects } = input
@@ -109,6 +111,16 @@ export class ListMerger {
       noteGone(primary.id, logical.instances)
     }
     projects.push(...remoteOnly)
+    // A thread whose own project is a subfolder of the repository it is listed under keeps that
+    // project's name, so its row names the subfolder project, not the repository group.
+    const shownName = new Map(projects.map((project) => [project.id, project.name]))
+    const ownNameOf = (machineId: MachineId, projectId: string, listedId: string) => {
+      for (const logical of view.projects)
+        for (const instance of logical.instances)
+          if (instance.machineId === machineId && instance.project.id === projectId)
+            return instance.project.name !== shownName.get(listedId) ? instance.project.name : undefined
+      return undefined
+    }
     const threads: StateThread[] = []
     const children: StateThread[] = []
     for (const merged of view.threads.all) {
@@ -116,8 +128,10 @@ export class ListMerger {
       const thread = merged.thread as MachineThread
       // The hidden threads that record another machine's tool calls are never listed, even from a cached copy of an older list.
       if (isInboundThread(thread) || thread.status === 'archived') continue
-      if (isRemoteChildThread(thread)) children.push(this.remap(merged, shown.get(merged.projectKey) ?? thread.project_id))
-      else if (!isChildThread(thread)) threads.push(this.remap(merged, shown.get(merged.projectKey) ?? thread.project_id))
+      const listedId = shown.get(merged.projectKey) ?? thread.project_id
+      const ownName = ownNameOf(merged.machineId, thread.project_id, listedId)
+      if (isRemoteChildThread(thread)) children.push(this.remap(merged, listedId, ownName))
+      else if (!isChildThread(thread)) threads.push(this.remap(merged, listedId, ownName))
     }
     if (input.children?.size) {
       // Listed under the project row their own project is shown in, like the machine's other threads.
@@ -130,29 +144,31 @@ export class ListMerger {
           if (thread.status === 'archived' || isInboundThread(thread)) continue
           const projectKey = projectOf.get(scopedKey(machineId, thread.project_id)) ?? `local:${machineId}:${thread.project_id}`
           const merged: MergedThread = { key: scopedKey(machineId, thread.id), machineId, thread, projectKey, offline: machine.offline, ...(machine.offline && machine.lastSeenAt !== undefined ? { lastSeenAt: machine.lastSeenAt } : {}) }
-          children.push(this.remap(merged, shown.get(projectKey) ?? thread.project_id))
+          const listedId = shown.get(projectKey) ?? thread.project_id
+          children.push(this.remap(merged, listedId, ownNameOf(machineId, thread.project_id, listedId)))
         }
       }
     }
     return { projects, threads, children, machinesOf, goneOf }
   }
 
-  private remap(merged: MergedThread, projectId: string): StateThread {
+  private remap(merged: MergedThread, projectId: string, ownName?: string): StateThread {
     const thread = merged.thread as Thread
     const offline = merged.offline
     const own = projectId === thread.project_id ? undefined : thread.project_id
     const old = this.remapped.get(thread)
-    if (old && old.projectId === projectId && old.offline === offline && old.lastSeenAt === merged.lastSeenAt) return old.result
+    if (old && old.projectId === projectId && old.ownName === ownName && old.offline === offline && old.lastSeenAt === merged.lastSeenAt) return old.result
     const result: StateThread = {
       ...thread,
       project_id: projectId,
       ...(isRemoteChildThread(thread) ? { parent_thread_id: thread.origin!.thread_id! } : {}),
       machineId: merged.machineId,
       ...(own ? { ownProjectId: own } : {}),
+      ...(ownName ? { ownProjectName: ownName } : {}),
       ...(offline ? { offline: true } : {}),
       ...(merged.lastSeenAt !== undefined ? { lastSeenAt: merged.lastSeenAt } : {}),
     }
-    this.remapped.set(thread, { projectId, offline, ...(merged.lastSeenAt !== undefined ? { lastSeenAt: merged.lastSeenAt } : {}), result })
+    this.remapped.set(thread, { projectId, ownName, offline, ...(merged.lastSeenAt !== undefined ? { lastSeenAt: merged.lastSeenAt } : {}), result })
     return result
   }
 }

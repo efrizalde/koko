@@ -655,6 +655,8 @@ async fn purge_expired_notes(state: state::AppState) {
 /// On Windows the registry's Path comes next, so an app started with an old or
 /// thin Path still finds what a new terminal finds (`windows_path`).
 fn widen_path() {
+    // An agent installed after the daemon started is found on the next lookup (`gh_locate`).
+    koko_drivers::binary::set_path_refresher(gh_locate::refresh_agent);
     let current = std::env::var_os("PATH").unwrap_or_default();
     let entries: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
