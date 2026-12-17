@@ -445,7 +445,10 @@ never carry an outer shadow under a fill below 85% alpha; they use a rim
 plus a 1px top highlight instead. Readability floors (coat and surface
 opacity minimums per variant) are computed from the colours, and Reduce
 Transparency or Increase Contrast force the Solid scope over every
-slider. Mobile's equivalent material is the iOS chrome blur with a
+slider. A floating layer that opens over another floating layer (a
+submenu over its parent picker, beside it as well as over it) takes the
+near-opaque dense fill instead of the frost, so the layer beneath never
+reads through its rows; root menus keep the frost. Mobile's equivalent material is the iOS chrome blur with a
 `chrome` tint; Android uses an opaque ramp (no blur to sample).
 
 ## Shapes
