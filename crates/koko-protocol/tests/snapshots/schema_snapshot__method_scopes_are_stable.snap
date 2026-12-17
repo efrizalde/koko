@@ -506,6 +506,8 @@ expression: scopes
   - "orchestration:read"
 - - skills.list
   - "orchestration:read"
+- - skills.read
+  - "orchestration:read"
 - - integrations.list
   - "orchestration:read"
 - - threads.visuals.publish

@@ -6378,6 +6378,53 @@ pub struct SkillsListResult {
 }
 method!(SkillsList, "skills.list", Some(Scope::OrchestrationRead), SkillsListParams, SkillsListResult);
 
+/// Read one skill for its page: the row `skills.list` gives for it, a file of its folder and the folder's files.
+/// Only a skill Koko lists opens: one of `project_id`'s skills for `provider` (other agents' folders included), or,
+/// without a project, one in a user skill folder. Nothing outside the skill's folder is read.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsReadParams {
+    /// The skill's `SKILL.md`, as `skills.list` gives it, or its folder.
+    pub path: String,
+    /// A file of the skill's folder, relative to it. Omitted: `SKILL.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// With `provider`: the project whose skills may be read. Omitted: only the user skill folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
+    /// See `SkillsListParams::instance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default = "default_files_read_max")]
+    pub max_bytes: u64,
+}
+
+/// A file of a skill's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillFileEntry {
+    /// Relative to the skill's folder, with `/` between parts.
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsReadResult {
+    /// The skill as `skills.list` lists it.
+    pub skill: SkillInfo,
+    /// The skill's folder, absolute.
+    pub folder: String,
+    /// The file read, relative to `folder`.
+    pub file: String,
+    pub read: FilesReadResult,
+    /// The folder's files, `SKILL.md` first. Hidden folders and `node_modules` are left out.
+    pub files: Vec<SkillFileEntry>,
+    /// True when the folder holds more files than were listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files_truncated: bool,
+}
+method!(SkillsRead, "skills.read", Some(Scope::OrchestrationRead), SkillsReadParams, SkillsReadResult);
+
 // ---- approvals ----
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -8328,6 +8375,7 @@ registry!(
     ThreadFileOutside,
     ThreadVideo,
     SkillsList,
+    SkillsRead,
     IntegrationsList,
     HtmlPublish,
     HtmlPreview,

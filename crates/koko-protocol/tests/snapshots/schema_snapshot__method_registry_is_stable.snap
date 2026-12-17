@@ -254,6 +254,7 @@ expression: names
 - threads.files.outside
 - threads.videos.get
 - skills.list
+- skills.read
 - integrations.list
 - threads.visuals.publish
 - threads.visuals.preview
