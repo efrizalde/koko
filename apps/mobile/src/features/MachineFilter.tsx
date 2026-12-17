@@ -60,14 +60,14 @@ export function useMachineMenuItems(): MenuItem[] {
       title: "Machine actions",
       inline: true,
       children: [
-        ...(offline && app.activeId ? [{ title: "Reconnect", icon: "arrow.clockwise" as const, onPress: () => connect(app.activeId) }] : []),
+        ...(offline && app.activeId ? [{ title: "Reconnect", icon: "wifi" as const, onPress: () => connect(app.activeId) }] : []),
         ...switchTo.map((c) => ({
           title: `Connect through ${c.record.name}`,
           ...(addresses.has(c.record.machineId) ? { subtitle: addresses.get(c.record.machineId) } : {}),
           icon: "arrow.triangle.swap" as const,
           onPress: () => connect(c.record.machineId),
         })),
-        { title: "Add a machine…", icon: "plus", onPress: () => router.push("/machines") },
+        { title: "Add a machine…", icon: "laptopcomputer.and.iphone", onPress: () => router.push("/machines") },
         { title: "Manage machines…", icon: "laptopcomputer", onPress: () => router.push("/machines") },
       ],
     },

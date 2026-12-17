@@ -1,6 +1,7 @@
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
 import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -875,6 +876,9 @@ export const ThreadRow = memo(function ThreadRow({
   // window shortcut opens this row's rename through the registry (#771).
   useEffect(() => registerThreadRename(thread.id, () => { if (renaming || tagging) return false; rename.begin(); return true }), [thread.id, renaming, tagging, rename.begin])
   const activity = useNav((s) => s.activity[thread.id])
+  // Unseen personal mentions in this group (#443): a quiet `@` on the row itself,
+  // apart from the unread dot; it stays until the mention is seen or dismissed.
+  const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
@@ -906,7 +910,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -985,6 +989,11 @@ export const ThreadRow = memo(function ThreadRow({
               </TitleSwap>
             )}
             {hasDraft && !renaming && !tagging && <DraftMarker />}
+            {mentionCount > 0 && !renaming && !tagging && (
+              <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
+                <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
+              </div>
+            )}
             {!renaming && !tagging && <TagChips thread={thread} />}
             {!renaming && !tagging && isSnoozed(thread) && (
               <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
@@ -1102,8 +1111,11 @@ function ThreadRowContextMenu({
   onTags: () => void
 }) {
   const pending = useNav((s) => s.pending)
+  const newestMention = useNav((s) => s.mentionReminders.filter((r) => r.group_id === thread.id).sort((a, b) => b.at.localeCompare(a.at) || b.seq - a.seq)[0])
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
+      {newestMention && <MenuItem id="jump-mention" testId="thread-menu-jump-mention" icon={A.mentionJump} motion="mentionJump" label="Jump to mention" onSelect={() => jumpToMention(newestMention)} />}
+      {newestMention && <MenuItem id="dismiss-mentions" testId="thread-menu-dismiss-mentions" icon={A.dismissMentions} motion="dismissMentions" label="Dismiss mentions" onSelect={() => dismissGroupMentionReminders(thread.id)} />}
       <MenuItem id="rename" icon={A.rename} motion="rename" label="Rename thread" onSelect={onRename} />
       <MenuItem id="tags" testId="thread-menu-tags" icon={A.tags} motion="tags" label="Tags…" shortcut="T" onSelect={onTags} />
       {settleAction && <MenuItem id="settlement" testId="thread-menu-settlement" label={settleAction.label} icon={settleAction.icon} motion={settleAction.motion} onSelect={settleAction.run} />}

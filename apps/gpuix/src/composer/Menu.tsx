@@ -30,7 +30,7 @@ import {
 } from 'react'
 import { Icon } from '../icons.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
-import type { Theme } from '../theme.ts'
+import type { GlassTokens, Theme } from '../theme.ts'
 import { BLUR, DURATION, EASE, POPUP, popupOrigin, popupTransform, SCALE } from '../motion/kit.tsx'
 import { EXIT, exitsInstantly, nextPresenceGeneration, presenceTransform } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -60,6 +60,15 @@ export function popoverStyle(t: Theme): StyleDesc {
     borderRadius: PICKER_RADIUS,
     boxShadow: surfaceShadow(t),
   }
+}
+
+/**
+ * The fill a popup takes on a translucent window. A plain menu frosts; a tooltip and a `dense` popup (a submenu,
+ * which opens over or beside its parent picker) take the near-opaque dense fill with no blur under it, so the
+ * parent's labels never read through its rows. Solid windows never reach here: their popover stays opaque.
+ */
+export function popupGlassFill(kind: string, dense: boolean, g: GlassTokens, t: Theme): string {
+  return kind === 'tooltip' || dense ? (g.on ? g.denseFloat : t.glass.dense) : frostFill(g, 'menus', t.glass.dense, 'frostMenu')
 }
 
 /** Where the popup grows from when `anchor` names the corner of the popup that sits at `position` (default top-left). */
@@ -112,6 +121,8 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   priority?: number
   occlude?: boolean
   material?: 'popup' | 'none'
+  /** Opens over another popover (a submenu): near-opaque fill on translucent windows, so the parent never shows through. */
+  dense?: boolean
   still?: boolean
   fade?: { opacity?: number; rise?: number }
   /** Fill of the `<anchored>` surface itself, replacing GPUI's opaque dark backing (a translucent scrim). */
@@ -160,6 +171,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
     onLeft,
     appear,
     material = 'popup',
+    dense = false,
     backdrop: explicitBackdrop,
     style,
     children,
@@ -175,7 +187,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   // A dialog's card frosts like a menu on whole-window glass only; Sidebar only and Solid keep its opaque popover (and its scrim never frosts).
   const glass = t.scope !== 'none' && material !== 'none' && (!appear || (appear === 'dialog' && g.on))
   const radiusPx = typeof (style as StyleDesc | undefined)?.borderRadius === 'number' ? (style as StyleDesc).borderRadius as number : 16
-  const menuBackdrop = kind === 'tooltip' ? undefined : frostBackdrop(g, 'menus', radiusPx)
+  const menuBackdrop = kind === 'tooltip' || dense ? undefined : frostBackdrop(g, 'menus', radiusPx)
   const blurred = glass && !!menuBackdrop
   const webLayer = useWebOcclusion(undefined, typeof style?.borderRadius === 'number' ? style.borderRadius : 0, backing?.startsWith('rgba(0, 0, 0, ') ? Number(backing.slice(14, -1)) : 0)
   // Decided on mount: a later change must not restart or drop the tween.
@@ -235,8 +247,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   const innerStyle = glass && (style as StyleDesc | undefined)?.backgroundColor
     ? {
         ...style as StyleDesc,
-        // A tooltip is a tint only (no blur under it): the dense float, so the text behind never reads through.
-        backgroundColor: kind === 'tooltip' ? (g.on ? g.denseFloat : t.glass.dense) : frostFill(g, 'menus', t.glass.dense, 'frostMenu'),
+        backgroundColor: popupGlassFill(kind, dense, g, t),
         ...(layered ? { position: 'relative' as const, borderColor: g.frostRim, boxShadow: undefined } : {}),
       }
     : style

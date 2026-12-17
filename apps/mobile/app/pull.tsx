@@ -121,12 +121,12 @@ export default function PullRequestScreen() {
       (e) => showToast(String((e as Error).message ?? e)),
     );
   const menu: MenuItem[] = [
-    ...(open && queue ? [{ title: "Remove from queue", icon: "xmark.circle" as const, onPress: removeFromQueue }] : []),
+    ...(open && queue ? [{ title: "Remove from queue", icon: "minus.circle" as const, onPress: removeFromQueue }] : []),
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
-    { title: "Check out…", icon: "arrow.triangle.branch", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
+    { title: "Check out…", icon: "square.and.arrow.down.on.square", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
     { title: "Open on GitHub", icon: "arrow.up.right", disabled: !p, onPress: () => p && void Linking.openURL(p.url) },
-    { title: "Copy link", icon: "link", disabled: !p, onPress: copyLink },
-    ...(open ? [{ title: "Close pull request…", icon: "xmark.circle" as const, destructive: true, onPress: close }] : []),
+    { title: "Copy link", icon: "doc.on.doc", disabled: !p, onPress: copyLink },
+    ...(open ? [{ title: "Close pull request…", icon: "octagon" as const, destructive: true, onPress: close }] : []),
   ];
 
   return (

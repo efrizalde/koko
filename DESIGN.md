@@ -445,7 +445,10 @@ never carry an outer shadow under a fill below 85% alpha; they use a rim
 plus a 1px top highlight instead. Readability floors (coat and surface
 opacity minimums per variant) are computed from the colours, and Reduce
 Transparency or Increase Contrast force the Solid scope over every
-slider. Mobile's equivalent material is the iOS chrome blur with a
+slider. A floating layer that opens over another floating layer (a
+submenu over its parent picker, beside it as well as over it) takes the
+near-opaque dense fill instead of the frost, so the layer beneath never
+reads through its rows; root menus keep the frost. Mobile's equivalent material is the iOS chrome blur with a
 `chrome` tint; Android uses an opaque ramp (no blur to sample).
 
 ## Shapes
@@ -496,7 +499,12 @@ states are one quiet line plus at most one action. Status words,
 problem wording, and turn footers are shared between platforms through
 `packages/koko-client`, so the same event reads identically on desktop
 and phone. Numbers and durations use tabular figures; times are
-relative in lists, absolute in detail.
+relative in lists, absolute in detail. A brief connection drop keeps
+the current surface and its last lists through the reconnect grace:
+settling shows nothing, reconnecting one quiet line in place, and only
+an offline or final state replaces the surface with the problem.
+Actions that need the machine still read the raw connection, so the
+grace calms the display without promising a send will land.
 
 ## Components
 
@@ -574,7 +582,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges.
+they will send before anything merges. When the latest turn stops, fails,
+or hits a usage limit, the daemon pauses the queue: the tray summary reads
+"N queued · paused", the Queued label becomes the pause reason with the
+one Resume control (mobile: the capsule says paused and the queued sheet
+carries the notice and Resume), and no extra banner repeats it. Resuming,
+sending manually, or emptying the queue clears the pause.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -589,7 +602,12 @@ structure (a list, table, quote, heading, link or code example), the
 native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
-rows. Request cards (approvals, questions) stack over the composer and
+rows. While a reply streams, completed blocks keep their rich layout and
+only the unfinished trailing line waits as plain prose in the same type,
+with no badge or extra chrome naming it; it swaps in once when the line
+completes, code inside an unclosed fence stays live, and a reply that stops
+mid-block renders that block in its final form, never hidden. Request cards
+(approvals, questions) stack over the composer and
 are keyboard-answerable on desktop. A remembered-approval row (session or
 always) appears only when approving can actually be remembered; a one-time
 approval, such as a Plan turn's read, shows only Allow once and Decline, so
@@ -608,12 +626,19 @@ artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme. A diagram opened in a
 tab is the expanded view: the picture sits on the shared zoom surface
 (drag and two-finger scroll pan, pinch and modifier-scroll zoom about
-the pointer, double click toggles fit/100%, plain and primary-modified
+the pointer, double click toggles fit/200%, plain and primary-modified
 +/-/0 and arrows while the tab holds the keyboard, all instant under
-Reduce Motion), with one grouped icon-only toolbar floating over it:
-the zoom readout with Fit (the reset) and 100%, zoom out/in, then
-source, copy source, copy image (in the theme it was rendered in) and
-full screen, short labels in tooltips and accessible names. Decision
+Reduce Motion), with one grouped toolbar floating over it: the zoom
+percentage, zoom out/in, then source, copy source, copy image (in the
+theme it was rendered in) and full screen, short labels in tooltips
+and accessible names. A diagram's percentage reads against fit (100%
+is the whole diagram in view) over a 50–300% range, and the percentage
+itself is the reset-to-fit control, so no separate Fit toggle repeats
+it; while the picture overflows, dragging pans with a grab cursor
+clamped to the overflow. Zoom grows the layout size so the vector
+re-renders sharp instead of scaling a raster. Full screen is opaque
+and keeps its own zoom, so closing it returns to the tab view
+unchanged. Decision
 nodes read apart from steps by the interaction accent's soft tint and
 edge as well as their diamond shape, in both themes; branch labels sit
 on a canvas-coloured halo plate off their line; database nodes are
@@ -647,7 +672,12 @@ are per-device reader choices on both platforms: mobile Settings ›
 Appearance › Diffs offers the colorblind palette (blue additions,
 vermillion removals, a solid edge bar for additions and a dashed one for
 removals, so they differ by more than hue) and hiding whitespace-only
-hunks, applied to every mobile diff as soon as they change.
+hunks, applied to every mobile diff as soon as they change. On desktop
+the same display menu carries word-level changes: one checkbox, off by
+default, that picks out the changed words inside a paired removed/added
+line with a stronger tint and semibold (weight as well as hue) in both
+layouts; a rewrite with little in common stays a plain row tint, and
+toggling never resets per-file open state.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
@@ -671,7 +701,10 @@ dock to an edge with a 60% scrim; mobile sheets are native form sheets
 on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
-page-load failure is never a toast.
+page-load failure is never a toast. A copy that would land on a folder
+the user already has asks in the copy sheet's existing replace warning,
+naming the folder rather than a version; it adds no second dialog or
+control, is never preselected, and cancelling leaves the folder untouched.
 
 **What's new and release history.** After an update the desktop shows one
 quiet dialog per version, never on first install and never again after
@@ -685,7 +718,10 @@ notes on demand. Before an update, the announcement toast offers
 Download, Remind me tomorrow, and Install and restart behind an
 in-card confirmation; a package install shows its download and
 install command instead of a dead Download. Download progress and
-completion update that same card in place, never a second toast.
+completion update that same card in place, never a second toast. Installing
+first drains this machine's daemon: in-flight work gets a bounded wait, and
+a deferred drain reports what is still running in that same card, with the
+same Install control retrying once it finishes; no separate drain surface.
 Remind me tomorrow silences that version for one day across
 restarts and never a newer version; dismissing without choosing
 hides the card for the session only, and Settings always shows
@@ -790,7 +826,14 @@ highlight, frost classes, readability floors), not a blur filter.
   pointer or key moves; Escape closes the innermost overlay first;
   sheets and dialogs return focus to their opener. Shortcuts use
   platform primaries (⌘ on macOS, Ctrl elsewhere) with AltGr-safe
-  chords off macOS.
+  chords off macOS. The one shipped exception is reasoning effort:
+  Control+Shift+comma and Control+Shift+period step it down and up on
+  every platform, leaving Settings and zoom free, listed and rebindable
+  in Settings › Keyboard like the other commands; the pair acts only on
+  the composer surface, never in a terminal, preview, or another text
+  field, stops at the ends of the offered range, and yields to a binding
+  the person made on the same chord. No second control announces it:
+  the model chip's effort label is the feedback.
 - **Density.** Whole-window UI zoom 80–200% scales text, icons,
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
@@ -831,8 +874,11 @@ highlight, frost classes, readability floors), not a blur filter.
   of repeats. Leaving the file view flushes a pending autosave
   first and blocks on a failed or conflicted draft until it is
   saved or explicitly discarded; closing the window asks about
-  unsaved files. A refused save and an external change for the
-  same file are one notice naming the file, never two stacked.
+  unsaved files in one dialog whose primary button names what it
+  will do (Save, Overwrite for a file that changed on disk, or
+  both), and a deleted file offers no save there. A refused save
+  and an external change for the same file are one notice naming
+  the file, never two stacked.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin
@@ -908,7 +954,19 @@ anatomy where stock controls would break the language.
 - **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
   name space (a missing Android mapping is a type error). Regular
   weight, monochrome token tints; status glyphs pair shape with colour
-  so meaning never rides on colour alone.
+  so meaning never rides on colour alone. One glyph, one meaning, on
+  every surface: distinct actions, destinations, and states get distinct
+  glyph shapes, never the same shape told apart by tint, motion, or the
+  label beside it; the same action keeps the same glyph everywhere, and
+  the same verb on a different object (Copy path, Copy code) is the same
+  action. `ui/iconMeanings.ts` registers the one meaning per glyph and
+  tests pin coverage and uniqueness, so a new meaning needs a new shape.
+  Material names are unique per icon name, so a state pair (pin /
+  pin.fill, star / star.fill) reads as two shapes on Android too.
+  Icon buttons answer the finger at the glyph: turning glyphs turn,
+  directional glyphs lean where they point, the rest rely on the target
+  scale alone; a glyph swap settles in once. No icon loops (loaders
+  excepted), and Reduce Motion stills all of it.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
@@ -948,7 +1006,13 @@ the same values on both platforms.
   threads sit below the sidebar's fold, one small pill floats over the
   list naming the count (waiting before unread, one mark per thread)
   and scrolls to the first; it tracks rows entering and leaving live
-  and disappears when none remain below.
+  and disappears when none remain below. A personal mention in a group
+  thread is addressed to the reader, so it outranks every fold: its row
+  carries a quiet `@` hint (counted past one) beside the title, the group
+  leads the triage lists newest mention first, and settled, snoozed, and
+  older groupings never bury it. The hint is passive, never a second
+  control; jumping to or dismissing the mention lives in the row menu and
+  the bell/Activity list, and only viewing or dismissing settles it.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's

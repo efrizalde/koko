@@ -58,7 +58,7 @@ export function PinnedMessages({ threadId }: { threadId: string }) {
               </View>
             </Tap>
             <IconButton
-              name="pin.fill"
+              name="pin.slash"
               label="Unpin message"
               onPress={() => void setMessagePin(threadId, pin.message_id, false).catch((e) => showToast(errorText(e, "unpin this message")))}
             />

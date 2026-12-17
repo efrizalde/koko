@@ -122,9 +122,9 @@ export function IntegrationsSettings({
       disabled: busy || !online,
       onPress: () => void change(item, action),
     })),
-    ...(item.connect_url ? [{ title: item.installed ? "Manage connection" : "Connect", icon: "link" as const, onPress: () => open(item.connect_url!) }] : []),
+    ...(item.connect_url ? [{ title: item.installed ? "Manage connection" : "Connect", icon: "wifi" as const, onPress: () => open(item.connect_url!) }] : []),
     ...(item.can_login
-      ? [{ title: "Sign in", icon: "key" as const, disabled: !canLogin || busy, subtitle: canLogin ? undefined : "Open a Claude Code conversation in this project first", onPress: () => void login(item) }]
+      ? [{ title: "Sign in", icon: "person.badge.key" as const, disabled: !canLogin || busy, subtitle: canLogin ? undefined : "Open a Claude Code conversation in this project first", onPress: () => void login(item) }]
       : []),
   ];
   const needle = query.trim().toLowerCase();

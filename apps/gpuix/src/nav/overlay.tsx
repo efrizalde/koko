@@ -619,7 +619,9 @@ export function MenuItem({
 /**
  * `MenuSub` + `MenuSubTrigger` + `MenuSubPopup`: a row with a trailing chevron that opens a nested menu to its right
  * (to its left when there is no room). Hover opens after 100 ms (Base UI's submenu delay); ArrowRight/Enter open it
- * with the first item lit; ArrowLeft/Escape close it and return to the trigger. The popup sits at the trigger's
+ * with the first item lit; ArrowLeft/Escape close it and return to the trigger. On a translucent window it takes the
+ * near-opaque dense fill (`PopupLayer dense`), beside the parent as well as over it, so parent labels never show
+ * through its rows; root menus keep the frost. The popup sits at the trigger's
  * edge, 5px above its row (`alignOffset -5`: the popup's padding and border), 192px wide like the desktop's.
  */
 export function MenuSub({
@@ -783,6 +785,7 @@ export function MenuSub({
           sideOffset={0}
           alignOffset={-5}
           fit="snap"
+          dense
           priority={parent.depth + 3}
           tabIndex={0}
           autoFocus={byKey}

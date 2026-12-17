@@ -10,6 +10,7 @@
 //! and kept when a snapshot is restored.
 
 pub mod generated;
+pub mod history;
 mod legacy_encoding;
 
 /// Legacy text decoding shared by diffs and the file pane (#167).
@@ -191,6 +192,61 @@ impl Drop for TreeGuard {
     }
 }
 
+/// Progress git itself reports during a checkout or the fetch a partial
+/// clone needs first (`Updating files: 42% (123/456)`, `Receiving objects:
+/// 42% (123/456), 1.23 MiB | ...`). `phase` is `"checking-out"` for file
+/// updates and `"fetching"` for object transfer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckoutProgress {
+    pub phase: &'static str,
+    pub percent: u8,
+    pub items_done: u64,
+    pub items_total: u64,
+    pub bytes_done: Option<u64>,
+}
+
+/// Receives [`CheckoutProgress`] as git reports it, from the pipe task.
+pub type CheckoutProgressCallback = std::sync::Arc<dyn Fn(CheckoutProgress) + Send + Sync>;
+
+/// Parse one git progress segment (stderr split on carriage returns), or
+/// `None` for ordinary output. A `remote:` prefix is git relaying the
+/// server's counting and compressing lines during a fetch.
+fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
+    let text = segment.trim().strip_prefix("remote:").map(str::trim).unwrap_or(segment.trim());
+    let (label, rest) = text.split_once(':')?;
+    let phase = match label.trim() {
+        "Updating files" | "Checking out files" => "checking-out",
+        "Receiving objects" | "Resolving deltas" | "Counting objects" | "Compressing objects" => "fetching",
+        _ => return None,
+    };
+    let rest = rest.trim();
+    let (percent, rest) = rest.split_once('%')?;
+    let percent: u8 = percent.trim().parse().ok()?;
+    let counts = rest.trim().strip_prefix('(')?;
+    let (counts, after) = counts.split_once(')')?;
+    let (done, total) = counts.split_once('/')?;
+    let bytes_done = after.trim().strip_prefix(',').and_then(|tail| {
+        let mut parts = tail.split_whitespace();
+        let value: f64 = parts.next()?.parse().ok()?;
+        let unit = parts.next()?;
+        let scale = match unit {
+            "B" => 1.0,
+            "KiB" | "KB" => 1024.0,
+            "MiB" | "MB" => 1024.0 * 1024.0,
+            "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
+            _ => return None,
+        };
+        Some((value * scale) as u64)
+    });
+    Some(CheckoutProgress {
+        phase,
+        percent: percent.min(100),
+        items_done: done.trim().parse().ok()?,
+        items_total: total.trim().parse().ok()?,
+        bytes_done,
+    })
+}
+
 /// Why a bounded git command produced no output.
 enum RunFailure {
     Spawn(std::io::Error),
@@ -204,7 +260,11 @@ enum RunFailure {
 /// reason to wait past the limit. On timeout the tree is asked to exit,
 /// killed after [`TERMINATE_GRACE`] if it has not, and the root is reaped
 /// before this returns, so the caller can clean up and retry at once.
-async fn run_tree(mut cmd: Command, limit: Option<std::time::Duration>) -> Result<std::process::Output, RunFailure> {
+async fn run_tree(
+    mut cmd: Command,
+    limit: Option<std::time::Duration>,
+    progress: Option<CheckoutProgressCallback>,
+) -> Result<std::process::Output, RunFailure> {
     use tokio::io::AsyncReadExt;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
     #[cfg(unix)]
@@ -230,7 +290,44 @@ async fn run_tree(mut cmd: Command, limit: Option<std::time::Duration>) -> Resul
         (buffer, task)
     }
     let (stdout, mut stdout_task) = pump(child.stdout.take());
-    let (stderr, mut stderr_task) = pump(child.stderr.take());
+    // With a progress callback, stderr is read segment by segment (git
+    // rewrites its progress line with carriage returns): progress segments
+    // go to the callback and stay out of the collected output, so a failure
+    // message keeps git's words without hundreds of progress rewrites.
+    let (stderr, mut stderr_task) = match progress {
+        None => pump(child.stderr.take()),
+        Some(callback) => {
+            let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let into = buffer.clone();
+            let mut pipe = child.stderr.take();
+            let task = tokio::spawn(async move {
+                let Some(pipe) = pipe.as_mut() else { return };
+                let mut pending: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let handle = |segment: &[u8], into: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+                    let text = String::from_utf8_lossy(segment);
+                    match parse_checkout_progress(&text) {
+                        Some(progress) => callback(progress),
+                        None => into.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend_from_slice(segment),
+                    }
+                };
+                while let Ok(read) = pipe.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+                    pending.extend_from_slice(&chunk[..read]);
+                    while let Some(end) = pending.iter().position(|byte| *byte == b'\r' || *byte == b'\n') {
+                        let segment: Vec<u8> = pending.drain(..=end).collect();
+                        handle(&segment, &into);
+                    }
+                }
+                if !pending.is_empty() {
+                    handle(&pending, &into);
+                }
+            });
+            (buffer, task)
+        }
+    };
     let work = async {
         let status = child.wait().await;
         let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
@@ -438,13 +535,19 @@ pub struct WorkingDiffFile {
 }
 
 /// One commit of `git log`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogEntry {
     pub hash: String,
     pub author: String,
     /// Author date, strict ISO 8601.
     pub date: String,
     pub subject: String,
+    /// Parent hashes, first parent first; empty for a root commit.
+    pub parents: Vec<String>,
+    /// Branch, remote, and tag labels pointing at this commit (`tag: v1` keeps its prefix).
+    pub refs: Vec<String>,
+    /// The full commit message; empty when the caller only asked for the subject.
+    pub message: String,
 }
 
 /// One path of a `--name-status -M` listing.
@@ -535,7 +638,7 @@ impl Repo {
         let mut cmd = Command::new("git").no_window();
         cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]);
         cmd.envs(PROBE_LOCALE);
-        match run_tree(cmd, Some(PROBE_TIMEOUT)).await {
+        match run_tree(cmd, Some(PROBE_TIMEOUT), None).await {
             Ok(out) => probe_state(Ok(out), path),
             Err(RunFailure::Spawn(error)) => probe_state(Err(error), path),
             Err(RunFailure::TimedOut) => RepoState::Failed(format!("git did not answer within {} seconds", PROBE_TIMEOUT.as_secs())),
@@ -1548,6 +1651,16 @@ impl Repo {
     }
 
     async fn output_with(&self, args: &[&str], env: &[(&str, &str)], timeout: Option<std::time::Duration>) -> Result<GitOutput> {
+        self.output_with_progress(args, env, timeout, None).await
+    }
+
+    async fn output_with_progress(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        timeout: Option<std::time::Duration>,
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<GitOutput> {
         let mut cmd = Command::new("git").no_window();
         cmd.arg("-C").arg(&self.workdir).args(args);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -1556,10 +1669,16 @@ impl Repo {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        if progress.is_some() {
+            // Git only reports checkout and fetch progress on a terminal, or
+            // once this delay passes; zero makes it report from the start
+            // even with stderr piped, which the callback parses.
+            cmd.env("GIT_PROGRESS_DELAY", "0");
+        }
         // The tree runner, not `cmd.output()`: past `timeout` (or on
         // cancellation) git's hooks and helpers are stopped with it, so a
         // timed-out command leaves no orphan processes behind.
-        let out = match run_tree(cmd, timeout).await {
+        let out = match run_tree(cmd, timeout, progress).await {
             Ok(out) => out,
             Err(RunFailure::Spawn(error)) => return Err(spawn_error(error).into()),
             Err(RunFailure::TimedOut) => {
@@ -1590,14 +1709,20 @@ impl Repo {
     /// existing cleanup (branch and folder removal) runs after this
     /// returns, with the whole process tree already stopped.
     async fn checkout(&self, args: &[&str], limit: std::time::Duration) -> Result<()> {
-        self.checkout_env(args, limit, &[]).await.map(|_| ())
+        self.checkout_env(args, limit, &[], None).await.map(|_| ())
     }
 
     /// One checkout attempt with extra environment. The error keeps git's
     /// own words (the stall-retry caller reads them for the low-speed
     /// abort); a timeout becomes the same clear failure as [`Repo::checkout`].
-    async fn checkout_env(&self, args: &[&str], limit: std::time::Duration, env: &[(&str, &str)]) -> Result<()> {
-        let out = match self.output_with(args, env, Some(limit)).await {
+    async fn checkout_env(
+        &self,
+        args: &[&str],
+        limit: std::time::Duration,
+        env: &[(&str, &str)],
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<()> {
+        let out = match self.output_with_progress(args, env, Some(limit), progress).await {
             Ok(out) => out,
             Err(error) if error.downcast_ref::<GitTimedOut>().is_some() => {
                 let waited = if limit.as_secs() >= 60 {
@@ -1654,11 +1779,17 @@ impl Repo {
     /// deleted before the retry recreates it. A stall can only happen
     /// once checkout is running, so a pre-existing branch of that name
     /// (which fails before any transfer) is never deleted here.
-    async fn checkout_stall_retry(&self, args: &[&str], limit: std::time::Duration, created_branch: Option<&str>) -> Result<()> {
+    async fn checkout_stall_retry(
+        &self,
+        args: &[&str],
+        limit: std::time::Duration,
+        created_branch: Option<&str>,
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<()> {
         let started = std::time::Instant::now();
         let limited = self.config_env(&[("http.lowSpeedLimit", STALL_LOW_SPEED_LIMIT), ("http.lowSpeedTime", STALL_LOW_SPEED_TIME)]);
         let limited: Vec<(&str, &str)> = limited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        let error = match self.checkout_env(args, limit, &limited).await {
+        let error = match self.checkout_env(args, limit, &limited, progress.clone()).await {
             Ok(()) => return Ok(()),
             Err(error) => error,
         };
@@ -1674,7 +1805,7 @@ impl Repo {
         }
         let unlimited = self.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
         let unlimited: Vec<(&str, &str)> = unlimited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        self.checkout_env(args, remaining, &unlimited).await
+        self.checkout_env(args, remaining, &unlimited, progress).await
     }
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
@@ -1712,6 +1843,7 @@ impl Repo {
                     author: fields.next()?.to_string(),
                     date: fields.next()?.to_string(),
                     subject: fields.next().unwrap_or("").to_string(),
+                    ..Default::default()
                 })
             })
             .collect())
@@ -1740,6 +1872,7 @@ impl Repo {
                 author: author.to_string(),
                 date: date.to_string(),
                 subject: fields.next().unwrap_or("").to_string(),
+                ..Default::default()
             };
             entries.push(LogEntryWithFiles { entry, files: parse_name_status(files) });
         }
@@ -1944,21 +2077,49 @@ impl Repo {
         self.worktree_add_within(path, branch, start, CHECKOUT_TIMEOUT).await
     }
 
+    /// [`Repo::worktree_add`], forwarding git's own checkout and fetch
+    /// progress to `progress` as it is reported.
+    pub async fn worktree_add_with_progress(
+        &self,
+        path: &Path,
+        branch: &str,
+        start: Option<&str>,
+        progress: CheckoutProgressCallback,
+    ) -> Result<()> {
+        self.worktree_add_within_progress(path, branch, start, CHECKOUT_TIMEOUT, Some(progress)).await
+    }
+
     async fn worktree_add_within(&self, path: &Path, branch: &str, start: Option<&str>, limit: std::time::Duration) -> Result<()> {
+        self.worktree_add_within_progress(path, branch, start, limit, None).await
+    }
+
+    async fn worktree_add_within_progress(
+        &self,
+        path: &Path,
+        branch: &str,
+        start: Option<&str>,
+        limit: std::time::Duration,
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<()> {
         let p = path.to_string_lossy().to_string();
-        // A remote-tracking start (`origin/feature`) must not become the new branch's upstream.
+        // A remote-tracking start must not become the new branch's tracked branch.
         let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
         if let Some(start) = start {
             args.push(start);
         }
-        self.checkout_stall_retry(&args, limit, Some(branch)).await
+        self.checkout_stall_retry(&args, limit, Some(branch), progress).await
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
     /// [`Repo::worktree_add`], with the same time bound and stall retry;
     /// the branch already exists, so the retry needs no cleanup.
     pub async fn worktree_add_existing(&self, path: &Path, branch: &str) -> Result<()> {
-        self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None).await
+        self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, None).await
+    }
+
+    /// [`Repo::worktree_add_existing`], forwarding git's progress.
+    pub async fn worktree_add_existing_with_progress(&self, path: &Path, branch: &str, progress: CheckoutProgressCallback) -> Result<()> {
+        self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, Some(progress)).await
     }
 
     /// Forget worktrees whose directory no longer exists (`git worktree prune`).
@@ -3332,6 +3493,41 @@ mod group_tests {
         );
         assert!(is_stall_abort("fatal: unable to access 'https://example.invalid/x': Operation too slow. Less than 1000 bytes/sec"));
         assert!(!is_stall_abort("fatal: could not read from remote repository"));
+    }
+
+    #[test]
+    fn checkout_progress_parses_git_report_lines() {
+        let files = parse_checkout_progress("Updating files:  42% (123/456)\r").unwrap();
+        assert_eq!(files, CheckoutProgress { phase: "checking-out", percent: 42, items_done: 123, items_total: 456, bytes_done: None });
+        let done = parse_checkout_progress("Updating files: 100% (456/456), done.\n").unwrap();
+        assert_eq!(done.percent, 100);
+        let receiving = parse_checkout_progress("Receiving objects:  42% (123/456), 1.50 MiB | 4.00 MiB/s\r").unwrap();
+        assert_eq!(receiving.phase, "fetching");
+        assert_eq!(receiving.bytes_done, Some(1_572_864));
+        let remote = parse_checkout_progress("remote: Compressing objects:  10% (5/50)   \r").unwrap();
+        assert_eq!((remote.phase, remote.percent, remote.items_done), ("fetching", 10, 5));
+        assert!(parse_checkout_progress("Preparing worktree (new branch 'koko/x')\n").is_none());
+        assert!(parse_checkout_progress("fatal: could not read from remote repository\n").is_none());
+    }
+
+    #[tokio::test]
+    async fn worktree_add_forwards_checkout_progress() {
+        let (dir, repo) = init_repo().await;
+        for index in 0..40 {
+            std::fs::write(dir.path().join(format!("file-{index}.txt")), "x".repeat(4096)).unwrap();
+        }
+        repo.git(&["add", "-A"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "many files"]).await.unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = seen.clone();
+        let callback: CheckoutProgressCallback = std::sync::Arc::new(move |progress| into.lock().unwrap().push(progress));
+        repo.worktree_add_with_progress(&dir.path().join("wt"), "koko/progress", None, callback).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().any(|progress| progress.phase == "checking-out" && progress.items_total == 40),
+            "git reported the checkout: {seen:?}"
+        );
+        assert_eq!(seen.last().map(|progress| progress.percent), Some(100));
     }
 
     /// Genuine git failures are not masked as an empty scope: a commit git

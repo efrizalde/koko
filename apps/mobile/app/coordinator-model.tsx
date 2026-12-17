@@ -97,7 +97,7 @@ export default function CoordinatorModelScreen() {
               {sameAgent && efforts.length > 0 ? (
                 <ListRow
                   title="Reasoning effort"
-                  leading="sparkles"
+                  leading="gauge.with.dots.needle.33percent"
                   value={effortWord(current?.effort)}
                   valueMenu={["", ...efforts].map((effort) => ({
                     title: effortWord(effort),
@@ -131,7 +131,7 @@ export default function CoordinatorModelScreen() {
                     title={`Use “${customId}”`}
                     mono
                     subtitle="Custom model ID"
-                    leading="plus"
+                    leading="cpu"
                     disabled={busy || !kind}
                     onPress={() => kind && void save({ provider: { kind, instance: instance(kind) }, model: customId })}
                   />

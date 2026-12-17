@@ -66,7 +66,7 @@ export default function SettingsAgentScreen() {
       ) : null}
       {provider?.available && kind !== "cursor" && !custom ? (
         <View style={{ marginTop: space.lg }}>
-          <Button icon="arrow.clockwise" busy={busy || update?.status === "updating"} onPress={runUpdate}>
+          <Button icon="square.and.arrow.down" busy={busy || update?.status === "updating"} onPress={runUpdate}>
             Update now
           </Button>
         </View>

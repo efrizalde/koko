@@ -279,7 +279,7 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
               onPress={() => (searching ? endSearch() : setSearching(true))}
             />
           )}
-          <MenuButton icon="plus" label="New terminal" title="Open in a new tab" items={launchItems} disabled={busy || !online} />
+          <MenuButton icon="rectangle.stack.badge.plus" label="New terminal" title="Open in a new tab" items={launchItems} disabled={busy || !online} />
           {!!selected && <IconButton name="xmark" label="Close terminal" onPress={close} />}
         </View>
       )}
@@ -300,8 +300,8 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
           <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"], minWidth: 44, textAlign: "center" }}>
             {query ? (hit.total ? `${hit.index} of ${hit.total}` : "None") : ""}
           </T>
-          <IconButton name="chevron.up" label="Previous match" disabled={!hit.total} onPress={() => find(query, -1)} />
-          <IconButton name="chevron.down" label="Next match" disabled={!hit.total} onPress={() => find(query, 1)} />
+          <IconButton name="chevron.up.circle" label="Previous match" disabled={!hit.total} onPress={() => find(query, -1)} />
+          <IconButton name="chevron.down.circle" label="Next match" disabled={!hit.total} onPress={() => find(query, 1)} />
         </View>
       )}
       {!selected ? (

@@ -37,7 +37,7 @@ import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
-import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
+import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, nextPastedLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
 import { findModel, modelQualifier, selectedVariant, selectorEffort, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
 import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
@@ -79,7 +79,7 @@ import { mergeRestoreText } from '../../../packages/koko-client/src/questionDraf
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
-import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
+import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
@@ -112,6 +112,8 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
+import { chordMatches, commandChord, customChordClaim, isCustomized } from './nav/keybindings.ts'
+import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep.ts'
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
@@ -138,15 +140,15 @@ import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS
 import { seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
+import { uploadMediaType } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
-import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
+import { pastedTextName, restorePastedText, scanLargePaste, withPasteToken, type LargePaste, type PasteTokenEdit } from './composer/largePaste.ts'
 import { PasteNotice } from './composer/PasteNotice.tsx'
 import { BranchNotice } from './composer/BranchNotice.tsx'
 import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
-import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
 import { normalizeCompare, resolveCompareRun, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
@@ -213,7 +215,9 @@ import {
   uploadAgain,
   useComposer,
 } from './composer/store.ts'
-import { alreadyAttachedText, attachmentView, contentHash, newFiles } from './composer/attached.ts'
+import { tokenText } from './composer/token-text.ts'
+import { AttachmentStrip } from './composer/AttachmentStrip.tsx'
+import { inPromptOrder, alreadyAttachedText, attachmentView, contentHash, newFiles, attachmentInsertion, fileKey, removalEdit, withoutAttachment } from './composer/attached.ts'
 import { folderReferenceAllowed, partitionDropPaths, remoteFolderExplanation } from './composer/folderDrop.ts'
 import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
@@ -926,6 +930,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const saved = drafts.get(props.draftKey)
   const [text, setText] = useState(saved?.text ?? '')
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
+  const [textPreviewId, setTextPreviewId] = useState<string | null>(null)
   // Citation chips quoted from the transcript (`composer/quotes.ts`); they persist with the draft.
   const fitsDraft = (quote: Quote) => quoteFitsDraft(quote, props.currentThreadId, getPane(pane.id)?.machineId)
   const [quotes, setQuotes] = useState<Quote[]>(() => saved?.quotes?.filter(fitsDraft) ?? [])
@@ -936,7 +941,15 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const attachmentsNow = useRef(attachments)
   attachmentsNow.current = attachments
   const pendingPaths = useRef(new Set<string>())
-  const pendingHashes = useRef(new Set<string>())
+  // Reserve names, labels and budget synchronously, before the first upload awaits.
+  const pendingUploads = useRef(new Map<string, { label: string; name: string; size: number }>())
+  const occupied = () => [...attachmentsNow.current, ...pendingUploads.current.values()]
+  const reserve = (key: string, name: string, size: number, mediaType: string, pasted = false, preferred?: string) => {
+    const taken = occupied().map(a => a.label)
+    const label = preferred && !taken.includes(preferred) ? preferred : pasted ? nextPastedLabel(taken) : nextAttachmentLabel(mediaType, taken)
+    pendingUploads.current.set(key, { label, name, size })
+    return label
+  }
   // Attachments uploading again to the machine a new chat moved to: each tile dims until its copy is there.
   const uploadTo = props.uploadMachine ?? ''
   const [moving, setMoving] = useState<ReadonlySet<string>>(() => new Set())
@@ -983,9 +996,11 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const [secretCatch, setSecretCatch] = useState<{ match: SecretMatch; phase: 'detected' | 'name' } | null>(null)
   const secretCatchRef = useRef(secretCatch)
   secretCatchRef.current = secretCatch
-  // A very large paste attached as a text file (`composer/largePaste.ts`): the notice stays until the person keeps the file
-  // or puts the text back inline. A cancelled hash keeps a late upload from re-attaching after an inline undo.
-  const [pasteNotice, setPasteNotice] = useState<{ paste: LargePaste; name: string; hash: string } | null>(null)
+  // A large paste attached as a text file (`composer/largePaste.ts`): its `@pastedN` chip stands in the draft; the notice
+  // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
+  type Notice = { paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit }
+  const [pasteNotices, setPasteNotices] = useState<Notice[]>([])
+  const dismissPaste = (hash: string) => setPasteNotices(list => list.filter(n => n.hash !== hash))
   const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
@@ -1003,6 +1018,20 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     if (!props.loadPickerRefusals || !props.provider) return
     void props.loadPickerRefusals(props.provider).then(setModeRefusals)
   }, [props.loadPickerRefusals, props.provider])
+  // The effort keys step through the picker's range (`composer/effortStep.ts`),
+  // refused steps included, so the refusal memory loads with the composer
+  // instead of waiting for a picker to open. Keyed by provider identity:
+  // the loader prop is a fresh closure on every render.
+  const loadRefusalsRef = useRef(props.loadPickerRefusals)
+  loadRefusalsRef.current = props.loadPickerRefusals
+  const refusalsKey = props.provider ? `${props.currentThreadId ?? props.draftKey}:${props.provider.kind}:${props.provider.instance}` : null
+  useEffect(() => {
+    if (!refusalsKey || !props.provider || !loadRefusalsRef.current) return
+    let live = true
+    void loadRefusalsRef.current(props.provider).then((refusals) => { if (live) setModeRefusals(refusals) })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refusalsKey])
   const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
   const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[]; savedAttachments?: Attachment[] }>(idleRecall)
   const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
@@ -1068,8 +1097,11 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
 
   // The pasted file left (removed, or the message sent): its notice goes with it.
   useEffect(() => {
-    if (pasteNotice && !attachments.some((a) => a.hash === pasteNotice.hash) && !pendingHashes.current.has(pasteNotice.hash)) setPasteNotice(null)
-  }, [attachments, pasteNotice])
+    setPasteNotices(list => {
+      const live = list.filter(n => attachments.some(a => a.hash === n.hash) || pendingUploads.current.has(n.hash))
+      return live.length === list.length ? list : live
+    })
+  }, [attachments])
 
   // The caught text left the draft (deleted, or edited into something else): the strip goes with it.
   useEffect(() => {
@@ -1225,7 +1257,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const uploadImageSeeds = async (seeds: ImageSeed[]) => {
     for (const seed of seeds) {
       const bytes = seed.kind === 'image' ? Buffer.from(seed.data, 'base64') : await assetBytes(seed.hash, props.currentThreadId, props.uploadMachine)
-      if (bytes) await addClipboardImage({ data: new Uint8Array(bytes), mediaType: seed.kind === 'image' ? seed.media_type : seed.mime })
+      if (bytes) await addClipboardImage({ data: new Uint8Array(bytes), mediaType: seed.kind === 'image' ? seed.media_type : seed.mime }, false, seed.label)
       else setError('An image from that prompt could not be read back. Attach it again before sending.')
     }
   }
@@ -1240,6 +1272,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const loadPromptDraft = (draft: PromptDraft, restored: Attachment[], verify: Attachment[] = restored) => {
     setText(draft.text)
     textNow.current = draft.text
+    attachmentsNow.current = restored
     setAttachments(restored)
     completion.reset()
     completion.restore(draftReferences(draft.references))
@@ -1327,7 +1360,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const taken = new Set(recalled.map((a) => a.label))
     const kept = savedAttachments.map((a) => {
       if (!taken.has(a.label)) { taken.add(a.label); return a }
-      const label = nextAttachmentLabel(a.media_type, taken)
+      const label = a.label.startsWith('pasted') ? nextPastedLabel(taken) : nextAttachmentLabel(a.media_type, taken)
       taken.add(label)
       return { ...a, label }
     })
@@ -1442,8 +1475,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     try {
       const payload = clipboardAttachments(renderer)
       if (!payload.paths.length && !payload.image) return false
-      if (payload.paths.length) void addFiles(payload.paths)
-      else void addClipboardImage(payload.image!)
+      if (payload.paths.length) void addFiles(payload.paths, true)
+      else void addClipboardImage(payload.image!, true)
       return true
     } catch (error) { setError(problemLine(error, { action: 'paste' })); return false }
   }
@@ -1486,7 +1519,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const group = focusedGroup()
     const allowed = strayAllowed({
       readOnly: !!props.readOnly,
-      paneFocused: getFocusedPaneId() === pane.id,
+      paneFocused: getFocusedPaneId() === hostLeaf(pane.id),
       paneFrozen: pane.frozen,
       chatTabActive: !group || group.group.active === CHAT,
       pageHome: nav.page === 'home',
@@ -1677,7 +1710,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const taken = attachmentsNow.current.map((a) => a.label), renamed = new Map<string, string>()
     const restored = draft.attachments.filter((a) => !attachmentsNow.current.some((b) => b.id === a.id)).map((a) => {
       if (!taken.includes(a.label)) { taken.push(a.label); return a }
-      const label = nextAttachmentLabel(a.media_type, [...taken, ...draft.attachments.map((b) => b.label)])
+      const used = [...taken, ...draft.attachments.map(b => b.label)]
+      const label = a.label.startsWith('pasted') ? nextPastedLabel(used) : nextAttachmentLabel(a.media_type, used)
       taken.push(label); renamed.set(a.label, label)
       return { ...a, label }
     })
@@ -1766,23 +1800,47 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     }
   }, [uploadTo, attachments, props.uploadWaits, props.readOnly])
 
-  const addClipboardImage = async (image: ClipboardImage) => {
+  const insertAttachments = (labels: string[]) => {
+    const source = textNow.current
+    const range = tokenEditor.current?.selection()
+    const change = attachmentInsertion(source, range?.start ?? source.length, range?.end ?? source.length, labels)
+    if (change) edit(change.start, change.end, change.replacement)
+  }
+
+  // A fast rejection can arrive before React commits the optimistic insert.
+  // Revert the native buffer too, otherwise React sees the original value and skips the write.
+  const rollbackAttachment = (label: string) => {
+    const change = removalEdit(textNow.current, '@' + label, null)
+    if (change && edit(change.start, change.end, change.replacement)) return
+    setText(current => withoutAttachment(current, label))
+  }
+
+  const addClipboardImage = async (image: ClipboardImage, paste = false, restoredLabel?: string) => {
     const hash = contentHash(image.data)
-    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([image.name ?? 'This image'])); focusEditor(); return }
-    const verdict = checkBudget(budgetUsage(attachmentsNow.current), { count: 1, bytes: image.data.byteLength })
+    const existing = attachmentsNow.current.find(a => a.hash === hash) ?? pendingUploads.current.get(hash)
+    if (existing) {
+      if (paste) insertAttachments([existing.label])
+      setFeedback(alreadyAttachedText([image.name ?? 'This image']))
+      focusEditor()
+      return
+    }
+    const verdict = checkBudget(budgetUsage(occupied()), { count: 1, bytes: image.data.byteLength })
     if (!verdict.ok) { setError(verdict.reason); focusEditor(); return }
-    pendingHashes.current.add(hash)
+    const name = image.name ?? 'pasted-image.png'
+    const label = reserve(hash, name, image.data.byteLength, image.mediaType, false, restoredLabel)
+    if (paste) insertAttachments([label])
     setUploading((n) => n + 1)
     setError(null)
-    const name = image.name ?? 'pasted-image.png'
     const machine = uploadTo
     try {
       const info = await uploadBytes(name, image.mediaType, image.data, props.currentThreadId, props.uploadMachine)
       // Native images accept data URIs, so previews need no temporary file.
       const path = `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`
-      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
-    } catch (e) { setError(problemLine(e, { action: 'attach the image' })) }
-    finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
+      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label }])
+    } catch (e) {
+      if (paste) rollbackAttachment(label)
+      setError(problemLine(e, { action: 'attach the image' }))
+    } finally { pendingUploads.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
 
   /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
@@ -1799,25 +1857,58 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     finally { setUploading((n) => n - 1); stableFocusEditor() }
   }, [renderer, props.currentThreadId, props.uploadMachine, uploadTo, stableFocusEditor])
 
-  /** A large paste, attached as a text file like a pasted image. A failed upload puts the text back inline: nothing is lost. */
-  const addPastedText = async (paste: LargePaste) => {
+  /** A large paste, attached as a text file like a pasted image. Its `@pastedN` chip takes the paste's place in the draft,
+   *  so it sends at that position and opens the text preview on click. A failed upload puts the text back inline: nothing is lost. */
+  const addPastedText = async (next: string, paste: LargePaste) => {
     const bytes = new TextEncoder().encode(paste.text)
     const hash = contentHash(bytes)
-    const name = pastedTextName(attachmentsNow.current.map((a) => a.name))
-    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); return }
-    pendingHashes.current.add(hash)
+    const name = pastedTextName(occupied().map(a => a.name))
+    const previous = attachmentsNow.current.find(a => a.hash === hash) ?? pendingUploads.current.get(hash)
+    if (previous && !cancelledPastes.current.has(hash)) {
+      // The same text is already attached: point at its chip instead of dropping this paste.
+      const placed = withPasteToken(next, paste, `@${previous.label}`)
+      textNow.current = placed.text
+      noteKeystroke()
+      setText(placed.text)
+      setFeedback(alreadyAttachedText([previous.label]))
+      focusEditor()
+      return
+    }
+    if (pendingUploads.current.has(hash)) {
+      // Still uploading: keep this paste inline rather than losing it or naming a chip that may never land.
+      textNow.current = next
+      noteKeystroke()
+      setText(next)
+      setFeedback(alreadyAttachedText([name]))
+      return
+    }
+    const verdict = checkBudget(budgetUsage(occupied()), { count: 1, bytes: bytes.byteLength })
+    if (!verdict.ok) {
+      textNow.current = next
+      setText(next)
+      setError(verdict.reason)
+      return
+    }
+    const label = reserve(hash, name, bytes.byteLength, 'text/plain', true)
+    const placed = withPasteToken(next, paste, `@${label}`)
+    textNow.current = placed.text
+    noteKeystroke()
+    setText(placed.text)
     setUploading((n) => n + 1)
     setError(null)
-    setPasteNotice({ paste, name, hash })
+    setPasteNotices(list => [...list, { paste, name, hash, edit: placed.edit }])
     const machine = uploadTo
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
-      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label }])
     } catch (e) {
-      setError(problemLine(e, { action: 'attach the pasted text' }))
-      if (!cancelledPastes.current.has(hash)) { setPasteNotice(null); setText((current) => withPasteInline(current, paste)) }
-    } finally { pendingHashes.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
+      if (!cancelledPastes.current.has(hash)) {
+        setError(problemLine(e, { action: 'attach the pasted text' }))
+        dismissPaste(hash)
+        setText((current) => restorePastedText(current, paste, placed.edit))
+      }
+    } finally { pendingUploads.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
   }
 
   /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
@@ -1860,20 +1951,20 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     }
     const bytes = new TextEncoder().encode(markdown)
     const hash = contentHash(bytes)
-    const name = threadSnapshotName(thread, attachmentsNow.current.map((a) => a.name))
-    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); focusEditor(); return }
-    pendingHashes.current.add(hash)
+    const name = threadSnapshotName(thread, occupied().map(a => a.name))
+    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingUploads.current.has(hash)) { setFeedback(alreadyAttachedText([name])); focusEditor(); return }
+    const label = reserve(hash, name, bytes.byteLength, 'text/markdown')
     setUploading((n) => n + 1)
     setError(null)
     const machine = uploadTo
     try {
       const info = await uploadBytes(name, 'text/markdown', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/markdown;base64,${Buffer.from(bytes).toString('base64')}`
-      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label }])
       setFeedback(`Attached a snapshot of “${thread.title || 'Untitled thread'}”`)
     } catch (e) {
       setError(problemLine(e, { action: 'attach the thread snapshot' }))
-    } finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
+    } finally { pendingUploads.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
   dropThreadRef.current = (threadId) => {
     const thread = getState().threads.find((t) => t.id === threadId)
@@ -1883,14 +1974,12 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     else void attachThreadSnapshot(thread)
   }
 
-  /** The inline undo: the file goes away (or never lands) and the text returns to where it was pasted. */
-  const pasteInline = () => {
-    const notice = pasteNotice
-    if (!notice) return
-    cancelledPastes.current.add(notice.hash)
-    setAttachments((list) => list.filter((a) => a.hash !== notice.hash))
-    setPasteNotice(null)
-    setText((current) => withPasteInline(current, notice.paste))
+  /** The inline undo: the file goes away (or never lands) and the text returns to where the paste chip stood. */
+  const finishPaste = (notice: Notice, inline: boolean) => {
+    if (pendingUploads.current.has(notice.hash)) cancelledPastes.current.add(notice.hash)
+    setAttachments(list => list.filter(a => a.hash !== notice.hash))
+    dismissPaste(notice.hash)
+    setText(current => inline ? restorePastedText(current, notice.paste, notice.edit) : withoutAttachment(current, notice.edit.token.slice(1)))
     focusEditor()
   }
 
@@ -1905,7 +1994,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     if (completion.insertFolderChips(folders)) setFeedback(folders.length === 1 ? `Referenced folder ${folders[0]!.split(/[\\/]/).pop() || folders[0]}` : `Referenced ${folders.length} folders`)
   }
 
-  const addFiles = async (picked?: string[]) => {
+  const addFiles = async (picked?: string[], paste = false) => {
     const pickedPaths = picked ?? (await renderer.promptForPaths?.({ files: true, multiple: true, prompt: 'Attach' }))
     if (!pickedPaths?.length) return
     const { folders, files: paths } = partitionDropPaths(pickedPaths, (path) => { try { return statSync(path).isDirectory() } catch { return false } })
@@ -1915,33 +2004,44 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const { fresh, duplicates } = newFiles([...attachmentsNow.current, ...[...pendingPaths.current].map((path) => ({ path }))], paths)
     if (duplicates.length) setFeedback(alreadyAttachedText(duplicates.map((path) => path.split('/').pop() || path)))
     else if (!folders.length) setFeedback(null)
-    if (!fresh.length) { focusEditor(); return }
     // The per-message budget (`attachmentBudget.ts`): files that fit are added, the rest are refused by name.
-    const usage = budgetUsage(attachmentsNow.current)
-    const within: string[] = []
+    const usage = budgetUsage(occupied())
+    const within: { path: string; key: string; label: string }[] = []
     const refused: string[] = []
     let refusal = ''
     for (const path of fresh) {
-      const size = Bun.file(path).size
-      const verdict = checkBudget(usage, { count: 1, bytes: size })
-      if (verdict.ok) { within.push(path); usage.count++; usage.bytes += size }
-      else { refused.push(path.split('/').pop() || path); refusal = verdict.reason }
+      const file = Bun.file(path)
+      const name = path.split(/[\\/]/).pop() || path
+      const verdict = checkBudget(usage, { count: 1, bytes: file.size })
+      if (!verdict.ok) { refused.push(name); refusal = verdict.reason; continue }
+      usage.count++
+      usage.bytes += file.size
+      const key = fileKey(path)
+      const label = reserve(key, name, file.size, uploadMediaType(name, file.type))
+      within.push({ path, key, label })
+      pendingPaths.current.add(path)
     }
-    if (refused.length) setError(`${refusal} Not attached: ${refused.join(', ')}.`)
+    if (paste) {
+      const labels = new Map(attachmentsNow.current.filter(a => a.path && !a.path.startsWith('data:')).map(a => [fileKey(a.path), a.label]))
+      insertAttachments(paths.flatMap(path => {
+        const key = fileKey(path)
+        return labels.get(key) ?? pendingUploads.current.get(key)?.label ?? []
+      }))
+    }
+    if (refused.length) setError(refusal + ' Not attached: ' + refused.join(', ') + '.')
     if (!within.length) { focusEditor(); return }
-    fresh.length = 0
-    fresh.push(...within)
-    for (const path of fresh) pendingPaths.current.add(path)
-    setUploading((n) => n + fresh.length)
+    setUploading(n => n + within.length)
     const machine = uploadTo
-    for (const path of fresh) {
+    for (const { path, key, label } of within) {
       try {
         const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
         // Checked again as it lands: another add may have raced it between this upload and the next render.
-        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
+        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine: info.uploadedTo ?? machine, label }] : list)
       } catch (e) {
+        if (paste) rollbackAttachment(label)
         setError(problemLine(e, { action: `attach ${path.split('/').pop()}` }))
       } finally {
+        pendingUploads.current.delete(key)
         pendingPaths.current.delete(path)
         setUploading((n) => n - 1)
       }
@@ -1999,9 +2099,15 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const tokenReferences = useMemo(
     () => (completion.tokens.length === 0 && attachmentRefs.length === 0
       ? NO_TOKEN_REFS
-      : [...completion.tokens, ...attachmentRefs.map(r => ({ token: r.token, label: r.token.slice(1), icon: tokenIcon('attachment', r.token) }))]),
+      : [...completion.tokens, ...attachmentRefs.map(({ token }) => ({ token, label: token }))]),
     [completion.tokens, attachmentRefs],
   )
+  /** Open the same preview from a draft token or its attachment tile. */
+  const openTokenPreview = useCallback((token: string) => {
+    const label = token.startsWith('@') ? token.slice(1) : token
+    const target = attachments.find((a) => a.label === label)
+    if (target && !target.stale && ((target.path && target.media_type.startsWith('image/')) || isTextAttachment(target.name, target.media_type))) setTextPreviewId(target.id)
+  }, [attachments])
   const footerActionsRef = useRef<ComposerFooterActions>(null as unknown as ComposerFooterActions)
   footerActionsRef.current = {
     addFiles: () => void addFiles(),
@@ -2045,6 +2151,91 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     stop: () => requestStopRef.current(),
   }
 
+  // Reasoning effort from the keyboard (#494): the shipped pair is
+  // Control+Shift+comma / period on every platform, rebindable in
+  // Settings › Keyboard like the other commands. A press steps once
+  // through the picker's range and stops at its ends (the key then passes
+  // through); the draft and focus never move, only the chip changes.
+  // Rapid presses accumulate onto the pending target while a change is
+  // still applying, so each press counts even before the daemon answers.
+  const effortPending = useRef<string | null>(null)
+  const effortApplying = useRef(false)
+  const effortIdentity = `${props.currentThreadId ?? props.draftKey}:${provider?.kind ?? ''}:${provider?.instance ?? ''}:${model ?? ''}`
+  const effortIdentityRef = useRef(effortIdentity)
+  if (effortIdentityRef.current !== effortIdentity) {
+    effortIdentityRef.current = effortIdentity
+    if (!effortApplying.current) effortPending.current = null
+  }
+  const applyEffortPending = async () => {
+    if (effortApplying.current || !props.onModelChange) return
+    effortApplying.current = true
+    setChangingModel(true)
+    const identity = effortIdentity
+    const selector = variantSelector(current, model) ?? model ?? undefined
+    try {
+      while (effortPending.current) {
+        // The thread or model moved under a queued step: it named the old
+        // range, so it drops instead of landing on the new one.
+        if (effortIdentityRef.current !== identity) { effortPending.current = null; break }
+        const want = effortPending.current
+        effortPending.current = null
+        await props.onModelChange(selector, want)
+      }
+    } catch (e) {
+      effortPending.current = null
+      setError(problemLine(e, { action: 'change the model' }))
+    } finally {
+      effortApplying.current = false
+      setChangingModel(false)
+    }
+  }
+  const effortKeyPress = (event: { key?: string | null; keyChar?: string | null; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }): boolean => {
+    let direction: -1 | 1 | null = null
+    let command = ''
+    for (const [id, step] of [['lower-reasoning-effort', -1], ['raise-reasoning-effort', 1]] as const) {
+      const chord = commandChord(id)
+      if (chord && chordMatches(chord, event)) { direction = step; command = id; break }
+    }
+    if (!direction) return false
+    // A shipped default yields to a binding the person made themselves.
+    if (!isCustomized(command) && customChordClaim(event, ['lower-reasoning-effort', 'raise-reasoning-effort'])) return false
+    const nav = getNav()
+    const group = focusedGroup()
+    const focusedId = renderer.getFocusedElementId?.()
+    const ownEditor = focusedId != null && focusedId === editor.current?.id
+    const allowed = effortKeyAllowed({
+      readOnly: !!props.readOnly,
+      paneFocused: getFocusedPaneId() === hostLeaf(pane.id),
+      paneFrozen: pane.frozen,
+      pageHome: nav.page === 'home',
+      settingsOpen: nav.settingsOpen,
+      paletteOpen: nav.paletteOpen,
+      navOverlayOpen: !!(nav.sessions || nav.archived || nav.handoff),
+      overlayOpen: kitOverlayOpen() || navMenuOpen() || navDialogOpen() || pickerMenuOpen() || fullscreenLayerOpen(),
+      chatTabActive: !group || group.group.active === CHAT,
+      terminalFocused: terminalHasFocus(),
+      dockFocused: getActiveRegion() === 'dock' && !ownEditor,
+      editorFocused: editorHasFocus(),
+      cardFocused: cardHasFocus(),
+      otherEditableFocused: (editableHasFocus() || keyboardOwnerFocused(focusedId)) && !ownEditor,
+      composing: !!tokenEditor.current?.selection().composing,
+      canPickModel,
+    })
+    if (!allowed) return false
+    // Another change (the picker) is still applying; the press passes
+    // through rather than queueing a step from a stale value.
+    if (changingModel && !effortApplying.current) return false
+    const range = effortRange({ current, model, effort, fallbackEfforts: status?.supported_efforts, refusals: modeRefusals })
+    const next = stepEffort(range, effortPending.current ?? range.value, direction)
+    if (!next) return false
+    effortPending.current = next
+    void applyEffortPending()
+    return true
+  }
+  const effortKeyPressRef = useRef(effortKeyPress)
+  effortKeyPressRef.current = effortKeyPress
+  useEffect(() => addWindowKeyHandler((event) => effortKeyPressRef.current(event)), [])
+
   const quoteChips = useMemo(() => (
     <QuoteChips
       onSend={() => { void submitLatest.current() }}
@@ -2054,17 +2245,46 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       onRemove={(id) => setQuotes((list) => list.filter((quote) => quote.id !== id))}
     />
   ), [quotes, pane.id])
+  const notices = useMemo(() => pasteNotices.map(notice => ({
+    notice, file: attachments.find(a => a.hash === notice.hash && !a.stale && !moving.has(a.id)),
+  })).filter(({ notice, file }) => file || pendingUploads.current.has(notice.hash)), [pasteNotices, attachments, moving, uploading])
+  const [showAttachments, setShowAttachments] = useState(false)
+  const attachmentCount = attachments.length + uploading
+  useEffect(() => { if (!attachmentCount) setShowAttachments(false) }, [attachmentCount])
+  // Keep standalone drops and expired files visible until they have usable chips.
+  const compactAttachments = useMemo(() => {
+    if (!attachmentCount) return false
+    const tokens = new Set(tokenText(text, tokenReferences).spans.map(span => span.token))
+    return attachments.every(a => !a.stale && tokens.has('@' + a.label))
+  }, [attachmentCount, attachments, text, tokenReferences])
+  const details = !compactAttachments || showAttachments
+  const attachmentToggle = useMemo(() => compactAttachments && <Button variant="ghost" size="sm" testId="attachment-toggle"
+    label={(details ? 'Hide' : 'Manage') + ' attachments (' + attachmentCount + ')'}
+    onClick={() => setShowAttachments(open => !open)}>
+    <Icon source={G.paperclip} size={15} color={t.textSecondary} />
+    <Label size={12} weight={500} color={t.text}>{String(attachmentCount)}</Label>
+  </Button>, [compactAttachments, details, attachmentCount, t])
+  const noticeIds = useMemo(() => new Set(notices.flatMap(n => n.file ? [n.file.id] : [])), [notices])
+  const removeAttachment = useCallback((a: Attachment) => {
+    setAttachments(list => list.filter(item => item.id !== a.id))
+    setText(current => withoutAttachment(current, a.label))
+    stableFocusEditor()
+  }, [stableFocusEditor])
   const attachmentTray = useMemo(() => (
     <Attachments
       items={attachments}
+      noticeIds={noticeIds}
+      collapsed={!details}
       uploading={uploading}
       moving={moving}
-      onRemove={(a) => setAttachments((list) => list.filter((item) => item.id !== a.id))}
+      onRemove={removeAttachment}
       onReattach={reattach}
       onPreviewClose={stableFocusEditor}
       tileNodes={tileNodes.current}
+      textPreviewId={textPreviewId}
+      onTextPreviewId={setTextPreviewId}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment])
 
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
@@ -2153,16 +2373,11 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           </TrayFrame>
         </PanelEnter>
       </PanelPresence>
-      {attachments.length > 0 && (
+      {details && attachments.length > 0 && (
         <div testId="attachment-budget" role="status" aria-label={`Attachments: ${budgetLabel(budgetUsage(attachments))}`} style={{ display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginLeft: 6, marginBottom: 4 }}>
           <Label color={t.textTertiary} size={12} lineHeight={16}>{`Attachments ${budgetLabel(budgetUsage(attachments))}`}</Label>
         </div>
       )}
-      <PanelPresence show={!!pasteNotice}>
-        <PanelEnter>
-          {pasteNotice && <PasteNotice paste={pasteNotice.paste} name={pasteNotice.name} onInline={pasteInline} onKeep={() => { setPasteNotice(null); focusEditor() }} />}
-        </PanelEnter>
-      </PanelPresence>
       <div
         ref={(el) => {
           card.current = el
@@ -2193,7 +2408,20 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
         <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           {quoteChips}
-          {attachmentTray}
+          {!details && attachments.length > 0 && <AttachmentStrip items={inPromptOrder(text, attachments).map(a => ({
+            remove: () => removeAttachment(a),
+            label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
+            open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
+          }))} />}
+          {/* Four compact rows. Larger batches scroll independently of the editor. */}
+          <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
+            {details && notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
+              onPreview={file ? () => setTextPreviewId(file.id) : undefined}
+              onInline={() => finishPaste(notice, true)}
+              onKeep={() => { dismissPaste(notice.hash); focusEditor() }}
+              onRemove={() => finishPaste(notice, false)} />)}
+            {attachmentTray}
+          </div>
           <div style={{ position: 'relative', display: 'flex' }}>
             {/* GPUIX paints its own placeholder in a fixed grey; this one is the kit's muted × 40%. */}
             {!text && (
@@ -2215,12 +2443,13 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
               onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
               testId="composer"
               autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
-              onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}
+              onFocus={() => { if (!pane.frozen) { focusPane(pane.id); noteRegionFocus('composer') } }}
               value={text}
               readOnly={props.readOnly || (!!props.launch && sending)}
               minRows={MIN_ROWS}
               maxRows={maxRows}
               onClick={readSelection}
+              onTokenClick={openTokenPreview}
               onChange={(e) => {
                 const selection = readSelection()
                 setFeedback(pastePending.current ? 'Pasted text' : null)
@@ -2236,11 +2465,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                   // when both apply, and IME composition text is never converted.
                   const large = !hit && !selection?.composing ? scanLargePaste(next, inserted) : null
                   if (large) {
-                    const kept = withoutPaste(next, large)
-                    textNow.current = kept
-                    noteKeystroke()
-                    setText(kept)
-                    void addPastedText(large)
+                    setFeedback(null)
+                    void addPastedText(next, large)
                   } else {
                     // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
                     const links = !selection?.composing && inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
@@ -2359,6 +2585,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
         <ComposerFooter
           empty={empty}
           readOnly={!!props.readOnly}
+          attachmentToggle={attachmentToggle}
           stashCount={stashEntries.length}
           stashOpen={stashOpen}
           machines={machines}
@@ -2440,6 +2667,7 @@ interface ComposerFooterActions {
 const ComposerFooter = memo(function ComposerFooter({
   empty,
   readOnly,
+  attachmentToggle,
   stashCount,
   stashOpen,
   machines,
@@ -2488,6 +2716,7 @@ const ComposerFooter = memo(function ComposerFooter({
 }: {
   empty: boolean
   readOnly: boolean
+  attachmentToggle?: ReactNode
   stashCount: number
   stashOpen: boolean
   machines: ReturnType<typeof useMachines>
@@ -2580,6 +2809,7 @@ const ComposerFooter = memo(function ComposerFooter({
           <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.stash} motion="stashList" active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
           {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
         </div>
+        {attachmentToggle}
         <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
         {interactionMode !== undefined && (
           <InteractionPicker locked={lockMode} mode={interactionMode} onChange={(m) => actionsRef.current.changeInteractionMode(m)} />
@@ -2740,7 +2970,7 @@ function RoundButton({ children, motion, disabled, inactive, onClick, onMouseEnt
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach }: { items: Attachment[]; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void }) {
+export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void }) {
   const t = useTheme()
   const g = useGlass()
   const renderer = useGpuixRequired()
@@ -2767,19 +2997,23 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
     return !!box && e.x !== undefined && e.y !== undefined && e.x >= box.x && e.x < box.x + box.width && e.y >= box.y && e.y < box.y + box.height
   }
   const openPreview = (id: string, from: MorphSource | null) => setExpanded({ id, from })
-  // A text attachment's card opens its text preview; the × still only removes (the same guard as image tiles).
-  const [textPreviewId, setTextPreviewId] = useState<string | null>(null)
-  const textPreview = textPreviewId ? items.find(a => a.id === textPreviewId) : undefined
-  useEffect(() => { if (textPreviewId && !textPreview) setTextPreviewId(null) }, [textPreviewId, textPreview])
+  // A text attachment's card or inline chip opens its text preview; the × still only removes (the same guard as image tiles).
+  const [ownTextPreviewId, setOwnTextPreviewId] = useState<string | null>(null)
+  const previewId = textPreviewId !== undefined ? textPreviewId : ownTextPreviewId
+  const setPreviewId = onTextPreviewId ?? setOwnTextPreviewId
+  const textPreview = previewId ? items.find(a => a.id === previewId) : undefined
+  useEffect(() => { if (previewId && !textPreview) setPreviewId(null) }, [previewId, textPreview, setPreviewId])
   const away = expanded?.from && PATCHED_NATIVE && !REDUCED_MOTION ? expanded.id : null
   const elevated = t.v('--color-background-elevated-secondary')
   // Only the ✕ removal leaves with an exit; sending clears the tray at once.
   const removed = useRef(new Set<string>())
-  const [entries, gone] = useLeavingList(items, (id) => removed.current.delete(id))
+  const tilesToShow = useMemo(() => noticeIds?.size ? items.filter(a => !noticeIds.has(a.id)) : items, [items, noticeIds])
+  const [entries, gone] = useLeavingList(tilesToShow, (id) => removed.current.delete(id))
   const remove = (a: Attachment) => { removed.current.add(a.id); onRemove(a) }
-  if (!entries.length && uploading <= 0) return null
+  if ((collapsed || (!entries.length && uploading <= 0)) && !textPreview) return null
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 6, marginLeft: -6, marginRight: -6, marginTop: -4, marginBottom: 8 }}>
+    <>
+    {!collapsed && <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, flexShrink: 0, marginBottom: 8 }}>
       {entries.map(({ item: a, leaving }) => (
         // `t-pop` on each tile (`Composer.tsx:1147`); removing one shrinks and fades it out (the neighbours close up after).
         <Presence key={a.id} show={!leaving} exit={{ to: { opacity: 0, scale: 0.85 }, duration: 0.15 }} onGone={() => gone(a.id)} style={{ flexShrink: 0 }}>
@@ -2808,8 +3042,8 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 role: 'button',
                 tabIndex: 0,
                 'aria-label': `Preview ${a.name}`,
-                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setTextPreviewId(a.id) },
-                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setTextPreviewId(a.id) },
+                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setPreviewId(a.id) },
+                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setPreviewId(a.id) },
               } : {})}
               style={{
                 position: 'relative',
@@ -2863,8 +3097,9 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
         </div>
       )}
       {open && expanded && <ImageViewer key={open.id} testId="attachment-lightbox" src={open.path} label={open.name} from={expanded.from} source={() => tileSource(open.id)} onClose={() => { setExpanded(null); onPreviewClose?.() }} />}
-      {textPreview && <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id} name={textPreview.name} size={textPreview.size} machineId={textPreview.machine || undefined} onClose={() => { setTextPreviewId(null); onPreviewClose?.() }} />}
-    </div>
+    </div>}
+      {textPreview?.media_type.startsWith('image/') ? <ImageViewer testId="attachment-lightbox" src={textPreview.path} label={textPreview.name} from={null} source={() => tileSource(textPreview.id)} onClose={() => { setPreviewId(null); onPreviewClose?.() }} /> : textPreview && <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id} name={textPreview.name} size={textPreview.size} machineId={textPreview.machine || undefined} onClose={() => { setPreviewId(null); onPreviewClose?.() }} />}
+    </>
   )
 }
 

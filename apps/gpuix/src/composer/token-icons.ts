@@ -3,7 +3,11 @@ import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import type { InlineTokenKind } from '@/lib/inlineTokenLabel'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
 import { T } from '../transcript/glyphs.ts'
+import type { Theme } from '../theme.ts'
 import { G } from './glyphs.ts'
+
+// The standard light-theme yellow is too pale for small text on a tinted background.
+export const pasteInk = (t: Theme) => t.variant === 'dark' ? t.v('--color-accent-yellow') : '#854600'
 
 export function tokenIcon(kind: InlineTokenKind, token: string): string {
   switch (kind) {

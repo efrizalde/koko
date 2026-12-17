@@ -206,9 +206,9 @@ export const ToolWorkRow = memo(function ToolWorkRow({
       <WorkLine
         glyph={
           block.isError ? (
-            <Icon name="xmark" size={13} color={colors.negative} />
+            <Icon name="xmark.circle.fill" size={13} color={colors.negative} />
           ) : block.complete ? (
-            <Icon name="checkmark" size={13} color={colors.muted} />
+            <Icon name="checkmark.circle.fill" size={13} color={colors.muted} />
           ) : (
             <StatusGlyph phase="working" size={14} animated />
           )

@@ -141,7 +141,7 @@ export function SecretRequestLine({ input, decision }: { input: SecretRequestInp
   const parts = secretOutcomeLine(input, decision);
   return (
     <View style={[styles.line, { gap: 8, paddingVertical: 8 }]} accessibilityLabel={secretPartsText(parts)}>
-      <Icon name={saved ? "checkmark.circle" : "key"} size={14} color={saved ? colors.positive : colors.secondary} />
+      <Icon name={saved ? "checkmark.circle.fill" : "key"} size={14} color={saved ? colors.positive : colors.secondary} />
       <View style={{ flex: 1 }}>
         <SecretText parts={parts} />
       </View>

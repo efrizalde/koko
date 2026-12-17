@@ -71,17 +71,17 @@ export function AttachmentTextPreview({ assetId, name, size, machineId, onClose 
   const truncated = loaded?.preview.kind === 'text' && loaded.preview.truncated
   return (
     <Dialog width={720} onClose={onClose} testId="attachment-text-preview">
-      <DialogHeader title={name} description={formatBytes(size)} onClose={onClose} />
+      <DialogHeader title={name} onClose={onClose} />
       {loaded?.preview.kind === 'text' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16 }}>
-          <Label color={muted(t)} style={{ flexGrow: 1 }}>{truncated ? truncatedNote(loaded.shownBytes, loaded.totalSize) : ''}</Label>
+          <Label color={muted(t)} style={{ flexGrow: 1 }}>{truncated ? truncatedNote(loaded.shownBytes, loaded.totalSize) : formatBytes(size)}</Label>
           <CopyPreview text={text} />
         </div>
       )}
       {loaded?.preview.kind === 'text' ? (
-        <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
+        <virtual-list style={{ height: 480, backgroundColor: t.codeSurface }} estimatedItemHeight={300} overdraw={240}>
           {chunks.map((chunk, i) => (
-            <div key={i} style={{ padding: 16 }}>
+            <div key={i} style={{ paddingLeft: 16, paddingRight: 16, paddingTop: i === 0 ? 12 : 0, paddingBottom: i === chunks.length - 1 ? 12 : 0 }}>
               <CodeChunk text={chunk} wrap={true} />
             </div>
           ))}

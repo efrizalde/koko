@@ -16,7 +16,7 @@
 import { useNav } from '../nav/store.ts'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import type { QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { QueueHold, QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
 import { stoppableSubagents, subagentCounts, subagentDetail, subagentSpan, subagentThreadPhase, subagentTypeLabel, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { AttentionDot, Icon } from '../icons.tsx'
@@ -24,7 +24,8 @@ import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
 import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, steerQueued, useComposer } from '../composer/store.ts'
+import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, steerQueued, useComposer } from '../composer/store.ts'
+import { queueHoldLabel } from '../../../../packages/koko-client/src/queueHold.ts'
 import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -69,14 +70,17 @@ export interface TrayData {
   tasks: readonly RuntimeTask[]
   helpers: readonly Thread[]
   queued: readonly QueuedMessage[]
+  /** The queue's pause, when the daemon holds it after a stopped, failed, or limited turn. */
+  queuedHold?: QueueHold | null
 }
 
-export function trayCounts({ subagents, tasks, helpers, queued }: Omit<TrayData, 'threadId'>): TrayCounts {
+export function trayCounts({ subagents, tasks, helpers, queued, queuedHold }: Omit<TrayData, 'threadId'>): TrayCounts {
   return {
     subagents: subagentCounts(subagents.map(subagentThreadPhase)),
     tasks: tasks.length,
     helpers: { total: helpers.length, working: helpers.filter(c => c.status === 'running').length, approval: helpers.filter(c => c.status === 'awaiting-approval').length },
     queued: queued.length,
+    queuedPaused: !!queuedHold && queued.length > 0,
   }
 }
 
@@ -105,7 +109,7 @@ export const ComposerTray = memo(function ComposerTray({ data, divided = false }
     </div>
   )
 }, (a, b) => a.divided === b.divided && a.data.threadId === b.data.threadId && a.data.subagents === b.data.subagents
-  && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued)
+  && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued && a.data.queuedHold === b.data.queuedHold)
 
 function TrayHeader({ counts, subagents, tasks, open, onToggle }: { counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void }) {
   const t = useTheme()
@@ -223,7 +227,7 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
   const sections = all.filter(section => section.rows.length > 0)
   const freshSections = useFreshIds(sections.map(section => ({ id: section.key })))
   const label = (section: Section, first: boolean) => {
-    const node = <TrayLabel section={section.key} first={first} />
+    const node = <TrayLabel section={section.key} first={first} threadId={threadId} hold={section.key === 'queued' ? data.queuedHold : null} />
     // A section that appears rises in with its first row; one whose last row leaves closes up with it.
     return section.leaving ? <Leave key={`label-${section.key}`} height={labelHeight(first)} onDone={() => {}}>{node}</Leave>
       : <Rise key={`label-${section.key}`} kind="row" play={freshSections(section.key)}>{node}</Rise>
@@ -273,13 +277,26 @@ export function peekHeight(items: readonly { key: string; height: number }[], ta
   return best
 }
 
-/** A section's label; the subagents' stem starts under it, in the icon column, and runs on into the first row. */
-function TrayLabel({ section, first }: { section: SectionKey; first: boolean }) {
+/** A section's label; the subagents' stem starts under it, in the icon column, and runs on into the first row.
+ * A paused queue's label carries the pause and its one Resume control, in
+ * place of the plain "Queued" name the summary already said. */
+function TrayLabel({ section, first, threadId, hold }: { section: SectionKey; first: boolean; threadId: string; hold?: QueueHold | null }) {
+  const t = useTheme()
   const shape = useMemo<TreeShape | null>(() => {
     if (section !== 'subagents') return null
     const top = first ? SECTION_LABEL.firstTop : SECTION_LABEL.top
     return { anchor: top + SECTION_LABEL.line / 2, below: { x: STEM - BODY_PAD, from: top + SECTION_LABEL.line } }
   }, [section, first])
+  if (section === 'queued' && hold) {
+    const resume = () => void resumeQueued(threadId, hold).catch(e => reportError('Unable to resume the queued messages', e))
+    return (
+      <div testId="composer-tray-label-queued" style={{ display: 'flex', alignItems: 'center', gap: 8, height: labelHeight(first), paddingLeft: ROW_PAD, paddingRight: 2, minWidth: 0 }}>
+        <Label color={t.warning} size={13} weight={500} truncate>{queueHoldLabel(hold.reason)}</Label>
+        <div style={{ flexGrow: 1 }} />
+        <Button testId="queued-resume" variant="ghost" size="sm" onClick={resume}>Resume</Button>
+      </div>
+    )
+  }
   return (
     <div testId={`composer-tray-label-${section}`} style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
       <SectionLabel first={first} inset={ROW_PAD}>{SECTION_NAME[section]}</SectionLabel>

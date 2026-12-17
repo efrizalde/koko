@@ -10,7 +10,14 @@
 // a newer version still surfaces; dismissing the toast only hides it for
 // the session. The settings page always shows the pending update.
 // The packaged daemon is restarted by the shell on the next launch because its
-// version no longer matches (`shell/daemon.ts`).
+// version no longer matches (`shell/daemon.ts`), so an install the person
+// asked for first drains that daemon (`daemon.drain`, issue #305): admission
+// closes, in-flight work gets the daemon's bounded wait to finish, and a
+// deferred or cancelled drain leaves the verified download cached and names
+// what is still running instead of restarting into it. A settled drain keeps
+// admission closed for the swap; a failed swap cancels it so the daemon
+// takes new work again. No local connection yet, or a daemon too old to
+// drain, installs as before.
 //
 // What Tauri's updater did natively is done here: fetch `latest.json`, pick
 // this build's platform entry, download it, verify the minisign signature
@@ -85,7 +92,7 @@ import { quitOtherWindows } from '../windows/registry.ts'
 import { appImageName, imageDirWritable, linuxInstall, packageCommand } from './linuxPackage.ts'
 import { installedWindowsFolder } from './windowsInstall.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
-import { APP_UPDATE_REQUESTED_NOTIFICATION, type AppUpdateRequestedNotification, type AppUpdaterReportParams, type DaemonActivity } from '../../../../packages/koko-client/src/types.ts'
+import { APP_UPDATE_REQUESTED_NOTIFICATION, type AppUpdateRequestedNotification, type AppUpdaterReportParams, type DaemonActivity, type DaemonDrainBlocker, type DaemonDrainCategory } from '../../../../packages/koko-client/src/types.ts'
 import { sinceUserInput } from './userInput.ts'
 
 const run = promisify(execFile)
@@ -143,6 +150,8 @@ let dismissedInSession: string | null = null
 /** The verified download kept for the offered version; `apply` swaps it in and restarts. */
 let cached: { version: string; url: string; signature: string; apply: () => Promise<void> } | null = null
 const cacheMatches = (update: Pending) => cached?.version === update.version && cached.url === update.entry.url && cached.signature === update.entry.signature ? cached : null
+/** This window's connection to this machine's daemon, told on every (re)connect (`takeUpdateRequests`); an install drains it before the swap. */
+let localDaemon: Pick<KokoClient, 'call'> | null = null
 
 /** The `.app` this process runs from, or null outside a packaged build. */
 export function appBundle(execPath = process.execPath): string | null {
@@ -522,14 +531,63 @@ async function prepareInstall(update: Pending, onProgress: (progress: number | n
   }
 }
 
+const DRAIN_LABELS: Record<DaemonDrainCategory, [string, string]> = {
+  turns: ['turn', 'turns'],
+  queue_writes: ['queued follow-up', 'queued follow-ups'],
+  interactions: ['request waiting for you', 'requests waiting for you'],
+  scheduler: ['schedule run starting', 'schedule runs starting'],
+  terminals: ['terminal', 'terminals'],
+  background: ['background task', 'background tasks'],
+  remote: ['delivery to another machine in flight', 'deliveries to other machines in flight'],
+}
+
+/** What still holds a restart back, in words: `2 turns, 1 terminal`. A category the daemon could not read is unknown, never zero. */
+export function drainBlockersText(blockers: DaemonDrainBlocker[]): string {
+  const parts = blockers
+    .filter(blocker => blocker.count !== 0)
+    .map(blocker => {
+      const [one, many] = DRAIN_LABELS[blocker.category]
+      return blocker.count == null ? `${many} (unknown)` : `${blocker.count} ${blocker.count === 1 ? one : many}`
+    })
+  return parts.length ? parts.join(', ') : 'work that could not be read'
+}
+
+/**
+ * Drain this machine's daemon before the swap (issue #305), waiting the daemon's own bounded default.
+ * Resolves true when admission stays closed for the restart, false when there is nothing to drain
+ * (no local connection yet, or a daemon too old to know the method). A deferred or cancelled drain,
+ * and a drain that could not be checked at all, refuse the install with the blocker report: the
+ * verified download stays cached and the same Install control retries once the work finishes.
+ */
+export async function drainBeforeUpdate(client: Pick<KokoClient, 'call'> | null = localDaemon): Promise<boolean> {
+  if (!client) return false
+  let report
+  try {
+    report = await client.call('daemon.drain', { reason: 'an update' })
+  } catch (error) {
+    if (/method not found|-32601|unknown method/i.test(errorMessage(error))) return false
+    throw Error('Koko could not check the work running on this machine, so the update waited. Try again in a moment.')
+  }
+  if (report.settled) return true
+  const blockers = drainBlockersText(report.blockers)
+  throw Error(report.cancelled
+    ? `Someone is using Koko on this machine (${blockers}), so the update waited. Try again when that work finishes.`
+    : `Work is still running on this machine (${blockers}), so the update waited. Try again when it finishes.`)
+}
+
 async function runUpdateInstall(update: Pending) {
   set({ phase: 'installing', error: null, errorKind: null, ...(cacheMatches(update) ? { progress: null } : {}) })
+  let drained = false
   try {
     const apply = await ensurePrepared(update, { silentFailure: true })
     if (!apply) throw Error('The update could not be downloaded. Try again.')
     set({ progress: null })
+    drained = await drainBeforeUpdate()
     await apply()
   } catch (error) {
+    // A settled drain closed admission for a swap that did not happen: reopen it, or the daemon
+    // would refuse every new message until it restarts. Best effort; the install error is the news.
+    if (drained) await localDaemon?.call('daemon.drain_cancel', {}).catch(() => {})
     set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' })
     void import('../shell/toasts.tsx').then(({ toast }) => toast.error('Unable to install the update', { description: describe(error) }))
   }
@@ -817,6 +875,7 @@ function askToRestart(version: string): RestartPrompt {
  * (re)connect: the daemon forgets a window when its connection closes. An older daemon has no such method.
  */
 export function takeUpdateRequests(client: UpdaterClient) {
+  localDaemon = client
   if (!listening.has(client)) {
     listening.add(client)
     client.onNotification(APP_UPDATE_REQUESTED_NOTIFICATION, (params) => {
