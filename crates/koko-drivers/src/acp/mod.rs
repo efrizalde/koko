@@ -413,7 +413,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
         let identity =
             self.tool_identity(&fields.kind.unwrap_or(ToolKind::Other), &title, request.tool_call.meta.as_ref(), fields.raw_input.as_ref());
         let raw = identity.mcp_arguments.or_else(|| fields.raw_input.clone());
-        let input = json!({ "title": title, "raw": raw, "locations": fields.locations, "options": option_list(&request.options) });
+        // The typed kind rides along: the tool name can be the agent's own
+        // title or meta name, so the daemon's Plan gate classifies a
+        // read-only request by this, never by the name's wording.
+        let kind = fields.kind.and_then(|kind| serde_json::to_value(kind).ok());
+        let input = json!({ "title": title, "raw": raw, "locations": fields.locations, "options": option_list(&request.options), "koko_tool_kind": kind });
         PermissionCard { tool_name: identity.name, input, summary: card_summary(fields, cwd) }
     }
     /// The response to the user's decision on a card (`None`: unanswered), and a notice to show with it.
@@ -535,6 +539,11 @@ struct Shared {
     /// leaving Plan restores the permission mode. A native plan selected
     /// any other way is not Koko's to undo.
     native_plan_by_koko: std::sync::Mutex<bool>,
+    /// The current turn is a Koko Plan turn, native plan mode or not: the
+    /// daemon gate decides every permission request in it (a read asks
+    /// once, a mutation is refused), so `auto_permission` must not answer
+    /// first, whatever the permission mode.
+    plan_turn: std::sync::Mutex<bool>,
     cwd: PathBuf,
     config: std::sync::Mutex<Config>,
     activity: std::sync::Mutex<turn::Activity>,
@@ -553,6 +562,7 @@ impl Shared {
             pending: Mutex::new(HashMap::new()),
             mode: std::sync::Mutex::new(mode),
             native_plan_by_koko: std::sync::Mutex::new(false),
+            plan_turn: std::sync::Mutex::new(false),
             cwd,
             config: std::sync::Mutex::new(Config::default()),
             activity: std::sync::Mutex::new(turn::Activity::new()),
@@ -1206,7 +1216,8 @@ impl<F: AcpFlavor> Connection<F> {
                         Ok(())
                     });
                 }
-                if let Some(response) = flavor.auto_permission(shared.mode(), &req, &shared.cwd) {
+                let plan_turn = *shared.plan_turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !plan_turn && let Some(response) = flavor.auto_permission(shared.mode(), &req, &shared.cwd) {
                     return responder.respond(response);
                 }
                 let card = flavor.permission_card(&req, &shared.cwd);
@@ -1684,17 +1695,26 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
 
     async fn set_interaction_mode(&self, mode: InteractionMode) -> Result<()> {
         let modes = self.shared.lock_config().modes.clone();
-        let Some(plan_id) = self.flavor.native_plan_mode(modes.as_ref()) else { return Ok(()) };
+        let plan_id = self.flavor.native_plan_mode(modes.as_ref());
         let permission = *self.shared.mode.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let by_koko = *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if mode == InteractionMode::Plan {
-            if by_koko {
-                return Ok(());
+            // Select the native plan mode when the session advertises one;
+            // the Plan turn is recorded either way, so the daemon gate, not
+            // `auto_permission`, decides this turn's permission requests.
+            if let Some(plan_id) = plan_id
+                && !by_koko
+            {
+                self.request(|reply| SessionCommand::SetMode { mode: permission, id: plan_id, reply }).await?;
+                *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
             }
-            self.request(|reply| SessionCommand::SetMode { mode: permission, id: plan_id, reply }).await?;
-            *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+            *self.shared.plan_turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
             return Ok(());
         }
+        *self.shared.plan_turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        // Leaving Plan restores the permission mode only when Koko selected
+        // the native plan; one the person selected independently is theirs
+        // to keep, and this turn simply stops being a Plan turn.
         if !by_koko {
             return Ok(());
         }
