@@ -41,6 +41,7 @@ import { toast } from '../shell/toasts.tsx'
 import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from './DiffComments.tsx'
+import { CommitHistory } from './CommitHistory.tsx'
 import { revalidateDiffComments, staleDiffComments } from './diffCommentQueue.ts'
 import { firstChangedLine } from './diffComments.ts'
 
@@ -67,7 +68,7 @@ export function diffSourceKey(source: DiffSource): string {
 }
 
 /** What each source includes, in one line under the picker. */
-function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], commits: GitLogEntry[], diffSource?: DiffSource | null): string {
+function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], diffSource?: DiffSource | null): string {
   switch (source.kind) {
     case 'thread': return 'Thread changes — everything since this thread started'
     case 'turn': {
@@ -81,10 +82,7 @@ function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpo
       const mergeBase = diff && diffSource?.kind === 'branch' && (diffSource.base ?? null) === (source.base ?? null) ? `merge-base ${diff.from.slice(0, 7)}` : 'merge-base'
       return `Branch against ${base} — ${mergeBase} to working tree`
     }
-    case 'commit': {
-      const commit = commits.find((c) => c.hash === source.commit)
-      return commit ? `${commit.hash.slice(0, 7)} ${commit.subject} — that commit against its parent` : 'One commit against its parent'
-    }
+    case 'commit': return 'One commit against its parent'
   }
 }
 
@@ -98,7 +96,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   }
   const [source, setSource] = useState<DiffSource>({ kind: 'thread' })
   const [turns, setTurns] = useState<Checkpoint[]>([])
-  const [commits, setCommits] = useState<GitLogEntry[]>([])
+  const [selectedCommit, setSelectedCommit] = useState('')
   const [bases, setBases] = useState<BranchInfo[]>([])
   const [branchBase, setBranchBase] = useState<string | null>(null)
   const [copying, setCopying] = useState(false)
@@ -128,23 +126,11 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     return () => { current = false }
   }, [thread.id, generation, live])
   useEffect(() => {
-    if (source.kind !== 'commit' || commits.length) return
-    const client = threadClientOrNull(thread.id)
-    if (!client) return
-    let current = true
-    void client.call('git.log', { thread_id: thread.id, limit: 30 }).then((result) => { if (current) setCommits(result.commits) }, (e) => { if (current) setError(e ?? new Error('Unknown failure')) })
-    return () => { current = false }
-  }, [thread.id, source.kind, commits.length])
-  useEffect(() => {
     if (source.kind !== 'branch' || bases.length) return
     let current = true
     void callThread(thread.id, 'git.branches', { project_id: thread.project_id, include_remote: true }).then((result) => { if (current) setBases(result.branches) }, () => { /* the automatic base still works without candidates */ })
     return () => { current = false }
   }, [thread.id, thread.project_id, source.kind, bases.length])
-  // Picking Commit before the log loads starts on the newest commit once it arrives.
-  useEffect(() => {
-    if (source.kind === 'commit' && !source.commit && commits[0]) setSource({ kind: 'commit', commit: commits[0].hash })
-  }, [source, commits])
   // ⌘⇧C (#332): a commit or turn source's SHA is this surface's reference; other sources have none here
   // (a single-file diff tab's path comes from the tab itself).
   useEffect(() => {
@@ -297,11 +283,16 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const pickSource = (kind: string) => {
     setFindPatches(new Map())
     if (kind === 'turn') setSource({ kind: 'turn', turn_id: turns.at(-1)?.turn_id ?? '' })
-    else if (kind === 'commit') setSource({ kind: 'commit', commit: commits[0]?.hash ?? '' })
+    else if (kind === 'commit') setSource({ kind: 'commit', commit: selectedCommit })
     else if (kind === 'branch') setSource({ kind: 'branch', base: branchBase })
     else setSource({ kind } as DiffSource)
   }
   const pickBase = (base: string | null) => { setFindPatches(new Map()); setBranchBase(base); setSource({ kind: 'branch', base }) }
+  const pickCommit = useCallback((commit: GitLogEntry) => {
+    setFindPatches(new Map())
+    setSelectedCommit(commit.hash)
+    setSource({ kind: 'commit', commit: commit.hash })
+  }, [])
   // Copy the whole source as one patch. The verdict refuses truncated or
   // binary diffs outright: a partial patch that silently drops hunks is
   // worse than none.
@@ -405,16 +396,13 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         </Menu>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, commits, diffSource)}</Label>
+        <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, diffSource)}</Label>
         {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
           {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
         </Menu>}
         {source.kind === 'branch' && <Menu align="end" minWidth={260} testId="diff-base-menu" trigger={() => <Button size="sm" variant="ghost">{`Base: ${source.base ?? diff?.base ?? 'automatic'}`}</Button>}>
           <MenuItem id="base-automatic" label={`Automatic${diff?.base && !source.base ? ` · ${diff.base}` : ''}`} checked={!source.base} onSelect={() => pickBase(null)} />
           {bases.filter((branch) => !branch.is_current).slice(0, 30).map((branch) => <MenuItem key={branch.name} id={`base-${branch.name}`} label={branch.name} checked={source.base === branch.name} onSelect={() => pickBase(branch.name)} />)}
-        </Menu>}
-        {source.kind === 'commit' && commits.length > 0 && <Menu align="end" minWidth={320} testId="diff-commit-menu" trigger={() => <Button size="sm" variant="ghost">Choose commit</Button>}>
-          {commits.map((commit) => <MenuItem key={commit.hash} id={`commit-${commit.hash}`} label={`${commit.hash.slice(0, 7)} ${commit.subject}`} checked={source.commit === commit.hash} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'commit', commit: commit.hash }) }} />)}
         </Menu>}
       </div>
       {group && repoNames.length > 1 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -426,9 +414,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         {searching && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{`${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`}</Label>}
       </div>}
     </div>}
+    {!path && source.kind === 'commit' && <div style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 4, flexShrink: 0 }}>
+      <CommitHistory threadId={thread.id} selected={source.commit} onSelect={pickCommit} refreshKey={generation} height={mode === 'list' ? 220 : 264} />
+    </div>}
     {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn — these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, commits, diffSource)}.`}</Label></div> : null : <>
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
         <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{`${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>

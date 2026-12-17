@@ -3532,6 +3532,9 @@ export interface ThreadsDiffParams {
 export interface GitLogParams {
   thread_id: ThreadId;
   limit?: number;
+  offset?: number;
+  all_branches?: boolean;
+  query?: string;
 }
 
 export interface GitLogEntry {
@@ -3539,11 +3542,21 @@ export interface GitLogEntry {
   author: string;
   date: string;
   subject: string;
+  parents?: string[];
+  refs?: string[];
+  message?: string;
+  lane?: number;
+  incoming?: number[];
+  through?: number[];
+  outgoing?: number[];
+  lane_count?: number;
+  is_head?: boolean;
 }
 
 export interface GitLogResult {
   commits: GitLogEntry[];
   branch?: string | null;
+  has_more?: boolean;
 }
 
 /** How a rewind treated the provider conversation, for honest labeling. */

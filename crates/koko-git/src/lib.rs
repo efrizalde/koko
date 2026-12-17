@@ -10,6 +10,7 @@
 //! and kept when a snapshot is restored.
 
 pub mod generated;
+pub mod history;
 mod legacy_encoding;
 
 /// Legacy text decoding shared by diffs and the file pane (#167).
@@ -438,13 +439,19 @@ pub struct WorkingDiffFile {
 }
 
 /// One commit of `git log`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogEntry {
     pub hash: String,
     pub author: String,
     /// Author date, strict ISO 8601.
     pub date: String,
     pub subject: String,
+    /// Parent hashes, first parent first; empty for a root commit.
+    pub parents: Vec<String>,
+    /// Branch, remote, and tag labels pointing at this commit (`tag: v1` keeps its prefix).
+    pub refs: Vec<String>,
+    /// The full commit message; empty when the caller only asked for the subject.
+    pub message: String,
 }
 
 /// One path of a `--name-status -M` listing.
@@ -1712,6 +1719,7 @@ impl Repo {
                     author: fields.next()?.to_string(),
                     date: fields.next()?.to_string(),
                     subject: fields.next().unwrap_or("").to_string(),
+                    ..Default::default()
                 })
             })
             .collect())
@@ -1740,6 +1748,7 @@ impl Repo {
                 author: author.to_string(),
                 date: date.to_string(),
                 subject: fields.next().unwrap_or("").to_string(),
+                ..Default::default()
             };
             entries.push(LogEntryWithFiles { entry, files: parse_name_status(files) });
         }

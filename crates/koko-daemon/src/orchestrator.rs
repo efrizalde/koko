@@ -14,7 +14,7 @@ use koko_drivers::{
     AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors,
 };
 use koko_git::{Repo, RepoState, checkpoint_ref};
-use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogResult};
+use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogParams, GitLogResult};
 use koko_protocol::*;
 use koko_store::{Store, TurnUsageRow};
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -6723,21 +6723,44 @@ impl Orchestrator {
         Ok(diff)
     }
 
-    /// The newest commits of a thread's branch, for the diff source picker.
-    pub async fn git_log(&self, thread_id: ThreadId, limit: Option<u32>) -> Result<GitLogResult> {
-        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+    /// One page of a thread's commit history for the desktop graph:
+    /// branch lanes, refs, and search, read-only. Paging and search run
+    /// over a streamed walk, so a large repository never loads whole.
+    pub async fn git_log(&self, params: GitLogParams) -> Result<GitLogResult> {
+        let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         let repo = Repo::new(&thread.cwd);
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        let limit = limit.unwrap_or(30).clamp(1, 200) as usize;
-        let (entries, branch) = tokio::try_join!(repo.log(limit), async { Ok::<_, anyhow::Error>(repo.current_branch().await) })?;
+        let limit = params.limit.unwrap_or(30).clamp(1, 1000) as usize;
+        let offset = params.offset.unwrap_or(0).min(1_000_000) as usize;
+        let query: String = params.query.as_deref().unwrap_or("").trim().chars().take(200).collect();
+        let (page, branch) = tokio::try_join!(repo.history(limit, offset, params.all_branches, &query), async {
+            Ok::<_, anyhow::Error>(repo.current_branch().await)
+        })?;
+        let lanes = |values: Vec<usize>| values.into_iter().map(|lane| lane as u32).collect();
         Ok(GitLogResult {
-            commits: entries
+            commits: page
+                .entries
                 .into_iter()
-                .map(|e| GitLogEntry { hash: e.hash, author: e.author, date: e.date, subject: e.subject })
+                .map(|row| GitLogEntry {
+                    hash: row.entry.hash,
+                    author: row.entry.author,
+                    date: row.entry.date,
+                    subject: row.entry.subject,
+                    parents: row.entry.parents,
+                    refs: row.entry.refs,
+                    message: row.entry.message,
+                    lane: row.lane as u32,
+                    incoming: lanes(row.incoming),
+                    through: lanes(row.through),
+                    outgoing: lanes(row.outgoing),
+                    lane_count: row.lane_count as u32,
+                    is_head: row.is_head,
+                })
                 .collect(),
             branch,
+            has_more: page.has_more,
         })
     }
 
