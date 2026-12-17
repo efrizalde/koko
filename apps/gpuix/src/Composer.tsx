@@ -2163,6 +2163,11 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     <Label size={12} weight={500} color={t.text}>{String(attachmentCount)}</Label>
   </Button>, [compactAttachments, details, attachmentCount, t])
   const noticeIds = useMemo(() => new Set(notices.flatMap(n => n.file ? [n.file.id] : [])), [notices])
+  const removeAttachment = useCallback((a: Attachment) => {
+    setAttachments(list => list.filter(item => item.id !== a.id))
+    setText(current => withoutAttachment(current, a.label))
+    stableFocusEditor()
+  }, [stableFocusEditor])
   const attachmentTray = useMemo(() => (
     <Attachments
       items={attachments}
@@ -2170,17 +2175,14 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       collapsed={!details}
       uploading={uploading}
       moving={moving}
-      onRemove={a => {
-        setAttachments(list => list.filter(item => item.id !== a.id))
-        setText(current => withoutAttachment(current, a.label))
-      }}
+      onRemove={removeAttachment}
       onReattach={reattach}
       onPreviewClose={stableFocusEditor}
       tileNodes={tileNodes.current}
       textPreviewId={textPreviewId}
       onTextPreviewId={setTextPreviewId}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment])
 
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
@@ -2305,6 +2307,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           {quoteChips}
           {!details && attachments.length > 0 && <AttachmentStrip items={inPromptOrder(text, attachments).map(a => ({
+            remove: () => removeAttachment(a),
             label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
             open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
           }))} />}
