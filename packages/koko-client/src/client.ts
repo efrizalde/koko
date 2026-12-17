@@ -202,6 +202,7 @@ export class KokoClient {
   private _info: DaemonInfo | null = null;
   private stopped = true;
   private attempt = 0;
+  private openedAt?: number;
   private generation = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeat: ReturnType<typeof setTimeout> | undefined;
@@ -679,7 +680,7 @@ export class KokoClient {
           this.opening = undefined;
           this._info = info;
           clearTimeout(this.openTimer);
-          this.attempt = 0;
+          this.openedAt = this.now();
           this.setStatus("open");
           for (const sub of this.subscriptions) void this.issueSubscribe(sub);
           this.scheduleHeartbeat();
@@ -699,6 +700,9 @@ export class KokoClient {
   }
 
   private dropSocket(error: Error) {
+    // A flapping socket can finish daemon.info on every retry. Reset only after a stable interval.
+    if (this.openedAt !== undefined && this.now() - this.openedAt >= 20_000) this.attempt = 0;
+    this.openedAt = undefined;
     this.opening?.abort();
     this.opening = undefined;
     clearTimeout(this.openTimer);

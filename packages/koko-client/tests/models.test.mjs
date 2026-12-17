@@ -12,6 +12,7 @@ import {
   modelSections,
   parameterSwitch,
   rememberModel,
+  indexModelChoices,
   searchModels,
   selectorEffort,
   traitUnavailableReason,
@@ -292,4 +293,24 @@ test("options a catalog does not offer with the current traits say why they are 
   assert.equal(traitUnavailableReason(gpt, gpt.variants[0].id, "context", "1000000"), null);
   assert.equal(traitUnavailableReason(opus, opus.variants[2].id, "fast", "true"), null);
   assert.equal(traitUnavailableReason({ id: "plain" }, "plain", "fast", "true"), null);
+});
+
+test("model search preserves ties and refreshes every searchable field in place", () => {
+  const first = { id: "a", display_name: "Alpha", provider: "cursor" };
+  const second = { id: "b", display_name: "Alpha", provider: "cursor" };
+  assert.deepEqual(searchModels([second, first], "alpha cursor"), [second, first]);
+  first.provider = "openrouter";
+  assert.deepEqual(searchModels([first], "cursor"), []);
+  first.id = "new-id";
+  assert.deepEqual(searchModels([first], "new-id"), [first]);
+  first.display_name = "Gamma";
+  assert.deepEqual(searchModels([first], "alpha"), []);
+});
+
+test("choice index keeps the first duplicate and excludes default and custom rows", () => {
+  const first = { id: "model", display_name: "First" };
+  const index = indexModelChoices([first, { id: "model" }, { id: "" }]);
+  assert.equal(index.get("model"), first);
+  assert.equal(index.get(""), undefined);
+  assert.equal(index.get("custom"), undefined);
 });
