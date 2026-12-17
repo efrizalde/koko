@@ -1576,6 +1576,7 @@ export class MachineSet {
     slot.offInner?.();
     slot.offInner = undefined;
     slot.proxy.attach(undefined);
+    slot.proxy.signInAttempt(false);
     if (slot.owned) slot.inner?.close("Machine removed");
     slot.inner = undefined;
   }
@@ -1744,6 +1745,8 @@ export class MachineSet {
     this.cancelRetry(slot);
     const gen = ++slot.gen;
     slot.attemptAt = this.clock.now();
+    // HTTP requests issued from here wait for this sign-in instead of failing early.
+    slot.proxy.signInAttempt(true);
     const attempt = (async () => {
       try {
         const result = await this.findRoute(slot, gen, {});
@@ -1754,6 +1757,8 @@ export class MachineSet {
         if (result.kind === "open") this.adopt(slot, result.opened);
         else {
           if (result.kind === "revoked") slot.deauthorized = true;
+          // Held HTTP requests fail once with this reason; they were never sent.
+          slot.proxy.signInAttempt(false, result.error?.message);
           // An often-offline machine being away is expected, not a failure: no error on its row.
           this.goOffline(slot, result.kind === "unpaired" || result.kind === "revoked" ? "unpaired" : "offline", slot.record.oftenOffline ? undefined : result.error);
         }
@@ -1762,6 +1767,7 @@ export class MachineSet {
         // An often-offline machine is the exception: away is its normal state, and its row says so.
         if (gen === slot.gen) {
           const detail = error instanceof Error && error.message ? error.message : String(error);
+          slot.proxy.signInAttempt(false, connectFailureMessage(slot.record.name, detail));
           this.goOffline(slot, "offline", slot.record.oftenOffline ? undefined : { code: "unreachable", message: connectFailureMessage(slot.record.name, detail) });
         }
       }
@@ -2022,6 +2028,7 @@ export class MachineSet {
     slot.status = live ? this.liveStatus(slot) : "offline";
     slot.offInner = opened.inner.onStatus((status) => this.onInnerStatus(slot, opened.inner, status));
     slot.proxy.attach(opened.inner);
+    slot.proxy.signInHandedOff();
     if (previous && previous !== opened.inner && previousOwned) previous.close("Moved to another route");
     this.touch(slot, "status");
     // What the cache holds for this machine is replaced with a fresh read.
@@ -2099,6 +2106,7 @@ export class MachineSet {
     slot.inner = undefined;
     slot.route = undefined;
     slot.proxy.attach(undefined);
+    slot.proxy.signInAttempt(false, error?.message);
     if (slot.owned) inner?.close("Machine unreachable");
     slot.status = slot.record.paused ? "paused" : inWindow && phase === "reconnecting" ? "reconnecting" : inWindow ? slot.status : status;
     if (inWindow && !LIVE.has(slot.status) && slot.status !== "reconnecting") slot.status = "offline";
