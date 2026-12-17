@@ -1144,12 +1144,28 @@ pub async fn read_thread_file(
     if_version: Option<&str>,
     outside: &crate::files_outside::OutsideAccess,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
+    read_thread_file_as(indexes, cwd, source, max_bytes, if_version, outside, None).await
+}
+
+/// `read_thread_file`, with a manual legacy-encoding override (`None` detects).
+#[allow(clippy::too_many_arguments)]
+pub async fn read_thread_file_as(
+    indexes: &FileIndexCache,
+    cwd: &Path,
+    source: &str,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    outside: &crate::files_outside::OutsideAccess,
+    encoding: Option<&str>,
+) -> Result<koko_protocol::methods::FilesReadResult> {
     let root = tokio::fs::canonicalize(cwd).await?;
     match resolve_reference(indexes, cwd, &root, &mut None, source).await? {
-        Reference::Found(relative) => read_file(&root, &relative, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version).await,
+        Reference::Found(relative) => {
+            read_file_as(&root, &relative, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, encoding).await
+        }
         // A file the user allowed opens read-only; nothing else outside the workspace does.
         Reference::Outside(file) if outside.allows(&file) => {
-            crate::files_outside::read_outside(&file, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, outside).await
+            crate::files_outside::read_outside(&file, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, outside, encoding).await
         }
         other => Err(reference_error(other)),
     }
@@ -1191,8 +1207,21 @@ pub async fn write_thread_file(
     content: String,
     expected_version: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesWriteResult> {
+    write_thread_file_as(root, source, content, expected_version, None, false).await
+}
+
+/// `write_thread_file`, preserving `encoding` (or converting to UTF-8 when
+/// the user explicitly chose that after an unrepresentable character).
+pub async fn write_thread_file_as(
+    root: &Path,
+    source: &str,
+    content: String,
+    expected_version: Option<&str>,
+    encoding: Option<&str>,
+    convert_to_utf8: bool,
+) -> Result<koko_protocol::methods::FilesWriteResult> {
     let (root, relative) = thread_relative(root, source).await?;
-    write_file(&root, &relative, content, expected_version).await
+    write_file_as(&root, &relative, content, expected_version, encoding, convert_to_utf8).await
 }
 
 /// Most paths one `threads.files.resolve` call may ask about.
@@ -1252,6 +1281,7 @@ pub(crate) fn read_verified_handle(
     max_bytes: u64,
     if_version: Option<&str>,
     read_only: bool,
+    forced_encoding: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
     use std::io::Read;
     let meta = file.metadata()?;
@@ -1261,6 +1291,7 @@ pub(crate) fn read_verified_handle(
     if if_version == Some(version.as_str()) {
         return Ok(koko_protocol::methods::FilesReadResult {
             content: String::new(),
+            encoding: None,
             truncated: false,
             binary: false,
             size,
@@ -1273,9 +1304,19 @@ pub(crate) fn read_verified_handle(
     file.by_ref().take(max_bytes).read_to_end(&mut buf)?;
     let probe = &buf[..buf.len().min(8192)];
     let binary = probe.contains(&0);
+    let truncated = size > max_bytes;
+    // Binary detection is unchanged and runs first; only non-UTF-8 text
+    // reaches the legacy detector, on a bounded sample (#167).
+    let (content, encoding) = if binary {
+        (String::new(), None)
+    } else {
+        let (text, label) = koko_git::decode_text(&buf, truncated, forced_encoding);
+        (text, label.map(str::to_string))
+    };
     Ok(koko_protocol::methods::FilesReadResult {
-        content: if binary { String::new() } else { String::from_utf8_lossy(&buf).into_owned() },
-        truncated: size > max_bytes,
+        content,
+        encoding,
+        truncated,
         binary,
         size,
         version: Some(version),
@@ -1292,16 +1333,28 @@ pub async fn read_file(
     max_bytes: u64,
     if_version: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
+    read_file_as(root, rel, max_bytes, if_version, None).await
+}
+
+/// `read_file`, with a manual legacy-encoding override (`None` detects).
+pub async fn read_file_as(
+    root: &Path,
+    rel: &str,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    encoding: Option<&str>,
+) -> Result<koko_protocol::methods::FilesReadResult> {
     let root = root.to_path_buf();
     let rel = rel.to_string();
     let if_version = if_version.map(str::to_owned);
+    let encoding = encoding.map(str::to_owned);
     let key = root.join(&rel).to_string_lossy().into_owned();
     let name = crate::read_gate::display_name(Path::new(&rel));
     crate::read_gate::blocking(&key, &name, move || -> Result<koko_protocol::methods::FilesReadResult> {
         let canon_root = std::fs::canonicalize(&root)?;
         let target = resolve(&canon_root, &rel)?;
         let file = open_verified_read(&canon_root, &target)?;
-        read_verified_handle(file, max_bytes, if_version.as_deref(), false)
+        read_verified_handle(file, max_bytes, if_version.as_deref(), false, encoding.as_deref())
     })
     .await
 }
@@ -1419,9 +1472,24 @@ pub async fn write_file(
     content: String,
     expected_version: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesWriteResult> {
+    write_file_as(root, rel, content, expected_version, None, false).await
+}
+
+/// `write_file`, preserving the legacy `encoding` the file was read in. A
+/// character that encoding cannot represent fails the save so the client
+/// can ask before converting; `convert_to_utf8` is that explicit choice.
+pub async fn write_file_as(
+    root: &Path,
+    rel: &str,
+    content: String,
+    expected_version: Option<&str>,
+    encoding: Option<&str>,
+    convert_to_utf8: bool,
+) -> Result<koko_protocol::methods::FilesWriteResult> {
     anyhow::ensure!(content.len() <= MAX_WRITE_BYTES, "This file is over 2 MiB. Edit it in your editor instead.");
     let root = root.to_path_buf();
     let expected = expected_version.map(str::to_owned);
+    let encoding = encoding.map(str::to_owned);
     let rel = rel.to_string();
     tokio::task::spawn_blocking(move || -> Result<koko_protocol::methods::FilesWriteResult> {
         use std::io::Read;
@@ -1446,17 +1514,30 @@ pub async fn write_file(
         existing_file.by_ref().take(4 * MAX_WRITE_BYTES as u64).read_to_end(&mut existing)?;
         drop(existing_file);
         anyhow::ensure!(!existing[..existing.len().min(8192)].contains(&0), "This is a binary file. Edit it in your editor instead.");
-        anyhow::ensure!(
-            std::str::from_utf8(&existing).map_or_else(|error| error.error_len().is_none(), |_| true),
-            "This file is not UTF-8 text. Edit it in your editor instead."
-        );
+        // Preserve the file's encoding (#167): the label the client read
+        // with wins, then detection on what is on disk, then UTF-8. Only an
+        // explicit conversion writes UTF-8 over a legacy file, and a
+        // character the encoding cannot represent fails instead of
+        // silently corrupting the file.
+        let bytes: Vec<u8> = if convert_to_utf8 {
+            content.into_bytes()
+        } else if let Some(label) = encoding.as_deref().or_else(|| koko_git::detected_encoding(&existing)) {
+            koko_git::encode_text(&content, label)
+                .ok_or_else(|| anyhow::anyhow!("Some characters cannot be saved in {label}. Convert the file to UTF-8 to save them."))?
+        } else {
+            anyhow::ensure!(
+                std::str::from_utf8(&existing).map_or_else(|error| error.error_len().is_none(), |_| true),
+                "This file is not UTF-8 text. Edit it in your editor instead."
+            );
+            content.into_bytes()
+        };
         let dir = target.parent().ok_or_else(|| anyhow::anyhow!("not a file: {rel}"))?;
         let (_, canon_dir, dir_guard) = open_verified_dir(&canon_root, dir)?;
         let target_name = target.file_name().ok_or_else(|| anyhow::anyhow!("not a file: {rel}"))?;
         let name = target_name.to_string_lossy();
         let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp_name = format!(".{name}.koko-{}-{unique}.tmp", std::process::id());
-        let new_meta = write_and_replace_verified(&dir_guard, &canon_dir, &target, &temp_name, content.as_bytes(), &meta)?;
+        let new_meta = write_and_replace_verified(&dir_guard, &canon_dir, &target, &temp_name, &bytes, &meta)?;
         Ok(koko_protocol::methods::FilesWriteResult { version: file_version(&new_meta), size: new_meta.len() })
     })
     .await?
@@ -1529,8 +1610,44 @@ mod tests {
 
     use super::{
         CachedIndex, DirListingCache, FileIndexCache, MAX_DIR_SLOTS, MAX_INDEX_SLOTS, PanelSearches, WriteConflict, list_dir, listing_root,
-        rank, rank_folders, read_file, read_thread_file, resolve_thread_files, search, split_location, write_file, write_thread_file,
+        rank, rank_folders, read_file, read_thread_file, resolve_thread_files, search, split_location, write_file, write_file_as,
+        write_thread_file,
     };
+
+    #[tokio::test]
+    async fn legacy_encoded_files_read_decoded_and_save_in_their_encoding() {
+        let base = std::env::temp_dir().join(format!("koko-legacy-test-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // 你好世界，这是一个中文文本文件 in GBK, repeated past 1 MB.
+        let line: &[u8] =
+            b"\xC4\xE3\xBA\xC3\xCA\xC0\xBD\xE7\xA3\xAC\xD5\xE2\xCA\xC7\xD2\xBB\xB8\xF6\xD6\xD0\xCE\xC4\xCE\xC4\xB1\xBE\xCE\xC4\xBC\xFE\n";
+        let big = line.repeat(1024 * 1024 / line.len() + 1);
+        std::fs::write(root.join("notes.txt"), &big).unwrap();
+        let read = read_file(&root, "notes.txt", 2 * 1024 * 1024, None).await.unwrap();
+        assert_eq!(read.encoding.as_deref(), Some("GBK"));
+        assert!(read.content.starts_with("你好世界，这是一个中文文本文件\n"));
+        assert!(!read.content.contains('\u{FFFD}'));
+        // Saving the decoded text writes GBK back, byte for byte.
+        let saved = write_file_as(&root, "notes.txt", read.content.clone(), read.version.as_deref(), read.encoding.as_deref(), false)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), big);
+        // A character GBK cannot represent fails the save, file untouched,
+        // until the user explicitly converts to UTF-8.
+        let refused =
+            write_file_as(&root, "notes.txt", "café 한국어\n".into(), Some(&saved.version), Some("GBK"), false).await.unwrap_err();
+        assert!(refused.to_string().contains("cannot be saved in GBK"), "{refused}");
+        assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), big);
+        write_file_as(&root, "notes.txt", "café 한국어\n".into(), Some(&saved.version), Some("GBK"), true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("notes.txt")).unwrap(), "café 한국어\n");
+        // Valid UTF-8 with a BOM is never re-decoded or relabeled.
+        std::fs::write(root.join("utf8.txt"), "\u{FEFF}héllo\n").unwrap();
+        let utf8 = read_file(&root, "utf8.txt", 1024, None).await.unwrap();
+        assert_eq!(utf8.encoding, None);
+        assert_eq!(utf8.content, "\u{FEFF}héllo\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[tokio::test]
     async fn writes_replace_files_atomically_and_detect_changes_on_disk() {

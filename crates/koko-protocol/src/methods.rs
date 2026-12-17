@@ -6146,14 +6146,22 @@ pub struct FilesReadParams {
     /// result is `unchanged` with no content (a cheap "changed on disk" check).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// Manual override: decode as this legacy encoding label (GBK, Shift_JIS,
+    /// CP949, Windows-1252) instead of detecting. Absent detects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 fn default_files_read_max() -> u64 {
     512 * 1024
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesReadResult {
-    /// UTF-8 content (lossy), empty for binary files.
+    /// Decoded text (UTF-8, or a detected legacy encoding), empty for binary files.
     pub content: String,
+    /// The legacy encoding `content` was decoded from, when it was not UTF-8.
+    /// A save sends it back so the file keeps its encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     /// True when the file was cut at `max_bytes`.
     pub truncated: bool,
     /// True when the file does not look like text.
@@ -6185,6 +6193,13 @@ pub struct FilesWriteParams {
     /// write fails with a conflict instead of overwriting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// The legacy encoding the file was read in: the save writes it back in
+    /// that encoding, and fails when a character cannot be represented there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// The user explicitly chose to convert the file to UTF-8 on this save.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub convert_to_utf8: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesWriteResult {
@@ -6206,6 +6221,9 @@ pub struct ThreadFileReadParams {
     /// See `FilesReadParams::if_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// See `FilesReadParams::encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 method!(ThreadFileRead, "threads.files.read", Some(Scope::OrchestrationRead), ThreadFileReadParams, FilesReadResult);
 
@@ -6221,6 +6239,12 @@ pub struct ThreadFileWriteParams {
     /// See `FilesWriteParams::expected_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// See `FilesWriteParams::encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// See `FilesWriteParams::convert_to_utf8`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub convert_to_utf8: bool,
 }
 method!(ThreadFileWrite, "threads.files.write", Some(Scope::OrchestrationOperate), ThreadFileWriteParams, FilesWriteResult);
 

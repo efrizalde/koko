@@ -5388,6 +5388,8 @@ export interface FilesReadParams {
   max_bytes?: number;
   /** A `version` from an earlier read: an unchanged file returns `unchanged` with no content. */
   if_version?: string;
+  /** Manual override: decode as this legacy encoding label instead of detecting. */
+  encoding?: string;
 }
 
 export interface ThreadFileReadParams {
@@ -5395,6 +5397,8 @@ export interface ThreadFileReadParams {
   path: string;
   max_bytes?: number;
   if_version?: string;
+  /** Manual override: decode as this legacy encoding label instead of detecting. */
+  encoding?: string;
 }
 
 /** Replace an existing text file (atomically). `expected_version` makes a newer file on disk a CONFLICT error. */
@@ -5403,6 +5407,10 @@ export interface FilesWriteParams {
   path: string;
   content: string;
   expected_version?: string;
+  /** The legacy encoding the file was read in; the save writes it back in that encoding. */
+  encoding?: string;
+  /** The user explicitly chose to convert the file to UTF-8 on this save. */
+  convert_to_utf8?: boolean;
 }
 
 export interface ThreadFileWriteParams {
@@ -5410,6 +5418,10 @@ export interface ThreadFileWriteParams {
   path: string;
   content: string;
   expected_version?: string;
+  /** The legacy encoding the file was read in; the save writes it back in that encoding. */
+  encoding?: string;
+  /** The user explicitly chose to convert the file to UTF-8 on this save. */
+  convert_to_utf8?: boolean;
 }
 
 export interface FilesWriteResult {
@@ -5467,6 +5479,8 @@ export interface ThreadVideoResult {
 
 export interface FilesReadResult {
   content: string;
+  /** The legacy encoding `content` was decoded from, when it was not UTF-8. */
+  encoding?: string;
   truncated: boolean;
   binary: boolean;
   size: number;

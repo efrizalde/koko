@@ -40,7 +40,7 @@ test('a dirty buffer keeps its edits as a conflict across the move', async () =>
     const buffer = getBuffer(key)
     console.log(JSON.stringify({ shown, text: buffer.text, dirty: buffer.dirty, conflict: buffer.conflict }))
   `)
-  expect(result).toEqual({ shown: null, text: 'my edits', dirty: true, conflict: { content: 'v1 text', version: 'v1' } })
+  expect(result).toEqual({ shown: null, text: 'my edits', dirty: true, conflict: { content: 'v1 text', version: 'v1', encoding: null } })
 })
 
 test('a deleted file marks the buffer gone, saving stays off, and its return conflicts', async () => {
@@ -55,5 +55,5 @@ test('a deleted file marks the buffer gone, saving stays off, and its return con
     const back = getBuffer(key)
     console.log(JSON.stringify({ savedWhileGone, gone: gone.gone, text: gone.text, shown, backGone: back.gone, conflict: back.conflict }))
   `)
-  expect(result).toEqual({ savedWhileGone: false, gone: true, text: 'my edits', shown: null, backGone: false, conflict: { content: 'v1 text', version: 'v1' } })
+  expect(result).toEqual({ savedWhileGone: false, gone: true, text: 'my edits', shown: null, backGone: false, conflict: { content: 'v1 text', version: 'v1', encoding: null } })
 })

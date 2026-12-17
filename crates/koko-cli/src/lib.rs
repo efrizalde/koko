@@ -3110,7 +3110,13 @@ pub async fn run() -> Result<()> {
         }
         Cmd::ThreadCat { thread, path } => {
             let r = client
-                .call::<ThreadFileRead>(ThreadFileReadParams { thread_id: thread.parse()?, path, max_bytes: 512 * 1024, if_version: None })
+                .call::<ThreadFileRead>(ThreadFileReadParams {
+                    thread_id: thread.parse()?,
+                    path,
+                    max_bytes: 512 * 1024,
+                    if_version: None,
+                    encoding: None,
+                })
                 .await?;
             if r.binary {
                 eprintln!("binary file, {} bytes", r.size);
@@ -3147,13 +3153,29 @@ pub async fn run() -> Result<()> {
         Cmd::Write { project, path, from, expected_version } => {
             let project_id = verified_project_id(&client, project.parse()?).await?;
             let content = read_input(&from)?;
-            let r = client.call::<FilesWrite>(FilesWriteParams { project_id, path, content, expected_version }).await?;
+            let r = client
+                .call::<FilesWrite>(FilesWriteParams {
+                    project_id,
+                    path,
+                    content,
+                    expected_version,
+                    encoding: None,
+                    convert_to_utf8: false,
+                })
+                .await?;
             println!("{}  {} bytes", r.version, r.size);
         }
         Cmd::ThreadWrite { thread, path, from, expected_version } => {
             let content = read_input(&from)?;
             let r = client
-                .call::<ThreadFileWrite>(ThreadFileWriteParams { thread_id: thread.parse()?, path, content, expected_version })
+                .call::<ThreadFileWrite>(ThreadFileWriteParams {
+                    thread_id: thread.parse()?,
+                    path,
+                    content,
+                    expected_version,
+                    encoding: None,
+                    convert_to_utf8: false,
+                })
                 .await?;
             println!("{}  {} bytes", r.version, r.size);
         }
@@ -3164,6 +3186,7 @@ pub async fn run() -> Result<()> {
                     path,
                     max_bytes: 512 * 1024,
                     if_version: None,
+                    encoding: None,
                 })
                 .await?;
             if r.binary {

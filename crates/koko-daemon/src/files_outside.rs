@@ -209,15 +209,22 @@ pub(crate) fn open_verified(file: &Path, outside: &OutsideAccess) -> Result<std:
 }
 
 /// Read an allowed file outside the workspace. The result says it is read-only.
-pub async fn read_outside(file: &Path, max_bytes: u64, if_version: Option<&str>, outside: &OutsideAccess) -> Result<FilesReadResult> {
+pub async fn read_outside(
+    file: &Path,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    outside: &OutsideAccess,
+    encoding: Option<&str>,
+) -> Result<FilesReadResult> {
     let file = file.to_path_buf();
     let if_version = if_version.map(str::to_owned);
+    let encoding = encoding.map(str::to_owned);
     let outside = outside.clone();
     let key = file.to_string_lossy().into_owned();
     let name = crate::read_gate::display_name(&file);
     crate::read_gate::blocking(&key, &name, move || -> Result<FilesReadResult> {
         let opened = open_verified(&file, &outside)?;
-        files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true)
+        files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true, encoding.as_deref())
     })
     .await
 }
