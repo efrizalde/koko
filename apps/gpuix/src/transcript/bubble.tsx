@@ -44,6 +44,7 @@ import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { isMessagePinned } from '../../../../packages/koko-client/src/messagePins.ts'
 import { N } from '../nav/glyphs.ts'
+import { AttachmentStrip } from '../composer/AttachmentStrip.tsx'
 import { inlinePreviews, TokenText, tokenSegments } from './InlineTokens.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
@@ -245,6 +246,13 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
             onMouseLeave={() => setHover(false)}
             style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT, marginBottom: -FOOTER_HEIGHT }}
           >
+            {inline.cards.length > 0 && <AttachmentStrip sent items={inline.cards.map(({ label, imagePart, filePart, attachment, open }) => ({
+              label, name: filePart?.name ?? attachment?.name ?? (imagePart?.type === 'attachment' ? imagePart.name : label),
+              image: imagePart?.type === 'image' ? partImageSource(imagePart) : undefined,
+              assetPath: imagePart?.type === 'attachment' ? '/assets/' + encodeURIComponent(imagePart.asset_id)
+                : imagePart?.type === 'media' ? assetPath(mediaSource(imagePart.media)) ?? undefined : undefined,
+              open: attachment ? () => setTextPreview(attachment) : open,
+            }))} />}
             {files.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
                 {files.map((p, i) => flight ? (

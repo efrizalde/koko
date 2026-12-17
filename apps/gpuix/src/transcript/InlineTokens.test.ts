@@ -26,6 +26,7 @@ test('mixed references send one upload each at first use and repeat the same pre
   expect(parts.flatMap(p => p.type === 'attachment' ? [p.asset_id] : [])).toEqual(['pasted1', 'pasted2', 'image1', 'file1'])
   const opened: ContentPart[] = []
   const segments = tokenSegments(parts, p => opened.push(p))!
+  expect(inlinePreviews(segments).cards.map(card => card.label)).toEqual(['pasted1', 'pasted2', 'image1', 'file1'])
   expect([...inlinePreviews(segments).images]).toEqual([refs[0]!.part])
   expect([...inlinePreviews(segments).files]).toEqual(['pasted1', 'pasted2', 'file1'])
   expect(inlinePreviews(null).images.size).toBe(0)
@@ -36,6 +37,15 @@ test('mixed references send one upload each at first use and repeat the same pre
   chips[4]!.open!()
   expect(opened).toEqual([refs[0]!.part, refs[0]!.part])
   expect(segments.map(s => 'text' in s ? s.text : s.token).join('')).toBe(prompt)
+})
+
+test('a binary file gets a single named card without a text preview', () => {
+  const file: ContentPart = { type: 'attachment', asset_id: 'binary' as never, name: 'bundle.zip', media_type: 'application/zip', size: 40 }
+  const result = inlinePreviews(tokenSegments([{ type: 'text', text: '@file1' }, file, { type: 'text', text: ' and @file1' }]))
+  expect(result.cards).toHaveLength(1)
+  expect(result.cards[0]?.filePart?.name).toBe('bundle.zip')
+  expect(result.cards[0]?.attachment).toBeUndefined()
+  expect(result.files.has('binary')).toBe(true)
 })
 
 test('unbound labels stay literal and repeated tokens inside code stay literal', () => {

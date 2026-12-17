@@ -212,7 +212,8 @@ import {
   useComposer,
 } from './composer/store.ts'
 import { tokenText } from './composer/token-text.ts'
-import { alreadyAttachedText, attachmentView, contentHash, newFiles, attachmentInsertion, fileKey, removalEdit, withoutAttachment } from './composer/attached.ts'
+import { AttachmentStrip } from './composer/AttachmentStrip.tsx'
+import { inPromptOrder, alreadyAttachedText, attachmentView, contentHash, newFiles, attachmentInsertion, fileKey, removalEdit, withoutAttachment } from './composer/attached.ts'
 import { folderReferenceAllowed, partitionDropPaths, remoteFolderExplanation } from './composer/folderDrop.ts'
 import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
@@ -2303,6 +2304,10 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
         <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           {quoteChips}
+          {!details && attachments.length > 0 && <AttachmentStrip items={inPromptOrder(text, attachments).map(a => ({
+            label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
+            open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
+          }))} />}
           {/* Four compact rows. Larger batches scroll independently of the editor. */}
           <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
             {details && notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}

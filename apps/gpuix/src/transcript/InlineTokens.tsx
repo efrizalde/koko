@@ -45,16 +45,19 @@ function openReview(url: string, event?: Press) {
 }
 
 type AttachmentPreview = { assetId: string; name: string; size: number }
-type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; imagePart?: ContentPart; attachment?: AttachmentPreview }
-/** Hide a standalone tile only when its chip can open the same preview. */
+type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; filePart?: Extract<ContentPart, { type: 'attachment' }>; imagePart?: ContentPart; attachment?: AttachmentPreview }
+/** Each referenced upload gets one square in first-use order, even if its chip repeats. */
 export function inlinePreviews(segments: readonly Segment[] | null) {
   const images = new Set<ContentPart>(), files = new Set<string>()
+  const cards = new Map<string, Extract<Segment, { token: string }>>()
   for (const segment of segments ?? []) {
     if (!('token' in segment)) continue
+    if (segment.imagePart || segment.attachment || segment.filePart) cards.set(segment.token, segment)
     if (segment.imagePart) images.add(segment.imagePart)
+    if (segment.filePart) files.add(segment.filePart.asset_id)
     if (segment.attachment) files.add(segment.attachment.assetId)
   }
-  return { images, files }
+  return { images, files, cards: [...cards.values()] }
 }
 
 const WORD_LIMIT = 400
@@ -106,6 +109,7 @@ export function tokenSegments(parts: readonly ContentPart[], openImage?: (part: 
         text = text.slice(0, -token.length)
         flush()
         const segment = { token, kind: 'attachment' as const, label, ...(attachment ? { attachment } : {}),
+          ...(prefix === 'file' && !attachment && part.type === 'attachment' ? { filePart: part } : {}),
           ...(image && openImage ? { imagePart: part, open: () => openImage(part) } : {}) }
         bound.set(token, segment)
         segments.push(segment)
