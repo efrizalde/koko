@@ -5674,6 +5674,17 @@ impl Orchestrator {
             return Ok(ApprovalOutcome::AlreadySettled);
         }
         let decision = match self.native_answer(&approval, decision).and_then(|decision| {
+            // A Plan read approves once, whatever a client sends: a
+            // remembered grant would widen the turn (and later turns) past
+            // the one call the person saw, so AllowAlways is recorded and
+            // delivered as AllowOnce.
+            let decision = if decision == ApprovalDecision::AllowAlways
+                && approval.input.get(PLAN_READ_ONCE).and_then(serde_json::Value::as_bool) == Some(true)
+            {
+                ApprovalDecision::AllowOnce
+            } else {
+                decision
+            };
             approval.validate_decision(&decision).map_err(|message| anyhow!(message))?;
             Ok(decision)
         }) {
@@ -8494,9 +8505,16 @@ impl Orchestrator {
                 // Plan mode (#111) refuses approval-gated mutations itself,
                 // whatever the permission mode: the instruction steers, this
                 // gate enforces. Questions and forms still ask, so the agent
-                // can clarify the plan. The refusal is recorded like any
-                // resolved approval, with the reason the agent reads.
-                if !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation()) {
+                // can clarify the plan. A request the harness shape proves
+                // read-only (see `plan_read_only`) asks once instead of
+                // being refused, so a plan turn can inspect what it plans
+                // about; everything else, commands included, stays refused
+                // without a card. The refusal is recorded like any resolved
+                // approval, with the reason the agent reads.
+                let in_plan =
+                    !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation());
+                let plan_read = in_plan && plan_read_only(thread.provider.kind, &tool_name, &input);
+                if in_plan && !plan_read {
                     let turn_id = turn_id.expect("checked above");
                     let approval = ApprovalRequest {
                         id: Uuid::now_v7(),
@@ -8532,7 +8550,9 @@ impl Orchestrator {
                     }
                     return Ok(());
                 }
-                if !asks_user(&tool_name) && self.allows_without_asking(&thread)? {
+                // A Plan read asks even in Full access: approving it is a
+                // one-time choice, never the mode answering for the person.
+                if !asks_user(&tool_name) && !plan_read && self.allows_without_asking(&thread)? {
                     let anchor = match turn_id {
                         Some(turn_id) => Some(turn_id),
                         None => *live.last_turn_id.lock().await,
@@ -8574,6 +8594,11 @@ impl Orchestrator {
                     // provider reuses its raw item id.
                     turn.active_messages.remove(&EventOrigin::Root);
                 }
+                // A Plan read carries no remembered grant: the harness's
+                // permission suggestions are dropped, its allow-always
+                // options are not presented, and the marker tells clients
+                // (and `respond_approval_as`) this card approves once only.
+                let (input, suggestions) = if plan_read { (plan_read_once_input(input), Vec::new()) } else { (input, suggestions) };
                 let approval = ApprovalRequest {
                     id: Uuid::now_v7(),
                     thread_id,
@@ -9139,6 +9164,83 @@ fn json_false(value: &serde_json::Value, keys: &[&str]) -> bool {
 /// permissions, never these.
 fn asks_user(tool_name: &str) -> bool {
     koko_protocol::is_user_input_tool(tool_name) || tool_name == "ExitPlanMode"
+}
+
+/// The marker a Plan read-only approval carries in its `input`: clients
+/// present it as one-time only (no session or always row), and the daemon
+/// downgrades a remembered grant to AllowOnce. Like `koko_plan_exit`, it is
+/// daemon-issued; a harness sending it gains nothing, since the gate stamps
+/// it only on requests it classified itself.
+const PLAN_READ_ONCE: &str = "koko_plan_read_once";
+
+/// Whether a permission request is verifiably read-only inspection, by the
+/// exact shape its harness sends: an explicit allowlist per provider, never
+/// a substring guess on a command line. Shell and command tools are never
+/// classified, however harmless the command looks; web fetch and search,
+/// skills, subagents, MCP tools, permission grants, and anything
+/// unclassifiable stay refused in Plan. When in doubt, this says no.
+///
+/// The shapes, as the drivers emit them: Claude and Antigravity name their
+/// built-in read/search tools (`Read`/`Grep`/`Glob`, Antigravity also
+/// `LS`); OpenCode names the permission category (`read`/`grep`/`glob`/
+/// `list`, echoed in `input.permission`); Pi and Oh My Pi name their
+/// read-only builtins (`read`/`grep`/`find`/`ls`); Cursor names the ACP
+/// tool kind (`read`/`search`); Grok and generic ACP carry the typed ACP
+/// kind the driver read, in `input.koko_tool_kind`, since their tool name
+/// can be the agent's own title or meta name. Codex asks only for commands,
+/// file changes, and permission grants, so it has no read shape here.
+///
+/// An ACP-shaped request (one carrying `options`) must offer an allow-once
+/// option: without one, approving could only select a remembered grant,
+/// which Plan never does, so the request stays refused.
+fn plan_read_only(provider: ProviderKind, tool_name: &str, input: &serde_json::Value) -> bool {
+    let Some(object) = input.as_object() else { return false };
+    let named = match provider {
+        ProviderKind::ClaudeCode => matches!(tool_name, "Read" | "Grep" | "Glob"),
+        ProviderKind::Antigravity => matches!(tool_name, "Read" | "Grep" | "Glob" | "LS"),
+        ProviderKind::Opencode => {
+            matches!(tool_name, "read" | "grep" | "glob" | "list")
+                && object.get("permission").and_then(serde_json::Value::as_str) == Some(tool_name)
+        }
+        ProviderKind::Pi | ProviderKind::Omp => matches!(tool_name, "read" | "grep" | "find" | "ls"),
+        ProviderKind::Cursor => matches!(tool_name, "read" | "search"),
+        ProviderKind::GrokBuild | ProviderKind::Acp => {
+            !tool_name.starts_with("mcp__")
+                && !tool_name.starts_with("koko_")
+                && matches!(object.get("koko_tool_kind").and_then(serde_json::Value::as_str), Some("read" | "search"))
+        }
+        ProviderKind::Codex => false,
+    };
+    if !named {
+        return false;
+    }
+    match object.get("options") {
+        None => true,
+        Some(serde_json::Value::Array(options)) => !options.is_empty() && options.iter().any(|option| option_kind_is(option, "allowonce")),
+        Some(_) => false,
+    }
+}
+
+/// An ACP permission option's kind, compared without case or separators:
+/// the default card spells it `allow_once`, Cursor's `AllowOnce`.
+fn option_kind_is(option: &serde_json::Value, wanted: &str) -> bool {
+    option
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|kind| kind.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).eq(wanted.chars()))
+}
+
+/// A Plan read's presented input: the one-time marker stamped, and the
+/// harness's allow-always options removed so no client offers a grant the
+/// daemon would not honor.
+fn plan_read_once_input(mut input: serde_json::Value) -> serde_json::Value {
+    if let Some(object) = input.as_object_mut() {
+        object.insert(PLAN_READ_ONCE.into(), serde_json::Value::Bool(true));
+        if let Some(serde_json::Value::Array(options)) = object.get_mut("options") {
+            options.retain(|option| !option_kind_is(option, "allowalways"));
+        }
+    }
+    input
 }
 
 fn json_text(value: &serde_json::Value, keys: &[&str]) -> Option<String> {

@@ -581,7 +581,10 @@ height, short messages are untouched, and the full text stays reachable
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Typed question answers are kept
+are keyboard-answerable on desktop. A remembered-approval row (session or
+always) appears only when approving can actually be remembered; a one-time
+approval, such as a Plan turn's read, shows only Allow once and Decline, so
+no control promises a grant the daemon will not honor. Typed question answers are kept
 while the question waits; when a question expires, one quiet notice
 above the composer offers the answers back as editable text (Restore
 answers / Dismiss), never sent automatically and never duplicating
