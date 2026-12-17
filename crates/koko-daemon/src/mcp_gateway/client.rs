@@ -23,6 +23,9 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 2048;
 /// Pages of `tools/list` read before giving up.
 const MAX_TOOL_PAGES: usize = 20;
+/// How long ending an HTTP session may wait for the server to answer the DELETE. Best effort:
+/// a server that is slow, refuses, or never answers must not hold up a stop or shutdown.
+const SESSION_DELETE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a best-effort cancellation may take before it is given up on: it must never
 /// hold up the timeout path it follows.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -187,9 +190,12 @@ impl Connection {
         self.request("tools/call", json!({ "name": name, "arguments": arguments })).await
     }
 
+    /// End the connection: a stdio server's process tree is stopped, an HTTP server is told its
+    /// session is over. Safe to call more than once; only the first call acts.
     pub(crate) async fn close(&self) {
-        if let Transport::Stdio(stdio) = &self.transport {
-            stdio.kill().await;
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.kill().await,
+            Transport::Http(http) => http.close().await,
         }
     }
 
@@ -626,6 +632,20 @@ impl Http {
         self.post(method, &message).await.map(drop)
     }
 
+    /// Tell the server its session is over, once, best effort. Taking the session id is what
+    /// makes a second close a no-op and keeps a stopped connection from reusing the session.
+    /// Every outcome is ignored, including 405 from a server that does not offer DELETE and a
+    /// server that never answers: the session then expires on its own, as it did before.
+    async fn close(&self) {
+        let Some(session) = self.session.lock().await.take() else { return };
+        let mut request = self.client.delete(&self.url).headers(self.headers.clone()).header("mcp-session-id", session);
+        if let Some(version) = self.version.lock().await.clone() {
+            request = request.header("mcp-protocol-version", version);
+        }
+        // The answer's body is never read; dropping it closes the exchange.
+        let _ = tokio::time::timeout(SESSION_DELETE_TIMEOUT, request.send()).await;
+    }
+
     /// Count a tool-list-changed notification carried in a response, so the gateway re-lists.
     fn note(&self, message: &Value) {
         if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
@@ -644,16 +664,26 @@ impl Http {
     }
 
     async fn request_inner(&self, id: u64, method: &str, message: Value) -> Result<Value> {
-        let response = self.post(method, &message).await?;
+        let mut response = self.post(method, &message).await?;
+        // A declared length over the cap is refused before a byte of the body is read.
+        if response.content_length().is_some_and(|length| length > MAX_MESSAGE_BYTES as u64) {
+            bail!("The server's answer is too large.");
+        }
         let is_stream = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/event-stream"));
         if !is_stream {
-            let bytes = response.bytes().await.context("the server's answer was cut off")?;
-            if bytes.len() > MAX_MESSAGE_BYTES {
-                bail!("The server's answer is too large.");
+            // Read incrementally and stop at the cap, so the buffer never holds more than it:
+            // a hostile or broken server cannot make the daemon buffer a whole oversized body
+            // before the limit is checked.
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.context("the server's answer was cut off")? {
+                if chunk.len() > MAX_MESSAGE_BYTES - bytes.len() {
+                    bail!("The server's answer is too large.");
+                }
+                bytes.extend_from_slice(&chunk);
             }
             let value: Value = serde_json::from_slice(&bytes).context("the server's answer is not JSON")?;
             let found = match value {
@@ -671,9 +701,17 @@ impl Http {
             return found.ok_or_else(|| anyhow!("The server's answer to {method} didn't match the request."));
         }
         let mut buffer = String::new();
+        // The cap is on everything the stream sends, not on what is buffered at one moment:
+        // events are drained as they complete, so counting only the buffer would let a stream
+        // of small events run without limit.
+        let mut received = 0usize;
         let mut body = response.bytes_stream();
         while let Some(chunk) = body.next().await {
             let chunk = chunk.context("the server's answer was cut off")?;
+            if chunk.len() > MAX_MESSAGE_BYTES - received {
+                bail!("The server's answer is too large.");
+            }
+            received += chunk.len();
             buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
             if buffer.len() > MAX_MESSAGE_BYTES {
                 bail!("The server's answer is too large.");

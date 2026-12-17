@@ -829,13 +829,14 @@ impl McpGateway {
             self.bump_generation(name);
         }
         let all: Vec<_> = self.inner.running.lock().await.drain().map(|(_, running)| running).collect();
-        for running in all {
-            running.connection.close().await;
-        }
+        // Concurrently: ending an HTTP session waits a short bound for its DELETE to be
+        // answered, and several silent servers must share that bound, not stack it.
+        futures::future::join_all(all.iter().map(|running| running.connection.close())).await;
     }
 
-    /// Stop every server process (daemon shutdown). A start still in flight closes its own
-    /// process instead of registering it, so shutdown never waits on a slow start.
+    /// Stop every server (daemon shutdown): stdio processes are stopped and HTTP sessions are
+    /// ended with a DELETE. A start still in flight closes its own connection instead of
+    /// registering it, so shutdown never waits on a slow start.
     pub(crate) async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         self.stop_all().await;
