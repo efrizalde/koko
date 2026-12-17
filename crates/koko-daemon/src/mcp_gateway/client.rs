@@ -63,6 +63,26 @@ pub(crate) enum ClientError {
     Unauthorized,
 }
 
+/// HTTP 404 to a request that carried a session id: the server has forgotten that session
+/// (restart, idle expiry, a load-balancer move), so the call was not processed and may be
+/// sent once more after a fresh handshake. Internal signal only; its message is the generic
+/// HTTP error a second failure surfaces as.
+#[derive(Debug)]
+struct SessionExpired {
+    method: String,
+    /// The session generation the failed request carried, so concurrent failures of one
+    /// expired session share a single re-initialize.
+    generation: u64,
+}
+
+impl std::fmt::Display for SessionExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The server answered {} with HTTP 404.", self.method)
+    }
+}
+
+impl std::error::Error for SessionExpired {}
+
 /// A tool as the server lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ServerTool {
@@ -112,24 +132,149 @@ impl Connection {
             Endpoint::Http { url, headers } => Transport::Http(Http::new(url, headers, tools_changed.clone())?),
         };
         let connection = Self { transport, next_id: AtomicU64::new(1), tools_changed };
-        let handshake = async {
-            let params = json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": { "name": "Koko", "version": env!("CARGO_PKG_VERSION") },
-            });
-            let result = connection.request("initialize", params).await?;
-            let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION).to_owned();
-            if let Transport::Http(http) = &connection.transport {
-                *http.version.lock().await = Some(version);
-            }
-            connection.notify("notifications/initialized", json!({})).await
-        };
-        match tokio::time::timeout(timeout, handshake).await {
+        match tokio::time::timeout(timeout, connection.handshake()).await {
             Ok(Ok(())) => Ok(connection),
             Ok(Err(error)) => Err(connection.explain(error).await),
             Err(_) => Err(connection.explain(anyhow!("The server didn't finish starting within {} seconds.", timeout.as_secs())).await),
         }
+    }
+
+    /// `initialize` plus the `initialized` notification: the first handshake, and again when
+    /// an HTTP server has forgotten the session it issued.
+    async fn handshake(&self) -> Result<()> {
+        let params = json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "Koko", "version": env!("CARGO_PKG_VERSION") },
+        });
+        let result = self.request("initialize", params).await?;
+        let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION).to_owned();
+        if let Transport::Http(http) = &self.transport {
+            *http.version.lock().await = Some(version);
+        }
+        self.notify("notifications/initialized", json!({})).await
+    }
+
+    /// Before a request goes out on an HTTP connection whose session expired and whose
+    /// re-initialize has not finished (or was interrupted): finish that handshake first, so
+    /// the request is sent once, on the new session, instead of without one. A request that
+    /// waits on another call's re-initialize shares its outcome.
+    async fn ensure_http_session(&self) -> Result<()> {
+        let Transport::Http(http) = &self.transport else { return Ok(()) };
+        loop {
+            let notified = http.reinit_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            enum Step {
+                Done,
+                Wait(u64),
+                Attempt(u64, u64),
+            }
+            let step = {
+                let mut state = http.session_state();
+                if !state.needs_initialize {
+                    Step::Done
+                } else if state.reinit_in_progress {
+                    Step::Wait(state.reinit_attempts)
+                } else {
+                    state.reinit_in_progress = true;
+                    state.reinit_attempts += 1;
+                    Step::Attempt(state.reinit_attempts, state.generation)
+                }
+            };
+            match step {
+                Step::Done => return Ok(()),
+                Step::Wait(attempt) => {
+                    notified.await;
+                    // Share the waited-on recovery's outcome; a later request, arriving
+                    // after it, is the one that tries again.
+                    let state = http.session_state();
+                    if state.needs_initialize
+                        && !state.reinit_in_progress
+                        && let Some((_, _, message)) = &state.reinit_failure
+                    {
+                        bail!(message.clone());
+                    }
+                    drop(state);
+                    if let Some(message) = http.reinit_failure(attempt) {
+                        bail!(message);
+                    }
+                }
+                Step::Attempt(attempt, generation) => return self.run_reinit(http, attempt, generation).await,
+            }
+        }
+    }
+
+    /// A request carrying session `generation` was answered 404. Re-initialize once, unless
+    /// another call already recovered this expiry (then the caller simply retries) or already
+    /// tried and failed for it (then that failure is shared, not retried per caller).
+    async fn recover_http_session(&self, generation: u64) -> Result<()> {
+        let Transport::Http(http) = &self.transport else { return Ok(()) };
+        loop {
+            let notified = http.reinit_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            enum Step {
+                Done,
+                Wait(u64),
+                Attempt(u64),
+                Failed(String),
+            }
+            let step = {
+                let mut state = http.session_state();
+                if !state.needs_initialize {
+                    Step::Done
+                } else if state.reinit_in_progress {
+                    Step::Wait(state.reinit_attempts)
+                } else if let Some((_, failed_generation, message)) = &state.reinit_failure {
+                    if *failed_generation == generation {
+                        Step::Failed(message.clone())
+                    } else {
+                        state.reinit_in_progress = true;
+                        state.reinit_attempts += 1;
+                        Step::Attempt(state.reinit_attempts)
+                    }
+                } else {
+                    state.reinit_in_progress = true;
+                    state.reinit_attempts += 1;
+                    Step::Attempt(state.reinit_attempts)
+                }
+            };
+            match step {
+                Step::Done => return Ok(()),
+                Step::Failed(message) => bail!(message),
+                Step::Wait(attempt) => {
+                    notified.await;
+                    if let Some(message) = http.reinit_failure(attempt) {
+                        bail!(message);
+                    }
+                }
+                Step::Attempt(attempt) => return self.run_reinit(http, attempt, generation).await,
+            }
+        }
+    }
+
+    /// The one re-initialize a claim on the session state stands for. Its outcome is recorded
+    /// for the calls waiting on it; if this future is dropped mid-handshake the guard frees
+    /// the claim, so the next request finishes the recovery instead of waiting forever.
+    async fn run_reinit(&self, http: &Http, attempt: u64, generation: u64) -> Result<()> {
+        let mut guard = ReinitGuard { http, finished: false };
+        // Boxed: the handshake goes through `request`, which can reach this recovery again.
+        let result = Box::pin(self.handshake()).await;
+        {
+            let mut state = http.session_state();
+            state.reinit_in_progress = false;
+            match &result {
+                Ok(()) => {
+                    state.needs_initialize = false;
+                    state.reinit_failure = None;
+                }
+                Err(error) => state.reinit_failure = Some((attempt, generation, error.to_string())),
+            }
+        }
+        http.reinit_done.notify_waiters();
+        guard.finished = true;
+        result
     }
 
     /// Whether the connection can still carry requests.
@@ -182,8 +327,27 @@ impl Connection {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        // The handshake itself never waits on or retries a session: it is what makes one.
+        if method != "initialize" {
+            self.ensure_http_session().await?;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        match self.request_once(id, method, message.clone()).await {
+            Err(error) => {
+                // Only the session-expired signal retries, and only once: a timeout or a 5xx
+                // may mean the server processed the call, so those surface as they are. A
+                // second failure (the retry, or the re-initialize itself) surfaces too.
+                let Some(expired) = error.downcast_ref::<SessionExpired>() else { return Err(error) };
+                let generation = expired.generation;
+                self.recover_http_session(generation).await?;
+                self.request_once(id, method, message).await
+            }
+            reply => reply,
+        }
+    }
+
+    async fn request_once(&self, id: u64, method: &str, message: Value) -> Result<Value> {
         let reply = match &self.transport {
             Transport::Stdio(stdio) => stdio.request(id, message).await?,
             Transport::Http(http) => http.request(id, method, message).await?,
@@ -550,9 +714,46 @@ struct Http {
     client: reqwest::Client,
     url: String,
     headers: reqwest::header::HeaderMap,
-    session: Mutex<Option<String>>,
+    /// Locked only for short state changes, never across an await, so a dropped
+    /// re-initialize can free its claim from `Drop`.
+    session: std::sync::Mutex<SessionState>,
+    /// Wakes the calls waiting on the re-initialize in progress.
+    reinit_done: tokio::sync::Notify,
     version: Mutex<Option<String>>,
     tools_changed: Arc<AtomicU64>,
+}
+
+/// The HTTP session a server issued, and the recovery of one it has forgotten.
+#[derive(Default)]
+struct SessionState {
+    id: Option<String>,
+    /// Bumped whenever the stored id changes, so a failure carrying an older session can
+    /// tell a recovered connection from the expiry it hit, even if the server reissues the
+    /// same id string.
+    generation: u64,
+    /// The stored session was forgotten by the server and no handshake has replaced it yet.
+    needs_initialize: bool,
+    reinit_in_progress: bool,
+    reinit_attempts: u64,
+    /// The last failed re-initialize: its attempt, the session generation it tried to
+    /// recover, and its message, shared with the calls that waited on it.
+    reinit_failure: Option<(u64, u64, String)>,
+}
+
+/// Frees a re-initialize claim whose future was dropped (a call timeout, a shutdown), so the
+/// next request can finish the recovery.
+struct ReinitGuard<'a> {
+    http: &'a Http,
+    finished: bool,
+}
+
+impl Drop for ReinitGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.http.session_state().reinit_in_progress = false;
+            self.http.reinit_done.notify_waiters();
+        }
+    }
 }
 
 impl Http {
@@ -576,10 +777,36 @@ impl Http {
         }
         let client =
             reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build()?;
-        Ok(Self { client, url, headers: map, session: Mutex::new(None), version: Mutex::new(None), tools_changed })
+        Ok(Self {
+            client,
+            url,
+            headers: map,
+            session: std::sync::Mutex::new(SessionState::default()),
+            reinit_done: tokio::sync::Notify::new(),
+            version: Mutex::new(None),
+            tools_changed,
+        })
+    }
+
+    fn session_state(&self) -> std::sync::MutexGuard<'_, SessionState> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The recorded failure of re-initialize `attempt`, when that attempt is the one that failed.
+    fn reinit_failure(&self, attempt: u64) -> Option<String> {
+        match &self.session_state().reinit_failure {
+            Some((failed, _, message)) if *failed == attempt => Some(message.clone()),
+            _ => None,
+        }
     }
 
     async fn post(&self, method: &str, message: &Value) -> Result<reqwest::Response> {
+        // `initialize` opens a session, so it carries neither the old session id nor the
+        // version negotiated for it.
+        let (carried, generation) = {
+            let state = self.session_state();
+            (if method == "initialize" { None } else { state.id.clone() }, state.generation)
+        };
         let mut request = self
             .client
             .post(&self.url)
@@ -587,17 +814,36 @@ impl Http {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
             .body(message.to_string());
-        if let Some(version) = self.version.lock().await.clone() {
+        if method != "initialize"
+            && let Some(version) = self.version.lock().await.clone()
+        {
             request = request.header("mcp-protocol-version", version);
         }
-        if let Some(session) = self.session.lock().await.clone() {
+        if let Some(session) = &carried {
             request = request.header("mcp-session-id", session);
         }
         let response = request.send().await.map_err(|error| anyhow!("Koko couldn't reach the server ({}).", without_url(&error)))?;
-        if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-            *self.session.lock().await = Some(session.to_owned());
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND && carried.is_some() {
+            // The server has forgotten this session; the call was not processed. Clear the
+            // id (unless a recovery already replaced it) and let the caller re-initialize
+            // and retry once. A 404 that carried no session is an ordinary error.
+            let mut state = self.session_state();
+            if state.generation == generation && state.id.is_some() {
+                state.id = None;
+                state.needs_initialize = true;
+            }
+            return Err(SessionExpired { method: method.to_owned(), generation }.into());
         }
-        match response.status() {
+        if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+            let mut state = self.session_state();
+            // A late answer to a request on a replaced session must not resurrect its id.
+            if (method == "initialize" || state.generation == generation) && state.id.as_deref() != Some(session) {
+                state.id = Some(session.to_owned());
+                state.generation += 1;
+            }
+        }
+        match status {
             reqwest::StatusCode::UNAUTHORIZED => Err(ClientError::Unauthorized.into()),
             status if status.is_success() => Ok(response),
             status => bail!("The server answered {method} with HTTP {}.", status.as_u16()),

@@ -1024,3 +1024,230 @@ async fn case_variant_headers_and_oversized_values_are_refused() {
     let long_token = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(4096)))]));
     assert!(gateway.save_server(McpGatewaySaveServerParams { server: long_token, previous_name: None, found: None }, None).await.is_ok());
 }
+
+// ---- HTTP session expiry ----
+
+/// A Streamable HTTP MCP server on a loopback port, speaking just enough HTTP/1.1 for the
+/// gateway's client. It issues `s1`, `s2`, ... as session ids; a test forgets the current
+/// session (as a restart or idle expiry would) and watches the gateway recover.
+#[derive(Default)]
+struct FakeHttpState {
+    initializes: usize,
+    calls: usize,
+    /// The session id calls must carry, when the server remembers one.
+    valid_session: Option<String>,
+    /// Sessions the server has forgotten stay forgotten even after a re-initialize.
+    forget_every_session: bool,
+    /// Issue no session id at all: a stateless server.
+    stateless: bool,
+    /// Answer tool calls with this HTTP status instead of a result.
+    call_status: Option<u16>,
+    /// The session header each tool call carried.
+    call_sessions: Vec<Option<String>>,
+}
+
+struct FakeHttpServer {
+    url: String,
+    state: std::sync::Arc<Mutex<FakeHttpState>>,
+}
+
+fn fake_http_server() -> FakeHttpServer {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let state = std::sync::Arc::new(Mutex::new(FakeHttpState::default()));
+    let served = state.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let state = served.clone();
+            std::thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let head_end = loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                    if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break end + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_lowercase();
+                let content_length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap_or(0);
+                while raw.len() < head_end + content_length {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                let session = head.lines().find_map(|line| line.strip_prefix("mcp-session-id:")).map(|value| value.trim().to_owned());
+                let message: Value = serde_json::from_slice(&raw[head_end..head_end + content_length]).unwrap_or_default();
+                let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                let (status, issued, body) = {
+                    let mut state = state.lock().unwrap();
+                    match method {
+                        "initialize" => {
+                            state.initializes += 1;
+                            let issued = (!state.stateless).then(|| format!("s{}", state.initializes));
+                            state.valid_session = if state.forget_every_session { None } else { issued.clone() };
+                            let result = json!({
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "fake-http", "version": "1" },
+                            });
+                            (200, issued, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                        }
+                        "notifications/initialized" => (202, None, Value::Null),
+                        "tools/list" | "tools/call" => {
+                            if method == "tools/call" {
+                                state.calls += 1;
+                                state.call_sessions.push(session.clone());
+                                if let Some(status) = state.call_status {
+                                    (status, None, Value::Null)
+                                } else if !state.stateless && session != state.valid_session {
+                                    (404, None, Value::Null)
+                                } else {
+                                    let text = format!("ok {}", session.as_deref().unwrap_or("stateless"));
+                                    let result = json!({ "content": [{ "type": "text", "text": text }] });
+                                    (200, None, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                                }
+                            } else if !state.stateless && session != state.valid_session {
+                                (404, None, Value::Null)
+                            } else {
+                                let result = json!({ "tools": [{ "name": "echo", "inputSchema": { "type": "object" } }] });
+                                (200, None, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                            }
+                        }
+                        _ => (200, None, json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no" } })),
+                    }
+                };
+                let body = if body.is_null() { String::new() } else { body.to_string() };
+                let issued = issued.map(|session| format!("mcp-session-id: {session}\r\n")).unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{issued}\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    FakeHttpServer { url, state }
+}
+
+impl FakeHttpServer {
+    fn counts(&self) -> (usize, usize) {
+        let state = self.state.lock().unwrap();
+        (state.initializes, state.calls)
+    }
+
+    /// The server forgets the session it issued, as a restart or idle expiry would.
+    fn forget_session(&self) {
+        self.state.lock().unwrap().valid_session = None;
+    }
+
+    async fn connection(&self) -> std::sync::Arc<Connection> {
+        let endpoint = Endpoint::Http { url: self.url.clone(), headers: BTreeMap::new() };
+        std::sync::Arc::new(Connection::open(endpoint, std::time::Duration::from_secs(10)).await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn an_expired_http_session_reinitializes_and_retries_once() {
+    let server = fake_http_server();
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "web".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http { url: server.url.clone(), headers: BTreeMap::new() },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+    let view = gateway.check("web").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Connected);
+    assert_eq!(view.status.tools, ["echo"]);
+
+    let thread = thread(Uuid::now_v7());
+    let session = Uuid::now_v7().to_string();
+    let echoed = gateway.call(&thread, &session, "c1", "web__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "ok s1");
+
+    // The server forgets s1: the next call re-initializes and succeeds on s2, with no
+    // manual check, and the status stays connected.
+    server.forget_session();
+    let echoed = gateway.call(&thread, &session, "c2", "web__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "ok s2");
+    assert_eq!(server.counts(), (2, 3), "one re-initialize and one retry");
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::Connected);
+
+    // The recovered session is kept: no further handshake.
+    let echoed = gateway.call(&thread, &session, "c3", "web__echo", json!({})).await.unwrap();
+    assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "ok s2");
+    assert_eq!(server.counts(), (2, 4));
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_calls_share_one_reinitialize() {
+    let server = fake_http_server();
+    let connection = server.connection().await;
+    connection.call_tool("echo", json!({})).await.unwrap();
+    server.forget_session();
+
+    let calls: Vec<_> = (0..8)
+        .map(|_| {
+            let connection = connection.clone();
+            tokio::spawn(async move { connection.call_tool("echo", json!({})).await })
+        })
+        .collect();
+    for call in calls {
+        let result = call.await.unwrap().unwrap();
+        assert_eq!(result["content"][0]["text"], "ok s2");
+    }
+    assert_eq!(server.counts().0, 2, "eight calls on the expired session, one re-initialize");
+}
+
+#[tokio::test]
+async fn a_second_404_surfaces_instead_of_looping() {
+    let server = fake_http_server();
+    let connection = server.connection().await;
+    connection.call_tool("echo", json!({})).await.unwrap();
+    // Every session is forgotten at once, so the retry after re-initialize 404s too.
+    server.state.lock().unwrap().forget_every_session = true;
+    server.forget_session();
+
+    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 404"), "{error}");
+    assert_eq!(server.counts(), (2, 3), "one re-initialize, one retry, then the error");
+}
+
+#[tokio::test]
+async fn only_the_session_expired_signal_retries() {
+    // A 5xx may mean the call was processed: it surfaces, with no re-initialize or resend.
+    let server = fake_http_server();
+    let connection = server.connection().await;
+    server.state.lock().unwrap().call_status = Some(500);
+    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 500"), "{error}");
+    assert_eq!(server.counts(), (1, 1));
+
+    // A 404 to a request that never carried a session is an ordinary error, not a recovery.
+    let server = fake_http_server();
+    server.state.lock().unwrap().stateless = true;
+    let connection = server.connection().await;
+    server.state.lock().unwrap().call_status = Some(404);
+    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("HTTP 404"), "{error}");
+    assert_eq!(server.counts(), (1, 1), "no session was carried, so nothing re-initializes");
+}
