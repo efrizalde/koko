@@ -179,7 +179,7 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 8, paddingTop: 9, paddingBottom: 9, backgroundColor: g.on ? g.band : over(alpha(t.codeSurface, 0.4), t.surface) }}>
         <StateTile kind={kind} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-          <div role="link" onClick={e => {
+          <div role="link" testId={`pr-card-title-${keyOf(link)}`} onClick={e => {
             if (e.modifiers?.ctrl || e.modifiers?.cmd || !target) return openUrl(link.url)
             if (!openTabFromPane(pane.id, { kind: 'pr', ...target })) openPullTab(target)
           }} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: 'pointer' }}>
@@ -202,7 +202,6 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
             const off = allowed.length > 0 && !allowed.includes(m)
             return <MenuItem key={m} id={m} testId={`pr-card-merge-${m}`} label={METHOD_LABELS[m]} description={off ? 'Turned off for this repository' : undefined} checked={m === method} disabled={off} onSelect={() => pick(m)} />
           })}>{METHOD_LABELS[method]}</SplitButton>}
-          {target && <Button testId={`pr-card-open-${keyOf(link)}`} size="sm" onClick={() => { if (!openTabFromPane(pane.id, { kind: 'pr', ...target })) openPullTab(target) }}>Open</Button>}
           <IconButton testId="pr-card-github" label="Open in browser" icon={EXTERNAL} size="sm" onClick={() => openUrl(link.url)} />
         </div>
       </div>

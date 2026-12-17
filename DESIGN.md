@@ -714,6 +714,10 @@ Do:
 
 - Use the accent tint for the one commit action and for selection;
   step everything else down.
+- Give each action one visible control per surface. If a title or row
+  already opens the item, make that link clear instead of adding an
+  Open button. Keep separate controls for distinct outcomes, such as
+  opening a pull request in the browser rather than in Koko.
 - Separate resting surfaces with steps and hairlines; save shadows for
   floating layers.
 - Keep nested radii concentric (inner = outer − padding).
