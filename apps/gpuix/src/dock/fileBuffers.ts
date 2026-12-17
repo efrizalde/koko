@@ -65,6 +65,41 @@ export function useDirtyKeys(): string {
 /** The keys of every buffer with unsaved edits (closing the window asks about them). */
 export const dirtyBufferKeys = () => [...buffers.entries()].filter(([, buffer]) => buffer.dirty).map(([key]) => key)
 
+/** What a file tab's close slot says about its save: spinning while a save or an explicit reload is in flight, then a brief check. Kept beside the buffers, not on one, so a reload that discards its buffer first still reads on the tab. */
+export type FileTabActivity = 'saving' | 'reloading' | 'saved'
+const activity = new Map<string, FileTabActivity>()
+const savedTimers = new Map<string, ReturnType<typeof setTimeout>>()
+export const SAVED_CHECK_MS = 1800
+function setActivity(key: string, next: FileTabActivity | null) {
+  const timer = savedTimers.get(key)
+  if (timer) { clearTimeout(timer); savedTimers.delete(key) }
+  if ((activity.get(key) ?? null) === next) return
+  if (next) activity.set(key, next); else activity.delete(key)
+  emit()
+}
+function noteSaved(key: string) {
+  setActivity(key, 'saved')
+  savedTimers.set(key, setTimeout(() => { savedTimers.delete(key); if (activity.get(key) === 'saved') setActivity(key, null) }, SAVED_CHECK_MS))
+}
+export const fileTabActivity = (key: string | null): FileTabActivity | null => (key ? activity.get(key) ?? null : null)
+/** An explicit reload (the error retry, discarding a deleted file's edits) is reading the file again. The 2 s disk poll is not one: it stays silent. */
+export function noteFileReloading(key: string, reloading: boolean) {
+  if (reloading) setActivity(key, 'reloading')
+  else if (activity.get(key) === 'reloading') setActivity(key, null)
+}
+/** Every buffer's tab activity as one string (a stable snapshot), `status\0key` per line. */
+export function useFileTabActivities(): string {
+  return useSyncExternalStore(subscribe, () => [...activity.entries()].map(([key, status]) => `${status}\0${key}`).join('\n'))
+}
+export function parseFileTabActivities(snapshot: string): Map<string, FileTabActivity> {
+  const parsed = new Map<string, FileTabActivity>()
+  for (const line of snapshot.split('\n')) {
+    const at = line.indexOf('\0')
+    if (at > 0) parsed.set(line.slice(at + 1), line.slice(0, at) as FileTabActivity)
+  }
+  return parsed
+}
+
 /** The buffer for a read, created from it the first time. */
 export function openBuffer(root: FileRoot, path: string, file: FilesReadResult): FileBuffer {
   const key = bufferKey(root, path)
@@ -90,6 +125,7 @@ export function setBufferText(key: string, text: string) {
   const buffer = buffers.get(key)
   if (!buffer) return
   buffer.text = text
+  if (activity.get(key) === 'saved' && text !== buffer.base) setActivity(key, null)
   const dirty = text !== buffer.base
   if (dirty !== buffer.dirty) { buffer.dirty = dirty; emit() }
   for (const listener of textListeners) listener(key)
@@ -195,6 +231,7 @@ async function writeBuffer(key: string): Promise<boolean> {
   if (!buffer || buffer.conflict || buffer.gone) return false
   if (!buffer.dirty) return !buffer.error
   const text = buffer.text
+  setActivity(key, 'saving')
   patch(key, { saving: true, error: null })
   const params = { path: buffer.path, content: text, expected_version: buffer.version ?? undefined }
   try {
@@ -202,10 +239,14 @@ async function writeBuffer(key: string): Promise<boolean> {
       ? await route(buffer.root).client.call('files.write', { project_id: route(buffer.root).projectId, ...params })
       : await requireThreadClient(buffer.root.threadId).call('threads.files.write', { thread_id: buffer.root.threadId, ...params })
     const now = buffers.get(key)
-    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: !!now && now.text !== text })
+    const stillDirty = !!now && now.text !== text
+    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: stillDirty })
+    // Typed during the save: the dot is the truth again, no check. A discarded buffer gets neither.
+    if (now && !stillDirty) noteSaved(key); else setActivity(key, null)
     return true
   } catch (error) {
     if ((error as { code?: number }).code === CONFLICT || /changed on disk/.test(errorMessage(error))) {
+      setActivity(key, null)
       patch(key, { saving: false })
       try {
         const file = await readFile(buffer.root, buffer.path)
@@ -213,6 +254,7 @@ async function writeBuffer(key: string): Promise<boolean> {
       } catch { patch(key, { error: Object.assign(new Error('The file changed on disk. Reload it to see the new version.'), { data: { problem: { kind: 'conflict', detail: errorMessage(error), retryable: true } } }) }) }
       return false
     }
+    setActivity(key, null)
     patch(key, { saving: false, error: asError(error) })
     return false
   }
@@ -220,6 +262,7 @@ async function writeBuffer(key: string): Promise<boolean> {
 
 /** Close without saving ("Don't save"): the buffer goes; the next open reads the file again. A queued save drops. */
 export function discardBuffer(key: string) {
+  setActivity(key, null)
   discarded.add(key)
   if (buffers.delete(key)) emit()
 }
