@@ -17,6 +17,7 @@ import { cachedCodeTheme, CODE } from './kit.tsx'
 import { insertInTerminal, runInTerminal } from './runInTerminal.ts'
 import { toast } from '../shell/toasts.tsx'
 import { useTranscriptRowLease } from './Window.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export const RunCodeAction = memo(function RunCodeAction({ text, language, threadId }: { text: string; language?: string; threadId: string }) {
   const t = useTheme()
@@ -44,7 +45,8 @@ export const RunCodeAction = memo(function RunCodeAction({ text, language, threa
     {suggestedCommandText(text) && <IconButton
       testId="code-insert"
       label="Insert in terminal without running"
-      icon={T.pencil}
+      icon={A.insertTerminal}
+      motion="insertTerminal"
       glyph={13}
       size="sm"
       disabled={busy}
@@ -54,6 +56,7 @@ export const RunCodeAction = memo(function RunCodeAction({ text, language, threa
       testId="code-run"
       label="Run in terminal"
       icon={T.terminal}
+      motion="runTerminal"
       glyph={13}
       size="sm"
       disabled={busy}

@@ -21,6 +21,7 @@ import { goPage, openThread } from './nav/history.ts'
 import { setNav } from './nav/store.ts'
 import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource.ts'
 import { N } from './nav/glyphs.ts'
+import { A } from './motion/actionGlyphs.ts'
 import { activeEnvironment } from './shell/environment.ts'
 import { Tip } from './nav/overlay.tsx'
 import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } from './shell/persist.ts'
@@ -169,6 +170,7 @@ import { usePendingSends } from './composer/pending.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
 
+import { iconMotionTransform, type IconMotion } from './motion/iconMotion.ts'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
@@ -225,7 +227,6 @@ import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
-
 export const COMPOSER_RADIUS = 19.2
 const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention, $ skills, or / commands'
 
@@ -266,7 +267,8 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   // The agents and accounts of the machine that owns the thread (the machine you are at, unless the thread is another's).
   const { providers, accounts } = useMachineLists(thread.machineId)
   // A new chat still waiting in the outbox has no thread to send into yet.
-  const waitingChat = useNewChat(threadId)?.state === 'waiting'
+  const waitingChatState = useNewChat(threadId)
+  const waitingChat = waitingChatState?.state === 'waiting'
   const catalog = useComposer((d) => d.catalog)
   const catalogLoading = useComposer((d) => d.catalogLoading)
   const catalogEpoch = useComposer((d) => d.catalogEpoch)
@@ -352,7 +354,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         advanceToNextThread(threadId)
       }}
       sendDisabled={waitingChat}
-      sendDisabledReason={waitingChat ? `Waiting for ${machineName(thread.machineId)}. You can send again once it has the chat.` : undefined}
+      sendDisabledReason={waitingChat ? waitingChatState?.held ? `Waiting for ${machineName(thread.machineId)} · keep Koko open to send its attachments. You can send again once it has the chat.` : `Waiting for ${machineName(thread.machineId)}. You can send again once it has the chat.` : undefined}
       canSteer={handoffSelected || canSteer(thread.provider)}
       mode={mode}
       onModeChange={(m) => void setThreadMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the permission mode', retry: () => void setThreadMode(threadId, m, thread.machineId).catch(() => {}) }))}
@@ -560,7 +562,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             drafts.drop(draftKey, false, sentToken)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
-              ? `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
+              ? result.queued.held
+                ? `Waiting for ${target?.name ?? 'the other machine'} · keep Koko open to send its attachments`
+                : `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
               : 'Started in the background'
             await refreshLists()
             return
@@ -2348,11 +2352,11 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           <TrayFrame testId="stash-list">
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 4, paddingBottom: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4, paddingRight: 2, minHeight: 28 }}>
-                <Icon source={G.note} size={14} color={t.textSecondary} />
+                <Icon source={G.stash} size={14} color={t.textSecondary} />
                 <Label color={t.text} size={13} lineHeight={18} weight={500}>Stashed prompts</Label>
                 <Label color={t.textTertiary} size={12} lineHeight={16}>{`${stashEntries.length} of 100`}</Label>
                 <div style={{ flexGrow: 1 }} />
-                <IconButton testId="stash-close" label="Close stashed prompts" icon={G.x} glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
+                <IconButton testId="stash-close" label="Close stashed prompts" icon={A.closeStash} motion="closeStash" glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'scroll' }}>
                 <StashRows>{() => stashEntries.map((entry) => (
@@ -2364,7 +2368,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                       </Label>
                     </div>
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
-                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
+                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={A.deleteStash} motion="deleteStash" glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
                 ))}</StashRows>
               </div>
@@ -2773,24 +2777,20 @@ const ComposerFooter = memo(function ComposerFooter({
           side="top"
           align="start"
           trigger={(open) => (
-            <IconButton icon="plus" label="Add" active={open} />
+            <IconButton icon="plus" motion="add" label="Add" active={open} />
           )}
         >
-          <PickerItem id="files" testId="add-files" onSelect={() => actionsRef.current.addFiles()}>
-            <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
+          <PickerItem id="files" testId="add-files" icon={G.paperclip} motion="attachFiles" onSelect={() => actionsRef.current.addFiles()}>
             <Label color={t.text}>Add files</Label>
           </PickerItem>
-          <PickerItem id="folder" testId="add-folder" onSelect={() => actionsRef.current.addFolder()}>
-            <Icon source={G.folder} size={16} color={t.text} style={{ opacity: 0.8 }} />
+          <PickerItem id="folder" testId="add-folder" icon={G.folder} motion="addFolder" onSelect={() => actionsRef.current.addFolder()}>
             <Label color={t.text}>Add folder…</Label>
           </PickerItem>
-          <PickerItem id="stash" testId="stash-prompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
-            <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
+          <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
             <Label color={t.text}>Stash prompt</Label>
             <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
           </PickerItem>
-          {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" onSelect={() => actionsRef.current.openStash()}>
-            <Icon source={G.clock} size={16} color={t.text} style={{ opacity: 0.8 }} />
+          {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" icon={G.stash} motion="stashList" onSelect={() => actionsRef.current.openStash()}>
             <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>
           </PickerItem>}
           {clipboardSend.length > 0 && <>
@@ -2809,7 +2809,7 @@ const ComposerFooter = memo(function ComposerFooter({
           </>}
         </PickerMenu>
         <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
+          <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.stash} motion="stashList" active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
           {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
         </div>
         {attachmentToggle}
@@ -2896,7 +2896,7 @@ export function SendButton({ running, stopping, sending, canSend, steering, disa
   const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
     <Tip label={label}>
-      <RoundButton testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
+      <RoundButton motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
         {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
         <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
           {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stop} size={10} color={glyph} /> : <Icon name="send" size={20} color={glyph} />}
@@ -2918,8 +2918,9 @@ function rgbOf(color: string): [number, number, number] {
  * Direction C Send (`useControls().send`): a 32 px circle (28 in a split pane) in the accent tint with the tinted glyph; an inactive
  * Send drops to the disabled fill and glyph. Stop is the same circle. It still grows to 1.05 on hover and squashes on press.
  */
-function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
+function RoundButton({ children, motion, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
+  motion: IconMotion
   disabled?: boolean
   /** Looks switched off (a Send with nothing to send); a sending Send is disabled but keeps its tint. */
   inactive?: boolean
@@ -2936,6 +2937,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
 }) {
   const c = useControls()
   const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   // `surfaceMode === "split" && "!size-7"`: 28px in a split pane.
   const size = usePaneCompact() ? 28 : 32
   return (
@@ -2948,8 +2950,8 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
       onMouseEnter={() => { setHover(true); onMouseEnter?.() }}
       onMouseLeave={() => { setHover(false); onMouseLeave?.() }}
       onMouseDown={onMouseDown}
-      onFocus={onFocus}
-      onBlur={onBlur}
+      onFocus={() => { setFocused(true); onFocus?.() }}
+      onBlur={() => { setFocused(false); onBlur?.() }}
       onKeyDown={onKeyDown}
       paintTransform={hoverPressTransform(hover && !disabled, !disabled)}
       style={{
@@ -2965,7 +2967,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}
     >
-      {children}
+      <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
     </div>
   )
 }

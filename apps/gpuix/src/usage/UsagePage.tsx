@@ -29,6 +29,7 @@ import { column, row } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 const dayLabel = (key: string, year = false) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC', ...(year ? { year: 'numeric' } : {}) })
 const TRACKABLE = Object.keys(PROVIDER_DISPLAY_NAME) as ProviderKind[]
@@ -178,7 +179,7 @@ export function UsagePage() {
       </div> : <div style={row}><Label color={t.textSecondary} size={12}>Limit bars fill by</Label><Segmented aria-label="Limit bars fill by" value={fillMode} options={[{ value: 'remaining', label: 'Remaining' }, { value: 'used', label: 'Used' }]} onChange={v => setLimitFillMode(v as LimitFillMode)} testId="usage-fill-mode" /></div>}
       <div style={{ ...row, gap: 8 }}>
         {tab === 'usage' && <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>}
-        <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
+        <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={A.refreshUsage} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
         {tab === 'limits' && <Menu testId="tracking-menu" trigger={() => <Button chevron>Tracked providers</Button>}>
           {TRACKABLE.map(kind => <MenuItem key={kind} id={kind} testId={`tracking-${kind}`} iconNode={<ProviderMark kind={kind} size={16} />} label={PROVIDER_DISPLAY_NAME[kind]} checked={!excluded.includes(kind)} disabled={!settings} keepOpen onSelect={() => toggle(kind)} />)}
         </Menu>}

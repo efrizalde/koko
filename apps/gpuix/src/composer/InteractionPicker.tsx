@@ -12,6 +12,7 @@ import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { useFooterFit } from './footerWidth.tsx'
 import { usePaneCompact } from '../state.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface ModeInfo {
   mode: InteractionMode
@@ -22,8 +23,8 @@ interface ModeInfo {
 
 export const INTERACTION_MODES: ModeInfo[] = [
   { mode: 'default', label: 'Default', description: 'Work as usual, within the permission mode', icon: G.message },
-  { mode: 'plan', label: 'Plan', description: 'Inspect and propose a plan; edits and mutating commands are refused', icon: G.note },
-  { mode: 'debug', label: 'Debug', description: 'Reproduce first, fix the smallest root cause, verify the original symptom', icon: G.search },
+  { mode: 'plan', label: 'Plan', description: 'Inspect and propose a plan; edits and mutating commands are refused', icon: A.planMode },
+  { mode: 'debug', label: 'Debug', description: 'Reproduce first, fix the smallest root cause, verify the original symptom', icon: A.debugMode },
 ]
 
 export function InteractionPicker({
@@ -56,6 +57,7 @@ export function InteractionPicker({
         <PickerChip
           bare
           truncate
+          motion="interactionPicker"
           open={open}
           chevron={showLabel}
           label={info.label}

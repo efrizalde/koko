@@ -202,7 +202,7 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
             const off = allowed.length > 0 && !allowed.includes(m)
             return <MenuItem key={m} id={m} testId={`pr-card-merge-${m}`} label={METHOD_LABELS[m]} description={off ? 'Turned off for this repository' : undefined} checked={m === method} disabled={off} onSelect={() => pick(m)} />
           })}>{METHOD_LABELS[method]}</SplitButton>}
-          <IconButton testId="pr-card-github" label="Open in browser" icon={EXTERNAL} size="sm" onClick={() => openUrl(link.url)} />
+          <IconButton testId="pr-card-github" label="Open in browser" icon={EXTERNAL} motion="openBrowser" size="sm" onClick={() => openUrl(link.url)} />
         </div>
       </div>
       {entry?.error && !detail && <div style={{ padding: 8, borderTopWidth: 1, borderColor: raisedRim(g, border) }}><ProblemLine testId="pr-card-problem" error={entry.error} action="load this pull request" retry={refresh} projectId={target?.projectId} /></div>}

@@ -8,6 +8,7 @@ import { N } from '../nav/glyphs.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { closePreviewFind, findCountLabel, setPreviewFindQuery, stepPreviewFind } from './controls.ts'
 import { usePreview } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function PreviewFindBar({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId), renderer = useGpuixRequired()
@@ -31,8 +32,8 @@ export function PreviewFindBar({ threadId }: { threadId: string }) {
       <Label color={query && !total ? t.red : t.textSecondary} size={12} truncate>{findCountLabel(query, s.findActive ?? 0, total)}</Label>
     </div>
     <div style={{ flexGrow: 1 }} />
-    <IconButton testId="preview-find-previous" icon={N.arrowUp} size="sm" label="Previous match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, -1)} />
-    <IconButton testId="preview-find-next" icon={N.arrowDown} size="sm" label="Next match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, 1)} />
-    <IconButton testId="preview-find-close" icon={N.x} size="sm" label="Close find" onClick={() => closePreviewFind(threadId)} />
+    <IconButton testId="preview-find-previous" icon={A.previousMatch} motion="findPrev" size="sm" label="Previous match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, -1)} />
+    <IconButton testId="preview-find-next" icon={A.nextMatch} motion="findNext" size="sm" label="Next match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, 1)} />
+    <IconButton testId="preview-find-close" icon={N.x} motion="closeFind" size="sm" label="Close find" onClick={() => closePreviewFind(threadId)} />
   </div>
 }

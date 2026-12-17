@@ -53,6 +53,7 @@ import { LineageDetails, SideChatDetails } from './Relations.tsx'
 import { ContextDetails, MachineLoadDetails, UsageDetails } from './Telemetry.tsx'
 import { ScriptsDetails, ServersDetails, AutomationDetails } from './Tools.tsx'
 import { TasksDetails, LinkedDetails } from './Work.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function EnvironmentTrigger({ threadId }: { threadId: string }) {
   const keyed = useRef(false)
@@ -63,7 +64,7 @@ export function EnvironmentTrigger({ threadId }: { threadId: string }) {
     if (open) return closeEnvironmentPanel()
     openEnvironmentPanel(threadId, keyboard, threadSyncKey(threadId, machine))
   }
-  return <Tip label="Thread details" side="bottom"><IconButton testId="environment-toggle" label="Thread details" icon={N.window} active={open}
+  return <Tip label="Thread details" side="bottom"><IconButton testId="environment-toggle" label="Thread details" icon={A.threadDetails} active={open}
     onClick={() => { const keyboard = keyed.current; keyed.current = false; toggle(keyboard) }} onKeyboard={() => { keyed.current = true }} /></Tip>
 }
 
@@ -271,15 +272,15 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           <MenuItem id="cwd" label={cwd} icon={N.copy} description="Copy full path" onSelect={() => copyText(cwd)} />
           {thread.worktree && <MenuItem id="terminal" testId="environment-terminal-here" label="Open terminal here" description={here.enabled ? undefined : here.reason} icon={DOCK_ICONS.terminal} disabled={!here.enabled || !!busy} onSelect={() => void run('terminal')} />}
           <MenuSeparator />
-          {!thread.subagent && <MenuItem id="fork" icon={N.worktree} label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
+          {!thread.subagent && <MenuItem id="fork" icon={A.forkThreadEnv} label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
           {canMove && <MenuItem id="fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId, machineId })} />}
           {canMove && !thread.moved && <MenuItem id="move" icon={N.handoff} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId, machineId })} />}
-          {thread.worktree && !thread.subagent && <MenuItem id="remove" destructive icon={N.trash} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId, machineId })} />}
+          {thread.worktree && !thread.subagent && <MenuItem id="remove" destructive icon={A.removeWorktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId, machineId })} />}
         </Menu>
         <Menu testId="environment-folder" width={204} align="end" trigger={() => <Tip side="left" size={24} label="Workspace folder"><IconButton label="Workspace folder" size="sm" icon={N.folder} /></Tip>}>
           {local && <MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} onSelect={() => revealQuietly(cwd)} />}
-          {local && <MenuItem id="open" icon={N.external} label="Open folder" onSelect={() => openQuietly(cwd)} />}
-          <MenuItem id="copy" icon={N.copy} label="Copy path" onSelect={() => copyText(cwd)} />
+          {local && <MenuItem id="open" icon={A.openFolderEnv} label="Open folder" onSelect={() => openQuietly(cwd)} />}
+          <MenuItem id="copy" icon={A.copyPath} label="Copy path" onSelect={() => copyText(cwd)} />
         </Menu>
     </div>
   }
@@ -294,8 +295,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       <MenuItem id="cwd" label={cwd} icon={N.copy} description="Copy full path" onSelect={() => copyText(cwd)} />
       {thread.worktree && <MenuItem id="terminal" testId="environment-checkout-terminal" label="Open terminal here" description={here.enabled ? undefined : here.reason} icon={DOCK_ICONS.terminal} disabled={!here.enabled || !!busy} onSelect={() => void run('terminal')} />}
       {local && <MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} onSelect={() => revealQuietly(cwd)} />}
-      {local && <MenuItem id="open" icon={N.external} label="Open folder" onSelect={() => openQuietly(cwd)} />}
-      {thread.worktree && !thread.subagent && <><MenuSeparator /><MenuItem id="remove" destructive icon={N.trash} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId, machineId })} /></>}
+      {local && <MenuItem id="open" icon={A.openFolderEnv} label="Open folder" onSelect={() => openQuietly(cwd)} />}
+      {thread.worktree && !thread.subagent && <><MenuSeparator /><MenuItem id="remove" destructive icon={A.removeWorktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId, machineId })} /></>}
     </Menu>
   }
   const renderBlocks = (thread: Thread) => {
@@ -327,10 +328,10 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       branch: git?.is_git && <Menu testId="environment-branch" width={260} panel={{ maxHeight: Math.min(352, height), overflow: 'scroll' }} trigger={() => <DetailRow decorative icon={N.branch} label={branch ?? 'Detached HEAD'}
         trailing={<>{group ? hint(repoBadge(count)) : (git.ahead > 0 || git.behind > 0) && hint(`↑${git.ahead}  ↓${git.behind}`)}{chevron}</>} />}>
         <MenuLabel>{git.upstream ? `Tracks ${git.upstream}` : 'Current branch'}</MenuLabel>
-        {branch && <MenuItem id="copy" icon={N.copy} label="Copy branch name" description={branch} onSelect={() => copyText(branch)} />}
-        {web && <MenuItem id="remote" icon={N.external} label="Open repository" onSelect={() => openWeb(web)} />}
-        {!thread.subagent && <MenuItem id="fork" icon={N.worktree} label="Fork to a worktree…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
-        <MenuItem id="history" icon={N.clock} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
+        {branch && <MenuItem id="copy" icon={A.copyBranchName} label="Copy branch name" description={branch} onSelect={() => copyText(branch)} />}
+        {web && <MenuItem id="remote" icon={A.openRepositoryEnv} label="Open repository" onSelect={() => openWeb(web)} />}
+        {!thread.subagent && <MenuItem id="fork" icon={A.forkWorktreeEnv} label="Fork to a worktree…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
+        <MenuItem id="history" icon={A.showCommitHistory} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
         {!group && !thread.worktree && !thread.subagent && <BranchChoices {...props} runGit={runGit} writable={canWrite && !dirty.files && thread.status === 'idle'} />}
       </Menu>,
       repository: group ? groupRows('repository') : <Repositories {...props} showEmpty={hidden.repository === false} web={web} runGit={runGit} writable={canWrite} />,
@@ -339,8 +340,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       gitActions: git?.is_git ? <>
         <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'push' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
           <MenuItem id="commit" icon={DOCK_ICONS.commit} label="Commit…" description={blocker ?? (dirty.files ? undefined : 'Nothing to commit')} disabled={!canWrite || !dirty.files || !!blocker} onSelect={() => openCommit(group)} />
-          <MenuItem id="push" icon={N.arrowUp} label="Push" description={blocker ?? (!remote ? 'No remote to push to' : diverged ? `${pushRemote(git)}/${branch} has commits this branch does not; pushing will be rejected` : git.ahead > 0 ? `↑${git.ahead} to ${pushRemote(git)}/${branch ?? ''}` : undefined)} disabled={!canWrite || !remote || !!blocker} onSelect={() => void run('push')} />
-          {diverged && branch && <MenuItem id="force-push" icon={N.arrowUp} label="Force push…" description={`Overwrite ${branch} on ${pushRemote(git)}`} disabled={!canWrite || !!blocker} onSelect={() => { setConfirmingForce(true); setCommitting(false) }} />}
+          <MenuItem id="push" icon={A.pushCommits} label="Push" description={blocker ?? (!remote ? 'No remote to push to' : diverged ? `${pushRemote(git)}/${branch} has commits this branch does not; pushing will be rejected` : git.ahead > 0 ? `↑${git.ahead} to ${pushRemote(git)}/${branch ?? ''}` : undefined)} disabled={!canWrite || !remote || !!blocker} onSelect={() => void run('push')} />
+          {diverged && branch && <MenuItem id="force-push" icon={A.forcePush} label="Force push…" description={`Overwrite ${branch} on ${pushRemote(git)}`} disabled={!canWrite || !!blocker} onSelect={() => { setConfirmingForce(true); setCommitting(false) }} />}
           {!group && <>
             <MenuItem id="interactive" icon={N.file} label="Choose files and commit…" description="Opens Git in the terminal" disabled={!canWrite || !dirty.files || !!blocker} onSelect={() => runGit(['commit', '--interactive'])} />
             <MenuSeparator />
@@ -348,8 +349,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
             <MenuItem id="unstage-all" label="Unstage all" description={unstageablePaths(git.files).length ? `${unstageablePaths(git.files).length} files` : 'Nothing staged'} disabled={!canWrite || !unstageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.unstage', { thread_id: threadId, paths: unstageablePaths(git.files) }), 'Unstaged all changes', 'unstage all changes')} />
             <MenuItem id="stash" label="Stash changes…" description={dirty.files ? undefined : 'Nothing to stash'} disabled={!canWrite || !dirty.files || !!git.operation} onSelect={() => { setStashing(true); setShowingStashes(false); setCommitting(false) }} />
             <MenuItem id="stashes" label={`Stashes${stashes.length ? ` (${stashes.length})` : ''}`} description={stashes.length ? undefined : 'No stashes'} disabled={!stashes.length} onSelect={() => { setShowingStashes(true); setStashing(false); setCommitting(false) }} />
-            <MenuItem id="pull" icon={N.arrowDown} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
-            {!git.remote_url && <MenuItem id="publish" icon={N.repo} label="Publish with GitHub CLI…" disabled={!canWrite} onSelect={() => void run('terminal', ['gh', 'repo', 'create'])} />}
+            <MenuItem id="pull" icon={A.pullFastForward} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
+            {!git.remote_url && <MenuItem id="publish" icon={A.publishRepository} label="Publish with GitHub CLI…" disabled={!canWrite} onSelect={() => void run('terminal', ['gh', 'repo', 'create'])} />}
             {git.remote_url && <>
               <MenuSeparator />
               <MenuItem id="list" label="Show PRs and issues" icon={N.pullRequest} onSelect={() => dock('links')} />
@@ -445,8 +446,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
     <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, minHeight: 28 }}>
       {environmentHeader ? environmentRow(thread) : <Label size={13} weight={600} color={t.text} style={{ flexGrow: 1, paddingLeft: 6 }}>{layout.sorting ? 'Reorder sections' : 'Thread details'}</Label>}
       {!layout.sorting && <>
-        <Menu width={228} panel={{ maxHeight: Math.max(80, height - 32), overflow: 'scroll' }} align="end" testId="environment-tools" trigger={() => <Tip label="More thread actions" size={24} side="bottom"><IconButton label="More thread actions" size="sm" icon={N.ellipsis} /></Tip>}>
-          {needsGit && <MenuItem id="refresh" testId="environment-refresh" label="Refresh Git status" icon={N.refresh} disabled={loading} onSelect={refresh} />}
+        <Menu width={228} panel={{ maxHeight: Math.max(80, height - 32), overflow: 'scroll' }} align="end" testId="environment-tools" trigger={() => <Tip label="More thread actions" size={24} side="bottom"><IconButton label="More thread actions" size="sm" icon={A.threadMoreActions} /></Tip>}>
+          {needsGit && <MenuItem id="refresh" testId="environment-refresh" label="Refresh Git status" icon={A.refreshGitStatus} disabled={loading} onSelect={refresh} />}
           <MenuSeparator />
           <MenuLabel>Open in right sidebar</MenuLabel>
           {dockPanels(!!thread?.coordinator_project_id).map(({ id, label, icon }) =>
@@ -456,7 +457,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         </Menu>
       </>}
       <DetailSettings layout={layout} height={height - 32} />
-      <Tip label="Close thread details" size={24} side="bottom"><IconButton testId="environment-close" label="Close thread details" icon={N.x} size="sm" onClick={() => closeEnvironmentPanel()} /></Tip>
+      <Tip label="Close thread details" size={24} side="bottom"><IconButton testId="environment-close" label="Close thread details" icon={A.closeThreadDetails} size="sm" onClick={() => closeEnvironmentPanel()} /></Tip>
     </div>
     <div testId="environment-body" style={{ display: 'flex', flexDirection: 'column', overflow: 'scroll', minHeight: 0, maxHeight: bodyHeight }}>
       {layout.sorting ? <ReorderSections layout={layout} /> : <DetailVisibility.Provider value={layout}>

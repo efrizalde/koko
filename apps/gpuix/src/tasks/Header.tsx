@@ -8,6 +8,7 @@ import { Tip } from '../nav/overlay.tsx'
 import { CUSTOMIZE } from '../notes/kit.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import type { IconMotion } from '../motion/iconMotion.ts'
 import { Segmented } from '../kit/Segmented.tsx'
 import { Icon } from '../icons.tsx'
 import { useApp } from '../state.ts'
@@ -18,6 +19,7 @@ import { MoreMenu } from './TaskMenus.tsx'
 import { openTask, prefs, useTasks } from './store.ts'
 import { openThread } from '../nav/history.ts'
 import { ICONS } from '../icons.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 // The task page hands its previous/next order to the title bar.
 let detailSequence: string[] = []
@@ -33,8 +35,8 @@ function Crumb({ id }: { id: string }) {
   if (!task) return null
   const at = sequence.indexOf(id)
   const run = latestRun(task)
-  const btn = (icon: string, label: string, onClick: () => void, disabled: boolean, testId?: string) => (
-    <Tip label={label} side="bottom"><div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={testId} icon={icon} label={label} glyph={16} disabled={disabled} onClick={onClick} /></div></Tip>
+  const btn = (icon: string, motion: IconMotion, label: string, onClick: () => void, disabled: boolean, testId?: string) => (
+    <Tip label={label} side="bottom"><div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={testId} icon={icon} motion={motion} label={label} glyph={16} disabled={disabled} onClick={onClick} /></div></Tip>
   )
   return (
     <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingRight: 8 }}>
@@ -45,8 +47,8 @@ function Crumb({ id }: { id: string }) {
       </div>
       <div style={{ flexGrow: 1 }} />
       {run && <Button variant="ghost" onClick={() => openThread(run.thread_id)}>Open run</Button>}
-      {btn(UP, 'Previous task', () => openTask(sequence[at - 1]!), at <= 0, 'task-prev')}
-      {btn(DOWN, 'Next task', () => openTask(sequence[at + 1]!), at < 0 || at === sequence.length - 1, 'task-next')}
+      {btn(UP, 'prevTask', 'Previous task', () => openTask(sequence[at - 1]!), at <= 0, 'task-prev')}
+      {btn(DOWN, 'nextTask', 'Next task', () => openTask(sequence[at + 1]!), at < 0 || at === sequence.length - 1, 'task-next')}
       <MoreMenu task={task} sequence={sequence} icon={ICONS.ellipsis} />
     </div>
   )
@@ -67,8 +69,8 @@ export function TasksBar() {
     <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingRight: 8 }}>
       <Label color={t.text} size={13} lineHeight={19.5} weight={500} truncate>{query.trim() ? 'Search' : filterLabel(filter, (id) => projects.find((p) => p.id === id)?.name)}</Label>
       <div style={{ flexGrow: 1 }} />
-      <Segmented testId="task-view" tone="neutral" aria-label="View" value={view} onChange={(value) => prefs({ view: value as 'list' | 'board' })} options={[{ value: 'list', label: 'List', icon: LIST }, { value: 'board', label: 'Board', icon: BOARD }]} />
-      <DisplayMenu trigger={() => <Button icon={CUSTOMIZE} chevron label="Display">Display</Button>} />
+      <Segmented testId="task-view" tone="neutral" aria-label="View" value={view} onChange={(value) => prefs({ view: value as 'list' | 'board' })} options={[{ value: 'list', label: 'List', icon: LIST, motion: 'taskListView' }, { value: 'board', label: 'Board', icon: BOARD, motion: 'taskBoardView' }]} />
+      <DisplayMenu trigger={() => <Button icon={A.displayTasks} motion="displayTasks" chevron label="Display">Display</Button>} />
     </div>
   )
 }

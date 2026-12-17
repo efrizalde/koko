@@ -3,7 +3,7 @@
 // (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
 // rules are tested alone.
 import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
-import type { MachineId, Schedule, SchedulesChangedNotification, ScheduleTiming } from "../../../../packages/koko-client/src/types";
+import type { MachineId, Schedule, ScheduleRun, SchedulesChangedNotification, ScheduleTiming } from "../../../../packages/koko-client/src/types";
 
 /** A schedule as the phone lists it: the machine that keeps it, and whether that list is the last known copy. */
 export type ListedSchedule = Schedule & { holder: MachineId; unavailable?: boolean };
@@ -81,6 +81,15 @@ export function whenLabel(iso: string, now = new Date()): string {
   const ahead = (at.getTime() - now.getTime()) / 86_400_000;
   if (ahead > 0 && ahead < 6) return weekdayFormat.format(at);
   return dateFormat.format(at);
+}
+
+/**
+ * One past run's second line in the editor, as on the desktop: when it started, how late it was
+ * (with its due time and delay, #561), then why it ended as it did or where it ran. An on-time
+ * run has no late note, so its line is unchanged.
+ */
+export function runHistoryLine(run: Pick<ScheduleRun, "started_at" | "late_note" | "reason" | "machine_name">, now = new Date()): string {
+  return [whenLabel(run.started_at, now), run.late_note, run.reason ?? run.machine_name].filter(Boolean).join(" · ");
 }
 
 /** A shared schedule (#300) that waits for its approval on the computer that keeps it. */
