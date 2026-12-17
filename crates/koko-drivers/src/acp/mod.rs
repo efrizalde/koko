@@ -96,6 +96,14 @@ pub(crate) fn idle_words(limit: Duration) -> String {
     }
 }
 
+/// A startup step that never answered, as its failure detail reads.
+fn stall_detail(step: &str, limit: Option<Duration>) -> String {
+    match limit {
+        Some(limit) => format!("{step}: no answer in {}", idle_words(limit)),
+        None => format!("{step}: no answer"),
+    }
+}
+
 /// Whether an update is real progress (assistant output, a plan, tool activity) rather than
 /// housekeeping (mode, command list, usage counters, session info, a replayed user chunk).
 /// Only progress moves the no-progress watchdog: an agent alive on the wire but wedged, sending
@@ -221,6 +229,13 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// setting can replace it with a fixed bound or turn it off for new turns, and
     /// `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides the provider default it resolves against.
     const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
+    /// How long one startup step (`initialize`, `session/new`, the first mode/model) may
+    /// go unanswered before the start fails instead of holding the thread forever: the
+    /// spawn-stall shape of a silent agent. Every flavor gets the bound by default; a
+    /// flavor whose agent legitimately starts slower names its own. `authenticate` is
+    /// never bounded by it, because signing in waits on the person, and `session/load`
+    /// keeps its own `LOAD_TIMEOUT` rule.
+    const STARTUP_TIMEOUT: Option<Duration> = Some(turn::STARTUP_TIMEOUT);
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
     /// a new one for the next message instead of sending it to a dead connection.
     const ENDS_WITH_PROCESS: bool = false;
@@ -1297,18 +1312,24 @@ impl<F: AcpFlavor> Connection<F> {
             .on_receive_request(on_permission, on_receive_request!())
             .on_receive_request(on_extension, on_receive_request!())
             .connect_with(agent, async |cx: ConnectionTo<Agent>| {
-                let init = cx
-                    .send_request(
+                let init = turn::within(
+                    timings.startup,
+                    cx.send_request(
                         InitializeRequest::new(ProtocolVersion::V1)
                             .client_capabilities(ClientCapabilities::new())
                             .client_info(flavor.client_info())
                             .meta(flavor.initialize_meta()),
                     )
-                    .block_task()
-                    .await;
+                    .block_task(),
+                )
+                .await;
                 let init = match init {
-                    Ok(init) => init,
-                    Err(e) => {
+                    Some(Ok(init)) => init,
+                    None => {
+                        let detail = stall_detail("initialize", timings.startup);
+                        return Err(fail_startup(&mut bound, flavor.startup_error(Startup::Initialize, &detail, "")));
+                    }
+                    Some(Err(e)) => {
                         // An agent that quit (an option it doesn't know, a crash) has said why on stderr.
                         startup::stderr_settled(&mut stderr_closed).await;
                         let stderr = stderr_text(&stderr_tail);
@@ -1375,17 +1396,23 @@ impl<F: AcpFlavor> Connection<F> {
                     }
                     None => {
                         let request = NewSessionRequest::new(cwd.clone()).mcp_servers(mcp_servers.clone()).meta(session_meta.clone());
-                        let mut created = cx.send_request(request).block_task().await;
-                        if let Err(e) = &created
+                        let mut created = turn::within(timings.startup, cx.send_request(request).block_task()).await;
+                        if let Some(Err(e)) = &created
                             && i32::from(e.code) == AUTH_REQUIRED
                             && let Some(method) = flavor.auth_on_required(&init)
+                            // Signing in waits on the person, so authenticate keeps no bound;
+                            // the retried `session/new` is bounded again.
                             && cx.send_request(AuthenticateRequest::new(method)).block_task().await.is_ok()
                         {
                             let request = NewSessionRequest::new(cwd.clone()).mcp_servers(mcp_servers).meta(session_meta);
-                            created = cx.send_request(request).block_task().await;
+                            created = turn::within(timings.startup, cx.send_request(request).block_task()).await;
                         }
                         match created {
-                            Ok(created) => {
+                            None => {
+                                let detail = stall_detail("session/new", timings.startup);
+                                return Err(fail_startup(&mut bound, flavor.startup_error(Startup::NewSession, &detail, "")));
+                            }
+                            Some(Ok(created)) => {
                                 let mut state = shared.lock_config();
                                 state.modes = created.modes;
                                 if let Some(options) = created.config_options {
@@ -1394,7 +1421,7 @@ impl<F: AcpFlavor> Connection<F> {
                                 drop(state);
                                 created.session_id
                             }
-                            Err(e) => {
+                            Some(Err(e)) => {
                                 let error = flavor.startup_error(Startup::NewSession, &format!("session/new: {e}"), "");
                                 return Err(fail_startup(&mut bound, error));
                             }
@@ -1403,15 +1430,28 @@ impl<F: AcpFlavor> Connection<F> {
                 };
 
                 let modes = shared.lock_config().modes.clone();
-                if let Some(mode) = flavor.session_mode_in(config.permission_mode, modes.as_ref()) {
-                    let _ = cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode)).block_task().await;
+                if let Some(mode) = flavor.session_mode_in(config.permission_mode, modes.as_ref())
+                    && turn::within(timings.startup, cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode)).block_task())
+                        .await
+                        .is_none()
+                {
+                    let detail = stall_detail("session/set_mode", timings.startup);
+                    return Err(fail_startup(&mut bound, flavor.startup_error(Startup::NewSession, &detail, "")));
                 }
                 // A model that cannot be set must not pass as the one in use, unless the flavor says otherwise.
-                let (model, model_notice) =
-                    match apply_config::<F>(&cx, &session_id, &*flavor, &shared, config.model.clone(), config.effort.as_deref()).await {
-                        Ok(model) => (model, None),
-                        Err((model, notice)) => (model, Some(notice)),
-                    };
+                let applied = turn::within(
+                    timings.startup,
+                    apply_config::<F>(&cx, &session_id, &*flavor, &shared, config.model.clone(), config.effort.as_deref()),
+                )
+                .await;
+                let (model, model_notice) = match applied {
+                    Some(Ok(model)) => (model, None),
+                    Some(Err((model, notice))) => (model, Some(notice)),
+                    None => {
+                        let detail = stall_detail("session/set_config_option", timings.startup);
+                        return Err(fail_startup(&mut bound, flavor.startup_error(Startup::NewSession, &detail, "")));
+                    }
+                };
 
                 {
                     let state = shared.lock_config();
