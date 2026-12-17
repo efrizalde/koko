@@ -10,6 +10,8 @@ import { router } from "expo-router";
 import { useComposerProviders } from "../state/machineProviders";
 import { setDraft, useDraft } from "../state/draft";
 import { accountLabel } from "../state/accountLabel";
+import { accountMenuRows } from "../state/accountMenu";
+import { loadAccounts, useAccounts } from "../state/accounts";
 import type { CoordinatorSwitchHarnessParams, PermissionMode, PickerRefusals, ProviderStatus, Thread } from "../state/protocol";
 import { NO_REFUSALS, isRefusedMode, isRefusedModel, modeOffered, modelOffered, offerableEfforts } from "../../../../packages/koko-client/src/pickerRefusals";
 import { coordinatorEditsEnforced } from "../../../../packages/koko-client/src/coordinator";
@@ -264,6 +266,12 @@ export function ComposerOptions({
   // A provider subagent's harness and model belong to its parent.
   const canSwitchAgent = !thread?.subagent && idle;
   const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
+  // The account menu reads the accounts list for identity and sign-in state;
+  // listing probes each account, so it loads once when the sheet opens.
+  const { accounts: accountSummaries } = useAccounts();
+  useEffect(() => {
+    if (open === "model") void loadAccounts();
+  }, [open]);
   const { models: allChoices, customId } = modelChoices(provider?.models ?? [], model, modelQuery);
   const visibleModels = allChoices.filter((choice) => !choice.id || modelOffered(refusals, choice.id, selectedModel?.id ?? model));
   // Starred models surface first: their own section when browsing, ahead of
@@ -569,6 +577,8 @@ export function ComposerOptions({
       onPress: () => void chooseTarget(p),
     }));
   const accounts = provider?.instances ?? [];
+  const accountRows = accountMenuRows(accounts, accountSummaries, kind, instance, ran);
+  const currentAccount = accountRows.find((row) => row.instance === instance);
   const selectedModelId = selectedModel?.id ?? model ?? "";
 
   if (open === "permissions")
@@ -668,13 +678,15 @@ export function ComposerOptions({
           <ListRow
             title="Account"
             leading="person.crop.circle"
-            value={accountLabel(instance, ran)}
+            value={currentAccount?.title ?? accountLabel(instance, ran)}
             valueMenu={
               canSwitchAgent
-                ? accounts.map((item) => ({
-                    title: accountLabel(item, ran),
-                    checked: item === instance,
-                    onPress: () => void chooseTarget(provider!, item),
+                ? accountRows.map((row) => ({
+                    title: row.title,
+                    subtitle: row.subtitle,
+                    checked: row.instance === instance,
+                    disabled: row.disabled && row.instance !== instance,
+                    onPress: () => void chooseTarget(provider!, row.instance),
                   }))
                 : undefined
             }
