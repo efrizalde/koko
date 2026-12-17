@@ -93,8 +93,8 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
           case 'threads.list': result = { threads: [{id:'linked',project_id:project.id,title:'Linked conversation',provider:{kind:'codex',instance:'default'},status:'idle',permission_mode:'supervised',worktree:{branch:pr.head,path:project.path},created_at:now,updated_at:now,...lead}], activity: [] }; break
           case 'notes.list': if (options.coordinator) result = { notes: [] }; else error = 'Fixture rejects notes.list'; break
           case 'threads.get': result = { thread, transcript: options.prCards ? prCardTranscript(now) : [], pending_approvals: [] }; break
-          case 'queue.list': result = { messages: [] }; break
-          case 'threads.messages.list': if (options.prCards) result = { messages: [] }; else error = 'Fixture rejects threads.messages.list'; break
+          case 'queue.list':
+          case 'threads.messages.list': result = { messages: [] }; break
           case 'providers.list': result = { providers: [] }; break
           case 'providers.accounts.list': result = { accounts: [] }; break
           case 'settings.get': result = { default_provider: 'claude-code', default_permission_mode: 'supervised', providers: {} }; break

@@ -2,6 +2,45 @@
 
 Base 5b94fa01 with concurrent packaging, Mermaid and transcript edits left in place. Node 24.22.1, Bun 1.4.4. The installed CLI reports 0.2.8, the checkout 0.2.7. Installed daemon measurements cannot establish a checkout speedup. No production daemon was restarted. All times below are milliseconds unless stated otherwise.
 
+## Windows follow-up on 813c424a
+
+The 19 Windows failures reproduced in a 22-test selection in 41.303 s. After the fixes, all 22 and a new loopback test passed in 36.026 s. The separate security profile passed 16/16 in 3.788 s. The original full-suite failure list below is historical. Other changes in the checkout continued during this work.
+
+| Windows daemon test | Before | After |
+|---|---:|---:|
+| CPU and memory probe | failed at 4.114 s | passed in 0.102 s |
+| Project identity and machine info | failed at 5.430 s | passed in 1.373 s |
+| Session-bound browser route | failed at 0.669 s | passed in 0.606 s |
+
+The memory and graphics query sometimes took 17–18 seconds outside the four-second budget. A timeout lost the entire result and the daemon cached it. The daemon now reads physical memory and display adapters through Windows APIs on a blocking worker. The registry CPU query remains time-limited. Display names can differ from CIM, duplicate names collapse and headless devices may be absent. The timings include test setup and the original failures are timeouts or errors, so ratios would misrepresent a speedup.
+
+Windows previously tried to run lsof. It now checks established loopback sockets in the [Windows owner PID table](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable), matching the peer address, port and process. A failed lookup denies access. IPv4 and IPv6 passed with the actual process and rejected zero and a wrong process ID. The other repairs were to tests, including absolute paths, Git line endings, browser callback quoting, PowerShell ACL module lookup, simulated missing checkouts and inherited database settings.
+
+### Upgrade dialog and Windows display measurements
+
+The upgrade dialog now measures wrapped links once and reuses their native layout while the conversation streams. Window width and UI zoom invalidate the measurement. Settings history retains its ordinary layout. An earlier experiment caching the whole viewport had incorrect scrolling and was discarded.
+
+The scratch server now answers the held-message request with an empty list. Its previous error notification appeared over the app. After that correction, six interleaved runs at 1280×800 used the same 150 deltas at 25 Hz, in changed / original / original / changed / original / changed order. Each column shows the median of three runs. CPU time includes the sampling overhead.
+
+| Upgrade dialog open | Original | Cached links |
+|---|---:|---:|
+| Layout p95, ms | 17.22 | 8.38 |
+| Render p95, ms | 27.94 | 15.41 |
+| Native submission interval p95, ms | 38.76 | 28.48 |
+| Process CPU time, s | 3.56 | 2.56 |
+| Final working set, decimal MB | 292.6 | 292.2 |
+| Last marker delay, ms | 681 | 659 |
+
+All six runs scrolled to the last link, focused it and dismissed the dialog via Escape. An additional 1150×820 check went from 125% to 100% zoom, with one two-line link and no overlap among the 36 rows at either size. The last link remained above the footer. A separate check confirmed that the Done button closed the dialog. Manual resizing across monitors and actual external URL navigation remain untested.
+
+**Foreground FPS remains unverified.** During the comparison Windows kept another application in front in spot checks. The original benchmark requested focus but never verified it. Treat all older display rates in this report as observations with unknown foreground status, including the 59.5 median. The latest harness checks the test window at capture boundaries and on every delta. Both final smoke tests correctly reported foreground false and omitted displayedFps. It also checks for fixture errors and validates scrolling after capture. Repeat on an idle, dedicated Windows desktop with foreground true for the entire sample before drawing conclusions about the compositor. The 16.7 ms budget still needs work even at the submission stage.
+
+### Follow-up verification
+
+- **Risk** 100/100 (T3 Full Gate) for the 58-file checkout including concurrent protocol and desktop changes. The focused desktop receipt scored 25/100 (T1 Surgical).
+- **Checks** Both dev-verify invocations ran. The full run stopped on formatting in the separate skill-discovery changes in `crates/koko-daemon/src/rpc.rs` after 11.4 s. The daemon passed `cargo check -p koko-daemon --tests` in 3m49s and `cargo clippy -p koko-daemon --all-targets -- -D warnings` in 4m10s. Nextest ran the 22 original failures and the new Windows loopback test with three jobs, followed by `cargo nextest run --profile security -p koko-daemon`. The desktop T1 run passed typechecking in 8.1 s and Bun in 76.4 s with 3,012 passes and 31 skips.
+- **Confidence** The full verifier reported 0% local because it stopped at formatting. The desktop receipt reported 85% local. Workspace tests, cross-platform parity and release workflows remain outstanding. Only the targeted daemon selection and security profile were rerun after these fixes.
+
 ## Correction to the streaming results
 
 The original 8.4–13.0 FPS samples did not check whether the release dialog was open. Do not use them as the baseline for ordinary chat or evidence of a DirectX bug. The same fresh-profile launch reproduced a visible dialog and 13.2 display changes/s, with p95 150.3 ms, render p95 25.0 ms and layout p95 17.2 ms. A control with the version already recorded reached 57.7/s and p95 16.8 ms. System load and display cadence varied.
@@ -20,7 +59,7 @@ Run `bun perf/audit-stream.ts` from apps/gpuix with KOKO_PRESENTMON set as descr
 
 The trace includes 8 ms and 17 ms intervals even though Windows reported 60 Hz during a separate check. Rates above 60 are trace estimates. The display did not sustain a 16.7 ms frame budget. These six runs include three with additional upgrade-only diagnostic code that did not execute on fresh launch. End working sets were 279–287 MB. Each sample covers a short stream and cannot establish long-session behavior.
 
-The two upgrade checks reached 49.6 and 11.3 changes/s with display p95 of 50 and 267 ms respectively. The latter recorded layout p95 of 98 ms. Profiling the dialog without its 36 links reduced layout p95 to 8.5 ms in one diagnostic run. Keeping the links and caching the viewport gave inconsistent results, including incorrect scroll bounds in one experiment. No visual or caching experiment shipped. The next renderer test should isolate repeated link layout during real upgrades, checking wrapped text, scrolling, zoom, focus and window resizing.
+The two upgrade checks reached 49.6 and 11.3 changes/s with display p95 of 50 and 267 ms respectively. The latter recorded layout p95 of 98 ms. Profiling the dialog without its 36 links reduced layout p95 to 8.5 ms in one diagnostic run. Keeping the links and caching the viewport gave inconsistent results, including incorrect scroll bounds in one experiment. The later link-only experiment and its checks are reported above.
 
 ## Findings ranked by impact
 
@@ -65,7 +104,7 @@ Changes cover daemon rpc.rs and orchestrator/worktree_tests.rs, shared client cl
 - **Confidence** The verifier reports 0% local for the failed T2 run, with downstream workspace and cross-OS checks left for CI. The JS-only receipt reports 85%. These numbers are verifier labels, not measured coverage.
 - **Follow-up** With --no-fail-fast -j 4 the daemon ran 2,308 tests in 1,068.75 s, with 2,286 passes including the hostname regression, 22 failures and 10 skips. Nextest flagged two account login tests as leaky. This flag alone cannot diagnose a heap leak. Serial retry of the failures took 63.30 s and left 19 failures. Two machine info checks reported missing hardware memory data. No clean baseline daemon suite was run, so the remaining failures cannot all be classified as pre-existing.
 
-### Daemon failures and serial retest
+### Original daemon failures and serial retest before the Windows fixes
 - FAIL `account_commands::tests::a_directory_account_gets_a_direct_command_with_its_directory`
 - FAIL `account_commands::tests::a_plain_secret_value_in_the_environment_also_uses_the_runtime_shim`
 - FAIL `account_commands::tests::duplicate_and_reserved_names_are_reported`
@@ -91,7 +130,7 @@ Changes cover daemon rpc.rs and orchestrator/worktree_tests.rs, shared client cl
 
 ## Windows display and live text follow-up
 
-The 70 submissions/s cited above did not establish visible FPS. With PresentMon 2.6.1, the focused baseline recorded **8.4 FPS** over 46 valid display intervals. The final build recorded **13.0 FPS** over 74 intervals spanning 5.69 seconds. The p95 stayed near 150 ms. The change takes effect after a 450 ms pause, outside most of the six-second display sample. Treat FPS variance as noise until a controlled native experiment isolates it. No stable 60 FPS or 10× app speedup was demonstrated.
+The 70 submissions/s cited above did not establish visible FPS. With PresentMon 2.6.1, the baseline with unverified focus recorded **8.4 display changes/s** over 46 valid display intervals. The later build recorded **13.0 display changes/s** over 74 intervals spanning 5.69 seconds. The p95 stayed near 150 ms. The change takes effect after a 450 ms pause, outside most of the six-second display sample. Treat FPS variance as noise until a controlled native experiment isolates it. No stable 60 FPS or 10× app speedup was demonstrated.
 
 | 1280 × 800, production React, local native addon | Before | Final |
 | --- | ---: | ---: |
@@ -114,4 +153,4 @@ From apps/gpuix run `bun perf/audit-stream.ts`. Set KOKO_PRESENTMON to the absol
 
 The [pinned Windows renderer](https://github.com/efrizalde/zed/blob/ef86db875e3de55858fa2725b0e56fc6aaeb441d/crates/gpui_windows/src/directx_renderer.rs) calls Present(0). [Microsoft documents](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present) that a newer queued flip can supersede an earlier one at this interval. The CSV records Composed Flip and sync interval zero. This is a reason to test native queue pacing in the fork, without assuming that sync interval alone caused the gaps.
 
-Verification after the desktop change scored 25/100 T1 Surgical over 16 working files including 11 unrelated edits. Typecheck passed in 9.8 s and Bun passed in 82.7 s (3,002 passed, 31 skipped). Local confidence was 85% with GPUIX and release checks left to CI. Both native reveal modes passed. The earlier daemon failures remain separate.
+Verification after the desktop change scored 25/100 T1 Surgical over 16 working files including 11 unrelated edits. Typecheck passed in 9.8 s and Bun passed in 82.7 s (3,002 passed, 31 skipped). Local confidence was 85% with GPUIX and release checks left to CI. Both native reveal modes passed. The subsequent Windows fixes and focused rerun are recorded at the top.
