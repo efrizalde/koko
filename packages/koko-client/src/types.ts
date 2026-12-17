@@ -2157,8 +2157,10 @@ export interface DaemonDrainReport {
 export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
 export interface ProvidersListResult {
+  checked_at?: string | null;
   coordinator_mcp_servers?: Partial<Record<ProviderKind, string[]>>;
   providers: ProviderStatus[];
+  refreshing?: boolean;
 }
 
 export interface ProjectsListResult {

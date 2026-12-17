@@ -277,7 +277,8 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     (!names.is_empty()).then_some((kind, names))
                 })
                 .collect();
-            let mut providers = crate::network::machine_info::provider_statuses(state, p.project_id, cwd, p.force_refresh).await;
+            let answer = crate::network::machine_info::provider_statuses(state, p.project_id, cwd, p.force_refresh).await;
+            let mut providers = answer.providers;
             // ACP agents once one is added: a client that offers them is new enough to read the `acp` kind.
             let acp = crate::acp_agents::harness_status(state);
             if !acp.instances.is_empty() {
@@ -291,7 +292,7 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     provider.unavailable_reason = Some("Disabled in Settings › Agent providers.".into());
                 }
             }
-            ok(ProvidersListResult { providers, coordinator_mcp_servers })
+            ok(ProvidersListResult { providers, coordinator_mcp_servers, checked_at: answer.checked_at, refreshing: answer.refreshing })
         }
         AccountsCreate::NAME => ok(crate::provider_accounts::create(state, parse(params)?).map_err(bad)?),
         AccountsSignIn::NAME => ok(crate::provider_accounts::sign_in(state, parse(params)?).map_err(provider_err)?),

@@ -650,6 +650,16 @@ pub struct ProvidersListResult {
     /// Configured server names only; credentials never leave the daemon.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub coordinator_mcp_servers: std::collections::BTreeMap<ProviderKind, Vec<String>>,
+    /// When this catalog was last checked (#478). A seeded last-known catalog
+    /// carries its original time, so staleness is visible, not silent.
+    /// Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// This answer is the seeded last-known catalog and a background refresh
+    /// is still running (#478): read again shortly for the fresh catalog
+    /// instead of treating the seed as final. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refreshing: bool,
 }
 method!(ProvidersList, "providers.list", Some(Scope::OrchestrationRead), ProvidersListParams, ProvidersListResult);
 

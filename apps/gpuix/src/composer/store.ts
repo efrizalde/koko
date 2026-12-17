@@ -1,5 +1,6 @@
 import type { GroupChoice } from '../groups/tray.ts'
 import {readAccounts} from '../requests/accounts.ts'
+import { createProviderFollowUp, followProviderRefresh, type ProviderFollowUp } from '../../../../packages/koko-client/src/providerFollowUp.ts'
 import { load, save } from '../shell/persist.ts'
 import { addPending, pendingFor, removePending, updatePending, type PendingSend } from './pending.ts'
 import { asSendFailure, sendFailure } from './failure.ts'
@@ -264,6 +265,8 @@ export function reloadComposerCatalogs() {
 }
 
 let providerLoad: Promise<ProviderStatus[]> | null = null
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp()
 export function loadProviders(force: boolean, projectId?: ProjectId): Promise<ProviderStatus[]> {
   if (providerLoad && !force) return providerLoad
   patch({ providersLoading: true })
@@ -274,6 +277,7 @@ export function loadProviders(force: boolean, projectId?: ProjectId): Promise<Pr
       if (owner() !== client) return r.providers
       patch({ providers: r.providers })
       if (!projectId) writeProviderCache(providerCacheKey(client), r.providers)
+      followProviderRefresh(providerFollowUp, r.refreshing, () => void loadProviders(false, projectId).catch(() => {}))
       return r.providers
     })
     .finally(() => {
@@ -316,6 +320,7 @@ function writeProviderCache(key: string | null, providers: ProviderStatus[]) {
 /** A machine's agents, accounts and settings, for a composer that starts a chat there or shows a thread it owns. One load per
  *  machine at a time; `force` probes the agent CLIs again. A machine that cannot be reached keeps what it last answered. */
 const remoteLoads = new Map<MachineId, Promise<void>>()
+const remoteFollowUps = new Map<MachineId, ProviderFollowUp>()
 export function loadMachineLists(machineId: MachineId, force = false, projectId?: ProjectId): Promise<void> {
   const running = remoteLoads.get(machineId)
   if (running && !force) return running
@@ -328,7 +333,12 @@ export function loadMachineLists(machineId: MachineId, force = false, projectId?
     owner.call('providers.list', { ...(projectId ? { project_id: projectId } : {}), ...(force ? { force_refresh: true } : {}) }),
     readAccounts(owner),
     owner.call('settings.get', {}),
-  ]).then(([providers, accounts, settings]) => set({ providers: providers.providers, accounts: accounts.accounts, settings, loading: false, loaded: true }))
+  ]).then(([providers, accounts, settings]) => {
+    set({ providers: providers.providers, accounts: accounts.accounts, settings, loading: false, loaded: true })
+    let followUp = remoteFollowUps.get(machineId)
+    if (!followUp) { followUp = createProviderFollowUp(); remoteFollowUps.set(machineId, followUp) }
+    followProviderRefresh(followUp, providers.refreshing, () => void loadMachineLists(machineId, false, projectId))
+  })
     .catch(() => set({ loading: false }))
     .finally(() => { if (remoteLoads.get(machineId) === load) remoteLoads.delete(machineId) })
   remoteLoads.set(machineId, load)

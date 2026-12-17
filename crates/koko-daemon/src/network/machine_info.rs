@@ -193,18 +193,24 @@ pub fn summarize(statuses: &[ProviderStatus]) -> Vec<HarnessSummary> {
 }
 
 /// The status of every harness on this machine, from the cache `providers.list` shares. With a
-/// `project_id` and `cwd`, a project's own settings apply.
+/// `project_id` and `cwd`, a project's own settings apply. A cold start seeds from the last
+/// catalog saved for the same project, folder, and provider settings while a background
+/// refresh runs (#478); the answer says when it was checked and whether that refresh is
+/// still running, so a reader never mistakes the seed for a fresh probe.
 pub async fn provider_statuses(
     state: &AppState,
     project_id: Option<koko_protocol::ProjectId>,
     cwd: Option<std::path::PathBuf>,
     force_refresh: bool,
-) -> Vec<ProviderStatus> {
+) -> crate::state::ProviderCatalogAnswer {
     let settings = state.settings.get();
-    let Ok(cache_key) = serde_json::to_string(&(project_id, cwd.as_ref(), &settings.providers)) else { return Vec::new() };
+    let Ok(cache_key) = serde_json::to_string(&(project_id, cwd.as_ref(), &settings.providers)) else {
+        return crate::state::ProviderCatalogAnswer { providers: Vec::new(), checked_at: None, refreshing: false };
+    };
+    let state = state.clone();
     state
         .provider_catalogs
-        .get_or_refresh(cache_key, force_refresh, || async move {
+        .get_or_refresh_seeded(cache_key, force_refresh, move || async move {
             let probes = ProviderKind::ALL.into_iter().map(|kind| {
                 let driver = state.drivers.get(kind);
                 let provider_settings = crate::settings::provider_settings(&settings, kind, cwd.as_deref().and_then(|p| p.to_str()));
@@ -281,7 +287,7 @@ async fn harnesses(state: &AppState) -> Vec<HarnessSummary> {
     {
         return cached.harnesses.clone();
     }
-    let harnesses = summarize(&provider_statuses(state, None, None, false).await);
+    let harnesses = summarize(&provider_statuses(state, None, None, false).await.providers);
     *cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Cached { at: Instant::now(), harnesses: harnesses.clone() });
     harnesses
 }
