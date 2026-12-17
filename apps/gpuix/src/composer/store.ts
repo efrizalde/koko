@@ -39,6 +39,7 @@ import type {
   ProviderInstance,
   ProviderKind,
   ProviderStatus,
+  QueueHold,
   QueuedMessage,
   Settings,
   Thread,
@@ -105,6 +106,10 @@ export interface ComposerData {
   /** Bumped when every catalog must be read again (Cursor finished updating its SDK). */
   catalogEpoch: number
   queued: Record<ThreadId, QueuedMessage[]>
+  /** Each thread's paused queue, as the daemon last reported it (`queue.list`
+   * holds): the latest turn stopped, failed, or hit a usage limit and the
+   * follow-ups wait for Resume. Absent means not paused. */
+  queuedHolds: Record<ThreadId, QueueHold>
   /** The queued follow-up each thread's composer is editing, if any: a merge
    * touching it would fold under the edit, so merge actions wait for it. */
   queuedEditing: Record<ThreadId, string>
@@ -126,6 +131,7 @@ const initialData: ComposerData = {
   catalogLoading: null,
   catalogEpoch: 0,
   queued: {},
+  queuedHolds: {},
   queuedEditing: {},
   branches: null,
   draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
@@ -437,7 +443,11 @@ export async function loadQueue(threadId: ThreadId) {
       const listed = r.messages.filter((m) => m.thread_id === threadId)
         .map((m) => blocked.has(m.id) ? { ...m, blocked_reason: blocked.get(m.id) } : m)
       const local = (d.queued[threadId] ?? []).filter((m) => queueing.has(m.id) && !listed.some((l) => l.id === m.id))
-      return { queued: { ...d.queued, [threadId]: [...listed, ...local] } }
+      const hold = (r.holds ?? []).find((h) => h.thread_id === threadId)
+      const queuedHolds = { ...d.queuedHolds }
+      if (hold) queuedHolds[threadId] = hold
+      else delete queuedHolds[threadId]
+      return { queued: { ...d.queued, [threadId]: [...listed, ...local] }, queuedHolds }
     })
   } catch {
     // Older daemons have no queue.
@@ -827,6 +837,18 @@ export function restoreAnswersToComposer(draftKey: string, lines: string[]): boo
   return ordered.some((key) => answerRestorers.get(key)?.(lines))
 }
 
+/** Resume a paused queue: acknowledge the settled turn that paused it and
+ * let the follow-ups dispatch in order. A stale hold changes nothing on the
+ * daemon; either way the queue re-reads, so the tray shows the truth. */
+export async function resumeQueued(threadId: ThreadId, hold: QueueHold) {
+  const client = rpc(threadId)
+  try {
+    await client.call('queue.resume', { thread_id: threadId, turn_id: hold.turn_id })
+  } finally {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+  }
+}
+
 export async function removeQueued(threadId: ThreadId, id: string) {
   const client = rpc(threadId)
   await client.call('queue.remove', { thread_id: threadId, id })
@@ -892,7 +914,7 @@ export function setQueuedEditing(threadId: ThreadId, id: string | null) {
 // Another client's queue change (or this one's, echoed back) re-reads the
 // queue of any thread whose queue is on screen, so reorders converge live.
 onThreadEvent((threadId, event) => {
-  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
+  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged' && event.kind !== 'turn_completed' && event.kind !== 'turn_failed') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
   void loadQueue(threadId)
 })

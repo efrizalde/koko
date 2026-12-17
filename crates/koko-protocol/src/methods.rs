@@ -2882,6 +2882,41 @@ pub struct QueueListResult {
     /// clears the hold on the next dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<QueueBlocked>,
+    /// Threads whose queue is paused after the latest turn stopped, failed,
+    /// or hit a usage limit, until the person resumes it (`queue.resume`),
+    /// sends manually, or empties the queue. Derived by the daemon from the
+    /// latest turn's settlement and its persisted acknowledgement, so it
+    /// survives reload and restart; clients only render it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<QueueHold>,
+}
+
+/// Why a thread's queued follow-ups are paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueHoldReason {
+    Stopped,
+    Failed,
+    UsageLimit,
+}
+
+/// One thread's paused queue, naming the settled turn that paused it. The
+/// turn id is the acknowledgement key: resuming it can never acknowledge a
+/// newer turn's hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueHold {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub reason: QueueHoldReason,
+}
+
+/// Resume a paused queue: acknowledge the named settled turn and dispatch
+/// the queued follow-ups in order. A stale turn id (a newer turn settled
+/// since the client read the hold) changes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueResumeParams {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
 }
 
 /// One queued message the daemon is holding, and why, in words for the row.
@@ -2931,6 +2966,7 @@ method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
+method!(QueueResume, "queue.resume", Some(Scope::OrchestrationOperate), QueueResumeParams, Empty);
 
 /// Take (or renew) an edit lock on one queued follow-up. Each edit session
 /// carries its own `session_id`; the daemon binds the lock to the calling
@@ -8276,6 +8312,7 @@ registry!(
     QueueRemove,
     QueueMove,
     QueueMerge,
+    QueueResume,
     QueueEditLock,
     QueueEditUnlock,
     ThreadsPinsSet,
