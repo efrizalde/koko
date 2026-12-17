@@ -8239,6 +8239,8 @@ registry!(
     TokensList,
     TokensRevoke,
     TokensRevokeAll,
+    TokensRestore,
+    TokensDelete,
     AccessStepUpRequest,
     AccessStepUpConfirm,
     GitStatusMethod,
