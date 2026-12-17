@@ -9,12 +9,13 @@ import { CLI_ACCOUNT_NAME, CLI_INSTANCE, isCliInstance } from '@/lib/accounts'
 import { getAppTypographyScale } from '@/lib/kit/appTypography'
 import { idleCompactionAt, idleCompactionFor, promptCacheCaption, promptCacheRemainingMinutes, promptCacheWindow, type PromptCacheWindow } from '@/lib/promptCache'
 import { clockTime } from '@/lib/format'
-import type { ProviderInstance, ProviderUsage } from '../../../../packages/koko-client/src/types.ts'
+import { turnBreakdown } from './turnBreakdown.ts'
+import { useNativeWindowSize } from '../native/layout-hooks.ts'
+import { PROVIDER_DISPLAY_NAME, type ProviderInstance, type ProviderUsage, type Usage } from '../../../../packages/koko-client/src/types.ts'
 import { HoverScopeProvider, useHover } from '../kit/hover.tsx'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { useApp, usePaneAccess, type StateThread } from '../state.ts'
 import { useNav } from '../nav/store.ts'
-import { useWindowWidth } from '../shell/layout.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { AccountMarkStack, LimitMeter } from '../usage/AccountMark.tsx'
 import { loadAccountLimits, useAccountLimitEntries, useAccounts } from '../usage/accounts.ts'
@@ -28,32 +29,28 @@ import { Button } from '../kit/Button.tsx'
 
 type Limits = NonNullable<ProviderUsage['limits']>
 
-/** `w-[19rem]`, `rounded-2xl` (`--radius-2xl`), and the popover's `px-4 py-4` viewport padding. */
-const WIDTH = 304
+const WIDTH = 368
 const RADIUS = 18
 const PAD = 16
 /** `--app-font-size-ui` and `-ui-sm` (`provider-usage-content` and `-caption`), from the desktop's typography scale. */
 const TYPE = getAppTypographyScale()
 const UI = TYPE.uiPx
 const SM = TYPE.uiSmPx
-/** `provider-usage-value`: 1.75rem, line-height 1.1, -0.035em tracking. */
-const VALUE = 28
-const VALUE_TRACKING = VALUE * 0.035
-/** One tabular digit and the percent sign in `provider-usage-value`, tracking included (measured in the desktop's WebKit). */
-const VALUE_CELL: Record<string, number> = { '%': 23.5625 }
-const VALUE_DIGIT = 17.125
 /** The trigger is 28px with the popup's right edge on its right edge: its centre is 14px in. */
 const ORIGIN: [number, number] = [(WIDTH - 14) / WIDTH, 1]
 
 /** The ring is context usage; the centre dot is the provider's cache window. */
-export function StatusGlyph({ provider, running }: { provider: ProviderInstance; running?: boolean }) {
+export function StatusGlyph({ provider, running, draft = false }: { provider: ProviderInstance; running?: boolean; draft?: boolean }) {
   const t = useTheme()
   const pane = usePaneAccess()
-  const usage = useApp(s => s.open.providerUsage)
-  const activity = useApp(s => {
-    for (let i = s.open.blocks.length - 1; i >= 0; i--) if (s.open.blocks[i]?.kind === 'turn_end') return s.open.blocks[i]!.at
+  const usage = useApp(s => draft ? undefined : s.open.providerUsage)
+  const last = useApp(s => {
+    if (draft) return undefined
+    for (let i = s.open.blocks.length - 1; i >= 0; i--) if (s.open.blocks[i]?.kind === 'turn_end') return s.open.blocks[i]
     return undefined
   })
+  const activity = last?.at
+  const turn = last?.kind === 'turn_end' ? last.usage : null
   const settings = useComposer(s => s.settings)
   const env = settings?.providers[provider.kind]?.env
   const kind = provider.kind
@@ -66,18 +63,20 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
   const entries = useAccountLimitEntries()
   const global = useNav(s => s.limits.find(l => l.provider === kind))
   // The default account's limits are the daemon's global entry, polled anyway. Any other account is read only while the popover is open.
-  const needsOwnRead = multi && !!account && !account.is_default
-  const windowWidth = useWindowWidth()
+  const [preview, setPreview] = useState<string | null>(null)
+  const [picking, setPicking] = useState(false)
+  const { height, width: windowWidth } = useNativeWindowSize()
   const { ctl, state } = useHover<true>({ delay: 250, closeDelay: 100, hoverable: true })
   const open = state.active !== null
   useEffect(() => {
-    if (open && needsOwnRead) loadAccountLimits([{ kind, instance }])
-  }, [open, kind, instance, needsOwnRead])
+    if (!open) { setPreview(null); setPicking(false); return }
+    if (multi) loadAccountLimits(accounts.map(a => a.provider))
+  }, [open, kind, instance, multi, accounts])
   const entry = entries.find(item => item.provider === kind && item.instance === instance) ?? (!multi || account?.is_default ? global : undefined)
   const limits: Limits | undefined = entry?.limits.length ? entry.limits : multi ? undefined : usage?.limits
 
   // The cache the daemon recorded for the latest turn; threads from an older daemon estimate from the turn's end.
-  const window = promptCacheWindow(kind, usage?.prompt_cache, activity, env)
+  const window = draft ? null : promptCacheWindow(kind, usage?.prompt_cache, activity, env)
   const [now, setNow] = useState(Date.now)
   const remaining = window ? promptCacheRemainingMinutes(window, now) : 0
   // One 15 s clock, only while a warm cache has a minute count to keep right, and only while the window is visible.
@@ -99,7 +98,7 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
   const compactAt = compactAtMs === null ? null : clockTime(new Date(compactAtMs).toISOString())
   const context = contextUsage(usage?.context)
   // A project Coordinator refreshes its context at a budget: a tick on the ring and a row in the popover (spec §10.1).
-  const thread = useApp(s => s.open.thread)
+  const thread = useApp(s => draft ? null : s.open.thread)
   const refreshAt = useRefreshPoint(thread, context?.window)
   const rotating = useRotationPending(!!thread?.coordinator_project_id)
   const tick = context && refreshAt && refreshAt < context.window ? refreshAt / context.window : null
@@ -107,7 +106,11 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
   const leftPercent = binding ? 100 - binding.used : null
   const tone = glyphTone(context?.percent ?? null, leftPercent)
   const [hovered, setHovered] = useState(false)
-  if (!context && !cache && !limits?.length) return null
+  const viewed = open && preview ? own.find(a => a.provider.instance === preview) : undefined
+  const limitsFor = (a: typeof account) => a && a.provider.instance !== instance
+    ? (entries.find(e => e.provider === kind && e.instance === a.provider.instance) ?? (a.is_default ? global : undefined))?.limits
+    : limits
+  const viewedName = viewed ? isCliInstance(viewed.provider.instance) ? CLI_ACCOUNT_NAME : viewed.name : accountName
   const label = glyphAriaLabel({
     contextPercent: context?.percent ?? null,
     cache,
@@ -115,7 +118,7 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
   })
   // `text-muted-foreground hover:text-foreground data-popup-open:text-foreground`; only the arc takes the tone.
   const base = hovered || open ? t.text : ink(t, t.variant === 'dark' ? 0.58 : 0.598)
-  const arc = tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : base
+  const arc = tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : t.link
   const head = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">'
   // The budget tick: a short radial stroke across the ring at the share of the window where the refresh happens.
   const budgetTick = tick ? `<path d="M12 .8v3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" transform="rotate(${Math.round(tick * 3600) / 10} 12 12)"/>` : ''
@@ -137,7 +140,7 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
         // Hiding the popover claims the press (#735); with none open, Escape travels on.
         else if (event.key === 'escape' && open) { event.preventDefault(); ctl.hide() }
       }}
-      onBlur={() => ctl.hide()}
+      onBlur={() => { if (!multi && !refreshAt) ctl.hide() }}
       style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, borderRadius: 14, cursor: 'pointer', backgroundColor: open ? t.hover : undefined, hover: { backgroundColor: t.hover } }}
     >
       <svg source={backdrop} style={{ position: 'absolute', left: 6, top: 6, width: 16, height: 16, color: base, pointerEvents: 'none' }} />
@@ -155,12 +158,36 @@ export function StatusGlyph({ provider, running }: { provider: ProviderInstance;
           sideOffset={10}
           still={state.instant}
           materialize={state.instant ? undefined : { origin: ORIGIN }}
+          onMouseDownOutside={() => ctl.hide()}
+          onKeyDown={event => { if (event.key === 'escape') { event.preventDefault(); ctl.hide() } }}
           onMouseEnter={() => ctl.popupEnter()}
           onMouseLeave={() => ctl.popupLeave()}
-          style={{ ...popoverStyle(t), borderRadius: RADIUS, boxShadow: shadowXl(t), width: WIDTH, maxWidth: Math.max(WIDTH / 2, windowWidth - 32), padding: PAD, display: 'flex', flexDirection: 'column' }}
+          style={{ ...popoverStyle(t), borderRadius: RADIUS, boxShadow: shadowXl(t), width: Math.min(WIDTH, windowWidth - 32), maxHeight: Math.max(156, height - 128), overflowY: 'scroll', padding: PAD, display: 'flex', flexDirection: 'column' }}
         >
           <HoverScopeProvider ctl={ctl as never}>
-            <UsagePopover usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limits} accountName={multi ? accountName : null} accountColor={account?.color ?? null} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingBottom: 12, marginBottom: 12, borderBottomWidth: 1, borderColor: t.borderLight }}>
+              <AccountMarkStack kind={kind} color={account?.color ?? null} size={18} />
+              <Label size={14} color={t.text} weight={600} truncate style={{ flexGrow: 1 }}>{PROVIDER_DISPLAY_NAME[kind]}</Label>
+              {multi && <Button testId="usage-account-picker" size="sm" variant="ghost" chevron onClick={() => setPicking(!picking)}>{viewed ? 'Preview · ' + viewedName : accountName}</Button>}
+            </div>
+            {picking && multi ? <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {own.map(a => {
+                const name = isCliInstance(a.provider.instance) ? CLI_ACCOUNT_NAME : a.name
+                const windows = limitsFor(a)
+                const select = () => { setPreview(a.provider.instance === instance ? null : a.provider.instance); setPicking(false) }
+                return <div key={a.provider.instance} role="button" tabIndex={0} aria-label={'Preview limits for ' + name} testId={'usage-preview-' + a.provider.instance}
+                  onClick={select} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') select() }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: 8, borderRadius: 8, hover: { backgroundColor: t.hover }, cursor: 'pointer' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <AccountMarkStack kind={kind} color={a.color ?? null} size={12} />
+                    <Label size={13} color={t.text} truncate>{name}</Label>
+                    {a.provider.instance === instance && <Label size={12} color={t.link}>Active</Label>}
+                  </div>
+                  {windows?.length ? windows.map((w, i) => <Label key={i} size={12} color={t.textSecondary}>{limitLabel(w) + ' · ' + limitUsageLabel(w, now)}</Label>) : <Label size={12} color={t.textSecondary}>Limits unavailable</Label>}
+                </div>
+              })}
+              <Label size={12} color={t.textSecondary}>Preview limits here. Switch accounts in the model picker.</Label>
+            </div> : <UsagePopover draft={draft} turn={turn} usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limitsFor(viewed)} accountName={multi ? viewedName : null} accountColor={(viewed ?? account)?.color ?? null} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />}
           </HoverScopeProvider>
         </PopupLayer>
       )}
@@ -184,6 +211,8 @@ function useOpenClock(): number {
 }
 
 function UsagePopover({
+  draft,
+  turn,
   usage,
   kind,
   window,
@@ -195,6 +224,8 @@ function UsagePopover({
   accountColor,
   refresh,
 }: {
+  draft: boolean
+  turn?: Usage | null
   usage?: ProviderUsage
   kind: ProviderInstance['kind']
   window: PromptCacheWindow | null
@@ -211,32 +242,27 @@ function UsagePopover({
   const t = useTheme()
   const now = useOpenClock()
   const context = usage ? contextUsage(usage.context) : null
+  const tokens = turn ? turnBreakdown(kind, turn) : null
   const ctxTone = context && context.percent >= 95 ? 'critical' : context && context.percent >= 80 ? 'warning' : 'normal'
   const detail = !window || !cache ? null : promptCacheCaption(window, cache.state, remaining, cache.state === 'warm' ? compactAt : null)
   const muted = ink(t, t.variant === 'dark' ? 0.58 : 0.598)
   return (
     <div testId="composer-status-content" style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}>
-      {cache && detail && (
-        // `mb-6`; the heading `!mb-2` and the caption `!mt-0`.
-        <div style={{ display: 'flex', flexDirection: 'column', marginBottom: 24 }}>
-          <Heading label="Prompt cache" muted={muted} style={{ marginBottom: 8 }}>
-            <Label color={t.text} size={UI} lineHeight={UI * 1.5} weight={500}>{cacheValue(cache)}</Label>
-          </Heading>
-          <Caption color={muted}>{detail}</Caption>
-        </div>
-      )}
-      <div style={{ display: 'flex', flexDirection: 'column' }}>
-        <Heading label="Context window" muted={muted} style={{ marginBottom: 12 }}>
-          <BigValue color={t.text}>{context ? `${Math.round(context.percent)}%` : '—'}</BigValue>
-        </Heading>
-        {/* The heading's `mb-3` and the caption's `mt-2` are adjacent block margins on the desktop: they collapse to 12px, not 20. */}
-        {context ? <>
-          <UsageMeter percent={context.percent} tone={ctxTone} label="Context used" tick={refresh?.tick ?? undefined} />
-          <div style={{ display: 'flex', flexWrap: 'wrap', marginTop: 8 }}>
-            <Label color={t.text} size={SM} lineHeight={SM * 1.5}>{context.used.toLocaleString()}</Label>
-            <Label color={muted} size={SM} lineHeight={SM * 1.5}>{` of ${context.window.toLocaleString()} tokens`}</Label>
+      {!draft && <div style={{ display: 'flex', flexDirection: 'column' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          {context && <ContextDial percent={context.percent} tone={ctxTone} />}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+            <Label color={muted} size={SM}>Context window</Label>
+            {context ? <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+              <Label size={24} color={t.text} weight={600}>{formatTokens(context.used)}</Label>
+              <Label size={14} color={muted}>{'/ ' + formatTokens(context.window)}</Label>
+            </div> : <Caption color={muted}>Context usage hasn’t been reported yet.</Caption>}
+            {cache && detail && <Caption color={muted} style={{ fontSize: 12, lineHeight: 16 }}>{'Cache ' + cacheValue(cache).toLowerCase() + ' · ' + detail}</Caption>}
           </div>
-        </> : <Caption color={muted}>Context usage hasn’t been reported yet.</Caption>}
+        </div>
+        {context && refresh?.tick != null && <div style={{ marginTop: 10 }}>
+          <UsageMeter percent={context.percent} tone={ctxTone} label="Context used" tick={refresh.tick} />
+        </div>}
         {refresh && (
           <div testId="composer-status-refresh" style={{ display: 'flex', flexDirection: 'column', marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderColor: ink(t, 0.06) }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -248,8 +274,8 @@ function UsagePopover({
             </div>
           </div>
         )}
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', marginTop: 24 }}>
+      </div>}
+      <div style={{ display: 'flex', flexDirection: 'column', marginTop: draft ? 0 : 12 }}>
         <div testId="composer-status-limits-label" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10, minWidth: 0 }}>
           {accountName ? <>
             <Label color={muted} size={UI} lineHeight={UI * 1.5} style={{ flexShrink: 0 }}>Account limits —</Label>
@@ -279,7 +305,25 @@ function UsagePopover({
           )
         }) : <Caption color={muted}>Account limits haven’t been reported yet.</Caption>}
       </div>
-      <Caption color={muted} style={{ marginTop: 20 }}>Context can decrease after compaction.</Caption>
+      {tokens && (tokens.input > 0 || tokens.output > 0) && <div testId="composer-last-turn" style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12, marginTop: 12, borderTopWidth: 1, borderColor: t.borderLight }}>
+        <Heading label="Last turn" muted={muted}><Label color={muted} size={12}>Tokens</Label></Heading>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+          {([['Input', tokens.input], ['Output', tokens.output]] as const).map(([label, value]) =>
+            <div key={label} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1 }}>
+              <Label size={12} color={muted}>{label}</Label>
+              <Label size={18} color={t.text} weight={500}>{value.toLocaleString()}</Label>
+            </div>)}
+        </div>
+        {tokens.hit !== null && <>
+          <div style={{ display: 'flex', height: 5, borderRadius: 3, overflow: 'hidden' }}>
+            {([['Read', tokens.read, t.green], ['Write', tokens.write, t.link], ['Fresh', tokens.fresh, t.textTertiary]] as const).map(([key, n, color]) =>
+              n > 0 && <div key={key} style={{ flexGrow: n, flexBasis: 0, backgroundColor: color }} />)}
+          </div>
+          <Caption color={muted}>{'Read ' + formatTokens(tokens.read) + ' · Write ' + formatTokens(tokens.write) + ' · Fresh ' + formatTokens(tokens.fresh)}</Caption>
+          <Label color={t.green} size={13} weight={500}>{tokens.hit + '% cache hit · ' + tokens.read.toLocaleString() + ' input tokens reused'}</Label>
+        </>}
+      </div>}
+      {!draft && <Caption color={muted} style={{ marginTop: 12 }}>Context can decrease after compaction.</Caption>}
     </div>
   )
 }
@@ -294,26 +338,19 @@ function Heading({ label, muted, children, style }: { label: string; muted: stri
   )
 }
 
-/**
- * `provider-usage-value`: 1.75rem, 600, `tabular-nums`, -0.035em tracking. GPUIX text has neither, so each character
- * sits in a cell as wide as the desktop's tabular digit (or percent sign) with its tracking. The value then has
- * one width per digit count, so nothing shifts as it updates.
- */
-function BigValue({ children, color }: { children: string; color: string }) {
-  return (
-    <div style={{ display: 'flex', height: VALUE * 1.1 }}>
-      {[...children].map((char, index) => {
-        const digit = /\d/.test(char)
-        const width = digit ? VALUE_DIGIT : VALUE_CELL[char]
-        // A figure is centred in its cell, as a tabular one is; any other character starts at the cell's left edge.
-        return (
-          <div key={index} style={{ display: 'flex', flexShrink: 0, ...(digit ? { justifyContent: 'center', paddingLeft: VALUE_TRACKING } : {}), ...(width ? { width } : {}) }}>
-            <Label color={color} size={VALUE} lineHeight={VALUE * 1.1} weight={600} style={{ flexShrink: 0 }}>{char}</Label>
-          </div>
-        )
-      })}
-    </div>
-  )
+// Segments run clockwise from noon. Keep the track in one SVG for cheap repaints.
+function ContextDial({ percent, tone }: { percent: number; tone: 'normal' | 'warning' | 'critical' }) {
+  const t = useTheme()
+  const color = tone === 'critical' ? t.red : tone === 'warning' ? t.warning : t.link
+  const lit = Math.round(percent * 0.6)
+  const ticks = Array.from({ length: 60 }, (_, i) =>
+    '<path d="M50 1v10" opacity="' + (i < lit ? 1 : 0.2) + '" transform="rotate(' + i * 6 + ' 50 50)"/>').join('')
+  return <div role="meter" aria-label="Context used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}
+    style={{ position: 'relative', width: 94, height: 94, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+    <svg source={'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" stroke="currentColor" stroke-width="2.4">' + ticks + '</svg>'}
+      style={{ width: 94, height: 94, position: 'absolute', top: 0, left: 0, color }} />
+    <Label size={20} weight={600} color={t.text}>{Math.round(percent) + '%'}</Label>
+  </div>
 }
 
 /** `provider-usage-caption`: 13px, muted, wraps anywhere. */

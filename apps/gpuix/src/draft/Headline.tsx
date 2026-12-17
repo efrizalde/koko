@@ -32,9 +32,7 @@ export const Headline = memo(function Headline({ projects, projectId, name, coor
   const hero = (open: boolean) => <HeroTrigger name={label} open={open} />
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
-      <Label color={t.textTertiary} size={13} lineHeight={18} weight={500}>
-        {coordinator ? 'Let’s coordinate in' : 'Let’s work in'}
-      </Label>
+      {coordinator && <Label color={t.textTertiary} size={13} lineHeight={18} weight={500}>Coordinator</Label>}
       <div style={{ display: 'flex', justifyContent: 'center', width: '100%', marginTop: 4, height: HERO_HEIGHT }}>
         {frozen ? hero(false) : (
           <PickerMenu
@@ -115,7 +113,7 @@ function HeroTrigger({ name, open }: { name: string; open: boolean }) {
       }}
     >
       <Swap active={name} still innerStyle={{ minWidth: 0 }} style={{ minWidth: 0, flexShrink: 1, justifyContent: 'flex-start' }}>
-        <Label color={t.text} size={size} lineHeight={lineHeight} weight={600} truncate>{name}</Label>
+        <Label color={t.text} size={Math.min(size, 24)} lineHeight={lineHeight} weight={500} truncate>{name}</Label>
       </Swap>
       {/* Centred on the lowercase body (baseline to x-height), not the line box: `nudge` points down from the box's centre. */}
       <svg

@@ -52,6 +52,7 @@ mod idle_compaction;
 pub(crate) mod image_capability;
 pub(crate) mod image_validation;
 pub(crate) mod inbound;
+mod keep_awake_work;
 mod lead;
 mod lead_git;
 mod lead_proposals;
@@ -9629,6 +9630,7 @@ mod tests {
             description: None,
             provider: None,
             efforts: efforts.into_iter().map(String::from).collect(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),
@@ -9745,6 +9747,7 @@ mod tests {
             description: None,
             provider: None,
             efforts: Vec::new(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),
@@ -9865,6 +9868,7 @@ mod tests {
             description: None,
             provider: None,
             efforts: Vec::new(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),
@@ -9968,6 +9972,7 @@ mod tests {
                 description: None,
                 provider: None,
                 efforts: vec!["low".into(), "high".into()],
+                efforts_reported: false,
                 default_effort: None,
                 is_default: false,
                 parameters: Vec::new(),
@@ -10067,6 +10072,7 @@ mod tests {
                 description: None,
                 provider: None,
                 efforts: vec![],
+                efforts_reported: false,
                 default_effort: None,
                 is_default: false,
                 parameters: Vec::new(),
@@ -16444,5 +16450,6 @@ for line in sys.stdin:
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
     include!("orchestrator/harness_switch_tests.rs");
+    include!("orchestrator/keep_awake_work_tests.rs");
     include!("orchestrator/queue_hold_tests.rs");
 }
