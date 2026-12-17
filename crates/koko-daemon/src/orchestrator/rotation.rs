@@ -667,7 +667,7 @@ impl Orchestrator {
                 Some(live) => {
                     live.mark_released();
                     self.revoke_native_session(&live);
-                    Some((live, self.begin_release(thread_id).await))
+                    Some((live, self.begin_release(thread_id)))
                 }
                 None => None,
             };
@@ -699,7 +699,7 @@ impl Orchestrator {
         }
         if let Some((live, (done, waiting))) = released {
             let close = live.session.close().await;
-            self.finish_release(thread_id, &waiting).await;
+            self.finish_release(thread_id, &waiting);
             drop(done);
             if let Err(error) = close {
                 tracing::warn!(%thread_id, %error, "the replaced agent process did not close cleanly");

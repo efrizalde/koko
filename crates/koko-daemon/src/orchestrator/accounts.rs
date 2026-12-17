@@ -973,7 +973,7 @@ impl Orchestrator {
             if !sessions.get(&desired.id).is_some_and(|current| Arc::ptr_eq(current, live)) {
                 return Err(anyhow!("This thread's agent changed while its permissions were being applied. Try again."));
             }
-            let barrier = self.begin_release(desired.id).await;
+            let barrier = self.begin_release(desired.id);
             sessions.remove(&desired.id);
             live.mark_released();
             self.revoke_native_session(live);
@@ -984,7 +984,7 @@ impl Orchestrator {
         // send starts clean (retrying past a lingering writer lock) instead
         // of queueing behind the hung close forever.
         let closed = tokio::time::timeout(super::RELEASE_WAIT, live.session.close()).await;
-        self.finish_release(desired.id, &waiting).await;
+        self.finish_release(desired.id, &waiting);
         drop(done);
         match closed {
             Ok(Ok(())) => {}

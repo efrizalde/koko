@@ -673,7 +673,7 @@ struct Inner {
     /// later barrier never replaces an earlier one, and finishing one never
     /// clears another, so a waiting send cannot spawn a second writer while
     /// any previous process is still closing.
-    releasing: Mutex<HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>>,
+    releasing: std::sync::Mutex<HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>>,
     harness_gates: HashMap<ProviderKind, Arc<HarnessGate>>,
     /// Helper-model health from real one-shot requests (#297), in memory only.
     helper_health: Arc<crate::helper_health::HelperHealth>,
@@ -1847,7 +1847,7 @@ impl Orchestrator {
                 computer,
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
-                releasing: Mutex::new(HashMap::new()),
+                releasing: std::sync::Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
@@ -2019,7 +2019,7 @@ impl Orchestrator {
             if !self.session_parked(thread_id, &live).await? {
                 return Err(anyhow!("This agent has active work or approvals. Wait for them to finish before reconnecting."));
             }
-            let (done, waiting) = self.begin_release(thread_id).await;
+            let (done, waiting) = self.begin_release(thread_id);
             sessions.remove(&thread_id);
             live.mark_released();
             self.revoke_native_session(&live);
@@ -2029,7 +2029,7 @@ impl Orchestrator {
         // Disconnecting the requesting client must not cancel cleanup.
         tokio::spawn(async move {
             let result = live.session.close().await;
-            this.finish_release(thread_id, &waiting).await;
+            this.finish_release(thread_id, &waiting);
             drop(done);
             result?;
             this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Manual })?;
@@ -2153,7 +2153,7 @@ impl Orchestrator {
                     rotations.push((thread_id, live));
                     continue;
                 }
-                let (done, waiting) = self.begin_release(thread_id).await;
+                let (done, waiting) = self.begin_release(thread_id);
                 sessions.remove(&thread_id);
                 live.mark_released();
                 self.revoke_native_session(&live);
@@ -2173,7 +2173,7 @@ impl Orchestrator {
                     if let Err(error) = live.session.close().await {
                         tracing::warn!(%thread_id, %error, "agent process did not close cleanly");
                     }
-                    this.finish_release(thread_id, &waiting).await;
+                    this.finish_release(thread_id, &waiting);
                     drop(done);
                     tracing::info!(%thread_id, ?reason, "released idle agent process");
                     this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason })?;
@@ -5315,7 +5315,7 @@ impl Orchestrator {
             {
                 return Ok(());
             }
-            let barrier = self.begin_release(thread_id).await;
+            let barrier = self.begin_release(thread_id);
             live.mark_released();
             live.stop_cleanup.store(true, Ordering::Relaxed);
             sessions.remove(&thread_id);
@@ -5362,7 +5362,7 @@ impl Orchestrator {
             restored
         }
         .await;
-        self.finish_release(thread_id, &waiting).await;
+        self.finish_release(thread_id, &waiting);
         drop(done);
         result
     }
@@ -7093,7 +7093,7 @@ impl Orchestrator {
                 tracing::warn!(thread_id = %thread.id, %error, "retained session did not close cleanly; starting a fresh one");
             }
         }
-        let waiting = self.inner.releasing.lock().await.get(&thread.id).cloned().unwrap_or_default();
+        let waiting = self.releasing().get(&thread.id).cloned().unwrap_or_default();
         if !waiting.is_empty() {
             // Bounded: a close that never finishes must fail this turn with a
             // clear reason instead of hanging every later send behind it.
@@ -7146,16 +7146,23 @@ impl Orchestrator {
     /// process is closed, then drop the sender to wake waiting sends.
     /// Barriers accumulate instead of replacing each other, so overlapping
     /// releases each hold the next spawn until their own close lands.
-    pub(super) async fn begin_release(&self, thread_id: ThreadId) -> (tokio::sync::watch::Sender<()>, tokio::sync::watch::Receiver<()>) {
+    pub(super) fn begin_release(&self, thread_id: ThreadId) -> (tokio::sync::watch::Sender<()>, tokio::sync::watch::Receiver<()>) {
         let (done, waiting) = tokio::sync::watch::channel(());
-        self.inner.releasing.lock().await.entry(thread_id).or_default().push(waiting.clone());
+        self.releasing().entry(thread_id).or_default().push(waiting.clone());
         (done, waiting)
+    }
+
+    /// The barrier map, locked briefly: registering and clearing a barrier
+    /// never waits, so callers can do it under the sessions or command lock
+    /// without holding either across an await.
+    fn releasing(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>> {
+        self.inner.releasing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Clear only the barrier `waiting` identifies; a newer release of the
     /// same thread keeps holding its own barrier.
-    pub(super) async fn finish_release(&self, thread_id: ThreadId, waiting: &tokio::sync::watch::Receiver<()>) {
-        let mut releasing = self.inner.releasing.lock().await;
+    pub(super) fn finish_release(&self, thread_id: ThreadId, waiting: &tokio::sync::watch::Receiver<()>) {
+        let mut releasing = self.releasing();
         if let Some(barriers) = releasing.get_mut(&thread_id) {
             barriers.retain(|barrier| !barrier.same_channel(waiting));
             if barriers.is_empty() {
@@ -7884,7 +7891,7 @@ impl Orchestrator {
                 return;
             }
             if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                let barrier = self.begin_release(thread_id).await;
+                let barrier = self.begin_release(thread_id);
                 live.mark_released();
                 sessions.remove(&thread_id);
                 self.revoke_native_session(&live);
@@ -7949,7 +7956,7 @@ impl Orchestrator {
             self.forget_conversation_after_exit(thread_id, error);
         }
         if let Some((done, waiting)) = cleanup_barrier {
-            self.finish_release(thread_id, &waiting).await;
+            self.finish_release(thread_id, &waiting);
             drop(done);
         }
     }
@@ -12289,7 +12296,7 @@ mod tests {
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].status, RuntimeTaskStatus::Interrupted);
             assert!(tasks[0].completed_at.is_some());
-            assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+            assert!(fixture.orchestrator.releasing().is_empty());
         }
     }
 
@@ -12519,7 +12526,7 @@ mod tests {
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         assert!(live.turn.lock().await.is_none());
         assert!(!fixture.has_session(&thread).await);
-        assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+        assert!(fixture.orchestrator.releasing().is_empty());
         let terminal: Vec<_> = fixture
             .store
             .events_for_thread(thread.id)
@@ -14876,7 +14883,7 @@ mod tests {
     async fn resume_waits_for_the_previous_writer_to_close() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
-        let (done, _waiting) = fixture.orchestrator.begin_release(thread.id).await;
+        let (done, _waiting) = fixture.orchestrator.begin_release(thread.id);
         let orchestrator = fixture.orchestrator.clone();
         let resume = tokio::spawn(async move { orchestrator.ensure_session(&thread).await });
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -14895,20 +14902,20 @@ mod tests {
         // Two closes overlap for one thread: finishing the first must not
         // clear the second's barrier, or a waiting send spawns a second
         // writer while that process is still closing.
-        let (first_done, first_waiting) = fixture.orchestrator.begin_release(thread.id).await;
-        let (second_done, second_waiting) = fixture.orchestrator.begin_release(thread.id).await;
+        let (first_done, first_waiting) = fixture.orchestrator.begin_release(thread.id);
+        let (second_done, second_waiting) = fixture.orchestrator.begin_release(thread.id);
         let orchestrator = fixture.orchestrator.clone();
         let waiting_thread = thread.clone();
         let resume = tokio::spawn(async move { orchestrator.ensure_session(&waiting_thread).await });
-        fixture.orchestrator.finish_release(thread.id, &first_waiting).await;
+        fixture.orchestrator.finish_release(thread.id, &first_waiting);
         drop(first_done);
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(!resume.is_finished(), "the second release still holds the spawn");
-        fixture.orchestrator.finish_release(thread.id, &second_waiting).await;
+        fixture.orchestrator.finish_release(thread.id, &second_waiting);
         drop(second_done);
         let result = tokio::time::timeout(Duration::from_secs(1), resume).await.unwrap().unwrap();
         assert!(result.is_err(), "no drivers in this fixture: the spawn ran once both barriers cleared");
-        assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+        assert!(fixture.orchestrator.releasing().is_empty());
     }
 
     #[tokio::test]
@@ -14925,7 +14932,7 @@ mod tests {
         assert_eq!(stale_closes.load(Ordering::SeqCst), 0, "the stale session was not closed by the refused respawn");
         let current = fixture.orchestrator.inner.sessions.lock().await.get(&thread.id).cloned().unwrap();
         assert!(Arc::ptr_eq(&current, &replacement), "the replacement stays installed");
-        assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty(), "no barrier is left behind");
+        assert!(fixture.orchestrator.releasing().is_empty(), "no barrier is left behind");
     }
 
     #[test]
