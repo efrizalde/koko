@@ -47,7 +47,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
           <Label color={t.text} size={14} weight={500}>{row.plugin.name}</Label>
           <Label color={t.textSecondary} size={13}>{`${providerName(row.plugin.provider)} · ${row.plugin.version ?? (row.plugin.kind === 'marketplace' ? 'Marketplace' : 'Version unknown')} · ${enabledText(row.plugin)}`}</Label>
           <Label color={t.textSecondary} size={12} lineHeight={18}>{contentsText(row.plugin)}</Label>
-          <div style={{display: 'flex', flexWrap: 'wrap', gap: 6}}>{row.cells.map(c => <StatusChip key={c.machine.id} tone={c.state === 'different' ? 'warning' : 'neutral'} lead={<MachineBadge glyph={glyphOfMachine(c.machine.id)} size={12} />}>{`${c.machine.name}: ${c.state === 'same' ? 'Present' : c.state === 'unknown' ? 'Unknown' : c.state === 'missing' ? 'Missing' : 'Different'}`}</StatusChip>)}</div>
+          <div style={{display: 'flex', flexWrap: 'wrap', gap: 6}}>{row.cells.map(c => <StatusChip key={c.machine.id} tone={c.state === 'different' ? 'warning' : 'neutral'} lead={<MachineBadge glyph={glyphOfMachine(c.machine.id)} size={12} />}>{`${c.machine.name}: ${c.state === 'same' ? 'Present' : c.state === 'unknown' ? 'Unknown' : c.state === 'missing' ? 'Missing' : c.occupied && !c.plugin ? 'Folder' : 'Different'}`}</StatusChip>)}</div>
           {row.plugin.problem && <Label color={t.textSecondary} size={12} lineHeight={18}>{row.plugin.problem}</Label>}
         </div>
         <Button testId={`plugin-copy-${row.key}`} size="sm" variant="secondary" disabled={!row.cells.some(c => c.plugin && !c.plugin.problem && c.state !== 'unknown')} onClick={() => setReview({view, rows: [row]})}>Copy…</Button>

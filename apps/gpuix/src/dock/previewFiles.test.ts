@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { parseTable, previewKind, sanitizeSvgFile, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
+import { parseTable, previewKind, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
 
 const table = (source: string, path = 'data.csv') => {
   const result = parseTable(source, path)
@@ -49,6 +49,19 @@ test('sorting is numeric where it can be, stable, and keeps empties last', () =>
   expect(sortTableRows(rows, 0, 'asc').map((r) => r[1])).toEqual(['e', 'a', 'd', 'b', 'c'])
   expect(sortTableRows(rows, 0, 'desc').map((r) => r[1])).toEqual(['b', 'a', 'd', 'e', 'c'])
   expect(sortTableRows([['item10'], ['item2']], 0, 'asc')).toEqual([['item2'], ['item10']])
+})
+
+test('a cell selection copies as tab-separated text, whichever corner it started in', () => {
+  const rows = [['Ada', '3', 'x'], ['Bo', '10', 'y'], ['Cy', '2', 'z']]
+  expect(selectedCellsTsv(rows, { anchorRow: 0, anchorColumn: 0, focusRow: 1, focusColumn: 1 })).toBe('Ada\t3\nBo\t10')
+  expect(selectedCellsTsv(rows, { anchorRow: 2, anchorColumn: 2, focusRow: 1, focusColumn: 1 })).toBe('10\ty\n2\tz')
+  expect(selectedCellsTsv(rows, { anchorRow: 1, anchorColumn: 0, focusRow: 1, focusColumn: 0 })).toBe('Bo')
+})
+
+test('copied cells keep their spelling, flatten tabs and breaks, and guard formulas', () => {
+  const rows = [['**bold**', 'a\tb\nc'], ['=SUM(A1:A2)', '-5'], ['-2+3', ' @handle']]
+  expect(selectedCellsTsv(rows, { anchorRow: 0, anchorColumn: 0, focusRow: 2, focusColumn: 1 }))
+    .toBe("**bold**\ta b c\n'=SUM(A1:A2)\t-5\n'-2+3\t' @handle")
 })
 
 test('hostile SVG previews as an inert picture: no script, handler or external reference survives', () => {

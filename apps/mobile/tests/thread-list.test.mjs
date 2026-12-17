@@ -307,3 +307,24 @@ test("shelves and grouped sections keep running order through steady ticks (#745
   assert.equal(tick("a", now), false);
   assert.deepEqual(orders(), { shelf: ["b", "a"], groups: ["p2", "p1"], list: ["b", "a"] });
 });
+
+test("shelves: an unseen mention leads Needs you and wakes its group from Snoozed", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("approval", { status: "awaiting-approval", updated_at: at(1) }),
+    thread("mentioned-old", { updated_at: at(90) }),
+    thread("mentioned-snoozed", { updated_at: at(80), snoozed_indefinitely: true }),
+    thread("snoozed", { updated_at: at(70), snoozed_indefinitely: true }),
+    thread("plain", { updated_at: at(5) }),
+  ];
+  const signals = {
+    now,
+    pending: { approval: { own: "approval" } },
+    mentions: { "mentioned-old": "2026-10-24T10:00:00Z", "mentioned-snoozed": "2026-10-24T11:00:00Z" },
+  };
+  const shelves = threadShelves(threads, signals, working);
+  assert.deepEqual(shelves.needsYou.map((t) => t.id), ["mentioned-snoozed", "mentioned-old", "approval"]);
+  assert.deepEqual(shelves.snoozed.map((t) => t.id), ["snoozed"]);
+  assert.deepEqual(shelves.recent.map((t) => t.id), ["plain"]);
+  assert.equal(shelves.counts.needsYou, 3);
+});

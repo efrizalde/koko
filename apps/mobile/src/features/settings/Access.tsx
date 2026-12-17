@@ -118,10 +118,10 @@ function ManageAccess({ writes }: { writes: boolean }) {
                   ? undefined
                   : token.revoked
                     ? [
-                        { title: "Restore access", icon: "arrow.uturn.backward", onPress: () => restore(token) },
+                        { title: "Restore access", icon: "arrow.uturn.left.circle", onPress: () => restore(token) },
                         { title: "Delete device", icon: "trash", destructive: true, onPress: () => remove(token) },
                       ]
-                    : [{ title: "Revoke access", icon: "trash", destructive: true, onPress: () => revoke(token) }]
+                    : [{ title: "Revoke access", icon: "key.slash", destructive: true, onPress: () => revoke(token) }]
               }
               swipe={
                 !writes
@@ -129,10 +129,10 @@ function ManageAccess({ writes }: { writes: boolean }) {
                   : {
                       trailing: token.revoked
                         ? [
-                            { title: "Restore", icon: "arrow.uturn.backward", tone: "accent" as const, onPress: () => restore(token) },
+                            { title: "Restore", icon: "arrow.uturn.left.circle", tone: "accent" as const, onPress: () => restore(token) },
                             { title: "Delete", icon: "trash", tone: "negative" as const, onPress: () => remove(token) },
                           ]
-                        : [{ title: "Revoke", icon: "trash", tone: "negative" as const, onPress: () => revoke(token) }],
+                        : [{ title: "Revoke", icon: "key.slash", tone: "negative" as const, onPress: () => revoke(token) }],
                     }
               }
             />

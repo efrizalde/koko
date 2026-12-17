@@ -110,7 +110,7 @@ export function FileTreeRow({
         )}
       </View>
       <Icon
-        name={folder ? (expanded ? "folder.fill" : "folder") : "doc.text"}
+        name={folder ? (expanded ? "folder.fill" : "folder") : "doc.plaintext"}
         size={19}
         color={folder ? colors.secondary : colors.muted}
       />

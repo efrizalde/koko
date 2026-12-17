@@ -87,7 +87,7 @@ export const TaskRow = memo(function TaskRow({
   const leading: SwipeAction[] = [
     done
       ? { title: "To do", icon: "arrow.uturn.backward", tone: "accent", full: true, onPress: () => changeStatus(task, "todo") }
-      : { title: "Done", icon: "checkmark", tone: "positive", full: true, onPress: () => changeStatus(task, "done") },
+      : { title: "Done", icon: "checkmark.circle", tone: "positive", full: true, onPress: () => changeStatus(task, "done") },
   ];
   const trailing: SwipeAction[] = [
     {

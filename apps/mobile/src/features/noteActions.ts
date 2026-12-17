@@ -41,7 +41,7 @@ export function noteMenuItems(
     return [
       {
         title: "Restore",
-        icon: "arrow.uturn.backward",
+        icon: "arrow.uturn.left.circle",
         onPress: () => attempt(() => restoreNote(note.id)),
       },
       {
@@ -60,12 +60,12 @@ export function noteMenuItems(
   return [
     {
       title: note.pinned ? "Unpin" : "Pin",
-      icon: note.pinned ? "pin.fill" : "pin",
+      icon: note.pinned ? "pin.slash" : "pin",
       onPress: () => attempt(() => pinNote(note.id, !note.pinned)),
     },
     ...(note.scope === "thread"
       ? []
-      : [{ title: "Move to…", icon: "folder" as const, onPress: () => moveNoteTo(note) }]),
+      : [{ title: "Move to…", icon: "arrow.right.to.line" as const, onPress: () => moveNoteTo(note) }]),
     {
       title: "Copy as Markdown",
       icon: "doc.on.doc",

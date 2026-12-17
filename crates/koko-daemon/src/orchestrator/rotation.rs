@@ -641,7 +641,6 @@ impl Orchestrator {
     async fn release_for_rotation(&self, thread_id: ThreadId, switch: Option<HarnessSwitch>) -> Result<Thread> {
         let (thread, released) = {
             let mut sessions = self.inner.sessions.lock().await;
-            let mut releasing = self.inner.releasing.lock().await;
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
             let mut thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("The Coordinator thread was not found."))?;
             let released = sessions.remove(&thread_id);
@@ -664,13 +663,14 @@ impl Orchestrator {
                     return Err(error);
                 }
             };
-            let released = released.map(|live| {
-                live.mark_released();
-                self.revoke_native_session(&live);
-                let (done, waiting) = tokio::sync::watch::channel(());
-                releasing.insert(thread_id, waiting);
-                (live, done)
-            });
+            let released = match released {
+                Some(live) => {
+                    live.mark_released();
+                    self.revoke_native_session(&live);
+                    Some((live, self.begin_release(thread_id)))
+                }
+                None => None,
+            };
             if let Some(mut previous) = previous {
                 // Switching back later must not resume the replaced conversation.
                 previous.provider_session_id = None;
@@ -697,9 +697,9 @@ impl Orchestrator {
         if let Err(error) = self.save_account_binding(&thread) {
             tracing::warn!(%thread_id, %error, "could not clear the replaced session's binding");
         }
-        if let Some((live, done)) = released {
+        if let Some((live, (done, waiting))) = released {
             let close = live.session.close().await;
-            self.inner.releasing.lock().await.remove(&thread_id);
+            self.finish_release(thread_id, &waiting);
             drop(done);
             if let Err(error) = close {
                 tracing::warn!(%thread_id, %error, "the replaced agent process did not close cleanly");

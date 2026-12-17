@@ -168,6 +168,33 @@ impl Orchestrator {
         self.revalidate_target(thread, target).await
     }
 
+    /// Identity of the armed harness switch on `thread` (#218): present only
+    /// while a stored target names another harness on an ordinary thread.
+    /// Minted when the switch is armed (`set_thread_target`); an arm stored
+    /// before identities existed is minted once here so closing that thread
+    /// can still lapse it. A same-harness pending pick (#496) has none and
+    /// survives closing, as before.
+    pub(super) fn armed_switch_id(&self, thread: &Thread, stored: Option<&SessionTarget>) -> Option<String> {
+        let stored = stored?;
+        if thread.coordinator_project_id.is_some() || stored.provider.kind == thread.provider.kind {
+            return None;
+        }
+        let key = format!("armed_switch:{}", thread.id);
+        let existing = |this: &Self| this.inner.store.meta_get(&key).ok().flatten().filter(|saved| !saved.is_empty());
+        if let Some(id) = existing(self) {
+            return Some(id);
+        }
+        // Serialize the one-time mint; a contended read reports no identity
+        // rather than minting a second one a close signal would miss.
+        let Ok(_command) = self.inner.commands.try_lock() else { return None };
+        if let Some(id) = existing(self) {
+            return Some(id);
+        }
+        let id = Uuid::now_v7().to_string();
+        self.inner.store.meta_set(&key, &id).ok()?;
+        Some(id)
+    }
+
     /// The send that used the pending pick consumes it exactly once (#496):
     /// clear the stored record when it is still the selection this send
     /// admitted. A newer pick made while this message waited (a different
@@ -184,7 +211,7 @@ impl Orchestrator {
             && stored.effort == selected.effort
             && (stored.provider.instance == selected.provider.instance || override_id.is_none());
         if same_pick {
-            self.inner.store.meta_set(&format!("target:{thread_id}"), "")?;
+            self.inner.store.meta_set_many(&[(&format!("target:{thread_id}"), ""), (&format!("armed_switch:{thread_id}"), "")])?;
         }
         Ok(())
     }
@@ -208,6 +235,7 @@ impl Orchestrator {
         // next-turn choice (#496). An account that only follows defaults, or a
         // pick the thread already runs (aliases included), is not pending.
         let pending_next_turn = has_stored && self.target_differs(&thread, &target).unwrap_or(false);
+        let armed_switch_id = if has_stored { self.armed_switch_id(&thread, Some(&target)) } else { None };
         // An account that is not on this machine is reported, not an error: the thread offers another.
         let account_unavailable = self.unavailable_reason(&target.provider).is_some();
         if account_unavailable {
@@ -223,6 +251,7 @@ impl Orchestrator {
                 waiting_until: None,
                 waiting_account: None,
                 pending_next_turn,
+                armed_switch_id,
                 target,
             });
         }
@@ -235,6 +264,7 @@ impl Orchestrator {
         Ok(methods::ThreadTargetState {
             target,
             pending_next_turn,
+            armed_switch_id,
             native_session_id,
             account_override: override_id.is_some(),
             effective_permission_mode: thread.permission_mode,
@@ -305,6 +335,7 @@ impl Orchestrator {
             let target_key = format!("target:{}", thread.id);
             let override_key = format!("account_override:{}", thread.id);
             let prepared_key = format!("switch_handoff:{}", thread.id);
+            let armed_key = format!("armed_switch:{}", thread.id);
             // Picking exactly what the thread already runs cancels an armed
             // switch and leaves everything untouched (#218): no stored target,
             // no pinned account, no prepared handoff.
@@ -313,14 +344,24 @@ impl Orchestrator {
                 && params.target.model == thread.model
                 && params.target.effort == thread.effort;
             if cancels {
-                self.inner.store.meta_set_many(&[(&target_key, ""), (&override_key, ""), (&prepared_key, "")])?;
+                self.inner.store.meta_set_many(&[(&target_key, ""), (&override_key, ""), (&prepared_key, ""), (&armed_key, "")])?;
             } else {
                 let target_json = serde_json::to_string(&params.target)?;
+                // Arming another harness mints a fresh identity (#218): a
+                // close signal for an earlier arm can never cancel this pick,
+                // and a same-harness pick carries no identity to lapse.
+                let armed_id =
+                    if !immediate && thread.coordinator_project_id.is_none() && params.target.provider.kind != thread.provider.kind {
+                        Uuid::now_v7().to_string()
+                    } else {
+                        String::new()
+                    };
                 self.inner.store.meta_set_many(&[
                     (&target_key, &target_json),
                     (&override_key, if params.inherit_account { "" } else { &params.target.provider.instance }),
                     // A new pick supersedes any handoff prepared for the old arm.
                     (&prepared_key, ""),
+                    (&armed_key, &armed_id),
                 ])?;
             }
         }
@@ -330,6 +371,40 @@ impl Orchestrator {
         // behind a dead pending target (#496); let the queue worker retry.
         self.inner.queue_wakeup.notify_one();
         self.thread_target(thread.id)
+    }
+
+    /// `threads.target.lapse_armed` (#218): the client closed the thread
+    /// without sending, so the armed harness switch it saw lapses and
+    /// everything is left untouched, exactly like Cancel. Conditional on
+    /// the arm's identity under the admission gate: a newer pick (another
+    /// harness, model or account), a same-harness pending pick (#496), a
+    /// queued follow-up's own target, and a switch a send already executed
+    /// are all left alone, and a repeated close signal is a no-op.
+    pub async fn lapse_armed_switch(&self, params: methods::ThreadTargetLapseParams) -> Result<methods::ThreadTargetState> {
+        let admission = self.session_admission(params.thread_id).await;
+        let _admission = admission.lock().await;
+        let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        let stored = self.stored_target(&thread)?;
+        if self.armed_switch_id(&thread, stored.as_ref()).as_deref() == Some(params.armed_switch_id.as_str()) {
+            let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+            // Re-read under the command lock: the identity above was read
+            // before it, and a pick landing between the two must survive.
+            let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+            let stored = self.stored_target(&thread)?;
+            let current = self.inner.store.meta_get(&format!("armed_switch:{}", thread.id))?.filter(|saved| !saved.is_empty());
+            if thread.coordinator_project_id.is_none()
+                && stored.is_some_and(|target| target.provider.kind != thread.provider.kind)
+                && current.as_deref() == Some(params.armed_switch_id.as_str())
+            {
+                self.inner.store.meta_set_many(&[
+                    (&format!("target:{}", thread.id), ""),
+                    (&format!("account_override:{}", thread.id), ""),
+                    (&format!("switch_handoff:{}", thread.id), ""),
+                    (&format!("armed_switch:{}", thread.id), ""),
+                ])?;
+            }
+        }
+        self.thread_target(params.thread_id)
     }
 
     pub(super) fn account_environment(&self, thread: &Thread) -> Result<std::collections::BTreeMap<String, String>> {
@@ -963,12 +1038,37 @@ impl Orchestrator {
 
     /// Closes a live session and resumes its native session with `desired`'s
     /// permission mode, so a launch-time mode takes effect mid-conversation.
-    async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
-        live.mark_released();
-        self.revoke_native_session(live);
-        live.session.close().await?;
-        self.inner.sessions.lock().await.remove(&desired.id);
-        self.spawn_session(desired, None).await?;
+    pub(super) async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
+        // Claim exactly this session and register its close barrier under
+        // the sessions lock: a send racing the close waits for the barrier
+        // instead of spawning a second writer, and a replacement installed
+        // meanwhile is never evicted (or orphaned) by this respawn.
+        let (done, waiting) = {
+            let mut sessions = self.inner.sessions.lock().await;
+            if !sessions.get(&desired.id).is_some_and(|current| Arc::ptr_eq(current, live)) {
+                return Err(anyhow!("This thread's agent changed while its permissions were being applied. Try again."));
+            }
+            let barrier = self.begin_release(desired.id);
+            sessions.remove(&desired.id);
+            live.mark_released();
+            self.revoke_native_session(live);
+            barrier
+        };
+        // Bounded: a close that never finishes fails this change with a
+        // clear reason. The session is already out of the map, so the next
+        // send starts clean (retrying past a lingering writer lock) instead
+        // of queueing behind the hung close forever.
+        let closed = tokio::time::timeout(super::RELEASE_WAIT, live.session.close()).await;
+        self.finish_release(desired.id, &waiting);
+        drop(done);
+        match closed {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => {
+                return Err(anyhow!("The previous agent process for this thread is still closing. Send your message again in a moment."));
+            }
+        }
+        self.spawn_session_retrying(desired, None).await?;
         Ok(())
     }
 

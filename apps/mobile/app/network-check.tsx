@@ -12,7 +12,7 @@ import { InsetGroup, ListRow } from "../src/ui/List";
 import { Button, Icon, T } from "../src/ui/primitives";
 import { space, useTheme } from "../src/ui/theme";
 
-const ICON = { good: "checkmark.circle", warn: "exclamationmark.triangle", bad: "xmark.circle" } as const;
+const ICON = { good: "checkmark.circle.fill", warn: "exclamationmark.triangle", bad: "xmark.circle.fill" } as const;
 
 export default function NetworkCheck() {
   const { colors } = useTheme();
@@ -41,7 +41,7 @@ export default function NetworkCheck() {
             <T variant="subhead" tone="secondary">
               {MACHINES_COPY.checkError}
             </T>
-            <Button size="medium" icon="arrow.clockwise" onPress={() => setRun((n) => n + 1)}>
+            <Button size="medium" icon="arrow.counterclockwise" onPress={() => setRun((n) => n + 1)}>
               Check again
             </Button>
           </View>

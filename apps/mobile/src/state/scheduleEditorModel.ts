@@ -9,6 +9,7 @@ import type {
   ScheduleRun,
   ScheduleTiming,
 } from "../../../../packages/koko-client/src/types";
+import { templatePrefill, type ScheduleTemplate } from "../../../../packages/koko-client/src/scheduleTemplates";
 import type { ListedSchedule } from "./schedulesModel";
 
 /** The timing choices the editor offers. Daily is Days with every day picked. */
@@ -179,6 +180,17 @@ export function newDraft(input: {
     missed: "skip",
     enabled: true,
   };
+}
+
+/**
+ * A starter template (#301) over a blank draft: name, prompt and timing prefilled, everything else
+ * (computer, project, agent) as a manually started schedule gets it. The form's baseline stays the
+ * blank draft, so the prefill is dirty and unsaved: Create works as-is, leaving asks first, and
+ * nothing exists until the person saves.
+ */
+export function applyTemplate(blank: ScheduleDraft, template: ScheduleTemplate): ScheduleDraft {
+  const prefill = templatePrefill(template);
+  return { ...blank, name: prefill.name, prompt: prefill.prompt, timing: prefill.timing, missed: missedDefault(choiceOf(prefill.timing)) };
 }
 
 function canonical(value: unknown): string {

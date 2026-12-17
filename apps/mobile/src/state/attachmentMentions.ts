@@ -30,7 +30,7 @@ export interface AttachmentMention {
   mediaType: string;
 }
 
-const LABEL = /^(?:image|audio|file)[1-9]\d*$/;
+const LABEL = /^(?:image|audio|file|pasted)[1-9]\d*$/;
 
 /** Whether `value` is a label this module could have handed out. */
 export function isAttachmentLabel(value: unknown): value is string {
@@ -104,7 +104,7 @@ export function appendDraftAttachments(
 export function attachmentLabelsInText(text: string): string[] {
   const labels: string[] = [];
   const fences = fencedCodeRanges(text);
-  const pattern = /(^|[\s([{"'“‘])@((?:image|audio|file)[1-9]\d*)(?=[\s,.;:!?)\]}"'”’]|$)/g;
+  const pattern = /(^|[\s([{"'“‘])@((?:image|audio|file|pasted)[1-9]\d*)(?=[\s,.;:!?)\]}"'”’]|$)/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
     const start = match.index + match[1]!.length;
@@ -139,7 +139,8 @@ export function restoreDraftAttachments(
     const token = tokens[index]!;
     if (part.type !== "attachment") continue;
     const prefix = nextDraftAttachmentLabel(part.name, part.media_type, []).replace(/\d+$/, "");
-    if (token.startsWith(prefix)) mentioned.set(partIndex, token);
+    const prefixes = prefix === "file" && part.name.startsWith("pasted-text") ? ["pasted", "file"] : [prefix];
+    if (prefixes.some((allowed) => token.startsWith(allowed))) mentioned.set(partIndex, token);
   }
   for (const label of mentioned.values()) used.add(label);
   // A label the text names but no attachment claimed stays unclaimed, so a

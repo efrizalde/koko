@@ -748,7 +748,7 @@ export function ComposerCamera({
                       }}
                     >
                       <Icon
-                        name="arrow.triangle.swap"
+                        name="camera.rotate"
                         size={21}
                         color="white"
                       />

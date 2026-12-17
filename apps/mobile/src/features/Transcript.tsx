@@ -144,7 +144,7 @@ function PageRow({ block, threadId }: { block: Extract<Block, { kind: "browser_o
       setBusy(false);
     }
   };
-  if (resolution) return <SettledLine icon={resolution.outcome === "opened" ? "checkmark" : "globe"} text={pageRowDone(request, resolution).replaceAll("`", "")} />;
+  if (resolution) return <SettledLine icon={"globe"} text={pageRowDone(request, resolution).replaceAll("`", "")} />;
   return (
     <View style={{ gap: space.xs }}>
       <View style={[styles.line, { gap: space.sm }]}>
@@ -346,16 +346,16 @@ function SettledApproval({
   const denied = decision?.decision === "deny";
   const chosen = chosenAnswers(approval, decision);
   if (chosen.length)
-    return <SettledLine icon="checkmark.circle" tone="positive" text={`You chose ${chosen.map((answer) => `“${answer}”`).join(", ")}`} />;
+    return <SettledLine icon="checkmark.circle.fill" tone="positive" text={`You chose ${chosen.map((answer) => `“${answer}”`).join(", ")}`} />;
   const ended = approvalEndLabel(decision);
   if (questionsFor(approval).length)
-    return <SettledLine icon={denied ? "xmark.circle" : "checkmark.circle"} text={ended ? `${ended} question` : denied ? "You declined the question" : "You answered the question"} />;
+    return <SettledLine icon={denied ? "xmark.circle.fill" : "checkmark.circle.fill"} text={ended ? `${ended} question` : denied ? "You declined the question" : "You answered the question"} />;
   const activity = toolLine({ id: approval.id, name: approval.tool_name, input: approval.input }, true);
   const target = activity.kind === "command" ? displayCommand(commandOf(approval.input) || activity.detail, { max: 120 }).text : activity.detail;
   const what = `${activity.verb.toLowerCase()}${target ? ` ${target}` : ""}`;
   return (
     <SettledLine
-      icon={denied ? "xmark.circle" : "checkmark.circle"}
+      icon={denied ? "xmark.circle.fill" : "checkmark.circle.fill"}
       tone={denied ? "secondary" : "positive"}
       text={ended ? `${ended} ${what}` : denied ? `Declined: ${what}` : auto ? `Allowed automatically: ${what}` : `Allowed: ${what}`}
     />
@@ -403,7 +403,7 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
         style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, alignSelf: "flex-start" }}
         hitSlop={{ top: 6, bottom: 6 }}
       >
-        <Icon name="sparkle" size={14} color={colors.muted} />
+        <Icon name="brain.head.profile" size={14} color={colors.muted} />
         <T variant="footnote" tone="secondary" style={{ fontWeight: "500" }}>
           {thinking ? "Thinking" : "Thought process"}
         </T>
@@ -463,15 +463,15 @@ function answerMenu(
       icon: "doc.on.doc",
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
-    { title: "Quote", icon: "text.bubble", onPress: () => quoteMessage(text, source) },
+    { title: "Quote", icon: "quote.bubble", onPress: () => quoteMessage(text, source) },
     { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(text, source) },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
     ...(shareImage
-      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId) }]
+      ? [{ title: "Share as image", icon: "square.and.arrow.up" as const, onPress: () => void shareImage(text, threadId) }]
       : []),
     {
       title: "Save to note",
-      icon: "doc.badge.plus",
+      icon: "note.text.badge.plus",
       onPress: () => {
         const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
         void createNote({ projectId, body: text })
@@ -485,10 +485,10 @@ function answerMenu(
       },
     },
     ...(regenerable
-      ? [{ title: "Regenerate", icon: "arrow.clockwise" as const, onPress: () => void regenerateReply(threadId) }]
+      ? [{ title: "Regenerate", icon: "arrow.triangle.2.circlepath" as const, onPress: () => void regenerateReply(threadId) }]
       : []),
     ...(turnId
-      ? [{ title: "Rewind to before this turn", icon: "clock.arrow.circlepath" as const, destructive: true, onPress: () => confirmRewind(threadId, turnId) }]
+      ? [{ title: "Rewind to before this turn", icon: "backward.end" as const, destructive: true, onPress: () => confirmRewind(threadId, turnId) }]
       : []),
   ];
 }
@@ -599,7 +599,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       const items = block.complete
         ? answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned }, block.turnId)
         : [
-            { title: "Quote", icon: "text.bubble" as const, onPress: () => quoteMessage(block.text, source) },
+            { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(block.text, source) },
             { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
           ];
       return (
