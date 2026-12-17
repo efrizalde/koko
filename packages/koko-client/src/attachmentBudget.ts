@@ -4,8 +4,51 @@
 // shown before it is hit and enforced when files are added, so a limit never
 // arrives as a surprise failure at send time.
 
+import { problemOf } from "./problem.ts";
+
 export const MAX_ATTACHMENTS_PER_MESSAGE = 20;
 export const MAX_ATTACHMENT_BYTES_PER_MESSAGE = 100 * 1024 * 1024;
+
+/**
+ * The most attachment bytes a send queued in the outbox for an away machine may carry: the per-file
+ * upload limit again, which the daemon enforces when it stores the queued send. A new chat over it
+ * is held in the app instead (desktop `composer/heldChat.ts`), never refused outright.
+ */
+export const MAX_QUEUED_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+
+/** One attachment part of a message, as the budget counts it. */
+export interface AttachmentPartLike {
+  type: string;
+  asset_id?: string;
+  size?: number;
+}
+
+/** A message's attachment bytes, each distinct attachment counted once however often it is named. */
+export function distinctAttachmentBytes(parts: readonly AttachmentPartLike[]): number {
+  const seen = new Set<string>();
+  let total = 0;
+  for (const part of parts) {
+    if (part.type !== "attachment" || !part.asset_id || seen.has(part.asset_id)) continue;
+    seen.add(part.asset_id);
+    total += part.size ?? 0;
+  }
+  return total;
+}
+
+/** Whether a message's attachments are too large for a queued send, so an away target holds it in the app. */
+export const exceedsQueuedAttachmentLimit = (parts: readonly AttachmentPartLike[]): boolean =>
+  distinctAttachmentBytes(parts) > MAX_QUEUED_ATTACHMENT_BYTES;
+
+/**
+ * Whether an `outbox.enqueue` refusal is the queued-attachment limit: the daemon's problem names the
+ * attachments, or (an older daemon) its sentence names the queued limit. Any other refusal is not held.
+ */
+export function isQueuedAttachmentRefusal(error: unknown): boolean {
+  const problem = problemOf(error);
+  if (problem?.subject === "attachments" && /too many attachments to queue/i.test(problem.title ?? "")) return true;
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /queued for an away machine can carry up to/i.test(message);
+}
 
 export interface BudgetUsage {
   count: number;

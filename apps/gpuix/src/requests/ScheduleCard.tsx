@@ -36,6 +36,7 @@ import { Label, ProviderMark } from '../ui.tsx'
 import { CardShell, Hints, HintText, Kbd, StatusRow, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { agentLabel, permissionLabels, approvalHint, choices, editOrder, reviewOrder, facts, type InlineEdits, proposalDraft, retainedEdits, reviewedHash, reviewKey, scheduleKey, threadPolicies, validZone } from './scheduleProposal.ts'
 import { focusCard } from './ui.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Mode = 'review' | 'edit' | 'ask' | 'note'
 type Preview = { times: string[]; error?: string | null }
@@ -208,7 +209,7 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
           </Label>
         </div>
         {editing && <Tip label="More options in Schedules" size={28}>
-          <IconButton icon={N.settings} label="More options" onClick={() => { openSchedule(listKey(s.holder, s.id)); goPage('schedules') }} />
+          <IconButton icon={A.scheduleMoreOptions} label="More options" onClick={() => { openSchedule(listKey(s.holder, s.id)); goPage('schedules') }} />
         </Tip>}
         <Tip label="Hide while I read" size={28}>
           <IconButton icon={N.chevronDown} testId="request-hide" label="Hide while I read" onClick={onHide} />

@@ -44,6 +44,7 @@ import { AccountDot } from '../usage/AccountMark.tsx'
 import { useAccountsEverywhere, type UnifiedView } from '../accounts/store.ts'
 import { railEntries, type RailEntry } from '../accounts/unified.ts'
 import { signInOn } from '../accounts/actions.ts'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import { pressTransform } from '../motion/press.ts'
 import { DURATION, EASE } from '../motion/kit.tsx'
 import { ringValue } from '../motion/success.ts'
@@ -52,13 +53,13 @@ import { fadeTo, pressRow } from '../shell/motion.ts'
 import { RailSpaces, useRailSpacesVisible } from '../spaces/RailSpaces.tsx'
 
 const RAIL = 52
-const RAIL_ITEMS: { page: Page; icon: string; label: string }[] = [
-  { page: 'home', icon: N.home, label: 'Home' },
-  { page: 'notes', icon: N.note, label: 'Notes' },
-  { page: 'tasks', icon: N.tasks, label: 'Tasks' },
-  { page: 'schedules', icon: N.schedules, label: 'Schedules' },
-  { page: 'pulls', icon: N.pullRequest, label: 'Pull requests' },
-  { page: 'usage', icon: N.usage, label: 'Usage' },
+const RAIL_ITEMS: { page: Page; icon: string; motion: IconMotion; label: string }[] = [
+  { page: 'home', icon: N.home, motion: 'home', label: 'Home' },
+  { page: 'notes', icon: N.note, motion: 'notes', label: 'Notes' },
+  { page: 'tasks', icon: N.tasks, motion: 'tasks', label: 'Tasks' },
+  { page: 'schedules', icon: N.schedules, motion: 'schedules', label: 'Schedules' },
+  { page: 'pulls', icon: N.pullRequest, motion: 'pulls', label: 'Pull requests' },
+  { page: 'usage', icon: N.usage, motion: 'usage', label: 'Usage' },
 ]
 
 /** `--app-rail-idle` / `--app-rail-hover` / `--app-rail-active` (`kit.css:131-133`). */
@@ -91,7 +92,7 @@ export function NavRail() {
           style={{ position: 'absolute', left: 0, top: 6, width: 36, height: 36, borderRadius: 10, backgroundColor: railActive(t), pointerEvents: 'none', ...(PATCHED_NATIVE ? {} : { top: 6 + Math.max(index, 0) * STEP, opacity: index < 0 ? 0 : 1 }) }}
         />
         {RAIL_ITEMS.map((item) => (
-          <RailButton key={item.page} icon={item.icon} label={item.label} active={item.page === destination} onClick={() => {
+          <RailButton key={item.page} icon={item.icon} motion={item.motion} label={item.label} active={item.page === destination} onClick={() => {
             if (item.page === 'usage') setNav({ usageTab: 'usage' })
             goPage(item.page)
           }} testId={`rail-${item.page}`} />
@@ -103,6 +104,7 @@ export function NavRail() {
         <RailUpdateButton />
         <RailButton
           icon={N.settings}
+          motion="settings"
           label="Settings"
           shortcut={['⌘', ',']}
           active={settingsOpen}
@@ -117,6 +119,7 @@ export function NavRail() {
 
 function RailButton({
   icon,
+  motion,
   label,
   shortcut,
   active,
@@ -125,6 +128,7 @@ function RailButton({
   testId,
 }: {
   icon: string
+  motion: IconMotion
   label: string
   shortcut?: string[]
   active: boolean
@@ -157,7 +161,7 @@ function RailButton({
           ...(active ? {} : { hover: { backgroundColor: railHover(t) } }),
         }}
       >
-        <Icon source={icon} size={18} color={active || hover ? t.text : railIdle(t)} />
+        <Icon source={icon} size={18} color={active || hover ? t.text : railIdle(t)} paintTransform={iconMotionTransform(motion, hover || active)} />
         {testId === 'rail-tasks' && <TasksReviewDot />}
       </div>
     </Tip>

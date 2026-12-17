@@ -19,6 +19,7 @@ import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE, PATCHED_NATIVE } from '../native/local-build.ts'
 import { EASE } from '../motion/tokens.ts'
 import { pressTransform } from '../motion/press.ts'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import { Spinner } from './Spinner.tsx'
 import { markdownTheme } from '../transcript/kit.tsx'
 import type { Theme } from '../theme.ts'
@@ -34,6 +35,8 @@ export interface TabsItem {
   label: string
   /** A glyph source (`Icon`), a provider mark, or a node. At most one. */
   icon?: string
+  /** Bespoke glyph micro-motion on hover/focus/active (`motion/iconMotion.ts`). */
+  motion?: IconMotion
   mark?: string
   iconNode?: ReactNode
   /** Italic label: the single-click tab that the next single click replaces. */
@@ -289,6 +292,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   const t = useTheme()
   const { renderer } = useGpuix()
   const [hover, setHover] = useState(false)
+  const [focusWithin, setFocusWithin] = useState(false)
   const node = useRef<PublicInstance | null>(null)
   const closable = !item.pinned && !!props.onClose
   const slot = tabCloseSlot(item, active, hover)
@@ -318,6 +322,8 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       aria-selected={active}
       aria-label={item.tooltip ?? item.label}
       tabIndex={active ? 0 : -1}
+      onFocus={() => setFocusWithin(true)}
+      onBlur={() => setFocusWithin(false)}
       onAuxClick={props.onTabMenu ? event => {
         if (event.isRightClick || event.button === 2) props.onTabMenu!(item.key, { x: event.x ?? 0, y: event.y ?? 0 })
       } : undefined}
@@ -349,7 +355,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       }}
       style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, height: geometry.height, paddingLeft: pad, paddingRight: closable ? 6 : pad, cursor: 'pointer' }}
     >
-      {glyphNode && <div style={{ display: 'flex', width: geometry.glyph, height: geometry.glyph, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>}
+      {glyphNode && <div paintTransform={iconMotionTransform(item.motion, !item.disabled && (hover || focusWithin || active), item.label)} style={{ display: 'flex', width: geometry.glyph, height: geometry.glyph, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>}
       {label && <div edgeFade={fade ? LABEL_FADE : undefined} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none', ...(fade ? { overflow: 'hidden' } : {}) }}>{label}</div>}
       {item.detail && <Label color={t.textTertiary} size={geometry.text - 1} style={{ flexShrink: 0 }}>{item.detail}</Label>}
       {item.extra}

@@ -12,6 +12,7 @@ import { ink, Label, useTheme } from '../../ui.tsx'
 import { column, row } from '../../usage/controls.tsx'
 import { DiffStat, Reason, RepoBadge } from './parts.tsx'
 import { memberName, type Row } from './model.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 /**
  * One pull request: the title (two lines at most) with its number, then the repository, why it is where it is, and the
@@ -54,7 +55,7 @@ export const PrListRow = memo(function PrListRow({ item: { pr, project }, select
       <Label color={t.textTertiary} size={12} lineHeight={16}>{`Updated ${relativeTime(pr.updated_at)}`}</Label>
     </HoverCard>
     {/* A sibling overlay avoids bubbling the menu click into row selection. */}
-    {showActions && <Menu align="end" onOpenChange={setMenuOpen} rootStyle={{ position: 'absolute', right: 18, top: 5 }} testId={`pr-row-menu-${pr.repo ?? 'single'}-${pr.number}`} trigger={() => <IconButton testId={`pr-row-more-${pr.repo ?? 'single'}-${pr.number}`} icon={N.ellipsis} size="sm" label={isGitLabMergeRequest(pr.url) ? "Merge request actions" : "Pull request actions"} />}>
+    {showActions && <Menu align="end" onOpenChange={setMenuOpen} rootStyle={{ position: 'absolute', right: 18, top: 5 }} testId={`pr-row-menu-${pr.repo ?? 'single'}-${pr.number}`} trigger={() => <IconButton testId={`pr-row-more-${pr.repo ?? 'single'}-${pr.number}`} icon={A.menuPrRow} motion="menuPrRow" size="sm" label={isGitLabMergeRequest(pr.url) ? "Merge request actions" : "Pull request actions"} />}>
       {openTabItem}
     </Menu>}
     {at && <ContextMenu at={at} onClose={() => setAt(null)} testId={`pr-row-context-${pr.repo ?? 'single'}-${pr.number}`}>

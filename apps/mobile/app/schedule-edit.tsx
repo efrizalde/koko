@@ -62,7 +62,7 @@ import {
   type MoveCandidate,
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
-import { clockLabel, timingLine, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { clockLabel, runHistoryLine, timingLine, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
 import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
@@ -932,7 +932,7 @@ function EditorForm({
                   <ListRow
                     key={run.id}
                     title={runOutcomeLabel(run)}
-                    subtitle={[whenLabel(run.started_at), run.reason ?? run.machine_name].filter(Boolean).join(" · ")}
+                    subtitle={runHistoryLine(run)}
                     subtitleLines={3}
                     leading={
                       run.outcome === "failed" ? (
