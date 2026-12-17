@@ -37,6 +37,11 @@ import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationM
 import { AUTOSAVE_DEFAULT_MS, AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
 import { setDiffSettings, useDiffSettings, type DiffLayout } from '../dock/diffSettings.ts'
+import {
+  COLUMN_PERCENT_MAX, COLUMN_PERCENT_MIN, effectiveColumnWidth, isMessageColumnCustomized,
+  previewMessageColumnPercent, restoreMessageColumnDefault, setMessageColumnPercent, setMessageLayout,
+  useMessageColumnSetting, type MessageLayout,
+} from '../transcript/columnWidth.ts'
 
 const WINDOW_OPTIONS = [{ value: 'solid', label: 'Solid' }, { value: 'translucent', label: 'Translucent' }] as const
 /** Windows 11: the system backdrop instead of a blur radius (Windows sets the strength); Acrylic keeps a numeric blur in the prefs. */
@@ -259,10 +264,42 @@ function MathSection() {
     <Row title="Typeset math" testId="settings-math-row" customized={customizedProp(mathOn, true, setMathEnabled)} description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
       <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
     </Row>
+    <MessageColumnRows />
     <Row title="Open at your last message" testId="settings-open-at-last-row" customized={customizedProp(openAtLast, false, setOpenAtLastMessage)} description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
       <Switch aria-label="Open at your last message" testId="settings-open-at-last" checked={openAtLast} onCheckedChange={setOpenAtLastMessage} />
     </Row>
   </Section>
+}
+
+/** Message column width: Standard is the existing column; Wide scales it with a slider that previews live
+ * (miniature and the real column) and only saves on release. Escape, blur, or leaving the slider without
+ * releasing restores the saved width because the preview is never written. */
+function MessageColumnRows() {
+  const t = useTheme()
+  const c = useControls()
+  const { setting, previewPercent } = useMessageColumnSetting()
+  const shown = previewPercent ?? setting.percent
+  const customized = isMessageColumnCustomized(setting)
+  const previewWidth = effectiveColumnWidth(setting, previewPercent)
+  const miniature = Math.round((previewWidth / (736 * COLUMN_PERCENT_MAX / 100)) * 100)
+  return <>
+    <Row title="Message column" description="How wide messages and the composer run on a large window, without resizing text or chrome.">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: 76, flexShrink: 0 }}>
+        {customized && <div testId="settings-message-column-customized" style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accentFg, flexShrink: 0 }} />}
+        {customized && <Button variant="ghost" size="sm" testId="settings-message-column-restore" label="Restore message column to its default" onClick={() => restoreMessageColumnDefault()}>Restore</Button>}
+      </div>
+      <Segmented testId="settings-message-column-layout" aria-label="Message column layout" options={[{ value: 'standard', label: 'Standard' }, { value: 'wide', label: 'Wide' }]} value={setting.layout} onChange={(value) => setMessageLayout(value as MessageLayout)} />
+    </Row>
+    {setting.layout === 'wide' && <Row title="Column width" description="Drag to preview the column at this width. It saves when you let go; Escape restores the saved width.">
+      <div testId="settings-message-column-preview" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, width: 120, flexShrink: 0, pointerEvents: 'none' }}>
+        {[92, 100, 64].map((fill, i) => <div key={i} style={{ height: 4, borderRadius: 2, backgroundColor: i === 1 ? c.accentFg : t.textSecondary, opacity: i === 1 ? 0.9 : 0.45, width: `${Math.round(miniature * fill / 100)}%` }} />)}
+      </div>
+      <div onKeyDown={(e) => { if (e.key === 'escape') previewMessageColumnPercent(null) }} onBlur={() => previewMessageColumnPercent(null)}>
+        <Slider testId="settings-message-column-width" aria-label="Message column width" ariaValueText={`${shown} percent`} value={setting.percent} min={COLUMN_PERCENT_MIN} max={COLUMN_PERCENT_MAX}
+          valueLabel={`${shown}%`} onChange={(value) => previewMessageColumnPercent(value)} onCommit={(value) => setMessageColumnPercent(value)} onCancel={() => previewMessageColumnPercent(null)} />
+      </div>
+    </Row>}
+  </>
 }
 
 /** Proactive panels (#262, `dock/proactive.ts`): off by default; on, a finished turn's diff or pull request and a new subagent's
