@@ -669,7 +669,12 @@ struct Inner {
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     retained_sessions: Mutex<RetainedSessions>,
-    releasing: Mutex<HashMap<ThreadId, tokio::sync::watch::Receiver<()>>>,
+    /// Close barriers for sessions being released, oldest first. Several can
+    /// overlap for one thread (a pump cleanup and a forced stop, say): a
+    /// later barrier never replaces an earlier one, and finishing one never
+    /// clears another, so a waiting send cannot spawn a second writer while
+    /// any previous process is still closing.
+    releasing: std::sync::Mutex<HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>>,
     harness_gates: HashMap<ProviderKind, Arc<HarnessGate>>,
     /// Helper-model health from real one-shot requests (#297), in memory only.
     helper_health: Arc<crate::helper_health::HelperHealth>,
@@ -1871,7 +1876,7 @@ impl Orchestrator {
                 computer,
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
-                releasing: Mutex::new(HashMap::new()),
+                releasing: std::sync::Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
@@ -2037,24 +2042,23 @@ impl Orchestrator {
     /// Release only a parked session owned by this daemon. Never adopt or kill
     /// an unidentified process merely because it holds a provider writer lock.
     pub async fn release_session(&self, thread_id: ThreadId) -> Result<()> {
-        let (live, done) = {
+        let (live, done, waiting) = {
             let mut sessions = self.inner.sessions.lock().await;
             let live = sessions.get(&thread_id).cloned().ok_or_else(|| anyhow!("Koko has no live agent process for this thread. If another app owns the conversation, close that session there and retry."))?;
             if !self.session_parked(thread_id, &live).await? {
                 return Err(anyhow!("This agent has active work or approvals. Wait for them to finish before reconnecting."));
             }
-            let (done, waiting) = tokio::sync::watch::channel(());
-            self.inner.releasing.lock().await.insert(thread_id, waiting);
+            let (done, waiting) = self.begin_release(thread_id);
             sessions.remove(&thread_id);
             live.mark_released();
             self.revoke_native_session(&live);
-            (live, done)
+            (live, done, waiting)
         };
         let this = self.clone();
         // Disconnecting the requesting client must not cancel cleanup.
         tokio::spawn(async move {
             let result = live.session.close().await;
-            this.inner.releasing.lock().await.remove(&thread_id);
+            this.finish_release(thread_id, &waiting);
             drop(done);
             result?;
             this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Manual })?;
@@ -2178,12 +2182,11 @@ impl Orchestrator {
                     rotations.push((thread_id, live));
                     continue;
                 }
-                let (done, waiting) = tokio::sync::watch::channel(());
-                self.inner.releasing.lock().await.insert(thread_id, waiting);
+                let (done, waiting) = self.begin_release(thread_id);
                 sessions.remove(&thread_id);
                 live.mark_released();
                 self.revoke_native_session(&live);
-                claimed.push((thread_id, live, reason, done));
+                claimed.push((thread_id, live, reason, done, waiting));
             }
         }
         for (thread_id, live) in rotations {
@@ -2193,13 +2196,13 @@ impl Orchestrator {
         // cancelled. Keep each resume barrier until its own process is closed.
         let closing = claimed
             .into_iter()
-            .map(|(thread_id, live, reason, done)| {
+            .map(|(thread_id, live, reason, done, waiting)| {
                 let this = self.clone();
                 tokio::spawn(async move {
                     if let Err(error) = live.session.close().await {
                         tracing::warn!(%thread_id, %error, "agent process did not close cleanly");
                     }
-                    this.inner.releasing.lock().await.remove(&thread_id);
+                    this.finish_release(thread_id, &waiting);
                     drop(done);
                     tracing::info!(%thread_id, ?reason, "released idle agent process");
                     this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason })?;
@@ -5366,7 +5369,7 @@ impl Orchestrator {
     }
 
     async fn force_interrupt(&self, thread_id: ThreadId, live: &Arc<LiveSession>, response_id: Option<Uuid>) -> Result<()> {
-        let done = {
+        let (done, waiting) = {
             let mut sessions = self.inner.sessions.lock().await;
             let turn = live.turn.lock().await;
             if !sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, live))
@@ -5375,13 +5378,12 @@ impl Orchestrator {
             {
                 return Ok(());
             }
-            let (done, waiting) = tokio::sync::watch::channel(());
-            self.inner.releasing.lock().await.insert(thread_id, waiting);
+            let barrier = self.begin_release(thread_id);
             live.mark_released();
             live.stop_cleanup.store(true, Ordering::Relaxed);
             sessions.remove(&thread_id);
             self.revoke_native_session(live);
-            done
+            barrier
         };
         let result = async {
             // close() terminates the owned process tree if graceful EOF fails.
@@ -5423,7 +5425,7 @@ impl Orchestrator {
             restored
         }
         .await;
-        self.inner.releasing.lock().await.remove(&thread_id);
+        self.finish_release(thread_id, &waiting);
         drop(done);
         result
     }
@@ -7207,8 +7209,8 @@ impl Orchestrator {
                 tracing::warn!(thread_id = %thread.id, %error, "retained session did not close cleanly; starting a fresh one");
             }
         }
-        let waiting = self.inner.releasing.lock().await.get(&thread.id).cloned();
-        if let Some(waiting) = waiting {
+        let waiting = self.releasing().get(&thread.id).cloned().unwrap_or_default();
+        if !waiting.is_empty() {
             // Bounded: a close that never finishes must fail this turn with a
             // clear reason instead of hanging every later send behind it.
             Self::wait_for_release(waiting, RELEASE_WAIT).await?;
@@ -7255,9 +7257,43 @@ impl Orchestrator {
         }
     }
 
-    /// Wait for a previous session's close barrier, bounded by `limit`.
-    async fn wait_for_release(mut waiting: tokio::sync::watch::Receiver<()>, limit: Duration) -> Result<()> {
-        match tokio::time::timeout(limit, waiting.changed()).await {
+    /// Register a close barrier for `thread_id`. The returned receiver is
+    /// the barrier's identity: hand it to [`Self::finish_release`] once the
+    /// process is closed, then drop the sender to wake waiting sends.
+    /// Barriers accumulate instead of replacing each other, so overlapping
+    /// releases each hold the next spawn until their own close lands.
+    pub(super) fn begin_release(&self, thread_id: ThreadId) -> (tokio::sync::watch::Sender<()>, tokio::sync::watch::Receiver<()>) {
+        let (done, waiting) = tokio::sync::watch::channel(());
+        self.releasing().entry(thread_id).or_default().push(waiting.clone());
+        (done, waiting)
+    }
+
+    /// The barrier map, locked briefly: registering and clearing a barrier
+    /// never waits, so callers can do it under the sessions or command lock
+    /// without holding either across an await.
+    fn releasing(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>> {
+        self.inner.releasing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Clear only the barrier `waiting` identifies; a newer release of the
+    /// same thread keeps holding its own barrier.
+    pub(super) fn finish_release(&self, thread_id: ThreadId, waiting: &tokio::sync::watch::Receiver<()>) {
+        let mut releasing = self.releasing();
+        if let Some(barriers) = releasing.get_mut(&thread_id) {
+            barriers.retain(|barrier| !barrier.same_channel(waiting));
+            if barriers.is_empty() {
+                releasing.remove(&thread_id);
+            }
+        }
+    }
+
+    /// Wait for every previous session's close barrier, bounded by `limit`
+    /// for the whole wait, not per barrier.
+    async fn wait_for_release(waiting: Vec<tokio::sync::watch::Receiver<()>>, limit: Duration) -> Result<()> {
+        let waits = waiting.into_iter().map(|mut barrier| async move {
+            let _ = barrier.changed().await;
+        });
+        match tokio::time::timeout(limit, futures::future::join_all(waits)).await {
             Ok(_) => Ok(()),
             Err(_) => Err(anyhow!("The previous agent process for this thread is still closing. Send your message again in a moment.")),
         }
@@ -7971,12 +8007,11 @@ impl Orchestrator {
                 return;
             }
             if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                let (done, waiting) = tokio::sync::watch::channel(());
-                self.inner.releasing.lock().await.insert(thread_id, waiting);
+                let barrier = self.begin_release(thread_id);
                 live.mark_released();
                 sessions.remove(&thread_id);
                 self.revoke_native_session(&live);
-                Some(done)
+                Some(barrier)
             } else {
                 None
             }
@@ -8036,10 +8071,10 @@ impl Orchestrator {
             // No turn was waiting, but the next one would resume the same missing conversation.
             self.forget_conversation_after_exit(thread_id, error);
         }
-        if cleanup_barrier.is_some() {
-            self.inner.releasing.lock().await.remove(&thread_id);
+        if let Some((done, waiting)) = cleanup_barrier {
+            self.finish_release(thread_id, &waiting);
+            drop(done);
         }
-        drop(cleanup_barrier);
     }
 
     /// What a harness that stopped by itself means for the person, with
@@ -12403,7 +12438,7 @@ mod tests {
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].status, RuntimeTaskStatus::Interrupted);
             assert!(tasks[0].completed_at.is_some());
-            assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+            assert!(fixture.orchestrator.releasing().is_empty());
         }
     }
 
@@ -12633,7 +12668,7 @@ mod tests {
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         assert!(live.turn.lock().await.is_none());
         assert!(!fixture.has_session(&thread).await);
-        assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+        assert!(fixture.orchestrator.releasing().is_empty());
         let terminal: Vec<_> = fixture
             .store
             .events_for_thread(thread.id)
@@ -15000,8 +15035,7 @@ mod tests {
     async fn resume_waits_for_the_previous_writer_to_close() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
-        let (done, waiting) = tokio::sync::watch::channel(());
-        fixture.orchestrator.inner.releasing.lock().await.insert(thread.id, waiting);
+        let (done, _waiting) = fixture.orchestrator.begin_release(thread.id);
         let orchestrator = fixture.orchestrator.clone();
         let resume = tokio::spawn(async move { orchestrator.ensure_session(&thread).await });
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -15011,6 +15045,46 @@ mod tests {
         // This fixture has no drivers: getting this error proves spawn only ran
         // after the old writer's close barrier completed.
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn overlapping_releases_each_hold_the_next_spawn() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        // Two closes overlap for one thread: finishing the first must not
+        // clear the second's barrier, or a waiting send spawns a second
+        // writer while that process is still closing.
+        let (first_done, first_waiting) = fixture.orchestrator.begin_release(thread.id);
+        let (second_done, second_waiting) = fixture.orchestrator.begin_release(thread.id);
+        let orchestrator = fixture.orchestrator.clone();
+        let waiting_thread = thread.clone();
+        let resume = tokio::spawn(async move { orchestrator.ensure_session(&waiting_thread).await });
+        fixture.orchestrator.finish_release(thread.id, &first_waiting);
+        drop(first_done);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!resume.is_finished(), "the second release still holds the spawn");
+        fixture.orchestrator.finish_release(thread.id, &second_waiting);
+        drop(second_done);
+        let result = tokio::time::timeout(Duration::from_secs(1), resume).await.unwrap().unwrap();
+        assert!(result.is_err(), "no drivers in this fixture: the spawn ran once both barriers cleared");
+        assert!(fixture.orchestrator.releasing().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_permission_respawn_never_evicts_a_replacement_session() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (stale, stale_closes) = fixture.park(&thread, Instant::now()).await;
+        let (replacement, _) = fixture.park(&thread, Instant::now()).await;
+        // The session this respawn meant to close is no longer the thread's
+        // session: it must refuse instead of removing (and orphaning) the
+        // replacement, then spawning a second writer beside it.
+        let error = fixture.orchestrator.respawn_with_permission(&stale, &thread).await.unwrap_err();
+        assert!(error.to_string().contains("changed while"), "{error}");
+        assert_eq!(stale_closes.load(Ordering::SeqCst), 0, "the stale session was not closed by the refused respawn");
+        let current = fixture.orchestrator.inner.sessions.lock().await.get(&thread.id).cloned().unwrap();
+        assert!(Arc::ptr_eq(&current, &replacement), "the replacement stays installed");
+        assert!(fixture.orchestrator.releasing().is_empty(), "no barrier is left behind");
     }
 
     #[test]
@@ -15035,11 +15109,11 @@ mod tests {
     #[tokio::test]
     async fn a_release_that_never_finishes_fails_the_waiting_send_with_a_reason() {
         let (_done, waiting) = tokio::sync::watch::channel(());
-        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        let error = Orchestrator::wait_for_release(vec![waiting], Duration::from_millis(20)).await.unwrap_err();
         assert!(error.to_string().contains("still closing"), "{error}");
         let (done, waiting) = tokio::sync::watch::channel(());
         drop(done);
-        Orchestrator::wait_for_release(waiting, Duration::from_secs(1)).await.unwrap();
+        Orchestrator::wait_for_release(vec![waiting], Duration::from_secs(1)).await.unwrap();
     }
 
     #[tokio::test]
