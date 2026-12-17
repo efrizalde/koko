@@ -1801,6 +1801,34 @@ pub struct SessionActivity {
 
 pub const DEFAULT_TITLE: &str = "New thread";
 
+/// Total budget for a thread's first generated title, shared by every
+/// candidate and retry in the helper chain (#297). Tens of seconds: long
+/// enough for a cold helper CLI, short enough that a hanging provider
+/// leaves the plain derived title instead of a regenerating shimmer
+/// minutes after the turn finished. Explicit regeneration is unbudgeted.
+const FIRST_TITLE_BUDGET: Duration = Duration::from_secs(30);
+
+/// How one helper request runs down its candidate chain: which feature it
+/// serves, the provider the person explicitly configured for it (when
+/// there is one), and the total budget every candidate shares.
+struct HelperChain {
+    feature: methods::HelperTextFeature,
+    configured: Option<ProviderKind>,
+    budget: Option<Duration>,
+}
+
+/// Run one helper attempt inside the chain's shared deadline, if any.
+/// `None` means the deadline cancelled the attempt.
+async fn within_helper_budget<T>(
+    deadline: Option<(tokio::time::Instant, Duration)>,
+    attempt: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match deadline {
+        Some((deadline, _)) => tokio::time::timeout_at(deadline, attempt).await.ok(),
+        None => Some(attempt.await),
+    }
+}
+
 impl Orchestrator {
     pub fn new(
         store: Store,
@@ -6316,14 +6344,14 @@ impl Orchestrator {
         }
         let this = self.clone();
         let thread = thread.clone();
-        // Beside turn startup, never in its way, and with its own deadline: a
-        // slow helper delays the title, not the turn (#297).
+        // Beside turn startup, never in its way, and inside one short total
+        // budget shared by every candidate and retry: a hanging helper
+        // delays the title by at most the budget, not the turn, and the
+        // plain derived title stays when it expires (#297). A title the
+        // person explicitly regenerates is not budgeted this way; it may
+        // wait for the generator's own timeout.
         tokio::spawn(async move {
-            let generated = tokio::time::timeout(Duration::from_secs(90), this.generate_title(&thread, &first)).await;
-            match generated.unwrap_or_else(|_| {
-                tracing::warn!(thread_id = %thread.id, "title generation hit its deadline");
-                Ok(None)
-            }) {
+            match this.generate_title_within(&thread, &first, Some(FIRST_TITLE_BUDGET)).await {
                 Ok(Some(title)) => {
                     // The person may have renamed the thread while the model
                     // answered: a hand-set title is never overwritten.
@@ -6340,12 +6368,16 @@ impl Orchestrator {
     }
 
     pub async fn generate_title(&self, thread: &Thread, first: &UserMessage) -> Result<Option<String>> {
+        self.generate_title_within(thread, first, None).await
+    }
+
+    async fn generate_title_within(&self, thread: &Thread, first: &UserMessage, budget: Option<Duration>) -> Result<Option<String>> {
         let prompt = format!(
             "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
             first.plain_text().chars().take(1500).collect::<String>()
         );
         match self
-            .one_shot_title_path(thread, methods::HelperTextFeature::ThreadTitles, &prompt, |text| {
+            .one_shot_title_path(thread, methods::HelperTextFeature::ThreadTitles, &prompt, budget, |text| {
                 let title = clean_title(text);
                 (!title.is_empty()).then_some(title)
             })
@@ -6369,6 +6401,7 @@ impl Orchestrator {
         thread: &Thread,
         feature: methods::HelperTextFeature,
         prompt: &str,
+        budget: Option<Duration>,
         clean: impl Fn(&str) -> Option<String>,
     ) -> Result<String> {
         let settings = self.inner.settings.get();
@@ -6378,7 +6411,7 @@ impl Orchestrator {
         }
         kinds.push(ProviderKind::ClaudeCode);
         kinds.push(ProviderKind::Codex);
-        self.one_shot_chain(thread, feature, settings.title_provider, kinds, prompt, clean).await
+        self.one_shot_chain(thread, HelperChain { feature, configured: settings.title_provider, budget }, kinds, prompt, clean).await
     }
 
     /// Run one helper request down its candidate chain, recording health from
@@ -6391,12 +6424,16 @@ impl Orchestrator {
     async fn one_shot_chain(
         &self,
         thread: &Thread,
-        feature: methods::HelperTextFeature,
-        configured: Option<ProviderKind>,
+        chain: HelperChain,
         kinds: Vec<ProviderKind>,
         prompt: &str,
         clean: impl Fn(&str) -> Option<String>,
     ) -> Result<String> {
+        let HelperChain { feature, configured, budget } = chain;
+        // One deadline for the whole chain when budgeted: candidates and
+        // their internal retries share it, so a hang cannot restart the
+        // clock per candidate (#297).
+        let deadline = budget.map(|budget| (tokio::time::Instant::now() + budget, budget));
         let health = &self.inner.helper_health;
         health.note_account(&format!("{}:{}", thread.provider.kind.as_str(), thread.provider.instance));
         let settings = self.inner.settings.get();
@@ -6431,9 +6468,30 @@ impl Orchestrator {
                 reasons.push(format!("{name} cannot generate for this thread's account"));
                 continue;
             };
-            let _harness = self.inner.harness_gates[&kind].lock.read().await;
+            if let Some((deadline, budget)) = deadline
+                && tokio::time::Instant::now() >= deadline
+            {
+                reasons.push(format!("the {}s helper budget ran out", budget.as_secs()));
+                break;
+            }
             let binary = self.binary_for(kind);
-            match driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await {
+            let attempt = async {
+                let _harness = self.inner.harness_gates[&kind].lock.read().await;
+                driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await
+            };
+            let outcome = match within_helper_budget(deadline, attempt).await {
+                Some(outcome) => outcome,
+                None => {
+                    // Deadline-cancelled, so health never counts it: the
+                    // hang is bounded here, and a candidate that also
+                    // fails on its own records that failure then.
+                    let budget = deadline.map(|(_, budget)| budget.as_secs()).unwrap_or_default();
+                    tracing::warn!(%kind, budget_secs = budget, "helper candidate hit the title budget");
+                    reasons.push(format!("{name} did not answer within the {budget}s helper budget"));
+                    break;
+                }
+            };
+            match outcome {
                 Ok(text) => match clean(&text) {
                     Some(cleaned) => {
                         health.record_success(kind, &failed_before);
@@ -6490,7 +6548,7 @@ impl Orchestrator {
     /// Ask a model for a short prompt answer using the thread's provider, falling back to others.
     async fn one_shot_any(&self, thread: &Thread, feature: methods::HelperTextFeature, prompt: &str) -> Result<String> {
         let kinds = vec![thread.provider.kind, ProviderKind::ClaudeCode, ProviderKind::Codex];
-        self.one_shot_chain(thread, feature, None, kinds, prompt, |text| {
+        self.one_shot_chain(thread, HelperChain { feature, configured: None, budget: None }, kinds, prompt, |text| {
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_string())
         })
@@ -9923,6 +9981,32 @@ mod tests {
             }],
             instances: vec!["default".into()],
         }
+    }
+
+    /// The first-title budget is one deadline for the whole chain (#297):
+    /// a candidate that hangs past it is cancelled at the deadline, and
+    /// an unbudgeted attempt (explicit regeneration) waits for its own
+    /// generator timeout instead.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_helper_attempt_is_cancelled_at_the_shared_deadline() {
+        use super::{FIRST_TITLE_BUDGET, within_helper_budget};
+        assert_eq!(FIRST_TITLE_BUDGET, Duration::from_secs(30), "tens of seconds, not minutes");
+        let deadline = Some((tokio::time::Instant::now() + FIRST_TITLE_BUDGET, FIRST_TITLE_BUDGET));
+        let hung = within_helper_budget(deadline, async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            "too late"
+        })
+        .await;
+        assert_eq!(hung, None, "the shared deadline cancels the hang");
+        let fresh = Some((tokio::time::Instant::now() + FIRST_TITLE_BUDGET, FIRST_TITLE_BUDGET));
+        let quick = within_helper_budget(fresh, async { "a title" }).await;
+        assert_eq!(quick, Some("a title"));
+        let unbudgeted = within_helper_budget(None, async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            "waited"
+        })
+        .await;
+        assert_eq!(unbudgeted, Some("waited"), "no budget, no cancellation");
     }
 
     #[test]
