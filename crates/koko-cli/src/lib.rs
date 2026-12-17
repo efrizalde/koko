@@ -4,6 +4,7 @@ mod cleanup;
 mod continue_on;
 mod coordinator;
 mod credentials;
+mod folders;
 mod fork;
 mod image_preview;
 mod machines;
@@ -429,6 +430,13 @@ enum Cmd {
         /// Branch to start from: the worktree forks from it, or the checkout switches to it.
         #[arg(long)]
         branch: Option<String>,
+        /// Use only these additional folders (alias or id; `NAME:ro` for read only). Repeat for each.
+        /// Without it the chat gets every reachable folder at the project's access.
+        #[arg(long = "folder")]
+        folders: Vec<String>,
+        /// Use only the main folder.
+        #[arg(long, conflicts_with = "folders")]
+        no_folders: bool,
         /// Do not stream; return the thread id immediately.
         #[arg(long)]
         detach: bool,
@@ -674,7 +682,12 @@ enum Cmd {
         cmd: Option<TokensCmd>,
     },
     /// Git status for a thread's working directory.
-    Git { thread: String },
+    Git {
+        thread: String,
+        /// One of the thread's additional Git folders (alias or id) instead of its main checkout.
+        #[arg(long)]
+        folder: Option<String>,
+    },
     /// List a project's local branches, most recently committed first.
     Branches { project: String },
     /// Find files in a project by fuzzy path match, or send some to another machine.
@@ -799,6 +812,9 @@ enum Cmd {
         thread: String,
         #[arg(long, short)]
         message: Option<String>,
+        /// One of the thread's additional Git folders (alias or id) instead of its main checkout.
+        #[arg(long)]
+        folder: Option<String>,
     },
     /// Pull requests via the GitHub CLI.
     Pr {
@@ -1248,6 +1264,12 @@ enum ProjectsCmd {
     Map {
         /// A project id, name or path.
         project: String,
+    },
+    /// A project's additional folders anywhere on this machine: list, add, change access, remove.
+    #[command(visible_alias = "roots")]
+    Folders {
+        #[command(subcommand)]
+        cmd: folders::FoldersCmd,
     },
     /// Create the group folder's missing shared AGENTS.md and CLAUDE.md.
     Instructions {
@@ -2262,6 +2284,16 @@ pub async fn run() -> Result<()> {
                 let result = client.call::<ProjectsProvisionStatusMethod>(ProjectsProvisionStatusParams { operation_id }).await?;
                 println!("{}", serde_json::to_string_pretty(&result)?);
             }
+            ProjectsCmd::Folders { cmd } => {
+                let key = match &cmd {
+                    folders::FoldersCmd::List { project }
+                    | folders::FoldersCmd::Add { project, .. }
+                    | folders::FoldersCmd::Access { project, .. }
+                    | folders::FoldersCmd::Remove { project, .. } => project.clone(),
+                };
+                let project_id = resolve_project(&client, &key, false).await?;
+                folders::run(&client, project_id, cmd, json).await?;
+            }
             ProjectsCmd::Map { project } => {
                 let project_id = resolve_project(&client, &project, false).await?;
                 let result = client.call::<ProjectsMap>(ProjectsMapParams { project_id }).await?;
@@ -2349,8 +2381,14 @@ pub async fn run() -> Result<()> {
                 .await?;
             if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::threads(&r.threads) }
         }
-        Cmd::New { project, provider, account, model, effort, mode, worktree, branch, detach, prompt } => {
+        Cmd::New { project, provider, account, model, effort, mode, worktree, branch, folders, no_folders, detach, prompt } => {
             let project_id = resolve_project(&client, &project, true).await?;
+            let roots = if folders.is_empty() && !no_folders {
+                None
+            } else {
+                folders::require_feature(&client, features::PROJECT_ROOTS_V1).await?;
+                folders::create_roots(&folders::project(&client, project_id).await?, &folders, no_folders)?
+            };
             let prompt = join_prompt(prompt)?;
             let sub = if detach {
                 None
@@ -2368,7 +2406,7 @@ pub async fn run() -> Result<()> {
             };
             let thread = client
                 .call::<ThreadsCreate>(ThreadsCreateParams {
-                    roots: None,
+                    roots,
                     pin_account: account.is_some(),
                     project_id: Some(project_id),
                     provider: ProviderInstance {
@@ -3178,8 +3216,10 @@ pub async fn run() -> Result<()> {
                 }
             }
         }
-        Cmd::Git { thread } => {
-            let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.parse()?, root_id: None }).await?;
+        Cmd::Git { thread, folder } => {
+            let thread_id = thread.parse()?;
+            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id, root_id }).await?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Branches { project } => {
@@ -3190,10 +3230,10 @@ pub async fn run() -> Result<()> {
                 println!("{} {}{upstream}", if b.is_current { "*" } else { " " }, b.name);
             }
         }
-        Cmd::Commit { thread, message } => {
-            let r = client
-                .call::<GitCommit>(GitCommitParams { thread_id: thread.parse()?, message, include_unstaged: None, root_id: None })
-                .await?;
+        Cmd::Commit { thread, message, folder } => {
+            let thread_id = thread.parse()?;
+            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let r = client.call::<GitCommit>(GitCommitParams { thread_id, message, include_unstaged: None, root_id }).await?;
             println!("{}  {}", &r.commit[..10], r.message.lines().next().unwrap_or(""));
         }
         Cmd::Actions { cmd } => match cmd {
