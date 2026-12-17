@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { AccountBroker, AccountSummary, LendableAccount, LoginBrokerStatus, MachineCard } from '../../../../packages/koko-client/src/types.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import { borrow, defaultMessage, defaultTakers, discardBorrow, lenderSource, setupItems, stopBorrowing } from './actions.ts'
-import { lenderOptions, lendersByKind, lenderVerdict, setSharing, sharingFrom, supportsPerKind } from './adapter.ts'
+import { EMPTY_OFFER_INPUTS, lenderOptions, lendersByKind, lenderVerdict, mergeOfferInputs, setSharing, sharingFrom, supportsPerKind } from './adapter.ts'
 import { chipsFor } from './chips.ts'
 import type { Offer } from './offers.ts'
 import { planSetup, planSignIn, signInHereAction, type SignInItem } from './queue.ts'
@@ -282,5 +282,29 @@ describe('a lender per agent', () => {
     const one = { machines, groups, sharing: lending, lenders: null } as unknown as UnifiedView
     expect(planSignIn(codex, { machineId: 'new', name: 'laptop' }, lenderSource(one)).method).toBe('borrow')
     expect(planSignIn(claude, { machineId: 'new', name: 'laptop' }, lenderSource(one)).method).toBe('sign_in')
+  })
+})
+
+describe('offer inputs across a background refresh (#786)', () => {
+  const loaded = () => mergeOfferInputs(EMPTY_OFFER_INPUTS, { many: true, members: members(0.99), broker: status({ usable_for_new: true }) })
+  test('a failed member or broker read keeps the last good list, so an online lender never flashes a warning', () => {
+    const before = loaded()
+    expect(before.sharing?.usable).toBe(true)
+    const after = mergeOfferInputs(before, { many: true, members: undefined, broker: undefined })
+    expect(after).toEqual(before)
+    // The broker landed but the member list did not: state still derives from the last good members.
+    const brokerOnly = mergeOfferInputs(before, { many: true, members: undefined, broker: status({ usable_for_new: true }) })
+    expect(brokerOnly.sharing).toEqual(before.sharing)
+    expect(brokerOnly.ratios).toEqual(before.ratios)
+  })
+  test('a landed refresh replaces the list whole: a lender that stopped lending warns from then on', () => {
+    const before = loaded()
+    const after = mergeOfferInputs(before, { many: true, members: members(0.1), broker: status({ usable_for_new: false, reason: 'kdi-vps is often offline.' }) })
+    expect(after.sharing?.usable).toBe(false)
+    expect(after.sharing?.reason).toBe('kdi-vps is often offline.')
+    expect(after.ratios).toEqual({ vps: 0.1 })
+  })
+  test('one machine collapses to empty instead of reserving sharing that is not there', () => {
+    expect(mergeOfferInputs(loaded(), { many: false, members: undefined, broker: undefined })).toEqual(EMPTY_OFFER_INPUTS)
   })
 })
