@@ -88,6 +88,8 @@ export interface TrayCounts {
   tasks: number;
   helpers: { total: number; working: number; approval: number };
   queued: number;
+  /** The queued follow-ups are paused after a stopped, failed, or limited turn. */
+  queuedPaused?: boolean;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -108,7 +110,8 @@ export function traySummary(counts: TrayCounts): { key: string; text: string; to
     const state = counts.helpers.approval > 0 ? ` · ${counts.helpers.approval} need approval` : "";
     segments.push({ key: "helpers", text: `${plural(counts.helpers.total, "helper")}${state}`, tone: "plain" });
   }
-  if (counts.queued > 0) segments.push({ key: "queued", text: `${counts.queued} queued`, tone: "plain" });
+  if (counts.queued > 0)
+    segments.push({ key: "queued", text: counts.queuedPaused ? `${counts.queued} queued · paused` : `${counts.queued} queued`, tone: "plain" });
   if (segments[0]) segments[0].tone = segments[0].tone === "plain" ? "lead" : segments[0].tone;
   return segments;
 }

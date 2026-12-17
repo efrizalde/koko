@@ -89,6 +89,7 @@ import {
   type Project,
   type ProjectsChangedNotification,
   type ProviderStatus,
+  type QueueHold,
   type QueuedMessage,
   type ResultOf,
   type RuntimeTask,
@@ -120,6 +121,8 @@ interface State {
   providers: ProviderStatus[];
   approvals: ApprovalRequest[];
   queue: QueuedMessage[];
+  /** Paused queues as the daemon last reported them (`queue.list` holds). */
+  queueHolds: QueueHold[];
   activity: ThreadActivitySummary[];
   /** Settled threads per project the computer did not list yet ("Show more" pages them in). */
   omitted: Record<string, number>;
@@ -137,6 +140,7 @@ let state: State = {
   providers: [],
   approvals: [],
   queue: [],
+  queueHolds: [],
   activity: [],
   omitted: {},
 };
@@ -1340,6 +1344,7 @@ export function connect(id: string | null) {
     providers: [],
     approvals: [],
     queue: [],
+    queueHolds: [],
     activity: [],
     omitted: {},
   });
@@ -1451,6 +1456,13 @@ export function connect(id: string | null) {
       if (indexEvents) indexEvents.push(event);
       const nextIndex = applyIndexEvent(state, event);
       if (nextIndex !== state) publish(nextIndex);
+      // A settled turn may pause the queue, and emptying may clear the
+      // pause: re-read the daemon's hold for a thread with follow-ups.
+      if (
+        (event.kind === "turn_completed" || event.kind === "turn_failed" || event.kind === "message_removed") &&
+        state.queue.some((item) => item.thread_id === event.thread_id)
+      )
+        refreshQueue(event.thread_id);
       if (event.kind === "workspace_reverted") {
         snapshots.invalidate(event.thread_id);
         if (threadListeners.has(event.thread_id))
@@ -1632,6 +1644,7 @@ export async function refresh(machineId?: unknown): Promise<void> {
         approvals: [...approvals.approvals, ...remoteApprovalList()],
         // Other machines' queued prompts stay (`refreshRemoteQueue`): this computer lists only its own.
         queue: [...withBlocked(queue.messages, queue.blocked), ...state.queue.filter((item) => remoteOwner(item.thread_id))],
+        queueHolds: [...(queue.holds ?? []), ...state.queueHolds.filter((hold) => remoteOwner(hold.thread_id))],
         activity: list.activity,
         omitted: list.omitted,
         error: null,
@@ -1877,6 +1890,11 @@ function ensureRemoteEvents(machineId: MachineId) {
         // Queued prompts of this machine's threads follow its events.
         const queue = applyIndexEvent(state, event).queue;
         if (queue !== state.queue) publish({ queue });
+        if (
+          (event.kind === "turn_completed" || event.kind === "turn_failed" || event.kind === "message_removed") &&
+          state.queue.some((item) => item.thread_id === event.thread_id)
+        )
+          refreshQueue(event.thread_id);
         if (event.kind === "approval_requested" || event.kind === "user_input_requested" || event.kind === "approval_resolved")
           readRemoteApprovals(machineId, remoteApprovals.get(machineId)?.key ?? "", true);
         if (event.kind === "workspace_reverted") {
@@ -1988,7 +2006,10 @@ function refreshRemoteQueue(id: string) {
   void rpc("queue.list", { thread_id: id })
     .then((result) => {
       if (epoch !== generation) return;
-      publish({ queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)] });
+      publish({
+        queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)],
+        queueHolds: [...state.queueHolds.filter((hold) => hold.thread_id !== id), ...(result.holds ?? []).filter((hold) => hold.thread_id === id)],
+      });
     })
     .catch(() => {});
 }

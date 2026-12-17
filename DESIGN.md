@@ -570,7 +570,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges.
+they will send before anything merges. When the latest turn stops, fails,
+or hits a usage limit, the daemon pauses the queue: the tray summary reads
+"N queued · paused", the Queued label becomes the pause reason with the
+one Resume control (mobile: the capsule says paused and the queued sheet
+carries the notice and Resume), and no extra banner repeats it. Resuming,
+sending manually, or emptying the queue clears the pause.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines

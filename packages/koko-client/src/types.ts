@@ -4542,6 +4542,8 @@ export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
+/** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
+export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -5664,6 +5666,20 @@ export interface ThreadsSteerParams {
 export interface QueueBlocked {
   message_id: MessageId;
   reason: string;
+}
+
+/** Why a thread's queued follow-ups are paused. */
+export type QueueHoldReason = "stopped" | "failed" | "usage_limit";
+
+/** One thread's paused queue (`queue.list`'s `holds`): the latest turn
+ * stopped, failed, or hit a usage limit, and the queue waits until the
+ * person resumes it (`queue.resume`), sends manually, or empties it. The
+ * daemon derives it from the latest turn's settlement, so it survives
+ * reload; clients only render it. `turn_id` is the acknowledgement key. */
+export interface QueueHold {
+  thread_id: ThreadId;
+  turn_id: TurnId;
+  reason: QueueHoldReason;
 }
 
 /** A confirmed edit lock on one queued follow-up: the session that took
@@ -6882,7 +6898,7 @@ export interface Methods {
   "tasks.items.send": [TaskItemsSendParams, { task: TaskItem; thread_id: ThreadId }];
   "tasks.items.send_batch": [TaskItemsSendBatchParams, TaskItemsSendBatchResult];
   "tasks.items.followup": [TaskItemsFollowupParams, { task: TaskItem; sent_to?: ThreadId | null }];
-  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[]; blocked?: QueueBlocked[] }];
+  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[]; blocked?: QueueBlocked[]; holds?: QueueHold[] }];
   "queue.remove": [
     { thread_id: ThreadId; id: MessageId },
     Record<string, never>,
@@ -6904,6 +6920,8 @@ export interface Methods {
   ];
   /** Release one edit session; a stale receipt changes nothing and answers `released: false`. */
   "queue.edit_unlock": [QueueEditReceipt, { released: boolean }];
+  /** Resume a paused queue, acknowledging the settled turn that paused it; a stale turn id changes nothing. */
+  "queue.resume": [{ thread_id: ThreadId; turn_id: TurnId }, Record<string, never>];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },

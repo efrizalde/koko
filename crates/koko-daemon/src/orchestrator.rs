@@ -75,6 +75,7 @@ mod pins;
 mod project_map;
 pub(crate) mod provision;
 mod pull_links;
+mod queue_hold;
 mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
@@ -3901,6 +3902,11 @@ impl Orchestrator {
             return Err(anyhow!("follow-up has already started or was removed; refresh the thread"));
         }
         self.emit(thread_id, None, EventPayload::MessageRemoved { message_id: id })?;
+        // Emptying the queue clears a pause on it (`queue_hold.rs`): what
+        // is queued later is new work, not the paused follow-ups.
+        if queued.len() == 1 {
+            self.acknowledge_queue_hold(thread_id);
+        }
         // Cancelling clears the message and any edit lock on it, so later
         // queued messages proceed in order even if the editor vanished.
         if let Ok(mut locks) = self.inner.queue_edit_locks.lock() {
@@ -4614,8 +4620,9 @@ impl Orchestrator {
     /// never settled is queued here, unless the driver saw it delivered. A steer
     /// whose `steer()` call is still in flight is left to that call's result
     /// (`PendingSteerState::Drained`), so it is never both delivered and queued.
-    /// `turn_fails` says the turn ends Failed, which holds the queue until the
-    /// person sends again; a stopped turn sends its queue next.
+    /// `turn_fails` says the turn ends Failed. Either way the queue pauses
+    /// once the turn settles (`queue_hold.rs`) until the person resumes it,
+    /// sends manually, or empties it; the wording below says which.
     fn drain_pending_steers_on_exit(
         &self,
         thread_id: ThreadId,
@@ -4659,7 +4666,7 @@ impl Orchestrator {
         thread_id: ThreadId,
         notice_turn: Option<TurnId>,
         messages: Vec<(TurnId, methods::QueuedMessage)>,
-        turn_fails: bool,
+        _turn_fails: bool,
     ) {
         let mut queued_count = 0usize;
         let mut failed_count = 0usize;
@@ -4690,15 +4697,12 @@ impl Orchestrator {
         }
         if queued_count > 0 {
             let provider = self.provider_name(thread_id).unwrap_or("The agent");
-            let text = match (queued_count == 1, turn_fails) {
-                (true, true) => {
-                    format!("{provider} stopped before it confirmed your message. It's queued and sends after your next message.")
-                }
-                (false, true) => {
-                    format!("{provider} stopped before it confirmed your messages. They're queued and send after your next message.")
-                }
-                (true, false) => format!("{provider} stopped before it confirmed your message. It's queued to send next."),
-                (false, false) => format!("{provider} stopped before it confirmed your messages. They're queued to send next."),
+            // The queue pauses once this turn settles (`queue_hold.rs`), so
+            // the notice names the resume, not a send that will not happen.
+            let text = if queued_count == 1 {
+                format!("{provider} stopped before it confirmed your message. It's queued and paused; resume it when you're ready.")
+            } else {
+                format!("{provider} stopped before it confirmed your messages. They're queued and paused; resume them when you're ready.")
             };
             if let Err(error) = self.emit(
                 thread_id,
@@ -4729,7 +4733,8 @@ impl Orchestrator {
     }
 
     /// One daemon-owned worker consumes accepted follow-ups, independently of clients.
-    /// Failed turns retain their queue until the user sends a new successful turn.
+    /// A stopped, failed, or usage-limited turn pauses its queue (`queue_hold.rs`)
+    /// until the user resumes it, sends manually, or empties it.
     ///
     /// Returns whether a follow-up is still waiting on a busy thread, so the
     /// worker knows to check back soon.
@@ -4781,8 +4786,11 @@ impl Orchestrator {
             return Ok(!self.inner.store.queue_list(None)?.is_empty());
         }
         let mut waiting = false;
+        // One hold reading per thread per pass (`queue_hold.rs`): a paused
+        // queue does not poll; resume, a manual send, or emptying wakes us.
+        let mut holds: HashMap<ThreadId, queue_hold::QueueHoldState> = HashMap::new();
         for queued in self.inner.store.queue_list(None)? {
-            let Some(thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
+            let Some(mut thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
             if thread.status == ThreadStatus::Archived {
                 continue;
             }
@@ -4795,6 +4803,33 @@ impl Orchestrator {
             if self.is_rotating(thread.id) {
                 waiting = true;
                 continue;
+            }
+            if matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed) {
+                let state = match holds.get(&thread.id) {
+                    Some(state) => state.clone(),
+                    None => {
+                        let state = self.queue_hold_state(&thread)?;
+                        holds.insert(thread.id, state.clone());
+                        state
+                    }
+                };
+                match state {
+                    // Paused after a stopped, failed, or limited turn: the
+                    // person resumes, sends manually, or empties the queue.
+                    queue_hold::QueueHoldState::Held(_) => continue,
+                    // Acknowledged: a failed thread returns to Idle so its
+                    // queue can dispatch (resume already did this; emptying
+                    // then queueing again lands here).
+                    queue_hold::QueueHoldState::Acknowledged if thread.status == ThreadStatus::Failed => {
+                        thread.status = ThreadStatus::Idle;
+                        thread = self.update_thread(thread)?;
+                    }
+                    queue_hold::QueueHoldState::Acknowledged => {}
+                    // A failed thread with no settlement to acknowledge
+                    // keeps its queue, as before.
+                    queue_hold::QueueHoldState::None if thread.status == ThreadStatus::Failed => continue,
+                    queue_hold::QueueHoldState::None => {}
+                }
             }
             if thread.status != ThreadStatus::Idle {
                 waiting |= matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
@@ -13263,7 +13298,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(notices, vec!["Cursor stopped before it confirmed your messages. They're queued and send after your next message."]);
+        assert_eq!(
+            notices,
+            vec!["Cursor stopped before it confirmed your messages. They're queued and paused; resume them when you're ready."]
+        );
     }
 
     fn unconfirmed_steer_notices(fixture: &Fixture, thread: &Thread) -> Vec<String> {
@@ -13352,7 +13390,7 @@ mod tests {
                 assert_eq!(queue.iter().map(|m| m.id).collect::<Vec<_>>(), vec![prompt.id]);
                 assert_eq!(
                     unconfirmed_steer_notices(&fixture, &thread),
-                    vec!["Cursor stopped before it confirmed your message. It's queued and sends after your next message."]
+                    vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."]
                 );
             }
         }
@@ -13383,10 +13421,10 @@ mod tests {
         assert_eq!(message_steered_count(&fixture, &thread, unsettled.id), 0);
         let queued: Vec<MessageId> = fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect();
         assert_eq!(queued, vec![unsettled.id], "only the unsettled steer is queued");
-        // A stopped turn sends its queue next.
+        // A stopped turn pauses its queue until resumed.
         assert_eq!(
             unconfirmed_steer_notices(&fixture, &thread),
-            vec!["Cursor stopped before it confirmed your message. It's queued to send next."]
+            vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."]
         );
 
         // The pump then reads the buffered settlement: nothing changes.
@@ -13465,7 +13503,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_cleanup_still_settles_pending_steers_and_drains_after_interrupted_turn() {
+    async fn stop_cleanup_still_settles_pending_steers_and_pauses_the_queue_after_interrupted_turn() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let messages = Arc::new(Mutex::new(Vec::new()));
@@ -13521,9 +13559,16 @@ mod tests {
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].id, reverted.id);
 
-        // User Stop transitions the interrupted turn to Idle and drains queued follow-ups.
+        // User Stop transitions the interrupted turn to Idle and pauses the
+        // queue (`queue_hold.rs`): the reverted steer waits for a resume.
         fixture.orchestrator.process_driver_event(thread.id, &live, completed_response(StopReason::Interrupted), true).await.unwrap();
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1, "the reverted steer did not fire after Stop");
+        let holds = fixture.orchestrator.queue_holds(&fixture.store.queue_list(Some(thread.id)).unwrap()).unwrap();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].reason, methods::QueueHoldReason::Stopped);
+        assert!(fixture.orchestrator.resume_queue(thread.id, holds[0].turn_id).unwrap());
         fixture.orchestrator.drain_queues().await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), live.turn_ready.notified()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -16066,4 +16111,5 @@ for line in sys.stdin:
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
     include!("orchestrator/harness_switch_tests.rs");
+    include!("orchestrator/queue_hold_tests.rs");
 }

@@ -90,6 +90,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
+                    features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
@@ -1206,7 +1207,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 require_thread_project(state, &ctx.principal, tid)?;
                 let messages = state.store.queue_list(Some(tid)).map_err(internal)?;
                 let blocked = state.orchestrator.queue_blocked(&messages).await;
-                ok(QueueListResult { messages, blocked })
+                let holds = state.orchestrator.queue_holds(&messages).map_err(internal)?;
+                ok(QueueListResult { messages, blocked, holds })
             } else {
                 let mut messages = state.store.queue_list(None).map_err(internal)?;
                 if ctx.principal.allowed_projects.is_some() {
@@ -1221,7 +1223,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     messages = filtered;
                 }
                 let blocked = state.orchestrator.queue_blocked(&messages).await;
-                ok(QueueListResult { messages, blocked })
+                let holds = state.orchestrator.queue_holds(&messages).map_err(internal)?;
+                ok(QueueListResult { messages, blocked, holds })
             }
         }
         QueueRemove::NAME => {
@@ -1240,6 +1243,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueueMergeParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.merge_queued(p.thread_id, p.id, p.into_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        QueueResume::NAME => {
+            let p: QueueResumeParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.resume_queue(p.thread_id, p.turn_id).map_err(bad)?;
             ok(Empty {})
         }
         QueueEditLock::NAME => {
