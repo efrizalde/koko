@@ -152,3 +152,53 @@ async fn pinned_running_waiting_and_other_project_children_stay_active() {
     }
     assert_eq!(cascade_status(&fixture, parent.id), ThreadStatus::Archived);
 }
+
+fn asking_card(fixture: &Fixture, thread_id: ThreadId) -> ApprovalId {
+    let card = ApprovalRequest {
+        id: Uuid::now_v7(),
+        thread_id,
+        turn_id: Uuid::now_v7(),
+        tool_call_id: None,
+        tool_name: "AskUserQuestion".into(),
+        input: serde_json::json!({}),
+        summary: "a question".into(),
+        suggestions: Vec::new(),
+        created_at: chrono::Utc::now(),
+        questions: Vec::new(),
+    };
+    fixture.store.approval_insert(&card).unwrap();
+    card.id
+}
+
+#[tokio::test]
+async fn archiving_releases_a_waiting_request_and_stopping_without_a_session_does_too() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+
+    // Archived with a question still waiting and no live session: the card
+    // is released, announced, and no longer counts as needing attention.
+    let archived = fixture.thread(ThreadStatus::AwaitingApproval);
+    fixture.store.thread_upsert(&archived).unwrap();
+    let card = asking_card(&fixture, archived.id);
+    o.archive_thread(archived.id).await.unwrap();
+    assert_eq!(cascade_status(&fixture, archived.id), ThreadStatus::Archived);
+    assert!(fixture.store.approvals_pending(Some(archived.id)).unwrap().is_empty(), "the archived thread waits on nothing");
+    assert!(fixture.store.approval_get(card).unwrap().unwrap().1, "the card is recorded resolved");
+    assert!(
+        fixture.store.events_for_thread(archived.id).unwrap().iter().any(|event| matches!(
+            &event.payload,
+            EventPayload::ApprovalResolved { approval_id, .. } if *approval_id == card
+        )),
+        "watchers are told the request was released"
+    );
+
+    // Stopped after its session already closed or was killed: Stop releases
+    // the orphaned request instead of failing and leaving it waiting.
+    let stopped = fixture.thread(ThreadStatus::AwaitingApproval);
+    fixture.store.thread_upsert(&stopped).unwrap();
+    let card = asking_card(&fixture, stopped.id);
+    o.stop_thread(stopped.id, "test").await.unwrap();
+    assert!(fixture.store.approvals_pending(Some(stopped.id)).unwrap().is_empty(), "the stopped thread waits on nothing");
+    assert!(fixture.store.approval_get(card).unwrap().unwrap().1, "the card is recorded resolved");
+    assert_eq!(cascade_status(&fixture, stopped.id), ThreadStatus::Idle, "the thread rests idle, not awaiting approval");
+}

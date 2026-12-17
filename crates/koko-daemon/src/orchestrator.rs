@@ -3354,13 +3354,19 @@ impl Orchestrator {
         }
         // Machines this thread ran tools on archive their inbound threads for it.
         self.archive_forwarded(thread_id);
-        self.close_retained_sessions(thread_id).await?;
+        let retained = self.close_retained_sessions(thread_id).await;
         if let Some(live) = self.inner.sessions.lock().await.remove(&thread_id) {
             live.mark_released();
             self.revoke_native_session(&live);
             let _ = live.session.close().await;
         }
-        Ok(())
+        // Archiving is terminal for the session: a request nobody can answer
+        // any more must stop counting as needing attention on every watcher,
+        // subscribed or not, instead of resurrecting the archived thread in
+        // activity lists. Released after the close so a denial cannot let
+        // the agent carry on in a session that is going away.
+        self.release_pending_requests(thread_id, "thread archived").await?;
+        retained
     }
 
     pub async fn send(&self, thread_id: ThreadId, message: UserMessage) -> Result<(TurnId, MessageId)> {
@@ -5210,7 +5216,22 @@ impl Orchestrator {
         if self.stop_login_recovery(thread_id).await {
             return Ok(());
         }
-        let live = self.inner.sessions.lock().await.get(&thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
+        let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else {
+            // The session is already gone (closed or killed elsewhere) but a
+            // request it raised still counts as needing attention. Nobody can
+            // answer it without a session, so Stop releases it at once and
+            // the thread rests idle instead of waiting forever.
+            if self.release_pending_requests(thread_id, "turn ended").await? > 0 {
+                if let Some(mut thread) = self.inner.store.thread_get(thread_id)?
+                    && thread.status == ThreadStatus::AwaitingApproval
+                {
+                    thread.status = ThreadStatus::Idle;
+                    self.update_thread(thread)?;
+                }
+                return Ok(());
+            }
+            return Err(anyhow!("thread has no live session"));
+        };
         let response_id = live.turn.lock().await.as_ref().map(|turn| turn.response_id);
         // A failed turn registers its resend while it holds `live.turn`: one that did while Stop waited for
         // the lock has no turn left here, and ends through the resend instead.
@@ -5970,6 +5991,50 @@ impl Orchestrator {
             }
             Some(by) => by == operation,
         })
+    }
+
+    /// Release every request `thread_id` still waits on: the terminal-session
+    /// counterpart of answering one. Each card is denied with `reason`,
+    /// recorded resolved, and announced with `approval_resolved` so watchers
+    /// clear its needs-attention state at once whether or not they follow
+    /// the thread. A live session's waiters are woken with the same denial;
+    /// a card whose session is already gone is released from the store
+    /// alone. Returns how many requests were released. Call only once the
+    /// session is ending (archive, or a stop with no session left): a
+    /// request that is still answerable elsewhere must not be released.
+    async fn release_pending_requests(&self, thread_id: ThreadId, reason: &str) -> Result<usize> {
+        let waiting: Vec<ApprovalRequest> =
+            self.inner.store.approvals_pending(Some(thread_id))?.into_iter().filter(|approval| approval.thread_id == thread_id).collect();
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+        let mut released = 0;
+        for approval in waiting {
+            // Another path may have answered it while this release ran.
+            if self.inner.store.approval_get(approval.id)?.is_none_or(|(_, resolved)| resolved) {
+                continue;
+            }
+            let decision = ApprovalDecision::Deny { reason: Some(reason.into()) };
+            if let Some(live) = &live {
+                if let Some(entry) = live.daemon_approvals.lock().await.remove(&approval.id)
+                    && entry.decision.borrow().is_none()
+                {
+                    entry.decision.send_replace(Some(decision.clone()));
+                }
+                if let Some(provider_id) = live.pending.lock().await.remove(&approval.id) {
+                    let _ = live.session.respond_permission(&provider_id, &decision).await;
+                }
+            }
+            self.inner.store.approval_resolve(approval.id, &decision)?;
+            self.emit(
+                thread_id,
+                Some(approval.turn_id),
+                EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+            )?;
+            released += 1;
+        }
+        Ok(released)
     }
 
     async fn resolve_finished_requests(&self, thread_id: ThreadId, turn_id: TurnId, live: &LiveSession) -> Result<()> {

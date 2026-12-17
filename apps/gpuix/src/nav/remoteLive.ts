@@ -123,10 +123,24 @@ export class RemoteLive {
         if (isChildThread(event.thread) && event.thread.parent_thread_id) this.deps.children.put(machineId, [event.thread])
         set.patchThread(machineId, event.thread)
         return
-      case 'thread_archived':
+      case 'thread_archived': {
         this.deps.children.remove(machineId, event.thread_id)
         set.removeThread(machineId, event.thread_id)
+        // Its busy and needs-attention state clears at once; the machine's
+        // next list read confirms it, and a late turn end for the removed
+        // row marks nothing unread (the row lookup below finds no thread).
+        if (this.activity[event.thread_id] || this.pending[event.thread_id]) {
+          const activity = { ...this.activity }
+          delete activity[event.thread_id]
+          this.activity = activity
+          const pending = { ...this.pending }
+          delete pending[event.thread_id]
+          this.pending = pending
+          this.deps.publish()
+        }
+        this.scheduleRead(machineId)
         return
+      }
       case 'turn_completed': {
         // A finished turn the reader did not watch (the same rule as `live.ts`).
         if (event.stop_reason !== 'completed' || event.quiet) return
