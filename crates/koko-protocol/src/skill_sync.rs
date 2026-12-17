@@ -13,6 +13,11 @@
 //!   machines the user chose. A target that has a different version keeps it unless its hash is in the
 //!   target's `replaces` (the versions the user saw and agreed to replace); the replaced folder is moved
 //!   to `<data dir>/skills-replaced/` there, never deleted. Daemons never copy skills on their own.
+//! * **Ordinary folders.** A folder with a skill's name but no `SKILL.md` is not a skill and is never
+//!   listed as one; the inventory reports it as occupied instead, so the copy sheet can ask before
+//!   replacing it. That agreement names the folder's fingerprint (`replaces_ordinary`) and is rechecked
+//!   at write time: a folder that has become a skill since is judged by the hash rules above, not
+//!   replaced as ordinary.
 //! * **Transfer.** The source queues a `skill_copy` outbox item per other machine, so an offline target
 //!   gets the skill when it returns. Delivery reuses the file send (`peer.files.*`, gated by
 //!   `machine:files`) with a [`crate::PushDest::Skill`] destination. A copy is capped at
@@ -162,11 +167,36 @@ pub struct MachineSkill {
     pub copies: Vec<SkillCopyInfo>,
 }
 
+/// A folder in a skill home that holds no `SKILL.md`: not a skill, but it occupies a name a copy
+/// could land on. Reported so the copy sheet can ask before replacing it; never a skill row itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillOccupied {
+    /// The folder relative to its home, `/`-separated, as a skill of that name would be named.
+    pub name: String,
+    pub home: SkillHome,
+    /// The folder on that machine.
+    pub path: String,
+    /// SHA-256 over the folder's entries (paths, kinds, sizes, times, link targets), bounded. It
+    /// identifies the folder the user reviewed; a changed folder no longer matches it.
+    pub fingerprint: String,
+}
+
+/// The user's agreement to replace one ordinary folder: only the folder with this fingerprint, in
+/// this home, may be set aside for the skill. Rechecked immediately before the write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillOrdinaryReplace {
+    pub home: SkillHome,
+    pub fingerprint: String,
+}
+
 /// `skills.inventory` / `peer.skills.inventory`: this machine's user skills.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillInventory {
     pub homes: Vec<SkillHomeInfo>,
     pub skills: Vec<MachineSkill>,
+    /// Ordinary folders occupying a name in a home (see [`SkillOccupied`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occupied: Vec<SkillOccupied>,
     /// `macos`, `linux` or `windows`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub os: String,
@@ -206,6 +236,9 @@ pub struct SkillsMachineView {
 pub struct SkillOnMachine {
     pub machine_id: MachineId,
     pub copies: Vec<SkillCopyInfo>,
+    /// Homes where an ordinary folder (no `SKILL.md`) holds this skill's name on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occupied: Vec<SkillOccupied>,
 }
 
 /// A copy of a skill still in the outbox for a machine.
@@ -256,6 +289,10 @@ pub struct SkillCopyTarget {
     /// hash is not listed is kept, and the copy fails with what is there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
+    /// Ordinary folders on this machine the user saw and chose to replace, by home and fingerprint.
+    /// A folder that no longer matches, or has become a skill, is kept and the copy fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces_ordinary: Vec<SkillOrdinaryReplace>,
 }
 
 /// `skills.copy` (and `peer.skills.copy`, asked of the source by another member).
@@ -357,6 +394,8 @@ pub struct SkillCopyPayload {
     pub homes: Vec<SkillHome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces_ordinary: Vec<SkillOrdinaryReplace>,
 }
 
 /// Data of the `CONFLICT` error a target answers when a home holds a version the user did not agree to replace.
@@ -367,4 +406,11 @@ pub struct SkillConflict {
     /// Absent for something that is not a copyable skill (a file, or a link elsewhere).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+    /// What is there is an ordinary folder (no `SKILL.md`), not a skill: the copy sheet asks about
+    /// replacing that folder instead of a version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ordinary: bool,
+    /// The ordinary folder's fingerprint, when `ordinary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }

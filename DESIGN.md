@@ -701,7 +701,10 @@ dock to an edge with a 60% scrim; mobile sheets are native form sheets
 on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
-page-load failure is never a toast.
+page-load failure is never a toast. A copy that would land on a folder
+the user already has asks in the copy sheet's existing replace warning,
+naming the folder rather than a version; it adds no second dialog or
+control, is never preselected, and cancelling leaves the folder untouched.
 
 **What's new and release history.** After an update the desktop shows one
 quiet dialog per version, never on first install and never again after

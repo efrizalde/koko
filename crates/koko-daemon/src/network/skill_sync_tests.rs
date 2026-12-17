@@ -73,7 +73,7 @@ fn skill(dir: &Path, body: &str) {
 }
 
 fn to(machine: &str) -> SkillCopyTarget {
-    SkillCopyTarget { machine: machine.into(), homes: Vec::new(), replaces: Vec::new() }
+    SkillCopyTarget { machine: machine.into(), homes: Vec::new(), replaces: Vec::new(), replaces_ordinary: Vec::new() }
 }
 
 fn copy(name: &str, from: Option<String>, targets: Vec<SkillCopyTarget>) -> SkillsCopyParams {
@@ -179,7 +179,12 @@ async fn a_different_version_is_kept_until_the_user_replaces_it_and_the_old_one_
     assert!(std::fs::read_to_string(c_skill.join("SKILL.md")).unwrap().ends_with("theirs"));
 
     // Agreeing to the version that is there replaces it and keeps a backup in c's data folder.
-    let replace = SkillCopyTarget { machine: "satyamas".into(), homes: vec![SkillHome::Claude], replaces: vec![theirs] };
+    let replace = SkillCopyTarget {
+        machine: "satyamas".into(),
+        homes: vec![SkillHome::Claude],
+        replaces: vec![theirs],
+        replaces_ordinary: Vec::new(),
+    };
     let sent = a.call::<SkillsCopy>(copy("review", None, vec![replace])).await.unwrap();
     let item = settled(&t.a, sent.targets[0].outbox_id.unwrap()).await;
     assert_eq!(item.state, OutboxState::Delivered, "{:?}", item.last_error);
@@ -250,7 +255,12 @@ async fn a_skill_is_made_available_to_more_harnesses_on_its_own_machine_at_once(
     let Some(t) = trio().await else { return };
     skill(&t.home(&t.a).join(".claude/skills/review"), "v1");
     let a = client(&t.a).await;
-    let here = SkillCopyTarget { machine: t.a.id(), homes: vec![SkillHome::Agents, SkillHome::Claude], replaces: Vec::new() };
+    let here = SkillCopyTarget {
+        machine: t.a.id(),
+        homes: vec![SkillHome::Agents, SkillHome::Claude],
+        replaces: Vec::new(),
+        replaces_ordinary: Vec::new(),
+    };
     let done = a.call::<SkillsCopy>(copy("review", None, vec![here])).await.unwrap();
     assert_eq!(done.targets[0].state, SkillCopyState::Done, "{:?}", done.targets[0].error);
     let actions: Vec<_> = done.targets[0].placed.iter().map(|placed| (placed.home, placed.action)).collect();

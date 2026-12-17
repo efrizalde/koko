@@ -7,7 +7,7 @@ import { launchFixture } from '../requests/harness.ts'
 
 const out = process.env.SHOT_OUT ?? '/Users/mymac/projects/ade/.koko-artifacts/ade-86/skills'
 const themes = (process.env.SHOT_THEMES ?? 'dark,light').split(',')
-const ALL = ['page', 'page-different', 'page-scrolled', 'sheet-missing', 'sheet-replace', 'sheet-result']
+const ALL = ['page', 'page-different', 'page-scrolled', 'sheet-missing', 'sheet-replace', 'sheet-folder', 'sheet-result']
 const modes = process.argv.slice(2).length ? process.argv.slice(2) : ALL
 mkdirSync(out, { recursive: true })
 for (const theme of themes) {
@@ -28,7 +28,7 @@ for (const theme of themes) {
   try {
     await app.getByTestId('fixture-ready').waitFor({ timeoutMs: 60000 })
     for (const mode of modes) { try {
-      const base = mode.startsWith('page') ? 'page' : mode === 'sheet-result' || mode === 'sheet-replace' ? 'sheet-replace' : mode
+      const base = mode.startsWith('page') ? 'page' : mode === 'sheet-result' ? 'sheet-replace' : mode
       await click(`fixture-${base === 'page' ? 'sheet-missing' : 'page'}`)
       await click(`fixture-${base}`)
       if (base === 'page') await app.getByTestId('skill-grilling').waitFor({ timeoutMs: 15000 })
@@ -36,6 +36,7 @@ for (const theme of themes) {
       if (mode === 'page-different') await click('skills-filter-different')
       if (mode === 'page-scrolled') { await app.mouse.wheel({ x: 512, y: 600 }, 0, -700); await settle(500) }
       if (mode === 'sheet-replace' || mode === 'sheet-result') { await click('skill-to-os-kdi'); await click('skill-to-vps') }
+      if (mode === 'sheet-folder') await click('skill-to-satyamas')
       if (mode === 'sheet-result') { await click('skill-copy-confirm'); await app.getByTestId('skill-copy-result').waitFor({ timeoutMs: 15000 }) }
       await settle(700)
       await app.screenshot({ path: `${out}/${mode}-${theme}.png` })

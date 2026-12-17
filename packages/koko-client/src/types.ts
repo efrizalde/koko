@@ -6371,7 +6371,7 @@ export type PushDest =
   | { kind: "downloads" }
   | { kind: "project"; project: string; subdir?: string | null }
   /** A skill's folder in the target's skill homes (`skills.copy`). */
-  | { kind: "skill"; name: string; homes: SkillHome[]; hash: string; replaces?: string[] };
+  | { kind: "skill"; name: string; homes: SkillHome[]; hash: string; replaces?: string[]; replaces_ordinary?: SkillOrdinaryReplace[] };
 
 export interface FilesSendParams {
   project_id: ProjectId;
@@ -6434,7 +6434,11 @@ export interface SkillCopyInfo {
   problem?: string | null;
 }
 export interface MachineSkill { name: string; display_name?: string | null; description?: string | null; copies: SkillCopyInfo[] }
-export interface SkillInventory { homes: SkillHomeInfo[]; skills: MachineSkill[]; os?: string }
+/** A folder in a skill home with no SKILL.md: not a skill, but it occupies a name a copy could land on. */
+export interface SkillOccupied { name: string; home: SkillHome; path: string; fingerprint: string }
+/** The user's agreement to replace one ordinary folder, by home and the reviewed fingerprint. */
+export interface SkillOrdinaryReplace { home: SkillHome; fingerprint: string }
+export interface SkillInventory { homes: SkillHomeInfo[]; skills: MachineSkill[]; occupied?: SkillOccupied[]; os?: string }
 export type SkillsMachineState = "reported" | "offline" | "unsupported" | "unreachable";
 export interface SkillsMachineView {
   id: MachineId;
@@ -6445,7 +6449,7 @@ export interface SkillsMachineView {
   homes?: SkillHomeInfo[];
   detail?: string | null;
 }
-export interface SkillOnMachine { machine_id: MachineId; copies: SkillCopyInfo[] }
+export interface SkillOnMachine { machine_id: MachineId; copies: SkillCopyInfo[]; occupied?: SkillOccupied[] }
 export interface SkillPending { machine_id: MachineId; outbox_id: Uuid; from: MachineId }
 export interface SkillNetworkEntry {
   name: string;
@@ -6466,17 +6470,21 @@ export interface SkillCopyTarget {
   homes?: SkillHome[];
   /** Hashes of the versions on this machine the user agreed to replace. */
   replaces?: string[];
+  /** Ordinary folders on this machine the user agreed to replace, by home and fingerprint. */
+  replaces_ordinary?: SkillOrdinaryReplace[];
 }
 /** Plugin declarations cross machines; installed files and credentials never do. */
 export type PluginKind = "plugin" | "marketplace";
 export interface PluginContents { hooks: number; mcp_servers: number; commands: number; agents: number; skills: number; extensions: number; npm_packages: string[]; notes: string[] }
 export interface MachinePlugin { id: string; provider: ProviderKind; kind: PluginKind; name: string; marketplace: string | null; source: string | null; version: string | null; enabled: boolean | null; resources: Record<string, string[]>; contents: PluginContents; problem: string | null; fingerprint: string }
-export interface PluginInventory { plugins: MachinePlugin[]; warnings: string[]; jobs: PluginCopyJob[] }
+/** An ordinary folder where a plugin would land: no declaration, no plugin manifest. */
+export interface PluginOccupied { provider: ProviderKind; id: string; path: string; fingerprint: string }
+export interface PluginInventory { plugins: MachinePlugin[]; warnings: string[]; jobs: PluginCopyJob[]; occupied?: PluginOccupied[] }
 export interface PluginsMachineView { id: MachineId; name: string; is_self: boolean; state: SkillsMachineState; inventory: PluginInventory | null; detail: string | null }
 export interface PluginsNetworkView { machines: PluginsMachineView[] }
-export interface PluginCopyTarget { machine: MachineId; replaces: string | null }
+export interface PluginCopyTarget { machine: MachineId; replaces: string | null; replaces_ordinary?: string | null }
 export interface PluginsCopyParams { provider: ProviderKind; id: string; from: MachineId | null; to: PluginCopyTarget[]; confirmed: string }
-export interface PluginInstallRequest { operation_id: string; plugin: MachinePlugin; replaces: string | null }
+export interface PluginInstallRequest { operation_id: string; plugin: MachinePlugin; replaces: string | null; replaces_ordinary?: string | null }
 export type PluginInstallState = "installed" | "already_there" | "configured" | "failed";
 export interface PluginInstallResult { state: PluginInstallState; message: string; actual: MachinePlugin | null }
 export interface PluginCopyOutcome { machine: MachineId; name: string; outbox_id: string | null; result: PluginInstallResult | null; error: string | null }
@@ -6505,7 +6513,7 @@ export interface SkillsCopyResult {
   skipped?: string[];
   targets: SkillCopyOutcome[];
 }
-export interface SkillCopyPayload { name: string; from_home: SkillHome; homes: SkillHome[]; replaces?: string[] }
+export interface SkillCopyPayload { name: string; from_home: SkillHome; homes: SkillHome[]; replaces?: string[]; replaces_ordinary?: SkillOrdinaryReplace[] }
 
 /** `https`: also serve the forward as `https://localhost:<https_port>` with HTTP/2 (Fast mode) for Koko's web views. */
 export interface PortsForwardParams { machine: string; remote_port: number; local_port?: number | null; https?: boolean; origin?: PortForwardOrigin }

@@ -216,6 +216,13 @@ expression: schema_for!(SkillsNetworkView)
           "items": {
             "$ref": "#/$defs/SkillCopyInfo"
           }
+        },
+        "occupied": {
+          "description": "Homes where an ordinary folder (no `SKILL.md`) holds this skill's name on this machine.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillOccupied"
+          }
         }
       },
       "required": [
@@ -287,6 +294,33 @@ expression: schema_for!(SkillsNetworkView)
         "path",
         "size",
         "files"
+      ]
+    },
+    "SkillOccupied": {
+      "description": "A folder in a skill home that holds no `SKILL.md`: not a skill, but it occupies a name a copy\ncould land on. Reported so the copy sheet can ask before replacing it; never a skill row itself.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The folder relative to its home, `/`-separated, as a skill of that name would be named.",
+          "type": "string"
+        },
+        "home": {
+          "$ref": "#/$defs/SkillHome"
+        },
+        "path": {
+          "description": "The folder on that machine.",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "SHA-256 over the folder's entries (paths, kinds, sizes, times, link targets), bounded. It\nidentifies the folder the user reviewed; a changed folder no longer matches it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "home",
+        "path",
+        "fingerprint"
       ]
     },
     "SkillPending": {
