@@ -963,12 +963,37 @@ impl Orchestrator {
 
     /// Closes a live session and resumes its native session with `desired`'s
     /// permission mode, so a launch-time mode takes effect mid-conversation.
-    async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
-        live.mark_released();
-        self.revoke_native_session(live);
-        live.session.close().await?;
-        self.inner.sessions.lock().await.remove(&desired.id);
-        self.spawn_session(desired, None).await?;
+    pub(super) async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
+        // Claim exactly this session and register its close barrier under
+        // the sessions lock: a send racing the close waits for the barrier
+        // instead of spawning a second writer, and a replacement installed
+        // meanwhile is never evicted (or orphaned) by this respawn.
+        let (done, waiting) = {
+            let mut sessions = self.inner.sessions.lock().await;
+            if !sessions.get(&desired.id).is_some_and(|current| Arc::ptr_eq(current, live)) {
+                return Err(anyhow!("This thread's agent changed while its permissions were being applied. Try again."));
+            }
+            let barrier = self.begin_release(desired.id).await;
+            sessions.remove(&desired.id);
+            live.mark_released();
+            self.revoke_native_session(live);
+            barrier
+        };
+        // Bounded: a close that never finishes fails this change with a
+        // clear reason. The session is already out of the map, so the next
+        // send starts clean (retrying past a lingering writer lock) instead
+        // of queueing behind the hung close forever.
+        let closed = tokio::time::timeout(super::RELEASE_WAIT, live.session.close()).await;
+        self.finish_release(desired.id, &waiting).await;
+        drop(done);
+        match closed {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => {
+                return Err(anyhow!("The previous agent process for this thread is still closing. Send your message again in a moment."));
+            }
+        }
+        self.spawn_session_retrying(desired, None).await?;
         Ok(())
     }
 
