@@ -74,6 +74,23 @@ const PLUMBING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 /// before it is killed outright.
 const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The low-speed window for a worktree checkout's first attempt, applied
+/// through environment-scoped `http.lowSpeedLimit`/`http.lowSpeedTime`
+/// config: a transfer under this many bytes per second for this many
+/// seconds is a dead socket, not a slow one, so git gives up in about
+/// half a minute instead of sitting until [`CHECKOUT_TIMEOUT`]. The one
+/// retry runs with the limit disabled, so a slow-but-alive remote still
+/// finishes; the retry shares the checkout's total time budget.
+const STALL_LOW_SPEED_LIMIT: &str = "1000";
+const STALL_LOW_SPEED_TIME: &str = "30";
+
+/// Whether git's stderr is the low-speed abort: curl's wording for a
+/// transfer that stayed under `http.lowSpeedLimit` for the whole
+/// `http.lowSpeedTime` window.
+fn is_stall_abort(stderr: &str) -> bool {
+    stderr.contains("Operation too slow")
+}
+
 /// A git command that ran past its limit and was stopped, tree and all.
 /// Typed so checkout callers can turn it into a clear, retryable failure
 /// instead of matching on message text.
@@ -1570,20 +1587,91 @@ impl Repo {
     /// existing cleanup (branch and folder removal) runs after this
     /// returns, with the whole process tree already stopped.
     async fn checkout(&self, args: &[&str], limit: std::time::Duration) -> Result<()> {
-        match self.git_checked(args, limit).await {
-            Ok(_) => Ok(()),
+        self.checkout_env(args, limit, &[]).await.map(|_| ())
+    }
+
+    /// One checkout attempt with extra environment. The error keeps git's
+    /// own words (the stall-retry caller reads them for the low-speed
+    /// abort); a timeout becomes the same clear failure as [`Repo::checkout`].
+    async fn checkout_env(&self, args: &[&str], limit: std::time::Duration, env: &[(&str, &str)]) -> Result<()> {
+        let out = match self.output_with(args, env, Some(limit)).await {
+            Ok(out) => out,
             Err(error) if error.downcast_ref::<GitTimedOut>().is_some() => {
                 let waited = if limit.as_secs() >= 60 {
                     format!("{} minutes", limit.as_secs() / 60)
                 } else {
                     format!("{} seconds", limit.as_secs())
                 };
-                Err(anyhow!(
+                return Err(anyhow!(
                     "The checkout timed out after {waited} and was stopped, so other chats can start.                      Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
-                ))
+                ));
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        if out.success { Ok(()) } else { Err(anyhow!("git {} failed: {}", args.join(" "), out.stderr)) }
+    }
+
+    /// Environment-scoped git config for one command: `pairs` appended
+    /// after any `GIT_CONFIG_*` entries already in effect (this repo's
+    /// extra environment first, then the process environment), so an
+    /// existing entry is never clobbered and the appended value wins for
+    /// a single-valued key. The user's config files and the command's
+    /// arguments stay untouched.
+    fn config_env(&self, pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        let lookup = |name: &str| {
+            self.env.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone()).or_else(|| std::env::var(name).ok())
+        };
+        let mut entries: Vec<(String, String)> = Vec::new();
+        if let Some(count) = lookup("GIT_CONFIG_COUNT").and_then(|count| count.parse::<usize>().ok()) {
+            for index in 0..count {
+                if let (Some(key), Some(value)) = (lookup(&format!("GIT_CONFIG_KEY_{index}")), lookup(&format!("GIT_CONFIG_VALUE_{index}")))
+                {
+                    entries.push((key, value));
+                }
+            }
         }
+        entries.extend(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+        let mut env = vec![("GIT_CONFIG_COUNT".to_string(), entries.len().to_string())];
+        for (index, (key, value)) in entries.into_iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{index}"), key));
+            env.push((format!("GIT_CONFIG_VALUE_{index}"), value));
+        }
+        env
+    }
+
+    /// A worktree checkout whose first attempt gives up on a stalled
+    /// transfer (see [`STALL_LOW_SPEED_LIMIT`]) and retries once without
+    /// the low-speed limit, inside the same total `limit`: a dead socket
+    /// fails in about half a minute and the retry either finishes on a
+    /// slow-but-alive remote or surfaces git's error for creation to
+    /// show, instead of one attempt sitting on the socket until the
+    /// whole checkout timeout. `created_branch` names a branch the
+    /// attempt itself creates (`worktree add -b`): git removes the
+    /// folder when a checkout fails but leaves that branch, so it is
+    /// deleted before the retry recreates it. A stall can only happen
+    /// once checkout is running, so a pre-existing branch of that name
+    /// (which fails before any transfer) is never deleted here.
+    async fn checkout_stall_retry(&self, args: &[&str], limit: std::time::Duration, created_branch: Option<&str>) -> Result<()> {
+        let started = std::time::Instant::now();
+        let limited = self.config_env(&[("http.lowSpeedLimit", STALL_LOW_SPEED_LIMIT), ("http.lowSpeedTime", STALL_LOW_SPEED_TIME)]);
+        let limited: Vec<(&str, &str)> = limited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        let error = match self.checkout_env(args, limit, &limited).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if !is_stall_abort(&format!("{error:#}")) {
+            return Err(error);
+        }
+        if let Some(branch) = created_branch {
+            let _ = self.delete_branch(branch, true).await;
+        }
+        let remaining = limit.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(error);
+        }
+        let unlimited = self.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
+        let unlimited: Vec<(&str, &str)> = unlimited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        self.checkout_env(args, remaining, &unlimited).await
     }
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
@@ -1846,7 +1934,9 @@ impl Repo {
     /// sparse, fetching missing files in a partial clone): bounded by
     /// [`CHECKOUT_TIMEOUT`], with the whole process tree stopped past it,
     /// so one hung checkout fails visibly and frees creation for the chats
-    /// queued behind it instead of holding them forever.
+    /// queued behind it instead of holding them forever. A transfer that
+    /// stalls on a dead socket gives up far sooner and retries once
+    /// without the low-speed limit (see [`Repo::checkout_stall_retry`]).
     pub async fn worktree_add(&self, path: &Path, branch: &str, start: Option<&str>) -> Result<()> {
         self.worktree_add_within(path, branch, start, CHECKOUT_TIMEOUT).await
     }
@@ -1858,13 +1948,14 @@ impl Repo {
         if let Some(start) = start {
             args.push(start);
         }
-        self.checkout(&args, limit).await
+        self.checkout_stall_retry(&args, limit, Some(branch)).await
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
-    /// [`Repo::worktree_add`], with the same time bound.
+    /// [`Repo::worktree_add`], with the same time bound and stall retry;
+    /// the branch already exists, so the retry needs no cleanup.
     pub async fn worktree_add_existing(&self, path: &Path, branch: &str) -> Result<()> {
-        self.checkout(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT).await
+        self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None).await
     }
 
     /// Forget worktrees whose directory no longer exists (`git worktree prune`).
@@ -3169,6 +3260,75 @@ mod group_tests {
         let _ = repo.delete_branch("koko/hung", true).await;
         repo.worktree_add(&wt, "koko/hung", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+    }
+
+    /// A checkout whose transfer stalls (here a smudge filter reporting
+    /// curl's low-speed abort on its first run, the way a dead socket
+    /// surfaces during a partial-clone fetch) retries once and succeeds,
+    /// recreating the branch git left behind; the environment-scoped
+    /// low-speed config must not clobber the filter config already in
+    /// effect, or the first attempt would never stall. A checkout that
+    /// stalls again on the retry surfaces git's error after exactly two
+    /// attempts, so creation fails visibly and frees its queue.
+    #[tokio::test]
+    async fn stalled_worktree_checkout_retries_once_without_the_low_speed_limit() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join(".gitattributes"), "a.txt filter=stall\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let marker = dir.path().join("stall-attempts");
+        let stalling = |script: &str| {
+            Repo::new(dir.path()).with_env([
+                ("KOKO_STALL_MARKER".to_string(), marker.to_string_lossy().replace('\\', "/")),
+                ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
+                ("GIT_CONFIG_KEY_0".to_string(), "filter.stall.smudge".to_string()),
+                ("GIT_CONFIG_VALUE_0".to_string(), script.to_string()),
+                ("GIT_CONFIG_KEY_1".to_string(), "filter.stall.required".to_string()),
+                ("GIT_CONFIG_VALUE_1".to_string(), "true".to_string()),
+            ])
+        };
+        let stall_once = "echo attempt >> \"$KOKO_STALL_MARKER\"; \
+            if [ \"$(wc -l < \"$KOKO_STALL_MARKER\")\" -lt 2 ]; then \
+            echo 'fatal: Operation too slow. Less than 1000 bytes/sec transferred the last 30 seconds' >&2; exit 1; fi; cat";
+        let wt = dir.path().join("wt");
+        stalling(stall_once).worktree_add(&wt, "koko/stall", None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "one stalled attempt, one retry");
+
+        std::fs::remove_file(&marker).unwrap();
+        let stall_always = "echo attempt >> \"$KOKO_STALL_MARKER\"; \
+            echo 'fatal: Operation too slow. Less than 1000 bytes/sec transferred the last 30 seconds' >&2; exit 1";
+        let error = stalling(stall_always).worktree_add(&dir.path().join("wt2"), "koko/stall-again", None).await.unwrap_err();
+        assert!(error.to_string().contains("Operation too slow"), "{error}");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "the retry is capped at one");
+    }
+
+    /// The low-speed config is appended after config already in effect,
+    /// never replacing it, and the retry's zero values come last so they
+    /// win over a limit the user configured themselves.
+    #[test]
+    fn config_env_appends_without_clobbering_existing_entries() {
+        let repo = Repo::new("/tmp").with_env([
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "http.lowSpeedLimit".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "5".to_string()),
+        ]);
+        let env = repo.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
+        assert_eq!(
+            env,
+            [
+                ("GIT_CONFIG_COUNT".to_string(), "3".to_string()),
+                ("GIT_CONFIG_KEY_0".to_string(), "http.lowSpeedLimit".to_string()),
+                ("GIT_CONFIG_VALUE_0".to_string(), "5".to_string()),
+                ("GIT_CONFIG_KEY_1".to_string(), "http.lowSpeedLimit".to_string()),
+                ("GIT_CONFIG_VALUE_1".to_string(), "0".to_string()),
+                ("GIT_CONFIG_KEY_2".to_string(), "http.lowSpeedTime".to_string()),
+                ("GIT_CONFIG_VALUE_2".to_string(), "0".to_string()),
+            ]
+        );
+        assert!(is_stall_abort("fatal: unable to access 'https://example.invalid/x': Operation too slow. Less than 1000 bytes/sec"));
+        assert!(!is_stall_abort("fatal: could not read from remote repository"));
     }
 
     /// Genuine git failures are not masked as an empty scope: a commit git
