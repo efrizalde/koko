@@ -266,7 +266,8 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   // The agents and accounts of the machine that owns the thread (the machine you are at, unless the thread is another's).
   const { providers, accounts } = useMachineLists(thread.machineId)
   // A new chat still waiting in the outbox has no thread to send into yet.
-  const waitingChat = useNewChat(threadId)?.state === 'waiting'
+  const waitingChatState = useNewChat(threadId)
+  const waitingChat = waitingChatState?.state === 'waiting'
   const catalog = useComposer((d) => d.catalog)
   const catalogLoading = useComposer((d) => d.catalogLoading)
   const catalogEpoch = useComposer((d) => d.catalogEpoch)
@@ -352,7 +353,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         advanceToNextThread(threadId)
       }}
       sendDisabled={waitingChat}
-      sendDisabledReason={waitingChat ? `Waiting for ${machineName(thread.machineId)}. You can send again once it has the chat.` : undefined}
+      sendDisabledReason={waitingChat ? waitingChatState?.held ? `Waiting for ${machineName(thread.machineId)} · keep Koko open to send its attachments. You can send again once it has the chat.` : `Waiting for ${machineName(thread.machineId)}. You can send again once it has the chat.` : undefined}
       canSteer={handoffSelected || canSteer(thread.provider)}
       mode={mode}
       onModeChange={(m) => void setThreadMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the permission mode', retry: () => void setThreadMode(threadId, m, thread.machineId).catch(() => {}) }))}
@@ -560,7 +561,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             drafts.drop(draftKey, false, sentToken)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
-              ? `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
+              ? result.queued.held
+                ? `Waiting for ${target?.name ?? 'the other machine'} · keep Koko open to send its attachments`
+                : `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
               : 'Started in the background'
             await refreshLists()
             return

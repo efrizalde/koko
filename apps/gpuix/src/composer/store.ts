@@ -6,6 +6,9 @@ import { addPending, pendingFor, removePending, updatePending, type PendingSend 
 import { asSendFailure, sendFailure } from './failure.ts'
 import { newChats } from './newChats.ts'
 import { queueSend, watchOutbox } from './outbox.ts'
+import { createHeldChats, MissingAttachmentError } from './heldChat.ts'
+import { exceedsQueuedAttachmentLimit, isQueuedAttachmentRefusal } from '../../../../packages/koko-client/src/attachmentBudget.ts'
+import { machineLive } from '../machines/away.ts'
 import { observeSteerFeedback, steerPreview, type SteerFeedbackCopy, type SteerObservation, type SteerOutcome } from './steerFeedback.ts'
 import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-client/src/newChat.ts'
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
@@ -28,7 +31,7 @@ import type { PickerRefusals } from '../../../../packages/koko-client/src/types.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
-import { clientFor } from '../machines/index.ts'
+import { clientFor, machineHub } from '../machines/index.ts'
 import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type {
@@ -596,7 +599,7 @@ async function deliverPending(send: PendingSend) {
           return updatePending(send.threadId, send.id, { state: 'failed', error, dismissed: false })
         }
         if (done.state === 'waiting') {
-          updatePending(send.threadId, chat.messageId, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+          updatePending(send.threadId, chat.messageId, { state: 'waiting', held: !!done.held, ...(done.machineId ? { machineId: done.machineId } : {}) })
           if (done.machineId) return queueSend(done.machineId, { thread_id: send.threadId, message: send.message, message_id: send.id })
           return updatePending(send.threadId, send.id, { state: 'waiting' })
         }
@@ -611,7 +614,7 @@ async function deliverPending(send: PendingSend) {
         const done = await newChats.retry(send.threadId, chat.messageId === send.id ? undefined : { message: send.message, messageId: send.id })
         if (done?.state === 'failed') return updatePending(send.threadId, send.id, { state: 'failed', error: asSendFailure(done.error ?? ''), dismissed: false })
         if (done?.adoptedId) return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, send.id)
-        if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+        if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', held: !!done.held, ...(done.machineId ? { machineId: done.machineId } : {}) })
       }
     } else if (send.delivery === 'send') await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
     else {
@@ -1078,7 +1081,7 @@ export function launchNewChat(opts: {
     if (chat.adoptedId) return adoptNewChat(paneId, opts.threadId, chat.adoptedId, send.id)
     if (chat.state === 'failed') updatePending(opts.threadId, send.id, { state: 'failed', error: asSendFailure(chat.error ?? ''), dismissed: false })
     // Queued for a machine that is away: the bubble stays, with no timeout, until the machine takes it (`watchOutbox`).
-    else if (chat.state === 'waiting') updatePending(opts.threadId, send.id, { state: 'waiting', ...(chat.machineId ? { machineId: chat.machineId } : {}) })
+    else if (chat.state === 'waiting') updatePending(opts.threadId, send.id, { state: 'waiting', held: !!chat.held, ...(chat.machineId ? { machineId: chat.machineId } : {}) })
     else if (chat.messageId === send.id) updatePending(opts.threadId, send.id, { state: 'accepted' })
     // The list catches up behind the page; nothing waits for it.
     if (localClient() === client) void refreshLists()
@@ -1094,8 +1097,52 @@ export async function createOnMachine(target: Pick<MachineChoice, 'machineId' | 
   if (target.state === 'online') {
     try { return await clientFor(target.machineId).call('threads.create', params) } catch (error) { if (!(error instanceof OfflineError)) throw error }
   }
-  const item = await need(localClient()).call('outbox.enqueue', { target: target.machineId, operation: queuedCreate(params) })
-  return { queued: { outboxId: item.id } }
+  // Too large to queue: hold the chat in this app instead of failing it (`composer/heldChat.ts`).
+  // At or under the limit it queues through the outbox exactly as before, app closed or not.
+  if (params.message && exceedsQueuedAttachmentLimit(params.message.parts)) return holdCreate(target.machineId, params)
+  try {
+    const item = await need(localClient()).call('outbox.enqueue', { target: target.machineId, operation: queuedCreate(params) })
+    return { queued: { outboxId: item.id } }
+  } catch (error) {
+    // The daemon refused the queue for its attachment limit (its count of what this machine holds
+    // can differ from the composer's): hold rather than fail, for that reason only.
+    if (isQueuedAttachmentRefusal(error)) return holdCreate(target.machineId, params)
+    throw error
+  }
+}
+
+/** The chats this window holds for away machines; made on first use, like the hub it watches. */
+let heldChats: ReturnType<typeof createHeldChats> | undefined
+function holdCreate(machineId: MachineId, params: ThreadsCreateParams & { thread_id: ThreadId }): QueuedCreate {
+  heldChats ??= createHeldChats({
+    reachable: (id) => machineLive(id),
+    onMachinesChanged: (listener) => machineHub().onMachinesChanged(listener),
+    copyAttachment: async (id, attachment) => {
+      const bytes = await assetBytes(attachment.asset_id)
+      if (!bytes) throw new MissingAttachmentError(attachment.name)
+      // The same asset id on the target, so the message names it unchanged and a retry after a
+      // drop copies nothing twice. No fallback to this machine: the bytes are already here.
+      await uploadBytes(attachment.name, attachment.media_type, bytes, undefined, id, { uploadId: attachment.asset_id, noFallback: true })
+    },
+    create: (id, held) => clientFor(id).call('threads.create', held),
+  })
+  heldChats.hold(machineId, params, (outcome) => {
+    // Delivery or failure through the same bubble a queued send resolves (`composer/outbox.ts`).
+    const chat = newChats.heldOutcome(params.thread_id, outcome.state === 'failed' ? { state: 'failed', error: sendFailure(outcome.error) } : outcome)
+    if (!chat) {
+      // A background start has no bubble to resolve: the list catches up, or the failure is toasted.
+      if (outcome.state === 'created') void refreshLists().catch(() => {})
+      else void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(outcome.error, { action: 'start the held chat' })).catch(() => {})
+      return
+    }
+    if (outcome.state === 'created') {
+      updatePending(params.thread_id, chat.messageId, { state: 'accepted', held: false })
+      void refreshLists().catch(() => {})
+    } else {
+      updatePending(params.thread_id, chat.messageId, { state: 'failed', held: false, error: sendFailure(outcome.error), dismissed: false })
+    }
+  })
+  return { queued: { held: true } }
 }
 
 /** The daemon made the thread under its own id (one that ignores ours): its copy replaces the optimistic one, and a page
@@ -1211,13 +1258,23 @@ export async function assetTextHead(assetId: string, threadId?: ThreadId, machin
 }
 
 /** Clipboard images use the same upload contract as files, without a temporary file. */
-export async function uploadBytes(name: string, mediaType: string, bytes: ArrayBuffer | Uint8Array, threadId?: ThreadId, machineId?: MachineId): Promise<UploadedAsset> {
+export async function uploadBytes(
+  name: string,
+  mediaType: string,
+  bytes: ArrayBuffer | Uint8Array,
+  threadId?: ThreadId,
+  machineId?: MachineId,
+  /** `uploadId`: store under this asset id (a held chat's copy keeps its id, and a retry is the same
+   *  upload). `noFallback`: an away machine fails instead of landing the bytes on this one. */
+  options?: { uploadId?: string; noFallback?: boolean },
+): Promise<UploadedAsset> {
   const post = (client: ReturnType<typeof assetsOwner>) => client.fetch('/assets', {
     method: 'POST',
     headers: {
       origin: 'tauri://localhost',
       'content-type': mediaType,
       'x-koko-filename': name,
+      ...(options?.uploadId ? { 'x-koko-upload-id': options.uploadId } : {}),
     },
     body: bytes as BodyInit,
   })
@@ -1230,7 +1287,7 @@ export async function uploadBytes(name: string, mediaType: string, bytes: ArrayB
     // The thread's machine is away: the upload lands on the machine the user is at instead, so the draft keeps
     // its attachment and the queued send carries the bytes from there when the machine returns.
     const home = localClient()
-    if (!(e instanceof OfflineError) || !home || home === owner) throw e
+    if (!(e instanceof OfflineError) || options?.noFallback || !home || home === owner) throw e
     response = await post(home)
     uploadedTo = ''
   }

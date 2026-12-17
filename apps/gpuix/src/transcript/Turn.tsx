@@ -27,7 +27,7 @@ import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } 
 import type { ContentPart, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { removePending, updatePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
-import { updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
+import { heldWaitingLabel, updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
 import { useNewChat } from '../composer/newChats.ts'
 import { PREPARING_WORKTREE } from '../../../../packages/koko-client/src/newChat.ts'
 import { restoreToComposer, retryPending } from '../composer/store.ts'
@@ -166,7 +166,9 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   // A send held by its agent's update: "Waiting for Codex update" until the wait ends.
   const waiting =
     send?.state === 'waiting'
-      ? waitingLabel(chat?.machineName ?? machineName(send.machineId))
+      ? send.held
+        ? heldWaitingLabel(chat?.machineName ?? machineName(send.machineId))
+        : waitingLabel(chat?.machineName ?? machineName(send.machineId))
       : send?.state === 'waiting_update' && send.updateAgent
         ? updateWaitingLabel(send.updateAgent)
         : null
