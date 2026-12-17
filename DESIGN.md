@@ -970,7 +970,13 @@ the same values on both platforms.
   threads sit below the sidebar's fold, one small pill floats over the
   list naming the count (waiting before unread, one mark per thread)
   and scrolls to the first; it tracks rows entering and leaving live
-  and disappears when none remain below.
+  and disappears when none remain below. A personal mention in a group
+  thread is addressed to the reader, so it outranks every fold: its row
+  carries a quiet `@` hint (counted past one) beside the title, the group
+  leads the triage lists newest mention first, and settled, snoozed, and
+  older groupings never bury it. The hint is passive, never a second
+  control; jumping to or dismissing the mention lives in the row menu and
+  the bell/Activity list, and only viewing or dismissing settles it.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's

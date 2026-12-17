@@ -9,7 +9,8 @@ import { childState, delegationRoleLabel } from "../../../../packages/koko-clien
 import { router } from "expo-router";
 import { memo, useMemo } from "react";
 import { Text, View } from "react-native";
-import { attentionSignals, dismissAttention, markRead, markUnread, useListState } from "../state/listState";
+import { attentionSignals, dismissAttention, dismissGroupMentionReminders, markRead, markUnread, settleMention, useListState } from "../state/listState";
+import { requestPinJump } from "../state/pins";
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
@@ -53,6 +54,17 @@ function AttentionBadge({ text }: { text: string }) {
   );
 }
 
+/** Unseen personal mentions in this group (#443): a quiet `@` on the row itself, apart from the unread dot. */
+function MentionHint({ count }: { count: number }) {
+  const { colors } = useTheme();
+  if (!count) return null;
+  return (
+    <T variant="caption" accessible={false} style={{ color: colors.accent, fontWeight: "700" }}>
+      {count > 1 ? `@${count}` : "@"}
+    </T>
+  );
+}
+
 /**
  * The iPad sidebar's thread row, at the density of the original tablet sidebar (129bd40): the title in `label` with its
  * time in `caption`, and below it a 12 pt mark (agent, or the live status) with the subtitle in `caption`. No leading
@@ -88,6 +100,7 @@ function CompactThreadRow({
   tags,
   mark,
   unread,
+  mentions = 0,
   meta,
   badge,
   selected,
@@ -105,6 +118,7 @@ function CompactThreadRow({
   tags?: readonly string[] | null;
   mark: React.ReactNode;
   unread: boolean;
+  mentions?: number;
   meta?: string;
   badge: string | null;
   selected: boolean;
@@ -140,6 +154,7 @@ function CompactThreadRow({
               )
             : title}
         </T>
+        <MentionHint count={mentions} />
         {unread ? <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
         {badge ? (
           <AttentionBadge text={badge} />
@@ -302,6 +317,7 @@ function ThreadListRowView({
   // The sidebar's 12 pt mark: the same status or agent, smaller.
   let mark: React.ReactNode;
   let unread = false;
+  let mentionCount = 0;
   let subtitle: string;
   let badge: string | null = null;
   let label: string;
@@ -322,6 +338,9 @@ function ThreadListRowView({
     label = [untitled(thread), home?.offline ? `${kind} · Offline` : `${kind} · ${state.word}`, preview.prSpoken, preview.spoken].filter(Boolean).join(", ");
   } else {
     const attention = threadAttention(thread, attentionSignals(list));
+    const threadMentions = list.mentionReminders.filter((r) => r.group_id === thread.id);
+    mentionCount = threadMentions.length;
+    const newestMention = [...threadMentions].sort((a, b) => b.at.localeCompare(a.at) || b.seq - a.seq)[0];
     const stale = !!home?.offline;
     badge = stale ? null : attention.badge;
     unread = !stale && attention.unread;
@@ -362,7 +381,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 
@@ -374,6 +393,30 @@ function ThreadListRowView({
       menu.splice(1, 0, { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
     if (attention.kind === "blocked" || attention.kind === "failed")
       menu.splice(2, 0, { title: "Dismiss", icon: "xmark.circle", onPress: () => dismissAttention([thread]) });
+    if (newestMention) {
+      menu.splice(
+        0,
+        0,
+        {
+          title: "Jump to mention",
+          icon: "bell",
+          onPress: () => {
+            // Viewing the original settles exactly this reminder; the draft is untouched.
+            settleMention(newestMention.id);
+            requestPinJump(thread.id, {
+              message_id: newestMention.message_id,
+              turn_id: newestMention.turn_id,
+              seq: newestMention.seq,
+              role: newestMention.role,
+              preview: newestMention.preview,
+              pinned_at: newestMention.at,
+            });
+            open(thread, ctx.variant);
+          },
+        },
+        { title: "Dismiss mentions", icon: "checkmark.circle", onPress: () => dismissGroupMentionReminders(thread.id) },
+      );
+    }
 
     if (ctx.variant === "list" && thread.status !== "archived")
       swipe = {
@@ -413,6 +456,7 @@ function ThreadListRowView({
           tags={child ? undefined : thread.tags}
           mark={mark}
           unread={unread}
+          mentions={mentionCount}
           meta={child ? undefined : relativeTime(restoredSortTime(thread))}
           badge={badge}
           selected={ctx.activeId === thread.id}
@@ -439,7 +483,14 @@ function ThreadListRowView({
         chips={child ? undefined : <TagChips tags={thread.tags} />}
         leading={leading}
         meta={child ? undefined : relativeTime(restoredSortTime(thread))}
-        trailing={badge ? <AttentionBadge text={badge} /> : undefined}
+        trailing={
+          badge || mentionCount ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <MentionHint count={mentionCount} />
+              {badge ? <AttentionBadge text={badge} /> : null}
+            </View>
+          ) : undefined
+        }
         dimmed={home?.offline}
         selected={ctx.activeId === thread.id}
         label={label}

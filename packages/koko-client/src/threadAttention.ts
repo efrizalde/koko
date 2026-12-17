@@ -25,6 +25,10 @@ export interface AttentionSignals {
   /** The `last_seq` at which the reader waved a blocked or failed thread off; newer events bring it back. */
   attentionDismissals?: Readonly<Record<string, number>>;
   pending?: Readonly<Record<string, ThreadPending>>;
+  /** Group threads holding unsettled personal mentions (#443), valued by when the newest landed. A mentioned
+   * thread is never folded away (settled, snoozed, older) and leads the lists it joins until the mention is
+   * seen or dismissed; it does not change the attention kind, which stays about the thread's own state. */
+  mentions?: Readonly<Record<string, string>>;
   /** The clock failed-thread expiry is judged against (ms epoch). Absent: the wall clock. Live surfaces pass a ticking value so markers clear without a restart. */
   now?: number;
 }
