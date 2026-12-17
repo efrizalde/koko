@@ -59,8 +59,8 @@ export const accountStatusLabel = (status: AccountStatus) =>
  * `read` lists devices, `writes` changes them. The status line, the Tailscale
  * switch and the device rows all gate on the same `writes` value.
  */
-export { deviceAccess } from "../../../../../packages/koko-client/src/deviceAccess";
-export type { DeviceAccess } from "../../../../../packages/koko-client/src/deviceAccess";
+export { deviceAccess } from "../../../../../packages/koko-client/src/deviceAccess.ts";
+export type { DeviceAccess } from "../../../../../packages/koko-client/src/deviceAccess.ts";
 
 export type Route = "This computer" | "Tailscale" | "Local network" | "Internet";
 
