@@ -1626,8 +1626,8 @@ fn instructions_key(session_id: &str) -> String {
 }
 
 /// Harnesses that reply by themselves after a turn settled (Claude's background tasks, Antigravity's
-/// backgrounded commands on ACP): that reply reopens the settled turn (`TurnResumed`) instead of
-/// arriving with no turn.
+/// backgrounded commands on ACP): that reply reopens the settled turn (`TurnResumed`) as its own
+/// response segment instead of arriving with no turn or folding into the settled response.
 /// The thread's turns in the order they started, from the event log.
 fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
     let mut order = Vec::new();
@@ -1709,10 +1709,9 @@ struct ActiveTurn {
     /// clients never have to guess which assistant row is the final answer.
     terminal_message_id: Option<MessageId>,
     completed: bool,
-    /// Claude Code may emit a successful foreground `result` while native
-    /// background tasks are still active, then resume the root assistant from
-    /// an internal task notification. Hold that provisional result so the
-    /// continuation remains part of this turn and retains stable message ids.
+    /// Cumulative accounting of a settled response whose background tasks may
+    /// still report: the continuation reopens this turn as its own segment
+    /// and retains stable message ids, while usage and cost keep summing.
     pending_completion: Option<PendingTurnCompletion>,
     /// A Koko-internal turn (the rotation handoff): its output is collected
     /// here and never persisted, and clients never see the turn.
@@ -8053,13 +8052,22 @@ impl Orchestrator {
             }
         }
         let Some(ev) = self.subagent_take_event(thread_id, ev)? else { return Ok(()) };
+        // An update to the call that launched a background task is not a new
+        // root response: it must never reopen the settled turn that launched
+        // it. The report that follows starts the response instead.
+        let launching_call_update = match &ev {
+            DriverEvent::ToolStarted(call) if call.parent_id.is_none() => {
+                live.tasks.lock().await.values().any(|task| task.tool_call_id.as_deref() == Some(call.id.as_str()))
+            }
+            _ => false,
+        };
         let starts_response = match &ev {
             DriverEvent::ResponseStarted => true,
             DriverEvent::TextDelta { origin, .. }
             | DriverEvent::ThinkingDelta { origin, .. }
             | DriverEvent::MessageCompleted { origin, .. }
             | DriverEvent::ImageReceived { origin, .. } => origin.is_root(),
-            DriverEvent::ToolStarted(call) => call.parent_id.is_none(),
+            DriverEvent::ToolStarted(call) => call.parent_id.is_none() && !launching_call_update,
             _ => false,
         };
         let mut turn_guard = loop {
@@ -8081,6 +8089,13 @@ impl Orchestrator {
                     {
                         turn.completed = false;
                         turn.response_id = Uuid::now_v7();
+                        // This response's elapsed time counts from the report
+                        // that reopened it, never across the idle wait before
+                        // it. Usage and cost stay cumulative for accounting.
+                        turn.started = std::time::Instant::now();
+                        if let Some(pending) = turn.pending_completion.as_mut() {
+                            pending.duration_ms = 0;
+                        }
                         turn.messages.clear();
                         turn.active_messages.clear();
                         turn.terminal_message_id = None;
@@ -8101,6 +8116,9 @@ impl Orchestrator {
             }
             break guard;
         };
+        if launching_call_update && turn_guard.is_none() {
+            return Ok(());
+        }
         // A handoff turn keeps its text and drops everything a transcript would show.
         let internal = turn_guard.as_ref().is_some_and(|turn| turn.internal.is_some());
         let ev = if internal {
@@ -8523,35 +8541,12 @@ impl Orchestrator {
             DriverEvent::McpAppFound { .. } => {}
             DriverEvent::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, anchors } => {
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
-                let has_pending_tasks = if turn.provider == ProviderKind::ClaudeCode && stop_reason == StopReason::Completed {
-                    live.tasks.lock().await.values().any(|task| {
-                        task.origin_turn_id == turn.id
-                            && task.kind != RuntimeTaskKind::Monitor
-                            && !(task.kind == RuntimeTaskKind::Process && task.backgrounded)
-                            && task.status.is_active()
-                    })
-                } else {
-                    false
-                };
-                if has_pending_tasks {
-                    // The foreground result closes the current assistant
-                    // ordinal even though it does not yet settle the parent
-                    // turn. Claude's task-triggered continuation is a new
-                    // logical message and becomes the eventual terminal row.
-                    turn.active_messages.remove(&EventOrigin::Root);
-                    if let Some(pending) = turn.pending_completion.as_mut() {
-                        pending.merge(stop_reason, usage, cost_usd, duration_ms, anchors);
-                    } else {
-                        turn.pending_completion = Some(PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors });
-                    }
-                    tracing::debug!(
-                        thread_id = %thread_id,
-                        turn_id = %turn.id,
-                        "holding Claude's provisional result while background tasks finish"
-                    );
-                    return Ok(());
-                }
-
+                // A foreground result settles this response even while a
+                // background subagent it launched is still running, the same
+                // way a finished background command's turn settles. The
+                // subagent's report later reopens the turn as its own
+                // response segment; a report that lands while this turn is
+                // still working simply stays inside it.
                 let had_pending_completion = turn.pending_completion.is_some();
                 let mut completion = turn.pending_completion.take().unwrap_or(PendingTurnCompletion {
                     stop_reason,
@@ -8566,12 +8561,13 @@ impl Orchestrator {
                     completion.duration_ms =
                         if completion.duration_ms == 0 { turn.started.elapsed().as_millis() as u64 } else { completion.duration_ms };
                 } else {
-                    // A resumed Claude turn spans the foreground result, the
-                    // task wait, and the continuation. Present the wall time.
+                    // A resumed segment's duration was reset when the report
+                    // reopened it, so this is that response's own wall time,
+                    // excluding the idle wait before the report.
                     completion.duration_ms = completion.duration_ms.max(turn.started.elapsed().as_millis() as u64);
                 }
                 // Retain cumulative accounting when this settled turn is
-                // reopened by a process/monitor notification later.
+                // reopened by a background task's report later.
                 turn.pending_completion = Some(completion.clone());
                 let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors } = completion;
                 if (anchors.turn_id.is_some() || anchors.previous_end.is_some())
@@ -10473,7 +10469,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_result_waits_for_background_agents_and_scopes_the_continuation() {
+    async fn claude_background_agent_report_opens_its_own_segment() {
         assert_claude_background_continuation(RuntimeTaskKind::Agent).await;
     }
 
@@ -10581,7 +10577,7 @@ mod tests {
             detail: None,
             provider_type: Some("local_agent".into()),
             parent_id: None,
-            tool_call_id: None,
+            tool_call_id: Some("launch-call".into()),
             provider_thread_id: None,
             model: None,
             effort: None,
@@ -10675,19 +10671,38 @@ mod tests {
             )
             .await
             .unwrap();
-        if kind == RuntimeTaskKind::Agent {
-            assert!(live.turn.lock().await.as_ref().is_some_and(|turn| turn.pending_completion.is_some()));
-            assert!(
-                !store
-                    .events_for_thread(thread.id)
-                    .unwrap()
-                    .iter()
-                    .any(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
-            );
-        } else {
-            assert!(live.turn.lock().await.is_none(), "background services and monitors may outlive the foreground request");
-            assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
-        }
+        // Every background kind settles the foreground response; the report
+        // later opens its own segment instead of folding into this one.
+        assert!(live.turn.lock().await.is_none(), "background work may outlive the foreground request");
+        assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        assert_eq!(
+            store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
+                .count(),
+            1
+        );
+        // An update to the launching call arriving before the report must
+        // never mark the settled turn as working again.
+        orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "launch-call".into(), name: "Agent".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        assert!(
+            !store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnResumed | EventPayload::ToolCallStarted { .. })),
+            "a launching-call update neither resumes the turn nor duplicates the call"
+        );
 
         orchestrator
             .handle_driver_event(
@@ -10698,8 +10713,8 @@ mod tests {
             .await
             .unwrap();
         if kind == RuntimeTaskKind::Agent {
-            // A notification can start another wave of work. Each provisional
-            // result must keep the same parent busy without emitting an alert.
+            // A report can start another wave of work. Each wave is its own
+            // segment: it resumes, settles, and leaves the thread idle.
             for wave in 2..=3 {
                 orchestrator.handle_driver_event(thread.id, &live, DriverEvent::ResponseStarted).await.unwrap();
                 let task = DriverRuntimeTask {
@@ -10746,14 +10761,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Running);
-                assert!(
-                    !store
-                        .events_for_thread(thread.id)
-                        .unwrap()
-                        .iter()
-                        .any(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
-                );
+                assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
             }
         }
         orchestrator.handle_driver_event(thread.id, &live, DriverEvent::ResponseStarted).await.unwrap();
@@ -10761,7 +10769,7 @@ mod tests {
         assert!(!orchestrator.session_parked(thread.id, &live).await.unwrap());
         let resumed =
             store.events_for_thread(thread.id).unwrap().iter().filter(|event| matches!(event.payload, EventPayload::TurnResumed)).count();
-        assert_eq!(resumed, usize::from(kind != RuntimeTaskKind::Agent));
+        assert_eq!(resumed, if kind == RuntimeTaskKind::Agent { 3 } else { 1 });
         assert!(
             orchestrator.send(thread.id, UserMessage::text("continue?")).await.is_err(),
             "manual input must not replace a running continuation"
@@ -10840,19 +10848,27 @@ mod tests {
         let completed = events
             .iter()
             .filter_map(|event| match &event.payload {
-                EventPayload::TurnCompleted { usage, cost_usd, terminal_message_id, .. } => Some((usage, cost_usd, terminal_message_id)),
+                EventPayload::TurnCompleted { usage, cost_usd, duration_ms, terminal_message_id, .. } => {
+                    Some((usage, cost_usd, terminal_message_id, duration_ms))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(completed.len(), if kind == RuntimeTaskKind::Agent { 1 } else { 2 });
+        let segment_count = if kind == RuntimeTaskKind::Agent { 4 } else { 2 };
+        assert_eq!(completed.len(), segment_count);
         let completed = &completed[completed.len() - 1..];
         assert_eq!(completed[0].0.input_tokens, 4);
         assert_eq!(completed[0].0.output_tokens, 6);
         assert!((completed[0].1.unwrap_or_default() - 0.3).abs() < f64::EPSILON);
         assert_eq!(*completed[0].2, Some(message_ids[2]));
+        assert!(*completed[0].3 < 1_000, "the late segment's duration excludes the idle wait, got {}", completed[0].3);
         assert!(live.turn.lock().await.is_none());
         let projected = koko_store::project_transcript(&events);
-        assert_eq!(projected.iter().filter(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })).count(), 1);
+        assert_eq!(
+            projected.iter().filter(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })).count(),
+            segment_count,
+            "each segment keeps its own summary on reload"
+        );
         assert_eq!(projected.iter().filter(|entry| matches!(entry, TranscriptEntry::User { .. })).count(), 1);
         assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
 
@@ -12280,7 +12296,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupt_settles_a_provisional_result_after_tasks_stop() {
+    async fn interrupt_after_a_settled_segment_closes_background_work() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let (live, closes) = fixture.park(&thread, Instant::now()).await;
@@ -12309,32 +12325,28 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(live.turn.lock().await.as_ref().unwrap().pending_completion.is_some());
-        fixture
-            .orchestrator
-            .handle_driver_event(
-                thread.id,
-                &live,
-                DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("tool:task-1", RuntimeTaskStatus::Stopped)),
-            )
-            .await
-            .unwrap();
-        assert!(live.tasks.lock().await.values().all(|task| task.status == RuntimeTaskStatus::Stopped));
-        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Running);
+        // The foreground segment settles with its accounting while the
+        // subagent keeps running in the background.
+        assert!(live.turn.lock().await.is_none());
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         fixture.orchestrator.interrupt_with_grace(thread.id, Duration::from_millis(50)).await.unwrap();
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         let events = fixture.store.events_for_thread(thread.id).unwrap();
-        assert!(events.iter().any(|event| matches!(&event.payload,
-            EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: Some(cost), .. }
+        let terminal: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. }))
+            .collect();
+        assert_eq!(terminal.len(), 1, "exactly one end for the settled segment");
+        assert!(matches!(&terminal[0].payload,
+            EventPayload::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: Some(cost), .. }
             if usage.input_tokens == 42 && (*cost - 0.2).abs() < 1e-10
-        )));
+        ));
         let count = events.len();
         fixture.orchestrator.handle_driver_event(thread.id, &live, DriverEvent::ResponseStarted).await.unwrap();
         fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
         assert_eq!(fixture.store.events_for_thread(thread.id).unwrap().len(), count, "retired output cannot reopen the turn");
     }
-
     #[tokio::test]
     async fn explicit_runtime_task_resume_reactivates_a_completed_agent() {
         let fixture = Fixture::new();

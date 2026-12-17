@@ -97,6 +97,11 @@ export type Block =
       costUsd: number | null
       durationMs: number
       terminalMessageId: string | null
+      /** A late report reopened this settled response as its own segment at
+       * this time; the segment's elapsed time counts from here. Live only:
+       * a reload derives the segment from the work after this end. */
+      resumedAt?: string
+      resumedSeq?: number
       error: string | null
       /** What `error` means (signed out, rate limited, ...), when the daemon could tell. */
       problem?: Problem
@@ -382,7 +387,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
     case "turn_summary":
       return {
         kind: "turn_end",
-        id: `end:${e.turn_id}`,
+        id: `end:${e.turn_id}:${e.seq ?? 0}`,
         turnId: e.turn_id,
         at: e.at,
         seq: e.seq ?? 0,
@@ -425,15 +430,9 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   ) {
     return { ...state, lastSeq: ev.seq }
   }
-  // Older daemons settled the foreground result and emitted later root
-  // output without a turn id. Its terminal id is provisional, not the final
-  // answer. Restrict this repair to those unscoped historical events.
-  if (ev.turn_id == null && (isAssistantEvent(ev) || ev.kind === "tool_call_started") &&
-    (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")) {
-    blocks = blocks.map((block) => block.kind === "turn_end" && block.turnId === turnId && block.terminalMessageId !== null
-      ? { ...block, terminalMessageId: null }
-      : block)
-  }
+  // Output after a settled response (a late background report, scoped or
+  // from an older daemon without a turn id) opens its own segment in
+  // `groupTurns`; the settled response keeps its answer and fold.
   let pendingQuestions = state.pendingQuestions ?? []
   let pending = state.pendingApprovals
   let checkpoints = state.checkpoints
@@ -471,9 +470,19 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       pendingQuestions = pendingQuestions.filter((request) => request.id !== ev.request_id)
       if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
       break
-    case "turn_resumed":
-      blocks = blocks.filter((block) => block.kind !== "turn_end" || block.turnId !== turnId)
+    case "turn_resumed": {
+      // The settled response stays settled; the report opens its own
+      // segment, timed from the resume.
+      let lastEnd = -1
+      blocks.forEach((block, index) => {
+        if (block.kind === "turn_end" && block.turnId === turnId) lastEnd = index
+      })
+      if (lastEnd >= 0) {
+        const end = blocks[lastEnd]!
+        if (end.kind === "turn_end") blocks = replaceAt(blocks, lastEnd, { ...end, resumedAt: at, resumedSeq: ev.seq })
+      }
       break
+    }
     case "turn_started": {
       // A retried user message that was already written, written again
       // under its own id: the new copy supersedes the old one and the
@@ -577,7 +586,12 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
           text: recovered.text, thinking: recovered.thinking ?? "", thinkingComplete: true, complete: true }
         blocks = [...blocks.slice(0, index), block, ...blocks.slice(index)]
       }
-      blocks = blocks.map(block => block.kind === "turn_end" && block.turnId === turnId ? { ...block, terminalMessageId: ev.terminal_message_id } : block)
+      blocks = blocks.map((block, index) =>
+        block.kind === "turn_end" && block.turnId === turnId &&
+          !blocks.slice(index + 1).some((later) => later.kind === "turn_end" && later.turnId === turnId)
+          ? { ...block, terminalMessageId: ev.terminal_message_id }
+          : block,
+      )
       break
     }
     case "tool_call_started":
@@ -676,45 +690,39 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     }
     case "turn_completed":
-      // A turn settles once: a repeated settlement replaces its ending
-      // instead of stacking a second one under the same question.
-      blocks = [
-        ...finishTurn(blocks, turnId).filter((block) => block.kind !== "turn_end" || block.turnId !== turnId),
-        {
-          kind: "turn_end",
-          id: `end:${turnId}`,
-          turnId,
-          at,
-          seq: ev.seq,
-          stopReason: ev.stop_reason,
-          usage: ev.usage,
-          costUsd: ev.cost_usd,
-          durationMs: ev.duration_ms,
-          terminalMessageId: ev.terminal_message_id ?? null,
-          error: null,
-        },
-      ]
+      // Each response segment settles once: a repeated settlement replaces
+      // its ending, while a late report's segment earns its own.
+      blocks = settleSegment(finishTurn(blocks, turnId), {
+        kind: "turn_end",
+        id: `end:${turnId}:${ev.seq}`,
+        turnId,
+        at,
+        seq: ev.seq,
+        stopReason: ev.stop_reason,
+        usage: ev.usage,
+        costUsd: ev.cost_usd,
+        durationMs: ev.duration_ms,
+        terminalMessageId: ev.terminal_message_id ?? null,
+        error: null,
+      })
       blocks = finishIdleCompaction(blocks, turnId, at, ev.stop_reason !== "completed")
       break
     case "turn_failed":
-      // The latest error is the one that shows.
-      blocks = [
-        ...finishTurn(blocks, turnId).filter((block) => block.kind !== "turn_end" || block.turnId !== turnId),
-        {
-          kind: "turn_end",
-          id: `end:${turnId}`,
-          turnId,
-          at,
-          seq: ev.seq,
-          stopReason: "error",
-          usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-          costUsd: null,
-          durationMs: 0,
-          terminalMessageId: null,
-          error: ev.error,
-          ...(ev.problem ? { problem: ev.problem } : {}),
-        },
-      ]
+      // The latest error is the one that shows for its segment.
+      blocks = settleSegment(finishTurn(blocks, turnId), {
+        kind: "turn_end",
+        id: `end:${turnId}:${ev.seq}`,
+        turnId,
+        at,
+        seq: ev.seq,
+        stopReason: "error",
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+        costUsd: null,
+        durationMs: 0,
+        terminalMessageId: null,
+        error: ev.error,
+        ...(ev.problem ? { problem: ev.problem } : {}),
+      })
       blocks = finishIdleCompaction(blocks, turnId, at, true)
       break
     case "subagent_message_updated": {
@@ -1280,6 +1288,41 @@ export function settleIdleCompactions(blocks: Block[]): Block[] {
   })
 }
 
+type TurnEndBlock = Extract<Block, { kind: "turn_end" }>
+
+/** Work that belongs to a response segment, as opposed to lines recorded
+ * after a turn (markers, cards) that stay with the settled segment. */
+function isResponseBlock(block: Block): boolean {
+  return (
+    block.kind === "assistant" ||
+    block.kind === "tool" ||
+    block.kind === "approval" ||
+    block.kind === "image" ||
+    block.kind === "visual" ||
+    block.kind === "browser_open" ||
+    block.kind === "runtime_task" ||
+    block.kind === "user"
+  )
+}
+
+/** Settle one segment: replace the last end only when nothing reopened or
+ * worked after it, else append this segment's own end. */
+function settleSegment(blocks: Block[], end: TurnEndBlock): Block[] {
+  let lastEnd = -1
+  blocks.forEach((block, index) => {
+    if (block.kind === "turn_end" && block.turnId === end.turnId) lastEnd = index
+  })
+  if (lastEnd >= 0) {
+    const previous = blocks[lastEnd]!
+    const reopened = previous.kind === "turn_end" && previous.resumedSeq !== undefined
+    const worked = blocks
+      .slice(lastEnd + 1)
+      .some((block) => block.turnId === end.turnId && isResponseBlock(block))
+    if (!reopened && !worked) return replaceAt(blocks, lastEnd, end)
+  }
+  return [...blocks, end]
+}
+
 function finishTurn(blocks: Block[], turnId: TurnId): Block[] {
   return blocks.map((b) =>
     b.turnId === turnId && (b.kind === "assistant" || b.kind === "tool") && !b.complete ? { ...b, complete: true } : b,
@@ -1301,6 +1344,15 @@ function replaceAt<T>(arr: T[], idx: number, value: T): T[] {
 
 export interface TurnGroup {
   turnId: TurnId
+  /** Identity of this response segment: the turn id for its first response,
+   * `turnId@seq` for a late report's segment. Row state and fold expansion
+   * key on this; daemon operations keep using `turnId`. */
+  key: string
+  /** When this segment started: the prompt, or the late report that reopened
+   * the turn. Elapsed time counts from here, never across the idle wait. */
+  startedAt: string
+  /** A late report's segment of an already settled turn. */
+  continuation: boolean
   user: Extract<Block, { kind: "user" }> | null
   /** Tool calls, thinking, notices and intermediate assistant text, in order. */
   images: Extract<Block, { kind: "image" }>[]
@@ -1610,7 +1662,7 @@ function joinHiddenSplits(work: Block[]): Block[] {
 /** Keep unchanged turns referentially stable while another turn streams.
  * Each transcript owns its cache; rewinds and thread switches release old entries. */
 export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
-  type Entry = { blocks: Block[]; group: TurnGroup; groupIndex: number }
+  type Entry = { blocks: Block[]; groups: TurnGroup[] }
   let cache = new Map<TurnId, Entry>()
   let previousBlocks: Block[] | null = null
   let previousGroups: TurnGroup[] = []
@@ -1629,13 +1681,12 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       let entry: Entry
       if (previous && previous.blocks.length === turnBlocks.length &&
         turnBlocks.every((block, index) => block === previous.blocks[index])) {
-        previous.groupIndex = groups.length
         entry = previous
       } else {
-        entry = { blocks: turnBlocks, group: groupTurns(turnBlocks)[0]!, groupIndex: groups.length }
+        entry = { blocks: turnBlocks, groups: groupTurns(turnBlocks) }
       }
       next.set(turnId, entry)
-      groups.push(entry.group)
+      groups.push(...entry.groups)
     }
     // Discarded and rewound are cross-turn facts (a revert on an earlier turn discards this one), so the
     // per-turn grouping above cannot see them. Recompute over every block; a cached group whose flags flip
@@ -1647,8 +1698,10 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       const rewoundFlag = rewound.has(group.turnId)
       if (group.discarded === discardedFlag && group.rewound === rewoundFlag) return
       const entry = next.get(group.turnId)!
-      entry.group = { ...group, discarded: discardedFlag, rewound: rewoundFlag }
-      groups[index] = entry.group
+      const updated = { ...group, discarded: discardedFlag, rewound: rewoundFlag }
+      const at = entry.groups.findIndex((candidate) => candidate.key === group.key)
+      if (at >= 0) entry.groups[at] = updated
+      groups[index] = updated
     })
     cache = next
     previousBlocks = blocks
@@ -1678,14 +1731,16 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       const after = blocks[changedIndex]!
       const entry = before.turnId === after.turnId ? cache.get(after.turnId) : undefined
       const turnIndex = entry?.blocks.indexOf(before) ?? -1
-      const workIndex = entry?.group.running ? entry.group.work.indexOf(before) : -1
-      if (entry && turnIndex !== -1 && workIndex !== -1 && before.kind === after.kind) {
+      const segmentIndex = entry?.groups.findIndex((group) => group.running && group.work.includes(before)) ?? -1
+      const segment = segmentIndex >= 0 ? entry!.groups[segmentIndex]! : undefined
+      const workIndex = segment ? segment.work.indexOf(before) : -1
+      if (entry && segment && turnIndex !== -1 && workIndex !== -1 && before.kind === after.kind) {
         // `entry.blocks` is private cache state. Updating it in place avoids a
         // second large pointer array; exposed group arrays remain immutable.
         entry.blocks[turnIndex] = after
-        const work = entry.group.work.slice()
+        const work = segment.work.slice()
         work[workIndex] = after
-        const group = { ...entry.group, work }
+        const group = { ...segment, work }
         if (after.kind === "approval") {
           const approvalIndex = group.approvals.indexOf(before as Extract<Block, { kind: "approval" }>)
           if (approvalIndex !== -1) {
@@ -1694,9 +1749,9 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
           }
         }
         Object.assign(group, liveTailIds(work))
-        entry.group = group
+        entry.groups[segmentIndex] = group
         const groups = previousGroups.slice()
-        groups[entry.groupIndex] = group
+        groups[previousGroups.indexOf(segment)] = group
         previousBlocks = blocks
         previousGroups = groups
         return groups
@@ -1789,19 +1844,51 @@ export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
 
 export function groupTurns(blocks: Block[]): TurnGroup[] {
   const groups: TurnGroup[] = []
-  const byId = new Map<string, TurnGroup>()
-  const get = (turnId: TurnId) => {
-    let g = byId.get(turnId)
-    if (!g) {
-      g = { turnId, user: null, images: [], work: [], answer: null, liveTextId: null, liveThinkingId: null, approvals: [], end: null, reverted: null, discarded: false, rewound: false, running: false }
-      byId.set(turnId, g)
-      groups.push(g)
+  const currentByTurn = new Map<TurnId, TurnGroup>()
+  const segmentsByTurn = new Map<TurnId, number>()
+  const newSegment = (turnId: TurnId, first: Block | null, startedAt: string, keySeq: number): TurnGroup => {
+    const segment = segmentsByTurn.get(turnId) ?? 0
+    segmentsByTurn.set(turnId, segment + 1)
+    const g: TurnGroup = {
+      turnId,
+      key: segment === 0 ? turnId : `${turnId}@${keySeq}`,
+      startedAt: startedAt || first?.at || "",
+      continuation: segment > 0,
+      user: null,
+      images: [],
+      work: [],
+      answer: null,
+      liveTextId: null,
+      liveThinkingId: null,
+      approvals: [],
+      end: null,
+      reverted: null,
+      discarded: false,
+      rewound: false,
+      running: false,
     }
+    currentByTurn.set(turnId, g)
+    groups.push(g)
     return g
+  }
+  // Work after a settled segment is a late report's own response, with its
+  // own fold and elapsed time. Lines recorded after a turn (markers, cards)
+  // stay with the settled segment unless a resume already reopened it.
+  const get = (b: Block): TurnGroup => {
+    const current = currentByTurn.get(b.turnId)
+    if (!current) return newSegment(b.turnId, b, b.at, b.seq)
+    if (current.end && b.seq > current.end.seq) {
+      const resumedSeq = current.end.resumedSeq
+      const afterResume = resumedSeq !== undefined && b.seq > resumedSeq
+      if (isResponseBlock(b) || b.kind === "turn_end" || (afterResume && b.kind === "notice")) {
+        return newSegment(b.turnId, b, current.end.resumedAt ?? b.at, resumedSeq ?? b.seq)
+      }
+    }
+    return current
   }
   for (const b of blocks) {
     if (b.kind === "assistant" && b.complete && !b.text.trim() && !b.thinking.trim()) continue
-    const g = get(b.turnId)
+    const g = get(b)
     if (b.kind === "tool" && b.mcpApp && b.origin.kind === "root") {
       (g.apps ??= []).push(b)
       continue
@@ -1846,12 +1933,22 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
         g.work.push(b)
     }
   }
+  // A resume with no work yet still opens the segment, so its working header
+  // counts from the report instead of the original prompt.
+  for (const current of [...currentByTurn.values()]) {
+    if (!current.end?.resumedAt) continue
+    const at = groups.indexOf(current)
+    const g = newSegment(current.turnId, null, current.end.resumedAt, current.end.resumedSeq ?? current.end.seq)
+    groups.splice(groups.indexOf(g), 1)
+    groups.splice(at + 1, 0, g)
+  }
   const discarded = discardedTurnIds(blocks)
   const rewound = rewoundTurnIds(blocks)
   for (const g of groups) {
     g.discarded = discarded.has(g.turnId)
     g.rewound = rewound.has(g.turnId)
-    g.running = !g.end && !!g.user
+    if (g.user) g.startedAt = g.user.at
+    g.running = !g.end && (!!g.user || g.continuation)
     // Explicit assistant image messages belong with the delivered response.
     // While running they stay in sequence; tool-result screenshots never enter
     // this gallery and remain inside their originating tool.

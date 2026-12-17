@@ -80,7 +80,7 @@ const OVERLAY_GAP = 64
 const OVERLAY_FALLBACK = 128
 /** Older pages loaded in a row while the reader stays at the top (`loadFromTop`). */
 const TOP_CHAIN = 8
-const turnKey = (group: TurnGroup, index: number) => group.turnId || group.user?.id || `turn-${index}`
+const turnKey = (group: TurnGroup, index: number) => group.key || group.turnId || group.user?.id || `turn-${index}`
 /** An optimistic send (`composer/pending.ts`) renders as turn `pending:<message id>`; the daemon's turn for that message
  * keeps the pending row's key, so the row stays mounted (no remount, jump or replayed entrance) when the real id arrives. */
 function keyTurns(aliases: Map<string, string>) {
@@ -416,7 +416,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           }
         }
       }
-      result.push({ key: `${key}:footer`, turn, estimate: 35, node: <Row><TurnFooter group={turn} threadId={threadId!} isLast={i === turns.length - 1} /></Row> })
+      result.push({ key: `${key}:footer`, turn, estimate: 35, node: <Row><TurnFooter group={turn} threadId={threadId!} isLast={i === turns.length - 1} lastOfTurn={turns[i + 1]?.turnId !== turn.turnId} /></Row> })
       // Context refreshes (Coordinator): each is its own row after the turn it followed, settling in place.
       for (const block of turn.work) if (block.kind === 'rotation') result.push({ key: `${key}:${block.id}`, turn, estimate: 34, node: <Row><RotationRow block={block} threadId={threadId!} /></Row> })
       // Account switches and waits, likewise one row each after the turn.

@@ -567,21 +567,8 @@ fn apply_transcript_event(
         {
             continue;
         }
-        if turn_id.is_none()
-            && matches!(&ev.payload,
-            EventPayload::AssistantTextDelta { origin, .. }
-            | EventPayload::AssistantThinkingDelta { origin, .. }
-            | EventPayload::AssistantMessageCompleted { origin, .. }
-            | EventPayload::ToolCallStarted { origin, .. } if origin.is_root())
-        {
-            for entry in out.iter_mut() {
-                if let TranscriptEntry::TurnSummary { turn_id, terminal_message_id, .. } = entry
-                    && Some(*turn_id) == last_turn_id_value
-                {
-                    *terminal_message_id = None;
-                }
-            }
-        }
+        // Output after a settled segment is a late report's own segment;
+        // the settled summary keeps its terminal answer.
         match &ev.payload {
             EventPayload::TurnStarted { message_id, message, .. } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -637,7 +624,9 @@ fn apply_transcript_event(
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 unscoped_assistant_message_value = None;
-                out.retain(|entry| !matches!(entry, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id));
+                // The settled response keeps its summary: the report opens
+                // its own segment after it, with elapsed time from here.
+                turn_started_at.insert(turn_id, ev.at);
             }
             EventPayload::ImageReceived { id, origin, source, media } => {
                 if let Some(turn_id) = turn_id.filter(|_| origin.is_root())
@@ -875,9 +864,10 @@ fn apply_transcript_event(
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
-                // A turn settles once in the transcript: a repeated
-                // settlement replaces its summary instead of stacking a
-                // second ending under the same question.
+                // Each response segment settles once: a repeated settlement
+                // with no work since the last one replaces its summary,
+                // while work after a settlement (a late report's segment)
+                // earns its own summary and fold.
                 let summary = TranscriptEntry::TurnSummary {
                     turn_id,
                     seq: ev.seq,
@@ -890,10 +880,7 @@ fn apply_transcript_event(
                     error: None,
                     problem: None,
                 };
-                match out.iter_mut().find(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id)) {
-                    Some(existing) => *existing = summary,
-                    None => out.push(summary),
-                }
+                settle_summary(out, turn_id, summary);
             }
             EventPayload::TurnFailed { error, problem } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -901,7 +888,7 @@ fn apply_transcript_event(
                 mark_turn_complete(out, turn_id, lookup);
                 let duration_ms = turn_started_at.get(&turn_id).map(|s| (ev.at - *s).num_milliseconds().max(0) as u64).unwrap_or(0);
                 // The latest error is the one that shows: a repeated
-                // failure of the same turn replaces its summary.
+                // failure with no work since replaces its segment summary.
                 let summary = TranscriptEntry::TurnSummary {
                     turn_id,
                     seq: ev.seq,
@@ -914,10 +901,7 @@ fn apply_transcript_event(
                     error: Some(error.clone()),
                     problem: problem.clone(),
                 };
-                match out.iter_mut().find(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id)) {
-                    Some(existing) => *existing = summary,
-                    None => out.push(summary),
-                }
+                settle_summary(out, turn_id, summary);
             }
             EventPayload::ApprovalRequested { approval } | EventPayload::UserInputRequested { approval } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -1429,6 +1413,33 @@ fn reconcile_assistant_field(out: &mut [TranscriptEntry], indices: &[usize], can
             }
         }
     }
+}
+
+/// Append a segment's summary, replacing the previous one only when no
+/// response work landed after it (a repeated settlement of the same segment).
+fn settle_summary(out: &mut Vec<TranscriptEntry>, turn_id: TurnId, summary: TranscriptEntry) {
+    let last_summary = out.iter().rposition(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id));
+    if let Some(index) = last_summary {
+        let work_since = out[index + 1..].iter().any(|row| {
+            matches!(
+                row,
+                TranscriptEntry::Assistant { turn_id: id, .. }
+                    | TranscriptEntry::ToolCall { turn_id: id, .. }
+                    | TranscriptEntry::Approval { turn_id: id, .. }
+                    | TranscriptEntry::Image { turn_id: id, .. }
+                    | TranscriptEntry::Visual { turn_id: id, .. }
+                    | TranscriptEntry::BrowserOpen { turn_id: id, .. }
+                    | TranscriptEntry::RuntimeTask { turn_id: id, .. }
+                    | TranscriptEntry::User { turn_id: id, .. }
+                    if *id == turn_id
+            )
+        });
+        if !work_since {
+            out[index] = summary;
+            return;
+        }
+    }
+    out.push(summary);
 }
 
 fn mark_turn_complete(out: &mut [TranscriptEntry], turn: TurnId, lookup: &TranscriptLookup) {
@@ -2097,11 +2108,15 @@ mod tests {
     }
 
     #[test]
-    fn resumed_process_has_one_summary_and_preserves_tools_on_reload() {
+    fn resumed_process_keeps_each_segment_summary_and_preserves_tools_on_reload() {
         let events: Vec<ThreadEvent> =
             serde_json::from_str(include_str!("../../../fixtures/transcript/claude-process-resumed.json")).unwrap();
         let live = project_transcript(&events[..6]);
-        assert!(!live.iter().any(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })));
+        assert_eq!(
+            live.iter().filter(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })).count(),
+            1,
+            "the settled segment keeps its summary while the report segment runs"
+        );
         let rows = project_transcript(&events);
         assert_eq!(rows.iter().filter(|entry| matches!(entry, TranscriptEntry::User { .. })).count(), 1);
         assert_eq!(rows.iter().filter(|entry| matches!(entry, TranscriptEntry::ToolCall { .. })).count(), 1);
@@ -2112,13 +2127,13 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].0.input_tokens, 3);
-        assert_eq!(*summaries[0].1, Some(Uuid::parse_str("00000000-0000-0000-0000-000000000015").unwrap()));
+        assert_eq!(summaries.len(), 2, "each response segment keeps its own summary and fold");
+        assert_eq!(summaries[1].0.input_tokens, 3);
+        assert_eq!(*summaries[1].1, Some(Uuid::parse_str("00000000-0000-0000-0000-000000000015").unwrap()));
 
         // Older daemon shape: no resume/final completion event, and orphaned
-        // follow-up tools/text. Reload must retain those tools and stop pinning
-        // the obsolete foreground answer.
+        // follow-up tools/text. Reload retains those tools after the settled
+        // segment, which keeps its own answer.
         let historical = events[..11]
             .iter()
             .filter(|event| !matches!(event.payload, EventPayload::TurnResumed))
@@ -2132,7 +2147,7 @@ mod tests {
             .collect::<Vec<_>>();
         let rows = project_transcript(&historical);
         assert_eq!(rows.iter().filter(|entry| matches!(entry, TranscriptEntry::ToolCall { .. })).count(), 1);
-        assert!(rows.iter().any(|entry| matches!(entry, TranscriptEntry::TurnSummary { terminal_message_id: None, .. })));
+        assert!(rows.iter().any(|entry| matches!(entry, TranscriptEntry::TurnSummary { terminal_message_id: Some(_), .. })));
     }
 
     #[test]

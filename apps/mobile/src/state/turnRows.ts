@@ -179,9 +179,11 @@ export function createTurnRows(threadId: string) {
       { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; gap: string; rows: TurnRow[] }
     >();
     const result: TurnRow[] = [];
-    for (const grouped of groupTurns(blocks)) {
-      const expanded = turnKeys(grouped.turnId, expandedTurns);
-      const previous = cache.get(grouped.turnId);
+    const groups = groupTurns(blocks);
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const grouped = groups[groupIndex]!;
+      const expanded = turnKeys(grouped.key, expandedTurns);
+      const previous = cache.get(grouped.key);
       const gapKey = openingGap && openingGap.turn_id === grouped.turnId ? `${openingGap.after_seq}:${openingGap.before_seq}:${openingGap.skipped_rows}` : "";
       if (
         grouped.end &&
@@ -190,15 +192,15 @@ export function createTurnRows(threadId: string) {
         previous.gap === gapKey &&
         sameKeys(previous.expanded, expanded)
       ) {
-        next.set(grouped.turnId, previous);
+        next.set(grouped.key, previous);
         result.push(...previous.rows);
         continue;
       }
       // Koko's compaction of an idle thread is one row: no message, work or footer of its own.
       const idle = grouped.work.find((block) => block.kind === "idle_compaction");
       if (idle) {
-        const rows: TurnRow[] = [{ kind: "block", key: `${grouped.turnId}:${idle.kind}:${idle.id}`, block: idle, nested: false, thinking: false }];
-        next.set(grouped.turnId, { group: grouped, expanded, density, gap: gapKey, rows });
+        const rows: TurnRow[] = [{ kind: "block", key: `${grouped.key}:${idle.kind}:${idle.id}`, block: idle, nested: false, thinking: false }];
+        next.set(grouped.key, { group: grouped, expanded, density, gap: gapKey, rows });
         result.push(...rows);
         continue;
       }
@@ -233,7 +235,7 @@ export function createTurnRows(threadId: string) {
         !empty(block) &&
         rows.push({
           kind: "block",
-          key: `${group.turnId}:${block.kind}:${block.id}`,
+          key: `${group.key}:${block.kind}:${block.id}`,
           block,
           nested,
           thinking: block.id === group.liveThinkingId,
@@ -250,7 +252,7 @@ export function createTurnRows(threadId: string) {
         .filter((block) => !block.task.tool_call_id || !runningCalls.has(block.task.tool_call_id));
       const addProcesses = () => {
         if (processes.length)
-          rows.push({ kind: "processes", key: `${group.turnId}:processes`, threadId, tasks: processes.map((block) => block.task) });
+          rows.push({ kind: "processes", key: `${group.key}:processes`, threadId, tasks: processes.map((block) => block.task) });
       };
       // A launch tool whose agent task is in the turn: the task's row stands for it.
       const taskCalls = new Set(
@@ -266,14 +268,14 @@ export function createTurnRows(threadId: string) {
         if (launches.length < 2) return add(block);
         if (groupShown) return;
         groupShown = true;
-        const key = `${group.turnId}:agents`;
+        const key = `${group.key}:agents`;
         const open = expandedTurns.has(key);
         rows.push({ kind: "agents", key, turnId: key, threadId, launches, expanded: open });
         if (open) launches.forEach((launch) => add(launch, true));
       };
       if (group.user) add(group.user);
       if (gapKey && openingGap)
-        rows.push({ kind: "gap", key: `${group.turnId}:gap`, turnId: group.turnId, skippedRows: openingGap.skipped_rows });
+        rows.push({ kind: "gap", key: `${group.key}:gap`, turnId: group.turnId, skippedRows: openingGap.skipped_rows });
       // A paginated running turn may not have its user message loaded yet.
       // Settled steps fold into groups in place; narration and unfinished work stay visible.
       if (!group.end) {
@@ -282,7 +284,7 @@ export function createTurnRows(threadId: string) {
           const steps = run.filter((block) => block.kind !== "assistant");
           if (steps.length < 2) run.forEach((block) => add(block));
           else {
-            const key = `${group.turnId}:run:${run[0]!.id}`;
+            const key = `${group.key}:run:${run[0]!.id}`;
             const open = expandedTurns.has(key);
             const summary = runSummary(run);
             rows.push({ kind: "work", key, turnId: key, label: summary.label, failed: summary.failed, expanded: open });
@@ -324,13 +326,13 @@ export function createTurnRows(threadId: string) {
           const summary = runSummary(work);
           rows.push({
             kind: "work",
-            key: `${group.turnId}:work`,
-            turnId: group.turnId,
+            key: `${group.key}:work`,
+            turnId: group.key,
             label: settledLabel(work, group.end.durationMs),
             failed: summary.failed,
-            expanded: expandedTurns.has(group.turnId),
+            expanded: expandedTurns.has(group.key),
           });
-          if (expandedTurns.has(group.turnId)) work.forEach((block) => add(block, true));
+          if (expandedTurns.has(group.key)) work.forEach((block) => add(block, true));
         }
         addProcesses();
         group.visuals?.forEach((block) => add(block));
@@ -338,8 +340,9 @@ export function createTurnRows(threadId: string) {
         group.pages?.forEach((block) => add(block));
         group.images.forEach((block) => add(block));
         if (group.answer) add(group.answer);
-        if (group.work.some(edits))
-          rows.push({ kind: "files", key: `${group.turnId}:files`, threadId, turnId: group.turnId });
+        // The edited-files card acts on the whole turn: once, under its last segment.
+        if (groups[groupIndex + 1]?.turnId !== group.turnId && groups.some((segment) => segment.turnId === group.turnId && segment.work.some(edits)))
+          rows.push({ kind: "files", key: `${group.key}:files`, threadId, turnId: group.turnId });
         add(group.end);
       }
       if (group.reverted) add(group.reverted);
@@ -350,7 +353,7 @@ export function createTurnRows(threadId: string) {
       rotations.forEach((block) => add(block));
       // `/clear` ("New session") and model/effort changes: lines between this turn and the next.
       group.markers?.forEach((block) => add(block));
-      next.set(group.turnId, { group: grouped, expanded, density, gap: gapKey, rows });
+      next.set(group.key, { group: grouped, expanded, density, gap: gapKey, rows });
       result.push(...rows);
     }
     cache = next;

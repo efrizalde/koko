@@ -1495,6 +1495,21 @@ impl Orchestrator {
     }
 
     async fn delegation_finish_turn(&self, thread_id: ThreadId, turn_id: TurnId, outcome: TurnOutcome) -> Result<()> {
+        // A response can settle while a native subagent it launched is still
+        // running; its report reopens the turn as its own segment. The
+        // delegation (and any question this turn consumed) reports only when
+        // that segment settles, never with the holding text.
+        let agents_still_running = self
+            .inner
+            .store
+            .runtime_tasks_for_thread(thread_id)
+            .map(|tasks| {
+                tasks.iter().any(|task| task.origin_turn_id == turn_id && task.kind == RuntimeTaskKind::Agent && task.status.is_active())
+            })
+            .unwrap_or(false);
+        if agents_still_running {
+            return Ok(());
+        }
         // Answer questions this turn consumed before the delegation settles, so a
         // child's reply to its parent can tell it apart from the batched result.
         self.messaging_turn_finished(thread_id, turn_id, &outcome).await;
