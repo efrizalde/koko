@@ -22,8 +22,10 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { useControls } from '../kit/controls.ts'
 import { raisedFill, useGlass } from '../platform/glass.ts'
 import { T } from './glyphs.ts'
+import { useAssetSource } from './assetSource.ts'
+import { ImageViewer } from '../motion/ImageMorph.tsx'
 import { ResponseImage } from './images.tsx'
-import { mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
+import { assetPath, mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
 import { formatDurationMs, isAudioAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
@@ -42,7 +44,7 @@ import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { isMessagePinned } from '../../../../packages/koko-client/src/messagePins.ts'
 import { N } from '../nav/glyphs.ts'
-import { inlinePasteIds, TokenText, tokenSegments } from './InlineTokens.tsx'
+import { inlinePreviews, TokenText, tokenSegments } from './InlineTokens.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { scheduleCaptionLabel, scheduleRow } from '../../../../packages/koko-client/src/scheduledPrompt.ts'
@@ -160,7 +162,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
     if (text.length > 70 || text.includes('\n') || !/`[^`]+`/.test(text)) return null
     return text.split(/(`[^`]+`)/).filter(Boolean).map((seg) => seg.length > 2 && seg.startsWith('`') && seg.endsWith('`') ? { code: true, text: seg.slice(1, -1) } : { code: false, text: seg })
   }, [text])
-  const tokens = useMemo(() => tokenSegments(parts), [parts])
+  const [previewImage, setPreviewImage] = useState<ContentPart | null>(null)
+  const tokens = useMemo(() => tokenSegments(parts, setPreviewImage), [parts])
   const plainText = useMemo(() => parts.map((p) => (p.type === 'text' ? p.text : '')).join(''), [parts])
   // A sent file quote (#411) renders as a highlighted excerpt under its file/range header, not raw fence text.
   const fileQuotes = useMemo(() => splitFileQuotes(text), [text])
@@ -186,8 +189,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   if (inbound) return <InboundMessage part={inbound} at={at} />
   if (results) return <DelegatedResults items={results} at={at} />
   // Keep the file reachable when a quote replaces the inline token renderer.
-  const inlinePastes = inlinePasteIds(hasFileQuote ? null : tokens)
-  const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => p.type === 'image' || p.type === 'media' || (p.type === 'attachment' && !inlinePastes.has(p.asset_id)))
+  const inline = inlinePreviews(hasFileQuote ? null : tokens)
+  const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => !inline.images.has(p) && (p.type === 'image' || p.type === 'media' || (p.type === 'attachment' && !inline.files.has(p.asset_id))))
   const bubbleFill = raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
   const shut = !expanded
   const openSchedule = () => {
@@ -243,7 +246,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
             style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT, marginBottom: -FOOTER_HEIGHT }}
           >
             {files.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
                 {files.map((p, i) => flight ? (
                   // Only on the flight's row: a box per file, so its rect can be reported (the structure never changes after mount).
                   <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type !== 'attachment' || p.media_type.startsWith('image/') ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
@@ -386,10 +389,30 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
           </div>
         </Rise>
       )}
+      {previewImage && <ChipImagePreview part={previewImage} close={() => setPreviewImage(null)} />}
       {textPreview && <AttachmentTextPreview assetId={textPreview.assetId} name={textPreview.name} size={textPreview.size} onClose={() => setTextPreview(null)} />}
     </div>
   )
 })
+
+function ChipImagePreview({ part, close }: { part: ContentPart; close: () => void }) {
+  if (part.type === 'image') return <ImageViewer testId="image-lightbox" src={partImageSource(part)} label="Attached image" from={null} source={() => null} onClose={close} />
+  const path = part.type === 'attachment' ? '/assets/' + encodeURIComponent(part.asset_id) : part.type === 'media' ? assetPath(mediaSource(part.media)) : null
+  return path ? <AssetPreview key={path} path={path} label={part.type === 'attachment' ? part.name : 'Attached image'} close={close} /> : null
+}
+
+function AssetPreview({ path, label, close }: { path: string; label: string; close: () => void }) {
+  const image = useAssetSource(path)
+  const [full, setFull] = useState<string | null>(null)
+  useEffect(() => {
+    if (!image.source) return
+    let active = true
+    void image.loadFull().then(src => { if (active) setFull(src) })
+    return () => { active = false }
+  }, [image.source])
+  if (!image.source) return <Button variant="ghost" size="sm" onClick={close}>{image.failed ? 'Image unavailable · Dismiss' : 'Loading image… Cancel'}</Button>
+  return <ImageViewer testId="image-lightbox" src={full ?? image.source} label={label} from={null} source={() => null} onClose={close} />
+}
 
 /** A non-image attachment above the bubble. A text attachment's chip opens its text preview. */
 function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: string; assetId?: string; onPreview?: () => void; durationMs?: number | null; audio?: boolean }) {

@@ -19,6 +19,7 @@ import {
 } from '../../../../packages/koko-client/src/threadReferences.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ContentPart, SkillInfo } from '../../../../packages/koko-client/src/types.ts'
+import { trailingAttachmentLabel } from './attached.ts'
 import type { DraftReferences } from './Completion.tsx'
 
 /** `DraftReferences` in a form storage can hold (the stash writes it out). */
@@ -59,9 +60,10 @@ export interface AttachmentSeed {
 }
 
 /** Image bytes a sent prompt carried inline (or in the media store): they upload again when the draft loads. */
-export type ImageSeed =
+export type ImageSeed = { label?: string } & (
   | { kind: 'image'; media_type: string; data: string }
   | { kind: 'media'; hash: string; mime: string; size: number }
+)
 
 export interface PromptDraft {
   text: string
@@ -80,7 +82,7 @@ const pickedSkill = (name: string, path: string): [string, SkillInfo] => [
 function attachmentTokens(text: string): string[] {
   const seen: string[] = []
   const fences = fencedCodeRanges(text)
-  const pattern = /(^|[\s([{"'“‘])@((?:image|file|pasted)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g
+  const pattern = /(^|[\s([{"'“‘])@((?:image|file|audio|pasted)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text))) {
     const start = match.index + match[1]!.length
@@ -102,9 +104,16 @@ function attachmentTokens(text: string): string[] {
 export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
   const references = emptyReferences()
   const seeds: Omit<AttachmentSeed, 'label'>[] = []
+  // A stored image may have been converted to inline bytes or a media part.
+  // Its preceding token still owns the label even when images were reordered.
+  const labels = new Map<string, string>()
+  const imageLabels = new Set<string>()
   const images: ImageSeed[] = []
   let text = ''
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
+    const previous = parts[index - 1]
+    const token = previous?.type === 'text' && ['attachment', 'image', 'media'].includes(part.type) ? trailingAttachmentLabel(previous.text) : undefined
+    const imageLabel = token?.startsWith('image') && !imageLabels.has(token) ? token : undefined
     switch (part.type) {
       case 'text':
         text += part.text
@@ -145,24 +154,30 @@ export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
         break
       }
       case 'attachment':
+        if (token && !labels.has(part.asset_id) && ![...labels.values()].includes(token)) {
+          const prefix = part.media_type.startsWith('image/') ? 'image' : part.media_type.startsWith('audio/') ? 'audio' : 'file'
+          if (token.startsWith(prefix) || (prefix === 'file' && token.startsWith('pasted') && part.name.startsWith('pasted-text'))) labels.set(part.asset_id, token)
+        }
         if (!seeds.some((s) => s.asset_id === part.asset_id)) seeds.push({ asset_id: part.asset_id, name: part.name, media_type: part.media_type, size: part.size })
         break
       case 'image':
-        images.push({ kind: 'image', media_type: part.media_type, data: part.data })
+        if (imageLabel) imageLabels.add(imageLabel)
+        images.push({ ...(imageLabel ? { label: imageLabel } : {}), kind: 'image', media_type: part.media_type, data: part.data })
         break
       case 'media':
-        images.push({ kind: 'media', hash: part.media.hash, mime: part.media.mime, size: part.media.size })
+        if (imageLabel) imageLabels.add(imageLabel)
+        images.push({ ...(imageLabel ? { label: imageLabel } : {}), kind: 'media', hash: part.media.hash, mime: part.media.mime, size: part.media.size })
         break
       default:
         break
     }
   }
   const tokens = attachmentTokens(text)
-  const taken = new Set<string>()
+  const taken = new Set([...imageLabels, ...labels.values()])
   const attachments: AttachmentSeed[] = seeds.map((seed) => {
     const kind = seed.media_type.startsWith('image/') ? 'image' : seed.media_type.startsWith('audio/') ? 'audio' : 'file'
     const prefixes = kind === 'file' && seed.name.startsWith('pasted-text') ? ['pasted', 'file'] : [kind]
-    const token = tokens.find((t) => prefixes.some((prefix) => t.startsWith(prefix)) && !taken.has(t))
+    const token = labels.get(seed.asset_id) ?? tokens.find((t) => prefixes.some((prefix) => t.startsWith(prefix)) && !taken.has(t))
     const label = token ?? nextAttachmentLabel(seed.media_type, taken)
     taken.add(label)
     return { ...seed, label }

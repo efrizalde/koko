@@ -77,3 +77,16 @@ test('short edits inside large existing text return null without false negatives
   expect(scan(large, `${large}x`)).toBeNull()
   expect(scan(large, `${large}${'y'.repeat(LARGE_PASTE_BYTES)}`)?.bytes).toBe(LARGE_PASTE_BYTES)
 })
+
+test('undo after earlier edits finds the right paste, including repeated mentions', () => {
+  const prefix = 'a'.repeat(80) + ' '
+  const paste = scan(prefix, prefix + big)!
+  const { edit } = withPasteToken(prefix + big, paste, '@pasted1')
+  expect(restorePastedText('@pasted10 @pasted1 and @pasted1', paste, edit)).toBe('@pasted10 ' + big + ' and ' + big)
+  expect(restorePastedText('@pasted2 @pasted1', paste, edit)).toBe('@pasted2 ' + big)
+})
+
+test('a long paste inside a code fence stays literal', () => {
+  expect(scan('~~~\n\n~~~', '~~~\n' + big + '\n~~~')).toBeNull()
+  expect(scan('~~~\n', '~~~\n' + big)).toBeNull()
+})

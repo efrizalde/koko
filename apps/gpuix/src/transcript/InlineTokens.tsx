@@ -17,6 +17,8 @@ import { createComposerThreadReference } from '../../../../packages/koko-client/
 import { parseKokoMention } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { trailingAttachmentLabel } from '../composer/attached.ts'
+import { tokenText } from '../composer/token-text.ts'
 import { pasteInk, tokenIcon } from '../composer/token-icons.ts'
 import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
@@ -43,18 +45,21 @@ function openReview(url: string, event?: Press) {
 }
 
 type AttachmentPreview = { assetId: string; name: string; size: number }
-type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; attachment?: AttachmentPreview }
-export function inlinePasteIds(segments: readonly Segment[] | null) {
-  const ids = new Set<string>()
+type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; imagePart?: ContentPart; attachment?: AttachmentPreview }
+/** Hide a standalone tile only when its chip can open the same preview. */
+export function inlinePreviews(segments: readonly Segment[] | null) {
+  const images = new Set<ContentPart>(), files = new Set<string>()
   for (const segment of segments ?? []) {
-    if ('token' in segment && segment.attachment && segment.token.startsWith('@pasted')) ids.add(segment.attachment.assetId)
+    if (!('token' in segment)) continue
+    if (segment.imagePart) images.add(segment.imagePart)
+    if (segment.attachment) files.add(segment.attachment.assetId)
   }
-  return ids
+  return { images, files }
 }
 
 const WORD_LIMIT = 400
 /** The sentence as text and token segments, as `UserBubble` builds it; null when there is no token to draw. */
-export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
+export function tokenSegments(parts: readonly ContentPart[], openImage?: (part: ContentPart) => void): Segment[] | null {
   const segments: Segment[] = []
   let text = ''
   let any = false
@@ -71,18 +76,40 @@ export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
     if (start < text.length) segments.push({ text: text.slice(start) })
     text = ''
   }
+  // The wire places each asset once. Later mentions reuse that first binding.
+  const bound = new Map<string, Extract<Segment, { token: string }>>()
   for (const part of parts) {
-    if (part.type === 'text') { text += part.text; continue }
+    if (part.type === 'text') {
+      if (!bound.size || !part.text.includes('@')) { text += part.text; continue }
+      const { spans } = tokenText(part.text, [...bound.values()])
+      let at = 0
+      for (const span of spans) {
+        text += part.text.slice(at, span.sourceStart)
+        flush()
+        segments.push(bound.get(span.token)!)
+        at = span.sourceEnd
+      }
+      text += part.text.slice(at)
+      continue
+    }
     if (part.type === 'attachment' || part.type === 'image' || part.type === 'media') {
-      // The composer places a mentioned file right after its `@image1` / `@pasted1`.
-      const match = /(?:^|\s)(@(?:image|file|pasted)\d+)$/.exec(text)
-      if (match) {
-        const label = match[1]!, start = text.length - label.length
-        text = text.slice(0, start); flush()
+      const label = trailingAttachmentLabel(text)
+      if (label) {
+        const token = '@' + label
+        const prefix = label.replace(/\d+$/, '')
+        const image = part.type !== 'attachment' || part.media_type.startsWith('image/')
+        if (image !== (prefix === 'image')) continue
         const attachment = part.type === 'attachment' && isTextAttachment(part.name, part.media_type)
           ? { assetId: part.asset_id, name: part.name, size: part.size }
           : undefined
-        segments.push({ token: label, kind: 'attachment', label: label.slice(1), ...(attachment ? { attachment } : {}) }); any = true
+        if (prefix === 'pasted' && !attachment) continue
+        text = text.slice(0, -token.length)
+        flush()
+        const segment = { token, kind: 'attachment' as const, label, ...(attachment ? { attachment } : {}),
+          ...(image && openImage ? { imagePart: part, open: () => openImage(part) } : {}) }
+        bound.set(token, segment)
+        segments.push(segment)
+        any = true
       }
       continue
     }
@@ -131,12 +158,12 @@ function Token({ segment, threadId, onOpenAttachment }: { segment: Extract<Segme
   if (segment.skill) return <SkillToken segment={segment} target={segment.skill} threadId={threadId} />
   const [, first = '', rest = ''] = /^(\S*)([\s\S]*)$/.exec(segment.label) ?? []
   const open = segment.open ?? (segment.attachment && onOpenAttachment ? () => onOpenAttachment(segment.attachment!) : undefined)
-  if (segment.attachment && segment.token.startsWith('@pasted') && open) {
+  if (segment.kind === 'attachment') {
     const ink = pasteInk(t)
-    return <div testId="inline-token-attachment" role="button" tabIndex={0} aria-label={`Preview ${segment.attachment.name}`}
-      onClick={open} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') open() }}
+    return <div testId="inline-token-attachment" role={open ? 'button' : undefined} tabIndex={open ? 0 : undefined} aria-label={open ? 'Preview ' + (segment.attachment?.name ?? segment.token) : undefined}
+      onClick={open} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') open?.() }}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-      style={{ display: 'flex', alignItems: 'center', paddingLeft: 5, paddingRight: 5, borderRadius: 5, backgroundColor: alpha(ink, hover ? 0.24 : 0.14), cursor: 'pointer' }}>
+      style={{ display: 'flex', alignItems: 'center', paddingLeft: 5, paddingRight: 5, borderRadius: 5, backgroundColor: alpha(ink, hover && open ? 0.24 : 0.14), cursor: open ? 'pointer' : 'default' }}>
       <Word text={segment.token} color={ink} weight={500} />
     </div>
   }

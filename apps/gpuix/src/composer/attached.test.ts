@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { alreadyAttachedText, attachmentView, contentHash, fileKey, hasToken, newFiles, removalEdit, standingTokens, tokenRanges, withoutTrigger } from './attached.ts'
+import { inPromptOrder, attachmentInsertion, attachmentQuery, withoutAttachment, alreadyAttachedText, attachmentView, contentHash, fileKey, hasToken, newFiles, removalEdit, standingTokens, tokenRanges, withoutTrigger } from './attached.ts'
 
 const apply = (text: string, edit: { start: number; end: number; replacement: string } | null) => edit ? text.slice(0, edit.start) + edit.replacement + text.slice(edit.end) : text
 
@@ -103,4 +103,30 @@ test('a token inside a fenced block does not stand as attached', () => {
   expect(tokenRanges(text, '@a.ts')).toEqual([])
   expect(standingTokens(text, ['@a.ts'])).toEqual(new Set())
   expect(hasToken(`${text}\n@a.ts`, '@a.ts')).toBe(true)
+})
+
+test('a clipboard batch replaces the selection once and keeps the clipboard order', () => {
+  const text = 'beforeOLDafter'
+  expect(apply(text, attachmentInsertion(text, 6, 9, ['image2', 'file1', 'image1']))).toBe('before @image2 @file1 @image1 after')
+  expect(apply('😀 end', attachmentInsertion('😀 end', 2, 2, ['image1']))).toBe('😀 @image1 end')
+  expect(attachmentInsertion('keep', 0, 4, [])).toBeNull()
+  expect(apply('~~~\ncode\n~~~', attachmentInsertion('~~~\ncode\n~~~', 5, 5, ['file1']))).toBe('~~~\ncode\n~~~\n@file1 ')
+})
+
+test('failed uploads and tray removal remove only whole matching references', () => {
+  expect(withoutAttachment('see @image1 @image10 @image1 again', 'image1')).toBe('see @image10 again')
+  expect(withoutAttachment('~~~\n@file1\n~~~\n@file1', 'file1')).toBe('~~~\n@file1\n~~~\n')
+  expect(withoutAttachment('before @file1 @file2 after', 'file1')).toBe('before @file2 after')
+})
+
+test('the attachment picker is an exact, case-insensitive query', () => {
+  expect(attachmentQuery('attachment')).toBe(true)
+  expect(attachmentQuery('Attachments')).toBe(true)
+  expect(attachmentQuery('attachment.ts')).toBe(false)
+  expect(attachmentQuery(null)).toBe(false)
+})
+
+test('the picker orders first uses, then unmentioned uploads, independent of network arrival', () => {
+  const items = ['file1', 'image1', 'pasted2', 'pasted1'].map(label => ({ label }))
+  expect(inPromptOrder('@pasted1 @image1 @pasted2 @image1', items).map(i => i.label)).toEqual(['pasted1', 'image1', 'pasted2', 'file1'])
 })

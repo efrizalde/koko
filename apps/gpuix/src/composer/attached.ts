@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { chipInsertionEdit } from '../../../../packages/koko-client/src/composerTokens.ts'
 import { tokenText } from './token-text.ts'
 
 export type Range = readonly [start: number, end: number]
@@ -99,3 +100,39 @@ export function attachmentView(a: { label: string; name: string; media_type: str
 }
 
 export const alreadyAttachedText = (names: readonly string[]) => names.length === 1 ? `${names[0]} is already attached.` : `${names.length} files are already attached.`
+
+/** One edit for a whole clipboard selection, before any upload can reorder it. */
+export function attachmentInsertion(text: string, start: number, end: number, labels: readonly string[]) {
+  if (!labels.length) return null
+  const tokens = labels.map(label => '@' + label).join(' ') + ' '
+  const fenced = chipInsertionEdit(text, start, end, tokens)
+  if (fenced) return fenced
+  const lead = start && !/[\s([{"'“‘]/.test(text[start - 1]!) ? ' ' : ''
+  const space = text[end] === ' ' ? 1 : 0
+  return { start, end: end + space, replacement: lead + tokens }
+}
+
+export function withoutAttachment(text: string, label: string): string {
+  const change = removalEdit(text, '@' + label, null)
+  return change ? text.slice(0, change.start) + change.replacement + text.slice(change.end) : text
+}
+
+export const attachmentQuery = (term: string | null) => /^attachments?$/i.test(term ?? '')
+
+/** Only the text immediately preceding a sent part can name that upload. */
+export function trailingAttachmentLabel(text: string): string | undefined {
+  const match = /(?:^|[\s([{"'“‘])@((?:image|file|audio|pasted)\d+)$/.exec(text)
+  return match && tokenRanges(text, '@' + match[1]).some(([, end]) => end === text.length) ? match[1] : undefined
+}
+
+/** Show addressed uploads in prompt order even if the network finished them out of order. */
+export function inPromptOrder<T extends { label: string }>(text: string, items: T[]): T[] {
+  const remaining = new Map(items.map(item => ['@' + item.label, item]))
+  const refs = items.map(({ label }) => ({ token: '@' + label, label }))
+  const ordered: T[] = []
+  for (const { token } of tokenText(text, refs).spans) {
+    const item = remaining.get(token)
+    if (item) { ordered.push(item); remaining.delete(token) }
+  }
+  return [...ordered, ...remaining.values()]
+}

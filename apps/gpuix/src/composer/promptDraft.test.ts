@@ -100,6 +100,24 @@ describe('partsToDraft', () => {
     expect(buildStructuredTextParts(draft.text, new Set(), [], [], refs, [])).toEqual(parts)
   })
 
+  test('raw image seeds, files and multiple pastes keep their labels across reorder and recall', () => {
+    const draft = partsToDraft([
+      { type: 'text', text: 'use @image3' },
+      { type: 'image', media_type: 'image/png', data: 'AAAA' },
+      { type: 'text', text: ' with @pasted2' },
+      { type: 'attachment', asset_id: 'p2' as never, name: 'pasted-text-2.txt', media_type: 'text/plain', size: 10 },
+      { type: 'text', text: ' @file1' },
+      { type: 'attachment', asset_id: 'f' as never, name: 'notes.txt', media_type: 'text/plain', size: 7 },
+      { type: 'text', text: ' @image1' },
+      { type: 'media', media: { hash: 'xyz', mime: 'image/png', size: 12 } },
+      { type: 'text', text: ' (@pasted1' },
+      { type: 'attachment', asset_id: 'p1' as never, name: 'pasted-text.txt', media_type: 'text/plain', size: 9 },
+      { type: 'text', text: ') @pasted2' },
+    ])
+    expect(draft.images.map(i => i.label)).toEqual(['image3', 'image1'])
+    expect(draft.attachments.map(a => a.label)).toEqual(['pasted2', 'file1', 'pasted1'])
+  })
+
   test('inline images and media become upload seeds; system parts stay out', () => {
     const draft = partsToDraft([
       { type: 'system_row', kind: 'schedule', text: 'Scheduled' },

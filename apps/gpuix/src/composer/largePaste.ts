@@ -6,6 +6,9 @@
 // `@pastedN` chip at the caret, shown in the composer and sent message, with a
 // notice offering an inline undo and a preview dialog.
 
+import { fencedCodeRanges } from '../../../../packages/koko-client/src/composerTokens.ts'
+import { tokenRanges } from './attached.ts'
+
 /** Pastes at or above this many UTF-8 bytes attach as a file. */
 export const LARGE_PASTE_BYTES = 4 * 1024
 
@@ -24,6 +27,9 @@ export function scanLargePaste(next: string, range: { start: number; end: number
   const { start, end } = range
   // Each UTF-16 code unit encodes to at most 4 UTF-8 bytes, so short inserts can never hit LARGE_PASTE_BYTES.
   if ((end - start) * 4 < LARGE_PASTE_BYTES) return null
+  // A chip inside a code sample would be literal and lose its position on send.
+  const before = next.slice(0, start) + next.slice(end)
+  if (fencedCodeRanges(before).some(range => start >= range.start && start <= range.end)) return null
   const text = next.slice(start, end)
   const bytes = encoder.encode(text).length
   return bytes >= LARGE_PASTE_BYTES ? { start, end, text, bytes } : null
@@ -65,12 +71,16 @@ export function withPasteToken(next: string, paste: LargePaste, token: string): 
 /** The draft with the token chip taken back out and the pasted text restored in its place. */
 export function restorePastedText(current: string, paste: LargePaste, edit: PasteTokenEdit): string {
   const at = Math.min(Math.max(edit.at, 0), current.length)
-  if (current.slice(at, at + edit.replacement.length) === edit.replacement) {
-    return current.slice(0, at) + paste.text + current.slice(at + edit.replacement.length)
+  // Match whole references even after edits have shifted a later paste.
+  const ranges = tokenRanges(current, edit.token)
+  if (ranges.length) {
+    let result = current
+    for (const [start, end] of ranges.reverse()) {
+      const original = start === at + edit.replacement.indexOf(edit.token) && current.startsWith(edit.replacement, at)
+      result = result.slice(0, original ? at : start) + paste.text + result.slice(original ? at + edit.replacement.length : end)
+    }
+    return result
   }
-  // Edited around meanwhile: put the text where the token still stands, else at the original paste place.
-  const found = current.indexOf(edit.token, Math.max(0, at - edit.replacement.length))
-  if (found >= 0) return current.slice(0, found) + paste.text + current.slice(found + edit.token.length)
   return withPasteInline(current, paste)
 }
 
@@ -86,5 +96,5 @@ export function pastedTextName(existing: Iterable<string>): string {
 
 /** The notice's preview: the first lines, each clipped, so a log reads as itself without flooding the strip. */
 export function pastePreview(text: string, lines = 2, width = 72): string {
-  return text.split('\n').slice(0, lines).map((line) => line.length > width ? `${line.slice(0, width - 1)}…` : line).join(' ⏎ ')
+  return text.split('\n', lines).map((line) => line.length > width ? `${line.slice(0, width - 1)}…` : line).join(' ⏎ ')
 }

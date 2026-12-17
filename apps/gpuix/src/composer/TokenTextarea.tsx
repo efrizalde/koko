@@ -165,8 +165,8 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
     return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
-      const style = /^@pasted\d+$/.test(span.token)
-        ? { color: pasteColor, fontWeight: 500, backgroundColor: alpha(pasteColor, 0.14), borderRadius: 4, backgroundOutsetX: 3 }
+      const style = /^@(?:image|file|audio|pasted)\d+$/.test(span.token)
+        ? { color: pasteColor, fontWeight: 500, backgroundColor: alpha(pasteColor, 0.14), borderRadius: 4, backgroundOutsetX: 1 }
         : { color: accent, fontWeight: 500 }
       return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
     }), ...washMarks]
