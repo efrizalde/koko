@@ -820,8 +820,11 @@ highlight, frost classes, readability floors), not a blur filter.
   of repeats. Leaving the file view flushes a pending autosave
   first and blocks on a failed or conflicted draft until it is
   saved or explicitly discarded; closing the window asks about
-  unsaved files. A refused save and an external change for the
-  same file are one notice naming the file, never two stacked.
+  unsaved files in one dialog whose primary button names what it
+  will do (Save, Overwrite for a file that changed on disk, or
+  both), and a deleted file offers no save there. A refused save
+  and an external change for the same file are one notice naming
+  the file, never two stacked.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin
