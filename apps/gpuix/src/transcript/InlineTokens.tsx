@@ -10,13 +10,12 @@
 // is none, so the row can wrap inside it, the `overflow-wrap: anywhere` of the desktop
 // (ADE-118); one whole-word item would be the row's minimum width and push the text out
 // of the bubble.
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { inlineTokenLabel, mentionTokenKind, type InlineTokenKind } from '@/lib/inlineTokenLabel'
 import { partToken } from '../../../../packages/koko-client/src/composerTokens.ts'
-import { uniqueSkills } from '../../../../packages/koko-client/src/skillSources.ts'
 import { createComposerThreadReference } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { parseKokoMention } from '../../../../packages/koko-client/src/userInput.ts'
-import type { ContentPart, MachineId, ProviderKind, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { tokenIcon } from '../composer/token-icons.ts'
 import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
@@ -26,16 +25,13 @@ import { reviewLink } from '../pulls/tabTargets.ts'
 import { openPullTab } from '../pulls/openTab.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { goPage, openThread } from '../nav/history.ts'
-import { ownProjectId, threadClient, threadClientOrNull, useApp, usePaneAccess, useThreadLive } from '../state.ts'
-import { openTabFromPane } from '../tabs/open.ts'
+import { usePaneAccess } from '../state.ts'
 import { openTask } from '../tasks/store.ts'
 import { FONT_UI } from '../theme.ts'
 import { truncatedDirectionStyle, useTheme } from '../ui.tsx'
-import { resolveWorkspaceFile } from './fileLinks.ts'
 import { TEXT } from './kit.tsx'
-import { allowOutsideFile } from './outsideFile.ts'
-import { isAgentProvidedSkill, openSkillFile, resolveSkillChip, skillChipLabel, skillChipTip, skillIndex, type SkillChipState, type SkillChipTarget } from './skillChip.ts'
-import { reportError } from './store.ts'
+import { openSkillPage, useResolvedSkill } from '../skills/threadSkills.ts'
+import { skillChipLabel, skillChipTip, type SkillChipTarget } from './skillChip.ts'
 import { LONG_WORD, wordPieces } from './wordPieces.ts'
 
 type Press = { modifiers?: { ctrl?: boolean; cmd?: boolean } }
@@ -131,77 +127,20 @@ function Token({ segment, threadId }: { segment: Extract<Segment, { token: strin
   </>
 }
 
-/** Where a thread's skill index lives: its own project id on its own machine, for its provider. */
-interface SkillContext { projectId: string; kind: ProviderKind; instance: string; machineId?: MachineId }
-
 /**
  * A skill chip: the glyph and capped label every token carries, plus a tooltip and accessible name naming the skill
- * whole. It resolves through the thread's project skill index on the thread's machine; only a resolved definition is
- * a link (click, Enter, Space), everything else is inert and the tooltip explains why.
+ * whole. It resolves through the thread's project skill index on the thread's machine (`useResolvedSkill`); only a
+ * resolved skill is a link (click, Enter, Space) and opens its page, everything else is inert and the tooltip says why.
  */
 function SkillToken({ segment, target, threadId }: { segment: Extract<Segment, { token: string }>; target: SkillChipTarget; threadId?: ThreadId }) {
   const t = useTheme()
   const pane = usePaneAccess()
   const [hover, setHover] = useState(false)
   const accent = t.v('--color-accent-blue')
-  // The thread record as one primitive, so the chip re-renders only when its index address actually changes. The open
-  // thread's project id is its own on its machine; a listed thread of another machine keeps its own in `ownProjectId`.
-  const contextKey = useApp((s) => {
-    if (!threadId) return ''
-    const listed = s.threads.filter((thread) => thread.id === threadId)
-    const chosen = listed.find((thread) => (thread.machineId ?? undefined) === (s.selectedId === threadId ? s.selectedMachineId : undefined)) ?? listed[0]
-    const open = s.open.thread?.id === threadId ? s.open.thread : null
-    if (open) return JSON.stringify([open.project_id, open.provider.kind, open.provider.instance, (s.selectedId === threadId ? s.selectedMachineId : chosen?.machineId) ?? null])
-    if (chosen) return JSON.stringify([ownProjectId(chosen), chosen.provider.kind, chosen.provider.instance, chosen.machineId ?? null])
-    return ''
-  })
-  const context = useMemo<SkillContext | null>(() => {
-    if (!contextKey) return null
-    const [projectId, kind, instance, machineId] = JSON.parse(contextKey) as [string, ProviderKind, string, MachineId | null]
-    return { projectId, kind, instance, ...(machineId ? { machineId } : {}) }
-  }, [contextKey])
-  const live = useThreadLive(threadId, context?.machineId)
-  const agent = isAgentProvidedSkill(target.path)
-  const key = `${threadId ?? ''}|${contextKey}|${target.plugin ? 'plugin' : 'skill'}|${target.name}|${target.path}`
-  const [resolved, setResolved] = useState<{ key: string; state: SkillChipState } | null>(null)
-  useEffect(() => {
-    if (agent || !threadId || !context) return
-    const client = threadClientOrNull(threadId, context.machineId)
-    if (!client) { setResolved({ key, state: { kind: 'unavailable' } }); return }
-    let current = true
-    const indexKey = `${context.machineId ?? 'local'}|${context.projectId}|${context.kind}|${context.instance}`
-    void skillIndex(indexKey, () => client
-      .call('skills.list', { project_id: context.projectId, provider: context.kind, instance: context.instance, include_other_agents: true })
-      .then((result) => uniqueSkills(result.skills)))
-      .then((skills) => {
-        if (!current) return
-        const skill = resolveSkillChip(skills, target)
-        setResolved({ key, state: skill ? { kind: 'found', skill } : { kind: 'missing' } })
-      })
-      .catch(() => { if (current) setResolved({ key, state: { kind: 'unavailable' } }) })
-    return () => { current = false }
-    // `target` is the segment's own object; its name and path are already in `key`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent, threadId, context, key, live])
-  const state: SkillChipState = agent ? { kind: 'agent' }
-    : resolved?.key === key ? resolved.state
-    : !threadId || !context ? { kind: 'unavailable' }
-    : { kind: 'checking' }
+  const { state, context } = useResolvedSkill(threadId, target)
   const openable = state.kind === 'found'
   const tip = skillChipTip(target.name, state)
-  const open = () => {
-    if (state.kind !== 'found' || !threadId) return
-    const skill = state.skill
-    void (async () => {
-      const client = threadClient(threadId, context?.machineId)
-      if (!client) throw new Error(`Couldn't check the ${target.name} skill file on this thread's machine.`)
-      await openSkillFile({
-        resolveWorkspace: (path) => resolveWorkspaceFile(client, threadId, path),
-        allowOutside: (path) => allowOutsideFile(client, threadId, path),
-        openTab: (path) => { openTabFromPane(pane.id, { kind: 'file', path, root: 'thread' }) },
-      }, skill)
-    })().catch((error) => reportError('Unable to open the skill file', error))
-  }
+  const open = () => { if (state.kind === 'found') openSkillPage(pane.id, state.skill, context?.machineId) }
   return <Tip label={tip} size={Math.min(260, 24 + [...segment.label].length * 7)}>
     <div role={openable ? 'link' : undefined} aria-label={tip} tabIndex={0} testId={`inline-token-${segment.kind}`}
       onClick={openable ? open : undefined}

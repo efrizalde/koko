@@ -287,6 +287,54 @@ async fn skills_list_adds_other_agents_homes_only_when_asked() {
     assert!(free.skills.iter().any(|skill| skill.name == "from-claude"));
 }
 
+#[tokio::test]
+async fn skills_read_opens_only_listed_skills_and_their_own_files() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let home = host.root.join("home");
+    let skill = home.join(".agents/skills/review");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: review\ndescription: Reviews a change\n---\n# Review\nBody").unwrap();
+    std::fs::write(skill.join("references/checklist.md"), "- tests pass").unwrap();
+    std::fs::write(home.join("private.txt"), "not a skill").unwrap();
+    host.state.skill_homes.set(Default::default(), home.clone());
+    let mut settings = host.state.settings.get();
+    let provider = settings.providers.entry(ProviderKind::Pi).or_default();
+    provider.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    provider.binary = Some(host.root.join("no-agent-binary").to_string_lossy().into_owned());
+    host.state.settings.set(settings).unwrap();
+    let client = host.client().await;
+    let read = |path: PathBuf, file: Option<&str>, project: bool| {
+        let client = &client;
+        let file = file.map(str::to_string);
+        async move {
+            client
+                .call::<SkillsRead>(SkillsReadParams {
+                    path: path.to_string_lossy().into_owned(),
+                    file,
+                    project_id: project.then_some(thread.project_id),
+                    provider: project.then_some(ProviderKind::Pi),
+                    instance: None,
+                    max_bytes: 64 * 1024,
+                })
+                .await
+        }
+    };
+    // From a thread's project (the agent's own skills and other agents' folders) and from Settings (user folders).
+    for project in [true, false] {
+        let page = read(skill.join("SKILL.md"), None, project).await.unwrap();
+        assert_eq!((page.skill.name.as_str(), page.file.as_str()), ("review", "SKILL.md"));
+        assert!(page.read.content.contains("# Review"));
+        assert_eq!(page.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["SKILL.md", "references/checklist.md"]);
+        let reference = read(skill.clone(), Some("references/checklist.md"), project).await.unwrap();
+        assert_eq!(reference.read.content, "- tests pass");
+    }
+    // Nothing that is not a listed skill, and nothing outside the skill's folder.
+    assert!(read(home.join("private.txt"), None, true).await.is_err());
+    assert!(read(skill.join("references/checklist.md"), None, false).await.is_err());
+    assert!(read(skill.join("SKILL.md"), Some("../../../private.txt"), true).await.is_err());
+}
+
 // Successful cleanup requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]

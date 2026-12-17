@@ -11,7 +11,7 @@ describe('sent skill chips (#392)', () => {
     const long = 'a-very-long-skill-name-that-keeps-going'
     expect(skillChipLabel(long)).toBe('a-very-long-skill-name-that-kee…')
     expect([...skillChipLabel(long)]).toHaveLength(32)
-    expect(skillChipTip(long, { kind: 'found', skill: skill(long, '/s/SKILL.md') })).toBe(`Open the ${long} skill file`)
+    expect(skillChipTip(long, { kind: 'found', skill: skill(long, '/s/SKILL.md') })).toBe(`Open the ${long} skill`)
     expect(skillChipTip(long, { kind: 'missing' })).toContain(long)
     expect(skillChipTip(long, { kind: 'unavailable' })).toContain(long)
     expect(skillChipTip(long, { kind: 'agent' })).toContain(long)

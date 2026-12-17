@@ -59,7 +59,7 @@ export function resolveSkillChip(skills: readonly SkillInfo[], target: SkillChip
 /** The chip's tooltip, which is also its accessible name: it always names the skill, whole and uncapped. */
 export function skillChipTip(name: string, state: SkillChipState): string {
   switch (state.kind) {
-    case 'found': return `Open the ${name} skill file`
+    case 'found': return `Open the ${name} skill`
     case 'missing': return `The ${name} skill isn't in this project anymore, so there's no file to open`
     case 'unavailable': return `Couldn't check the ${name} skill file on this thread's machine`
     case 'agent': return `${name} is provided by the agent, so there's no skill file to open`
