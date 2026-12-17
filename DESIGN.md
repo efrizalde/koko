@@ -905,7 +905,11 @@ the same values on both platforms.
   badge, banner, or animation marks the moment, and the thread's
   failed state stays visible in the thread itself. Blocked and
   finished-unseen claims never expire by age. Expiry never touches the
-  thread, its failure record, or its history. A manual "mark unread" is
+  thread, its failure record, or its history. Toggling the open thread
+  between read and unread is an assignable command in Settings ›
+  Keyboard, unassigned by default beside the other thread commands; it
+  flips the same marker under the menu action's permissions and never
+  clears another device's mark. A manual "mark unread" is
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,

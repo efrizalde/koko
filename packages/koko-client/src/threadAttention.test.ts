@@ -4,7 +4,9 @@ import {
   belowFoldAttention,
   canMarkUnread,
   markAllReadTargets,
+  markUnreadSignals,
   mergeUnread,
+  nextAttentionThread,
   ownManualMark,
   attentionKind,
   FAILED_ATTENTION_TTL_MS,
@@ -186,4 +188,43 @@ test("a mark-all-as-read sweep takes awake unread threads in scope only", () => 
   // Nothing unread in scope: the sweep is empty, which is the dimmed state.
   expect(markAllReadTargets(threads, { unread: { snoozed: true }, now })).toEqual([]);
   expect(markAllReadTargets(threads, { now })).toEqual([]);
+});
+
+test("attention cycles in priority order, wrapping, skipping archived and snoozed", () => {
+  const now = FAILED_AT;
+  const threads = [
+    thread({ id: "done-old", status: "idle", updated_at: new Date(now - 60_000).toISOString() }),
+    thread({ id: "failed-old", status: "failed", updated_at: new Date(now - 120_000).toISOString() }),
+    thread({ id: "waiting", status: "awaiting-approval", updated_at: new Date(now - 180_000).toISOString() }),
+    thread({ id: "done-new", status: "idle", updated_at: new Date(now).toISOString() }),
+    thread({ id: "failed-new", status: "failed", updated_at: new Date(now - 30_000).toISOString() }),
+    thread({ id: "archived", status: "archived" }),
+    thread({ id: "snoozed-done", status: "idle", snoozed_indefinitely: true }),
+    thread({ id: "snoozed-failed", status: "failed", snoozed_indefinitely: true }),
+  ];
+  const signals: AttentionSignals = { now, unread: { "done-old": true, "done-new": true, archived: true, "snoozed-done": true } };
+  const items = attentionItems(threads, signals);
+  expect(items.map((i) => i.thread.id)).toEqual(["waiting", "failed-new", "failed-old", "done-new", "done-old"]);
+  // Each qualifying thread once per cycle, then wrap to the head.
+  const visited: string[] = [];
+  let current: string | null = null;
+  for (let step = 0; step < items.length + 1; step++) {
+    current = nextAttentionThread(items, current)?.id ?? null;
+    visited.push(current!);
+  }
+  expect(visited).toEqual(["waiting", "failed-new", "failed-old", "done-new", "done-old", "waiting"]);
+  expect(nextAttentionThread([], null)).toBeNull();
+  expect(nextAttentionThread(items.slice(0, 1), "waiting")?.id).toBe("waiting");
+});
+
+test("dismissed threads stay out of the cycle and mark unread restores the badge", () => {
+  const waiting = thread({ id: "w", status: "awaiting-approval", last_seq: 10 });
+  const dismissed: AttentionSignals = { now: FAILED_AT, attentionDismissals: { w: 10 } };
+  expect(attentionItems([waiting], dismissed)).toEqual([]);
+  const restored = markUnreadSignals(dismissed, "w");
+  expect(restored.unread).toEqual({ w: true });
+  expect(restored.attentionDismissals).toEqual({});
+  expect(attentionKind(waiting, { now: FAILED_AT, ...restored })).toBe("blocked");
+  const done = thread({ id: "d", status: "idle" });
+  expect(attentionKind(done, { now: FAILED_AT, ...markUnreadSignals({}, "d") })).toBe("done");
 });
