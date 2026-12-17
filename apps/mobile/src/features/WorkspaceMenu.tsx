@@ -194,7 +194,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
               onPress: () => void Linking.openURL(pull.pullRequest.url),
             })),
             ...(plan.create.length
-              ? [{ title: `${prButtonLabel(plan.create.length)}…`, icon: "arrow.triangle.pull" as const, onPress: () => createGroupPrs(plan.create.length) }]
+              ? [{ title: `${prButtonLabel(plan.create.length)}…`, icon: "arrow.up.doc" as const, onPress: () => createGroupPrs(plan.create.length) }]
               : []),
           ],
         },
@@ -211,7 +211,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
                     ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(git.pull_request!.number), threadId: thread.id } })
                     : void Linking.openURL(git.pull_request!.url),
               }
-            : { title: "Create pull request…", icon: "arrow.triangle.pull", disabled: !remote, onPress: createPr },
+            : { title: "Create pull request…", icon: "arrow.up.doc", disabled: !remote, onPress: createPr },
         ]
       : [];
 
@@ -232,11 +232,11 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
       ? [{ title: "Commit changes…", icon: "point.topleft.down.to.point.bottomright.curvepath" as const, disabled: !dirty, onPress: commit }]
       : []),
     ...pullItems,
-    { title: "Files", icon: "folder", onPress: () => navigate("Files") },
+    { title: "Files", icon: "folder.badge.gearshape", onPress: () => navigate("Files") },
     { title: "Terminal", icon: "terminal", onPress: () => navigate("Terminal") },
     {
       title: "Thread",
-      icon: "slider.horizontal.3",
+      icon: "text.bubble",
       children: [
         {
           title: thread?.pinned ? "Unpin" : "Pin",
@@ -249,11 +249,11 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
             ),
         },
         ...machineMoves,
-        { title: "Details", icon: "slider.horizontal.3", onPress: () => navigate("More") },
+        { title: "Details", icon: "info.circle", onPress: () => navigate("More") },
         { title: "Agents", subtitle: "Delegated agents and processes", icon: "person.2", onPress: () => openAgents(threadId!, "agents") },
         { title: "Preview", subtitle: "Dev servers and pages", icon: "globe", onPress: () => navigate("Preview") },
-        { title: "Artifacts", icon: "doc", onPress: () => navigate("Artifacts") },
-        { title: "Notes", icon: "square.and.pencil", onPress: () => navigate("Notes") },
+        { title: "Artifacts", icon: "square.stack.3d.down.right", onPress: () => navigate("Artifacts") },
+        { title: "Notes", icon: "doc.text", onPress: () => navigate("Notes") },
         {
           title: "Connectors and plugins",
           icon: "puzzlepiece.extension",
@@ -264,7 +264,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
               {
                 title: "Open repository",
                 subtitle: remote.replace(/^https?:\/\/[^/]+\//, ""),
-                icon: "link" as const,
+                icon: "arrow.up.right" as const,
                 onPress: () => void Linking.openURL(remote),
               },
             ]
@@ -272,7 +272,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
       ],
     },
     ...(thread?.worktree && !thread.delegation
-      ? [{ title: "Remove worktree…", icon: "trash" as const, destructive: true, onPress: () => void removeWorktree() }]
+      ? [{ title: "Remove worktree…", icon: "minus.circle" as const, destructive: true, onPress: () => void removeWorktree() }]
       : []),
   ];
 

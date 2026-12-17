@@ -53,7 +53,7 @@ export default function ComposerOptionsScreen() {
           // button is the platform's close for a choice sheet.
           headerRight: () =>
             Platform.OS === "ios" ? (
-              <IconButton name="checkmark" label="Done" onPress={() => router.back()} />
+              <IconButton name="checkmark.circle" label="Done" onPress={() => router.back()} />
             ) : null,
         }}
       />

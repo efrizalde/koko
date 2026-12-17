@@ -351,26 +351,37 @@ export function threadShelves(
   const byRecent = byRecentRestoredLive(progressOf);
   const pinned: Thread[] = [];
   const running: Thread[] = [];
-  const needs: { thread: Thread; bucket: ThreadBucket }[] = [];
+  const needs: { thread: Thread; bucket: ThreadBucket; mentionAt?: string }[] = [];
   const recent: Thread[] = [];
   const snoozed: Thread[] = [];
   for (const thread of threads) {
     // A snoozed thread sits on its own shelf even while it keeps working; a
-    // blocked one stays in Needs you, since it wakes for the request.
-    if (isSnoozed(thread, signals.now ?? Date.now()) && attentionKind(thread, signals) !== "blocked") {
+    // blocked one stays in Needs you, since it wakes for the request. A group
+    // holding an unseen personal mention wakes the same way (#443): it leads
+    // Needs you and no fold may bury it until the mention is seen or dismissed.
+    const mentionAt = signals.mentions?.[thread.id];
+    if (isSnoozed(thread, signals.now ?? Date.now()) && attentionKind(thread, signals) !== "blocked" && !mentionAt) {
       snoozed.push(thread);
       continue;
     }
     const bucket = threadBucket(thread, signals, isWorking);
     if (bucket === "running") running.push(thread);
+    else if (mentionAt) needs.push({ thread, bucket, mentionAt });
     else if (bucket === "recent") (thread.pinned ? pinned : recent).push(thread);
     else needs.push({ thread, bucket });
   }
   pinned.sort(byRecent);
   snoozed.sort(compareSnoozed);
   running.sort(byRecent);
-  needs.sort((a, b) => BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] || byRecent(a.thread, b.thread));
-  const waiting = needs.filter((n) => n.bucket !== "review");
+  // Unseen mentions first, newest mention first; then urgency, then recency.
+  needs.sort(
+    (a, b) =>
+      Number(!!b.mentionAt) - Number(!!a.mentionAt) ||
+      (b.mentionAt ?? "").localeCompare(a.mentionAt ?? "") ||
+      BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] ||
+      byRecent(a.thread, b.thread),
+  );
+  const waiting = needs.filter((n) => n.bucket !== "review" || n.mentionAt);
   return {
     pinned,
     running,

@@ -94,7 +94,7 @@ export default function SettingsRoleScreen() {
                   <ListRow
                     title={`Use “${customId}”`}
                     subtitle="Custom model ID"
-                    leading="plus"
+                    leading="cpu"
                     onPress={() => save({ provider: { kind: provider.kind, instance: instance(provider.kind) }, model: customId })}
                   />
                 ) : null}

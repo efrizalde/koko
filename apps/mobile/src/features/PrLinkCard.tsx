@@ -129,8 +129,8 @@ function Checks({ summary }: { summary: PrChecksSummary | undefined }) {
 }
 
 const REVIEWS = {
-  APPROVED: { word: "Approved", icon: "checkmark.circle", tone: "positive" },
-  CHANGES_REQUESTED: { word: "Changes requested", icon: "xmark.circle", tone: "negative" },
+  APPROVED: { word: "Approved", icon: "checkmark.circle.fill", tone: "positive" },
+  CHANGES_REQUESTED: { word: "Changes requested", icon: "xmark.circle.fill", tone: "negative" },
   REVIEW_REQUIRED: { word: "Needs review", icon: null, tone: "secondary" },
 } as const;
 

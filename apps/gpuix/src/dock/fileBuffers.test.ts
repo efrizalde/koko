@@ -10,7 +10,7 @@ import path from 'node:path'
 async function isolated(source: string) {
   const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-buffers-test-'))
   try {
-    const child = Bun.spawn(['bun', '-e', `import { openBuffer, adoptRead, noteGone, saveBuffer, setBufferText, bufferKey, getBuffer, noteFileReloading, fileTabActivity, discardBuffer, parseFileTabActivities } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
+    const child = Bun.spawn(['bun', '-e', `import { openBuffer, adoptRead, noteGone, reloadBuffer, saveBuffer, setBufferText, bufferKey, getBuffer, noteFileReloading, fileTabActivity, discardBuffer, parseFileTabActivities } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
     const output = await new Response(child.stdout).text()
     const errors = await new Response(child.stderr).text()
     expect(await child.exited, errors).toBe(0)
@@ -75,4 +75,35 @@ test('tab activity: an explicit reload spins until it lands, and discarding clea
     console.log(JSON.stringify({ before, during, after, discarded, parsed }))
   `)
   expect(result).toEqual({ before: null, during: 'reloading', after: null, discarded: null, parsed: [['t:t1\0app.ts', 'saving'], ['other', 'reloading']] })
+})
+
+test('a stale read of a superseded version never reverts the buffer or fakes a conflict', async () => {
+  const result = await isolated(`
+    const root = { threadId: 't1' }, key = bufferKey(root, 'app.ts')
+    openBuffer(root, 'app.ts', ${read('v1 text', 'v1')})
+    // Our save (or a checkout move) lands v2; a poll that started before it then returns v1.
+    const landed = adoptRead(key, ${read('v2 text', 'v2')})
+    const staleClean = adoptRead(key, ${read('v1 text', 'v1')})
+    const clean = { ...getBuffer(key) }
+    // Typing after the save: the same stale read must not raise a false conflict either.
+    setBufferText(key, 'my edits')
+    const staleDirty = adoptRead(key, ${read('v1 text', 'v1')})
+    const dirty = { ...getBuffer(key) }
+    // A later external change arrives under a new version and still conflicts.
+    const external = adoptRead(key, ${read('v3 text', 'v3')})
+    const conflicted = { ...getBuffer(key) }
+    // Settling it by Reload retires v2 too; neither stale version comes back.
+    const reloaded = reloadBuffer(key)
+    const staleAfterReload = [adoptRead(key, ${read('v1 text', 'v1')}), adoptRead(key, ${read('v2 text', 'v2')})]
+    const after = getBuffer(key)
+    console.log(JSON.stringify({ landed, staleClean, cleanText: clean.text, cleanVersion: clean.version,
+      staleDirty, dirtyText: dirty.text, dirtyConflict: dirty.conflict, external, conflict: conflicted.conflict,
+      reloaded, staleAfterReload, afterText: after.text, afterVersion: after.version, afterDirty: after.dirty }))
+  `)
+  expect(result).toEqual({
+    landed: 'v2 text', staleClean: null, cleanText: 'v2 text', cleanVersion: 'v2',
+    staleDirty: null, dirtyText: 'my edits', dirtyConflict: null, external: null,
+    conflict: { content: 'v3 text', version: 'v3', encoding: null },
+    reloaded: 'v3 text', staleAfterReload: [null, null], afterText: 'v3 text', afterVersion: 'v3', afterDirty: false,
+  })
 })

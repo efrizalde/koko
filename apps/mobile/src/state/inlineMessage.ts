@@ -122,11 +122,12 @@ export function partTokenLabel(part: ContentPart, token: string): string {
   return token.slice(1);
 }
 
-const ATTACHMENT_LABEL = /(^|[\s([{"'“‘])(@(image|file|audio)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g;
+const ATTACHMENT_LABEL = /(^|[\s([{"'“‘])(@(image|file|audio|pasted)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g;
 const ATTACHMENT_KINDS = {
   image: "photo",
   file: "document",
   audio: "audio",
+  pasted: "document",
 } as const;
 
 /**

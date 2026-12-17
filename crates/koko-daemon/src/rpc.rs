@@ -90,6 +90,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
+                    features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
@@ -277,7 +278,8 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     (!names.is_empty()).then_some((kind, names))
                 })
                 .collect();
-            let mut providers = crate::network::machine_info::provider_statuses(state, p.project_id, cwd, p.force_refresh).await;
+            let answer = crate::network::machine_info::provider_statuses(state, p.project_id, cwd, p.force_refresh).await;
+            let mut providers = answer.providers;
             // ACP agents once one is added: a client that offers them is new enough to read the `acp` kind.
             let acp = crate::acp_agents::harness_status(state);
             if !acp.instances.is_empty() {
@@ -291,7 +293,7 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     provider.unavailable_reason = Some("Disabled in Settings › Agent providers.".into());
                 }
             }
-            ok(ProvidersListResult { providers, coordinator_mcp_servers })
+            ok(ProvidersListResult { providers, coordinator_mcp_servers, checked_at: answer.checked_at, refreshing: answer.refreshing })
         }
         AccountsCreate::NAME => ok(crate::provider_accounts::create(state, parse(params)?).map_err(bad)?),
         AccountsSignIn::NAME => ok(crate::provider_accounts::sign_in(state, parse(params)?).map_err(provider_err)?),
@@ -377,6 +379,11 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadTargetParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_thread_target(p).await.map_err(bad)?)
+        }
+        ThreadsTargetLapseArmed::NAME => {
+            let p: ThreadTargetLapseParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.lapse_armed_switch(p).await.map_err(bad)?)
         }
         ThreadsPermissionsApply::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
@@ -1207,7 +1214,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 require_thread_project(state, &ctx.principal, tid)?;
                 let messages = state.store.queue_list(Some(tid)).map_err(internal)?;
                 let blocked = state.orchestrator.queue_blocked(&messages).await;
-                ok(QueueListResult { messages, blocked })
+                let holds = state.orchestrator.queue_holds(&messages).map_err(internal)?;
+                ok(QueueListResult { messages, blocked, holds })
             } else {
                 let mut messages = state.store.queue_list(None).map_err(internal)?;
                 if ctx.principal.allowed_projects.is_some() {
@@ -1222,7 +1230,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     messages = filtered;
                 }
                 let blocked = state.orchestrator.queue_blocked(&messages).await;
-                ok(QueueListResult { messages, blocked })
+                let holds = state.orchestrator.queue_holds(&messages).map_err(internal)?;
+                ok(QueueListResult { messages, blocked, holds })
             }
         }
         QueueRemove::NAME => {
@@ -1241,6 +1250,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueueMergeParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.merge_queued(p.thread_id, p.id, p.into_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        QueueResume::NAME => {
+            let p: QueueResumeParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.resume_queue(p.thread_id, p.turn_id).map_err(bad)?;
             ok(Empty {})
         }
         QueueEditLock::NAME => {
@@ -2278,7 +2293,7 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         GitLog::NAME => {
             let p: GitLogParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.git_log(p.thread_id, p.limit).await.map_err(bad)?)
+            ok(state.orchestrator.git_log(p).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);

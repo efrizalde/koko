@@ -349,7 +349,7 @@ export function Sidebar() {
   const menu: MenuItem[] = [
     {
       title: "Agent",
-      icon: "sparkles",
+      icon: "person.2",
       subtitle: agentName ?? "All agents",
       children: [
         { title: "All agents", checked: !filter.agent, onPress: () => setFilter((f) => ({ ...f, agent: null })) },
@@ -378,7 +378,7 @@ export function Sidebar() {
         ]
       : []),
     ...(attention.length
-      ? [{ title: "Mark all as read", icon: "checkmark.circle" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
+      ? [{ title: "Mark all as read", icon: "envelope.open" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
       : []),
     { title: "Schedules", icon: "calendar", onPress: () => router.navigate("/schedules") },
     { title: "Resume a session", icon: "clock.arrow.circlepath", onPress: () => router.navigate("/sessions") },
@@ -414,7 +414,7 @@ export function Sidebar() {
           <SidebarTitle />
           <View style={{ flexDirection: "row", alignItems: "center" }}>
             <IconButton name="square.and.pencil" label="New thread" onPress={newThread} />
-            <IconButton name="sidebar.left" label="Hide sidebar" onPress={toggleSidebar} />
+            <IconButton name="sidebar.leading" label="Hide sidebar" onPress={toggleSidebar} />
           </View>
         </View>
         <ScrollView
@@ -450,7 +450,7 @@ export function Sidebar() {
                 />
               ))}
               <SidebarChip title="Archived" selected={filter.archived} onPress={() => setFilter((f) => ({ ...f, archived: !f.archived, scope: "all" }))} />
-              <MenuButton items={menu} title="Threads" label="Thread filters" icon="ellipsis" />
+              <MenuButton items={menu} title="Threads" label="Thread filters" icon="line.3.horizontal.decrease.circle" />
             </View>
             {agentName && !filter.archived ? (
               <SectionHeader

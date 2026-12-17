@@ -229,7 +229,9 @@ impl Orchestrator {
             updated_at: now,
             ..schedule
         };
-        if !self.inner.store.schedule_save(&approved)? {
+        // Approving is a person resuming it: the permission-block count starts over (#460), in
+        // the same transaction as the save.
+        if !self.inner.store.schedule_save_and_clear_meta(&approved, &Self::permission_blocks_key(approved.id))? {
             return Err(ScheduleError::NotFound.into());
         }
         self.publish_schedule(approved.id);
