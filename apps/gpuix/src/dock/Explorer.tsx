@@ -17,8 +17,12 @@ import { DocumentKeys, type DocumentKey } from '../tabs/hidden.ts'
 import { isWindowVisible } from '../native/visibility.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { FileEntry, FilesReadResult } from '../../../../packages/koko-client/src/types.ts'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { FileEntry, FilesReadResult, ThreadRoot } from '../../../../packages/koko-client/src/types.ts'
+import { PROJECT_ROOTS_FILES_FEATURE } from '../../../../packages/koko-client/src/types.ts'
+import { PickerChip } from '../kit/PickerChip.tsx'
+import { G } from '../composer/glyphs.ts'
+import { folderFile } from './folders.ts'
 
 import { ISLAND } from '../MatrixLoader.tsx'
 import { asError, problemOf } from '../../../../packages/koko-client/src/problem.ts'
@@ -58,7 +62,47 @@ type Listing = FileEntry[] | 'loading' | 'error'
 const EXPLORER_SCROLL_LAYOUT = { cacheLayout: true, cache: 'fill' as const }
 /** `rootKind` `thread`: a worktree thread's Explorer lists that thread's folder (`files.list` with `thread_id`) and opens its files as
  * `root: 'thread'` tabs, so it shows the files its agent is changing. The Dock remounts the Explorer when the root changes. */
-export function Explorer({ projectId, thread, rootKind = 'project', width }: { projectId: string; thread: { id: string; project_id: string; ownProjectId?: string }; rootKind?: ExplorerRootKind; width: number }) {
+/**
+ * The Explorer, with a switcher when the thread was given additional folders (#997): Main shows the workspace as before;
+ * a folder lists and searches that folder (`root_id`), and its files open read-only through the thread's own link path.
+ */
+export function Explorer(props: { projectId: string; thread: { id: string; project_id: string; ownProjectId?: string }; rootKind?: ExplorerRootKind; width: number }) {
+  const given = useApp((s) => s.threads.find((t) => t.id === props.thread.id)?.roots) ?? NO_ROOTS
+  // A daemon from before folder files lists only Main.
+  const roots = threadClientOrNull(props.thread.id)?.info?.features?.includes(PROJECT_ROOTS_FILES_FEATURE) ? given : NO_ROOTS
+  const [rootId, setRootId] = useState<string | null>(null)
+  const folder = roots.find((root) => root.root_id === rootId) ?? null
+  const switcher = roots.length ? <FolderSwitcher threadId={props.thread.id} roots={roots} folder={folder} onPick={setRootId} /> : null
+  return <ExplorerTree key={folder?.root_id ?? 'main'} {...props} folder={folder} switcher={switcher} />
+}
+
+const NO_ROOTS: ThreadRoot[] = []
+
+
+function FolderSwitcher({ threadId, roots, folder, onPick }: { threadId: string; roots: ThreadRoot[]; folder: ThreadRoot | null; onPick: (rootId: string | null) => void }) {
+  return (
+    <Menu
+      testId="dock-file-folders"
+      side="bottom"
+      align="start"
+      sideOffset={6}
+      width={260}
+      trigger={(open) => <PickerChip bare icon={A.foldersPicker} motion="foldersPicker" open={open} truncate maxWidth={140} label={`Folder: ${folder?.alias ?? 'Main'}`}>{folder?.alias ?? 'Main'}</PickerChip>}
+    >
+      <MenuLabel>Folders in this chat</MenuLabel>
+      <MenuItem id="main" label="Main" description="The chat’s working folder" checked={!folder} onSelect={() => onPick(null)} />
+      {roots.map((root) => (
+        <MenuItem key={root.root_id} id={root.root_id} testId={`dock-file-folder-${root.alias}`} label={root.alias} description={`${root.access === 'read_write' ? 'Can edit' : 'Read-only'} · ${root.effective_path}`} checked={folder?.root_id === root.root_id} onSelect={() => onPick(root.root_id)} />
+      ))}
+      {folder && <MenuSeparator />}
+      {folder && <MenuItem id="terminal" icon={G.terminal} label={`Open a terminal in ${folder.alias}`} onSelect={() => void import('./documents.tsx').then((dock) => dock.addTerminal(threadId, folder.root_id))} />}
+    </Menu>
+  )
+}
+
+function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, switcher }: { projectId: string; thread: { id: string; project_id: string; ownProjectId?: string }; rootKind?: ExplorerRootKind; width: number; folder: ThreadRoot | null; switcher: ReactNode }) {
+  // Where listings and searches look: the chosen folder of the thread, the thread's workspace, or the project.
+  const scope = folder ? { thread_id: thread.id, root_id: folder.root_id } : rootKind === 'thread' ? { thread_id: thread.id } : {}
   const t = useTheme()
   const { renderer } = useGpuix()
   const tree = useRef<PublicInstance | null>(null)
@@ -86,7 +130,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     // scoped to this account, device and normalized path: remounts serve the error instead of
     // re-probing, while Retry and "Show in Koko Explorer" (explicit) always probe again.
     const account = activeEnvironment().id
-    const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+    const root = folder ? `${ownProjectId(thread)}/${thread.id}/folder:${folder.root_id}` : rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
     const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
     const remembered = sharedNegativeCache.lookup(account, missKey, explicit)
     if (remembered) {
@@ -99,7 +143,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     const probe = sharedNegativeCache.begin(account)
     setListings((previous) => ({ ...previous, [dir]: 'loading' }))
     // `callThread` rejects for an away machine ("SatyaMas is offline" in the tree's error) instead of throwing into the dock.
-    return callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) }).then((result) => {
+    return callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...scope }).then((result) => {
       sharedNegativeCache.forget(account, missKey)
       if (live.current) setListings((previous) => ({ ...previous, [dir]: result.entries }))
       return result.entries
@@ -135,12 +179,12 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         const changed: Record<string, FileEntry[]> = {}
         for (const dir of dirs) {
           const account = activeEnvironment().id
-          const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+          const root = folder ? `${ownProjectId(thread)}/${thread.id}/folder:${folder.root_id}` : rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
           const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
           if (sharedNegativeCache.lookup(account, missKey)) continue
           const probe = sharedNegativeCache.begin(account)
           try {
-            const result = await callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            const result = await callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...scope })
             sharedNegativeCache.forget(account, missKey)
             const before = diskState.current.listings[dir]
             if (!Array.isArray(before) || !sameEntries(before, result.entries)) changed[dir] = result.entries
@@ -157,7 +201,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         }
         if (searching.trim() && found && ticks % DISK_POLL_SEARCH_TICKS === 0) {
           try {
-            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: 80, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: 80, ...scope })
             if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) setResults(result.files)
           } catch { /* keep the old results */ }
         }
@@ -201,7 +245,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     let current = true
     if (!query.trim()) { setResults(null); return }
     const timer = setTimeout(() => {
-      void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: 80, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) }).then((result) => { if (current) setResults(result.files) }, (e) => { if (current) setError(asError(e)) })
+      void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: 80, ...scope }).then((result) => { if (current) setResults(result.files) }, (e) => { if (current) setError(asError(e)) })
     }, 200)
     return () => { current = false; clearTimeout(timer) }
   }, [query, thread.id, ownProjectId(thread), rootKind])
@@ -261,9 +305,9 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     } else if (row.kind === 'error') { setError(null); load(row.path, true) }
     else if (row.kind !== 'loading' && row.kind !== 'empty') {
       setSelected(row.path)
-      if (threadId) openDockFile(threadId, `file:${rootKind}:${row.path}`, !keep)
+      if (threadId) openDockFile(threadId, folder ? `file:thread:${folderFile(folder, row.path)}` : `file:${rootKind}:${row.path}`, !keep)
     }
-  }, [load, threadId, rootKind])
+  }, [load, threadId, rootKind, folder])
   // How the last file was chosen: Enter/Space opens it without the pane entrance (keyboard actions are instant); a click plays it.
   const byKey = useRef(false)
   const activateRow = useCallback((row: TreeRow, index: number, clicks = 1) => {
@@ -275,7 +319,8 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, position: 'relative' }}>
       {/* Never shrinks: a long tree squeezed this row until the field hung over the first rows (ADE-60). */}
       <div {...ISLAND} style={{ display: 'flex', width: '100%', height: 44, flexShrink: 0, alignItems: 'center', padding: 8 }}>
-        <SearchField testId="dock-file-search" placeholder="Search files…" label="Search files" value={query} onChange={setQuery} width="100%" />
+        {switcher}
+        <SearchField testId="dock-file-search" placeholder={folder ? `Search ${folder.alias}…` : 'Search files…'} label="Search files" value={query} onChange={setQuery} width="100%" />
       </div>
       <ErrorLine error={error} action="read the project files" retry={() => { setError(null); load('', true) }} projectId={ownProjectId(thread)} />
       <div ref={tree} testId="dock-file-tree-focus" tabIndex={0} role="tree" aria-label="Project files" onKeyDown={event => {
@@ -308,10 +353,10 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
       </TreeHost>
       </div>
       {menu && <ContextMenu at={menu.at} onClose={() => setMenu(null)} testId="dock-file-menu">
-        {menu.row.kind === 'file' && threadId && <MenuItem id="open-new-tab" label="Open in new tab" testId="dock-file-open-new-tab" onSelect={() => { setSelected(menu.row.path); openDockFile(threadId, `file:${rootKind}:${menu.row.path}`) }} />}
-        {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, { kind: 'file', root: rootKind, path: menu.row.path })} />}
-        {/* `files.send` reads the project's checkout, so a worktree's row would send the main checkout's file of that name. */}
-        <SendToMenu thread={rootKind === 'project' ? thread : undefined} path={menu.row.path} />
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-new-tab" label="Open in new tab" testId="dock-file-open-new-tab" onSelect={() => { setSelected(menu.row.path); openDockFile(threadId, folder ? `file:thread:${folderFile(folder, menu.row.path)}` : `file:${rootKind}:${menu.row.path}`) }} />}
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, menu.row.path) } : { kind: 'file', root: rootKind, path: menu.row.path })} />}
+        {/* `files.send` reads the project's checkout, so a worktree's or another folder's row would send the main checkout's file of that name. */}
+        <SendToMenu thread={rootKind === 'project' && !folder ? thread : undefined} path={menu.row.path} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(menu.row.path)} />
       </ContextMenu>}
     </div>

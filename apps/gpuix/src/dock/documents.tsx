@@ -52,10 +52,11 @@ export function receiveTerminal(id: string, replace?: DockTab) {
     setDock(id, { tabs, tab: activate || !dock.tab || dock.tab === replace ? key : dock.tab }, machine)
   }
 }
-export async function addTerminal(id: string) {
+/** A new terminal in the thread's folder, or in one of its additional folders (`rootId`, #997). */
+export async function addTerminal(id: string, rootId?: string) {
   const receive = receiveTerminal(id)
   try {
-    const terminal = await requireThreadClient(id).call('terminals.create', { thread_id: id, cols: 100, rows: 24 })
+    const terminal = await requireThreadClient(id).call('terminals.create', { thread_id: id, cols: 100, rows: 24, ...(rootId ? { root_id: rootId } : {}) })
     receive(terminal.id)
   } catch (error) { toastProblem(error, { action: 'open a terminal' }) }
 }

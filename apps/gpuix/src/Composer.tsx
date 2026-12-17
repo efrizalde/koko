@@ -229,6 +229,7 @@ import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
+import { rootsChoiceFor, rootsCreateParams, supportsProjectRoots } from '../../../packages/koko-client/src/projectRoots.ts'
 
 export { COMPOSER_RADIUS }
 const DEFAULT_PLACEHOLDER = 'Type / for commands'
@@ -770,6 +771,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             fresh_base: true,
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
+            // The project folders this chat gets (#997): sent only when the person changed the default.
+            ...(project && supportsProjectRoots(client.info?.features) ? rootsCreateParams(project, rootsChoiceFor(draft.roots, project.id)) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
             ...ids(messageId),

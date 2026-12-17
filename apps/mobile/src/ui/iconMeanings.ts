@@ -178,6 +178,7 @@ export const iconMeanings: Record<IconName, string> = {
   "eye": "Preview an artifact",
   "flag": "Task priority",
   "folder.badge.gearshape": "Browse files destination",
+  "folder.circle": "Project folders destination",
   "gauge.with.dots.needle.33percent": "Reasoning effort",
   "hand.thumbsdown": "Request changes on a pull request",
   "hand.thumbsup": "Approve a pull request",

@@ -29,6 +29,7 @@ import { G } from './glyphs.ts'
 import { CheckMark, muted, PickerItem, PickerLabel, PickerMenu, PickerSeparator } from './Menu.tsx'
 import { loadBranches, patchDraft, useComposer } from './store.ts'
 import { GroupBranchChip, ReposChip } from './GroupTray.tsx'
+import { FoldersChip } from './FoldersTray.tsx'
 import { isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -61,6 +62,8 @@ export function LandingTray({ inline = false, projectId, useWorktree, task, onRe
   // A group's folder is often not a repository itself, but every member is: worktree mode works, and the branch chip
   // speaks for the members (`GroupTray.tsx`).
   const group = isGroupProject(project)
+  const draftKind = useComposer((d) => d.draft.provider?.kind)
+  const draftMode = useComposer((d) => d.draft.mode)
   const isGit = remote ? remote.project.is_git : project?.is_git ?? false
   // The branches are the ones of the machine the chat runs on (its checkout's id, read through its own client).
   const branchProjectId = remote ? remote.project.id : projectId
@@ -84,6 +87,8 @@ export function LandingTray({ inline = false, projectId, useWorktree, task, onRe
       {project && group && <GroupBranchChip project={project} choiceProjectId={projectId ?? project.id} machineId={branchMachine} useWorktree={useWorktree} still={still} />}
       {project && group && useWorktree && <ReposChip project={project} choiceProjectId={projectId ?? project.id} machineId={branchMachine} still={still} />}
       {project && isGit && !group && branchProjectId && <BranchChip inline={inline} projectId={branchProjectId} machineId={branchMachine} useWorktree={useWorktree} />}
+      {/* Additional folders live on this machine's project; a chat made on another machine has its own. */}
+      {project && !remote && <FoldersChip project={project} useWorktree={useWorktree} kind={draftKind} fullAccess={draftMode === 'full-access'} />}
     </>
   )
   return inline ? chips : <TrayFrame>{chips}</TrayFrame>

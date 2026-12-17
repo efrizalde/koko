@@ -3778,6 +3778,8 @@ export interface TerminalsCreateParams {
   cols?: number;
   rows?: number;
   command?: string[];
+  /** One of the project's additional folders (#997): paths are relative to it. Needs `PROJECT_ROOTS_FILES_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 export interface TerminalsListParams {
@@ -4743,6 +4745,8 @@ export const ACP_AGENTS_FEATURE = "acp.agents.v1";
 export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
 /** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
+/** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
+export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 
 // ---- ACP agents ----
 
@@ -5541,6 +5545,8 @@ export interface FilesSearchParams {
   thread_id?: ThreadId;
   /** Opaque composer panel id: a newer search from the same connection and panel cancels the previous one (empty result). */
   panel?: string;
+  /** One of the project's additional folders (#997): paths are relative to it. Needs `PROJECT_ROOTS_FILES_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 export interface FilesSearchResult {
@@ -5567,6 +5573,8 @@ export interface FilesListParams {
   path?: string;
   /** List this thread's workspace (its worktree) instead of the project root; needs `FILES_THREAD_ROOT_FEATURE`. */
   thread_id?: ThreadId;
+  /** One of the project's additional folders (#997): paths are relative to it. Needs `PROJECT_ROOTS_FILES_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 export interface FilesListResult {
@@ -5579,6 +5587,8 @@ export interface FilesReadParams {
   max_bytes?: number;
   /** A `version` from an earlier read: an unchanged file returns `unchanged` with no content. */
   if_version?: string;
+  /** One of the project's additional folders (#997): paths are relative to it. Needs `PROJECT_ROOTS_FILES_FEATURE`. */
+  root_id?: ProjectRootId;
   /** Manual override: decode as this legacy encoding label instead of detecting. */
   encoding?: string;
 }
@@ -5598,6 +5608,8 @@ export interface FilesWriteParams {
   path: string;
   content: string;
   expected_version?: string;
+  /** One of the project's additional folders (#997): paths are relative to it. Needs `PROJECT_ROOTS_FILES_FEATURE`. */
+  root_id?: ProjectRootId;
   /** The legacy encoding the file was read in; the save writes it back in that encoding. */
   encoding?: string;
   /** The user explicitly chose to convert the file to UTF-8 on this save. */

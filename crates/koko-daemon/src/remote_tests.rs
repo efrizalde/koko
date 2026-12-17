@@ -4260,3 +4260,103 @@ async fn a_project_gains_and_loses_folders_anywhere_without_changing_identity() 
     assert_eq!((restored.id, restored.path.as_str()), (project.id, project.path.as_str()));
     assert!(api.is_dir() && specs.is_dir());
 }
+
+#[tokio::test]
+async fn files_and_search_reach_a_projects_folders_and_read_only_ones_refuse_writes() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_FILES_V1));
+
+    let web = host.root.join("dev/web");
+    let api = host.root.join("services/api");
+    let specs = host.root.join("design/specs");
+    for dir in [&web, &api.join("src"), &specs] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(api.join("src/routes.rs"), "fn routes() {}\n").unwrap();
+    std::fs::write(specs.join("checkout.md"), "# Checkout\n").unwrap();
+    std::fs::write(host.root.join("design/secret.txt"), "outside\n").unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = client
+        .call::<ProjectsAdd>(ProjectsAddParams { path: text(&web), name: None, space_id: None, kind: None, members: None })
+        .await
+        .unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![
+                RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite },
+                RootDraft { id: None, path: text(&specs), alias: None, access: RootAccess::ReadOnly },
+            ],
+        })
+        .await
+        .unwrap();
+    let (api_id, specs_id) = (saved.roots[0].id, saved.roots[1].id);
+
+    let listing = client
+        .call::<FilesList>(FilesListParams { project_id: project.id, path: String::new(), thread_id: None, root_id: Some(api_id) })
+        .await
+        .unwrap();
+    assert_eq!(listing.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["src"]);
+    let found = client
+        .call::<FilesSearch>(FilesSearchParams {
+            project_id: project.id,
+            query: "routes".into(),
+            limit: 10,
+            thread_id: None,
+            root_id: Some(api_id),
+            panel: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.files, ["src/routes.rs"]);
+
+    // A path can't climb out of the folder it names.
+    let escape = client
+        .call_raw(FilesRead::NAME, json!({ "project_id": project.id, "root_id": specs_id, "path": "../secret.txt" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!escape.contains("outside\n"), "{escape}");
+    let read = client
+        .call::<FilesRead>(FilesReadParams {
+            project_id: project.id,
+            path: "checkout.md".into(),
+            max_bytes: 1024,
+            if_version: None,
+            root_id: Some(specs_id),
+            encoding: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.content, "# Checkout\n");
+
+    // A read-only folder refuses writes; a writable one takes them.
+    let write = |root_id, path: &str| {
+        serde_json::to_value(FilesWriteParams {
+            project_id: project.id,
+            path: path.into(),
+            content: "changed\n".into(),
+            expected_version: None,
+            root_id: Some(root_id),
+            encoding: None,
+            convert_to_utf8: false,
+        })
+        .unwrap()
+    };
+    let refused = client.call_raw(FilesWrite::NAME, write(specs_id, "checkout.md")).await.unwrap_err().to_string();
+    assert!(refused.contains("read-only"), "{refused}");
+    assert_eq!(std::fs::read_to_string(specs.join("checkout.md")).unwrap(), "# Checkout\n");
+    client.call_raw(FilesWrite::NAME, write(api_id, "src/routes.rs")).await.unwrap();
+    assert_eq!(std::fs::read_to_string(api.join("src/routes.rs")).unwrap(), "changed\n");
+
+    // An id from no project's folders is not a path into anywhere.
+    let unknown = client
+        .call_raw(FilesList::NAME, json!({ "project_id": project.id, "root_id": uuid::Uuid::new_v4() }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(unknown.contains(&format!("code {}", codes::NOT_FOUND)), "{unknown}");
+}

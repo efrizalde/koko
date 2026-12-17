@@ -318,6 +318,7 @@ function Navigation() {
           }}
         />
         <Stack.Screen name="add-project" options={{ title: "Add project" }} />
+        <Stack.Screen name="project-folders" options={{ title: "Folders" }} />
         <Stack.Screen
           name="capabilities"
           options={{
