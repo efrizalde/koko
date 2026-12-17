@@ -12,14 +12,14 @@ import { openTabFromPane } from '../tabs/open.ts'
 import { isImageFile, resolveWorkspaceFile, underWorkspace } from './fileLinks.ts'
 import { DOCK_ICONS } from '../dock/icons.ts'
 import { changedFileFor, requestDiffFocus } from '../dock/diffFocus.ts'
-import { allowOutsideFile, useRefusedFileLinks } from './outsideFile.ts'
+import { allowOutsideFile, useBareFileLinks, useRefusedFileLinks } from './outsideFile.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 // Native GFM keeps prose, tables and syntax highlighting in single bounded
 // nodes. Code expansion contributes rows to the OUTER transcript virtual list.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type MarkdownProps, type PublicInstance } from '@gpuix/react'
 import { chatLink } from '../../../../packages/koko-client/src/chatLinks.ts'
-import { fileRefCandidate, fileRefCandidates, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
+import { bareAbsolutePathCandidates, fileRefCandidate, fileRefCandidates, linkifyBareAbsolutePaths, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
 import { absoluteFileLinks, unlinkFileLinks } from '../../../../packages/koko-client/src/outsideLinks.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { getFocusedPaneId, threadClient, threadClientOrNull, usePaneAccess } from '../state.ts'
@@ -805,6 +805,10 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
   // Inline code that names a workspace file reads as a link once the daemon confirms it.
   const candidates = useMemo(() => fileRefCandidates(text), [text])
   const fileOf = useFileRefs(threadId, candidates)
+  // A bare absolute path in prose links the same way once the daemon confirms
+  // it names a file this client can open; a missing or refused one stays plain.
+  const barePaths = useMemo(() => bareAbsolutePathCandidates(text), [text])
+  const bareFileOf = useBareFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), barePaths)
   const wikiResolve = useWikiResolver(text, threadId)
   // A link to a file this client cannot open (outside the workspace, on a machine that did not allow it) reads as plain text.
   const fileLinks = useMemo(() => absoluteFileLinks(text), [text])
@@ -816,10 +820,11 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
     const repaired = repairTablesMemo(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
     const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
-    const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
+    const coded = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
+    const linked = barePaths.length ? linkifyBareAbsolutePaths(coded, bareFileOf) : coded
     const unlinked = linkifyBareUrls(unlinkFileLinks(linked, refused))
     return mathOn ? rewriteInlineMath(unlinked) : unlinked
-  }, [refs, notes, tasks, fileOf, refused, wikiResolve, mathOn])
+  }, [refs, notes, tasks, fileOf, barePaths, bareFileOf, refused, wikiResolve, mathOn])
   // Display formulas split out first (#75); alerts split inside each prose segment.
   const mathSegments = useMemo(() => (mathOn && hasMath(text) ? splitMath(text) : null), [text, mathOn])
   const source = useMemo(() => mathSegments
@@ -1191,7 +1196,7 @@ function splitBoxStyle(style: MarkdownProps['style']): [Record<string, unknown>,
  *  agent-to-agent messages), never a cut here. */
 export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bright', stream, at, linkedVideos: showLinkedVideos = false }: { text: string; tone?: 'bright' | 'muted'; stream?: MarkdownStream; at?: string; linkedVideos?: boolean }) {
   const t = useTheme()
-  const { threadId, linkProps: linkHandlers, onMouseDown, overlays } = useChatLinkHandler()
+  const { threadId, pane, linkProps: linkHandlers, onMouseDown, overlays } = useChatLinkHandler()
   // The reply's reference definitions, carried into every piece so a definition resolves uses in earlier pieces
   // too. The carried text changes only when the definitions do, so settled pieces keep their identity while streaming.
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
@@ -1201,12 +1206,16 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   // resolved clip reference gets its player. Streaming text never asks the daemon.
   const fileCandidates = useMemo(() => showLinkedVideos && !stream ? fileRefCandidates(text) : [], [showLinkedVideos, stream, text])
   const fileOf = useFileRefs(threadId, fileCandidates)
+  // Bare absolute paths in the settled reply, confirmed like Prose's; streaming text never asks.
+  const barePaths = useMemo(() => showLinkedVideos && !stream ? bareAbsolutePathCandidates(text) : [], [showLinkedVideos, stream, text])
+  const bareFileOf = useBareFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), barePaths)
   const transform = useCallback((segment: string) => {
     const repaired = repairTablesMemo(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
-    const linked = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    const coded = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    const linked = barePaths.length ? linkifyBareAbsolutePaths(coded, bareFileOf) : coded
     return linkifyBareUrls(linked)
-  }, [wikiResolve, showLinkedVideos, stream, fileOf])
+  }, [wikiResolve, showLinkedVideos, stream, fileOf, barePaths, bareFileOf])
   // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
     segment.kind === 'image' ? [segment] : splitAlerts(segment.text).flatMap((part): Piece[] =>
