@@ -115,6 +115,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     samples: entry.samples,
                 })
                 .collect(),
+            pumps: state.orchestrator.pump_health_diagnostics().await,
         }),
         DiagnosticsClear::NAME => {
             koko_drivers::diagnostics::clear_unrecognized();
