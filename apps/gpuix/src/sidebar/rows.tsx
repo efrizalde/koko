@@ -7,6 +7,7 @@ import { startProjectRename, stopProjectRename, useRenamingProject } from './ren
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
 import { Button } from '../kit/Button.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
+import { useInlineRename } from '../platform/inlineRename.ts'
 import { CONTROL } from '../kit/controls.ts'
 import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { MoveToSpaceMenu } from '../spaces/MoveToSpace.tsx'
@@ -505,7 +506,19 @@ export const ProjectHeader = memo(function ProjectHeader({
   const { renderer } = useGpuix()
   const headerRef = useRef<PublicInstance | null>(null)
   const g = useGlass()
-  const renaming = useRenamingProject(project.id)
+  const renameRequested = useRenamingProject(project.id)
+  // The field stays open with the typed name while saving and after a failure,
+  // so it can be corrected or retried in place; success and Escape close it.
+  const rename = useInlineRename({
+    open: renameRequested,
+    identity: project.id,
+    current: () => project.name,
+    normalize: renamedProject,
+    save: (next) => renameProject(project.id, next),
+    onFailure: (e) => toastProblem(e, { action: 'rename the project', projectId: project.id }),
+    onOpenChange: (open) => { if (!open) stopProjectRename(project.id) },
+  })
+  const renaming = renameRequested || rename.open
   useSidebarRowLease(renaming)
   // A cut-off project name shows in full on hover or keyboard focus; a name that fits shows no
   // tooltip. Measured against a hidden full-width copy when the heading is hovered or focused,
@@ -528,21 +541,8 @@ export const ProjectHeader = memo(function ProjectHeader({
   const group = isGroupProject(project)
   const [fileOver, setFileOver] = useState(false)
   const fill = ink(t, fileOver ? 0.16 : active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
-  const [name, setName] = useState(project.name)
-  // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const finished = useRef(false)
-  useEffect(() => { if (renaming) { finished.current = false; setName(project.name) } }, [renaming])
-  const finishRename = (save: boolean) => {
-    if (finished.current) return
-    finished.current = true
-    stopProjectRename(project.id)
-    const next = save ? renamedProject(name, project.name) : null
-    if (next) {
-      renameProject(project.id, next).catch((e) => toastProblem(e, { action: 'rename the project', projectId: project.id }))
-    }
-  }
   const move = (offset: -1 | 1) => {
     const visible = getState()
       .projects.filter((p) => inCurrentSpace(p.id))
@@ -595,18 +595,20 @@ export const ProjectHeader = memo(function ProjectHeader({
         >
           <div style={markSlot}><ProjectMark project={project} open={open} /></div>
           <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
-            {renaming ? (
+            {rename.open ? (
               <input
                 autoFocus
-                value={name}
+                value={rename.draft}
+                readOnly={rename.saving}
                 aria-label={PROJECT_RENAME_COPY.field}
-                onChange={(e) => setName(e.value ?? '')}
-                onSubmit={() => finishRename(true)}
+                aria-invalid={rename.error ? true : undefined}
+                onChange={(e) => rename.change(e.value ?? '')}
+                onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); finishRename(true) }}
-                onKeyDown={(e) => { if (e.key === 'escape') finishRename(false) }}
+                onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
                 ref={ownerRef} testId={`rename-project-${project.id}`}
-                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : (
               <Tip
@@ -807,7 +809,14 @@ export const ThreadRow = memo(function ThreadRow({
   const menu = useContextMenu()
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const [renaming, setRenaming] = useState(false)
+  // Same keep-open-until-settled rename as the project row above.
+  const rename = useInlineRename({
+    identity: thread.id,
+    current: () => thread.title,
+    save: (next) => updateThread(thread.id, { title: next }),
+    onFailure: (e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }),
+  })
+  const renaming = rename.open
   const [tagging, setTagging] = useState(false)
   const [tagText, setTagText] = useState('')
   useSidebarRowLease(renaming || tagging)
@@ -817,7 +826,6 @@ export const ThreadRow = memo(function ThreadRow({
     const timer = setTimeout(() => prefetchThread(thread.id, (thread as StateThread).machineId), PREFETCH_HOVER_MS)
     return () => clearTimeout(timer)
   }, [hover, thread.id])
-  const [title, setTitle] = useState(thread.title)
   const remote = thread as StateThread
   const machines = useContext(SidebarMachines)
   const machineName = remote.machineId ? machines?.get(remote.machineId) : undefined
@@ -827,7 +835,7 @@ export const ThreadRow = memo(function ThreadRow({
   const startTagging = () => { setTagText(formatThreadTags(thread.tags)); setTagging(true) }
   const rowFocus = useRowFocus(kb, thread.id, {
     active: !renaming && !tagging,
-    rename: () => { setTitle(thread.title); setRenaming(true) },
+    rename: rename.begin,
     tags: startTagging,
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
@@ -854,12 +862,6 @@ export const ThreadRow = memo(function ThreadRow({
     const next = parseThreadTags(tagText)
     if (formatThreadTags(next) !== formatThreadTags(thread.tags))
       void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
-  }
-  const commitRename = () => {
-    setRenaming(false)
-    const next = title.trim()
-    if (next && next !== thread.title) void updateThread(thread.id, { title: next }).catch((e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }))
-    else setTitle(thread.title)
   }
   return (
     <div style={{ position: 'relative', paddingTop: 2, ...INSET }}>
@@ -925,19 +927,16 @@ export const ThreadRow = memo(function ThreadRow({
             ) : renaming ? (
               <input
                 autoFocus
-                value={title}
-                onChange={(e) => setTitle(e.value ?? '')}
-                onSubmit={commitRename}
+                value={rename.draft}
+                readOnly={rename.saving}
+                aria-invalid={rename.error ? true : undefined}
+                onChange={(e) => rename.change(e.value ?? '')}
+                onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); commitRename() }}
-                onKeyDown={(e) => {
-                  if (e.key === 'escape') {
-                    setTitle(thread.title)
-                    setRenaming(false)
-                  }
-                }}
+                onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
                 ref={ownerRef} testId={`rename-${thread.id}`}
-                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : thread.coordinator_project_id ? (
               <>
@@ -1038,10 +1037,7 @@ export const ThreadRow = memo(function ThreadRow({
           unread={unread}
           settleAction={settleAction}
           onClose={menu.close}
-          onRename={() => {
-            setTitle(thread.title)
-            setRenaming(true)
-          }}
+          onRename={rename.begin}
           onTags={startTagging}
         />
       )}
