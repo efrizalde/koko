@@ -252,6 +252,11 @@ fn local_hostname(word: &str) -> bool {
 /// An absolute path on any OS: Unix roots where a person's files live, a
 /// Windows drive path, a UNC share, or a `~/` path.
 fn looks_like_path(word: &str) -> bool {
+    // The home folder was already replaced whole; what follows it is the
+    // person's own filing and goes with it.
+    if word.starts_with("<path>/") || word.starts_with("<path>\\") {
+        return true;
+    }
     if word.starts_with("~/") || word.starts_with("~\\") {
         return true;
     }
@@ -329,6 +334,7 @@ fn redact_word(word: &str, previous: Option<&str>, names: &Names) -> String {
 
     if matches!(previous, Some(prev) if ["bearer", "basic", "token"].contains(&prev.trim_end_matches(':').to_ascii_lowercase().as_str()))
         && core.len() >= 8
+        && core != "redacted"
     {
         return wrap(SECRET);
     }
