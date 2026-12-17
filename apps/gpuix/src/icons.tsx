@@ -105,7 +105,7 @@ export const ICONS = {
   arrowLeft: glyph(ArrowLeft01Icon),
   arrowRight: glyph(ArrowRight01Icon),
   arrowDown: glyph(ArrowDown01Icon),
-  send: glyph(ArrowUp02Icon, 2.4),
+  send: glyph(ArrowUp02Icon, 2.2),
   plus: glyph(PlusSignIcon),
   shield: glyph(ShieldIcon),
   handoff: glyph(ArrowDataTransferHorizontalIcon),
