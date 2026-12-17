@@ -2257,7 +2257,7 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         GitLog::NAME => {
             let p: GitLogParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.git_log(p.thread_id, p.limit).await.map_err(bad)?)
+            ok(state.orchestrator.git_log(p).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);

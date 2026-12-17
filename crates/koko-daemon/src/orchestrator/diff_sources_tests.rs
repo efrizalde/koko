@@ -36,7 +36,11 @@ async fn diff_sources_compare_what_their_labels_say() {
     thread.cwd = repo.to_string_lossy().into_owned();
     fixture.store.thread_upsert(&thread).unwrap();
 
-    let log = fixture.orchestrator.git_log(thread.id, None).await.unwrap();
+    let log = fixture
+        .orchestrator
+        .git_log(methods::GitLogParams { thread_id: thread.id, limit: None, offset: None, all_branches: false, query: None })
+        .await
+        .unwrap();
     assert_eq!(log.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["add b", "init"]);
     assert_eq!(log.branch.as_deref(), Some("feature"));
 

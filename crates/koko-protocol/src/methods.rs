@@ -4820,9 +4820,19 @@ method!(GitStatusMethod, "git.status", Some(Scope::OrchestrationRead), GitStatus
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogParams {
     pub thread_id: ThreadId,
-    /// Newest commits to return. Defaults to 30, capped at 200.
+    /// Newest commits to return. Defaults to 30, capped at 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Matching commits to skip before the page, for paging older history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Walk every branch, remote, and tag instead of only HEAD's history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_branches: bool,
+    /// Search message text, author, or hash prefix. Graph lanes keep
+    /// their unfiltered context; only matching commits are returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {
@@ -4831,6 +4841,33 @@ pub struct GitLogEntry {
     /// Author date, RFC 3339.
     pub date: String,
     pub subject: String,
+    /// Parent hashes, first parent first; empty for a root commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    /// Branch, remote, and tag labels on this commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// The full commit message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// This commit's lane in the branch graph.
+    #[serde(default)]
+    pub lane: u32,
+    /// Lanes merging into this commit from above, its own included when claimed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incoming: Vec<u32>,
+    /// Lanes passing straight through this row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<u32>,
+    /// Lanes leaving toward the parents, first parent first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outgoing: Vec<u32>,
+    /// Lanes this row's graph spans.
+    #[serde(default)]
+    pub lane_count: u32,
+    /// HEAD points at this commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_head: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogResult {
@@ -4839,6 +4876,9 @@ pub struct GitLogResult {
     /// The branch these commits belong to, when HEAD names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Another page of matching commits follows this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_more: bool,
 }
 method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogResult);
 
