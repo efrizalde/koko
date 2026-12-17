@@ -1,5 +1,49 @@
 # Versions and what shipped
 
+### Stable 0.3.0 · 2026-12-18
+
+Unique animated icons across desktop and mobile, compact composer layouts with a legacy style, multi-folder projects end to end, and 39 frozen updates.
+
+- [feat(projects): add folders anywhere on the machine to a project (#997, slice 1)](https://github.com/efrizalde/koko/pull/1011)
+- [feat(dock): copy selected spreadsheet preview cells](https://github.com/efrizalde/koko/pull/1015)
+- [feat(queue): pause queued follow-ups on stop, failure, or usage limit](https://github.com/efrizalde/koko/pull/1016)
+- [Hold unfinished streaming lines as plain text](https://github.com/efrizalde/koko/pull/1017)
+- [Browse commit history as a branch graph with search](https://github.com/efrizalde/koko/pull/1018)
+- [feat(composer): keep pasted text, images and files inline as compact chips](https://github.com/efrizalde/koko/pull/1019)
+- [fix(editor): keep held-save edges from abandoning drafts](https://github.com/efrizalde/koko/pull/1020)
+- [feat(switch): lapse an armed harness switch when the thread closes](https://github.com/efrizalde/koko/pull/1021)
+- [feat(helper): bound first-title wait and key refused config by CLI version](https://github.com/efrizalde/koko/pull/1023)
+- [Starter templates and a sessions choice on delete, on mobile](https://github.com/efrizalde/koko/pull/1024)
+- [feat(update): drain the local daemon before installing](https://github.com/efrizalde/koko/pull/1025)
+- [perf(gpuix): stop stringifying the drafts twice on every typing pause](https://github.com/efrizalde/koko/pull/1026)
+- [feat(threads): give agents a project's additional folders with enforced access](https://github.com/efrizalde/koko/pull/1027)
+- [feat(dock): word-level changes toggle in the review display](https://github.com/efrizalde/koko/pull/1028)
+- [Diagram zoom: 50–300% of fit, percentage resets, separate full-screen zoom](https://github.com/efrizalde/koko/pull/1029)
+- [fix(home): keep Home through the reconnect grace](https://github.com/efrizalde/koko/pull/1030)
+- [fix(provider): overlapping releases must not clear each other's barrier](https://github.com/efrizalde/koko/pull/1031)
+- [feat(projects): reach a project’s folders from files, search, terminals and new chats](https://github.com/efrizalde/koko/pull/1032)
+- [feat(mentions): mention hint on the row, mentions lead triage lists](https://github.com/efrizalde/koko/pull/1033)
+- [fix(archive): keep snoozed child threads active when archiving a parent](https://github.com/efrizalde/koko/pull/1034)
+- [feat(git): give worktree chats their own worktree of each Git folder and scope Git to one folder](https://github.com/efrizalde/koko/pull/1035)
+- [fix(provider): refuse duplicate driver registration](https://github.com/efrizalde/koko/pull/1036)
+- [fix(schedules): commit permission-block pause atomically](https://github.com/efrizalde/koko/pull/1037)
+- [feat(projects): manage project folders from the command line and document them](https://github.com/efrizalde/koko/pull/1038)
+- [fix(menu): keep submenu rows opaque over the parent picker](https://github.com/efrizalde/koko/pull/1040)
+- [feat(drivers): name the exact install command when a harness is missing](https://github.com/efrizalde/koko/pull/1041)
+- [docs(pi-antigravity): document the Pi contract and Antigravity parity bar](https://github.com/efrizalde/koko/pull/1042)
+- [feat(composer): step reasoning effort with Control+Shift+comma and period](https://github.com/efrizalde/koko/pull/1052)
+- [feat(providers): seed the provider catalog on cold start](https://github.com/efrizalde/koko/pull/1053)
+- [Ask before replacing an ordinary folder on skill or plugin import](https://github.com/efrizalde/koko/pull/1054)
+- [fix(keep-awake): hold awake while awaited background work outlives its turn](https://github.com/efrizalde/koko/pull/1055)
+- [feat(model-picker): explain unknown, fixed, and absent effort tiers](https://github.com/efrizalde/koko/pull/1056)
+- [fix(schedules): answer remote run-now on accept, timeout reads as outcome unknown](https://github.com/efrizalde/koko/pull/1057)
+- [feat(worktrees): stream real creation progress to the creating surface](https://github.com/efrizalde/koko/pull/1058)
+- [feat(composer): hold a new chat in the app when its attachments are too large to queue](https://github.com/efrizalde/koko/pull/1059)
+- [fix(schedules): show the late note in past-run history](https://github.com/efrizalde/koko/pull/1060)
+- [feat(icons): unique glyphs and glyph-level press motion](https://github.com/efrizalde/koko/pull/1062)
+- [feat(icons): unique glyph shape per distinct action](https://github.com/efrizalde/koko/pull/1066)
+- [feat(composer): add compact chat layouts and a legacy style](https://github.com/efrizalde/koko/pull/1067)
+
 ### Stable 0.2.10 · 2026-12-17
 
 Re-opening the open thread returns focus to it, project disclosures stay stable with limits separated from usage, the machines panel reserves its layout and keeps last-good member state, and a keyboard toggle for thread read and unread can be assigned. Plan turns ask once for read-only inspection, stopping shows one pending state for every stop path, triple-click copy in the Markdown preview leaves the next block behind, downward touchpad gestures stay vertical in Changes, inline Markdown images render in prose, wiki links resolve in Markdown file previews, a suggested terminal command inserts at the prompt without running, display math typesets nested in quotes and lists, every skill opens on its own page, file tabs show saving, reloading, and saved state, and bare absolute paths link in reply prose. Legacy-encoded text files decode in the file pane and keep their encoding on save. On mobile, schedules name the keeper zone before the list loads and folded large pastes stash with the draft. Rendering, streaming, search, and Windows stability improve, the edited files card virtualizes without scroll hover layout thrashing, and Windows chat frame pacing, transcript stability, skill pages, and language stats get faster. Underneath, crash-looping stdio MCP servers back off instead of respawning and servers referencing unset variables are left out, project icons are found in static and lib assets, every HTTP route is classified by how it authenticates, silent client connections are reaped by an independent watchdog, provider warnings about lost session data surface, a custom TEMP is preserved on Windows startup instead of a blank TMP, superseded schedule failures stop counting as current errors, a vanished remote session settles once and honestly, a stalled worktree checkout retries once without the low-speed limit, held input is kept when login recovery cannot continue, unrecognized ACP and Antigravity events are captured in diagnostics, a terminal fallback report covers the app not starting, ACP starts that stall before the agent is ready fail, provider event-pump health surfaces in diagnostics, Codex avoids full history hydration on paginated threads, and CI selects the mobile job for mobile changes.
