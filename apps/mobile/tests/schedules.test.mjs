@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 
-const { awakeLine, clockLabel, groupByMachine, joinWords, mergeLists, scheduleRow, timingLine, timingShort } = await import("../src/state/schedulesModel.ts");
+const { awakeLine, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort } = await import("../src/state/schedulesModel.ts");
 
 const at9 = clockLabel("09:00");
 const schedule = (patch = {}) => ({
@@ -83,6 +83,12 @@ test("a late last run says when it was due and how late it ran", () => {
   assert.ok(row.detail.endsWith(note), row.detail);
   const onTime = scheduleRow(schedule(), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
   assert.doesNotMatch(onTime.detail, /late/);
+  // The editor's past-runs history carries the same note, ahead of the outcome reason, so a
+  // late run whose check failed shows both; an on-time run's line has no lateness in it.
+  const now = new Date("2026-12-15T10:00:00Z");
+  const history = runHistoryLine({ started_at: "2026-12-15T05:00:00Z", late_note: note, reason: "The check exited with code 3.", machine_name: "fedora" }, now);
+  assert.ok(history.includes(note) && history.endsWith("The check exited with code 3."), history);
+  assert.doesNotMatch(runHistoryLine({ started_at: "2026-12-15T05:00:00Z", machine_name: "fedora" }, now), /late/);
 });
 
 test("#200: an away machine's schedules are its last known copy and explain instead of failing", () => {
