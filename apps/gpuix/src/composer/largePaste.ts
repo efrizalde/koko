@@ -1,12 +1,13 @@
-// Very large pastes become a text-file attachment instead of inline text: a
-// long log in the draft makes editing unwieldy and can pass message or
-// provider limits unnoticed. The scan reads the same insert the secret
-// catcher reads (`insertedRange`), so every paste source (⌘V, the menu, a
-// drop) behaves the same. Conversion is never silent: the composer shows a
-// notice naming the size, with an inline undo that puts the text back.
+// Long pastes become a text-file attachment instead of inline text: a long
+// log in the draft makes editing unwieldy and can pass message or provider
+// limits unnoticed. The scan reads the same insert the secret catcher reads
+// (`insertedRange`), so every paste source (⌘V, the menu, a drop) behaves the
+// same. Conversion is never silent: the paste is replaced by an inline
+// `@pastedN` chip at the caret, shown in the composer and sent message, with a
+// notice offering an inline undo and a preview dialog.
 
 /** Pastes at or above this many UTF-8 bytes attach as a file. */
-export const LARGE_PASTE_BYTES = 32 * 1024
+export const LARGE_PASTE_BYTES = 4 * 1024
 
 export interface LargePaste {
   /** Where the pasted text sits in the new draft, for the inline undo. */
@@ -37,6 +38,38 @@ export function withoutPaste(next: string, paste: LargePaste): string {
 export function withPasteInline(current: string, paste: LargePaste): string {
   const at = Math.min(paste.start, current.length)
   return current.slice(0, at) + paste.text + current.slice(at)
+}
+
+/** The inline piece written over a converted paste, with its place for the undo. */
+export interface PasteTokenEdit {
+  at: number
+  replacement: string
+  token: string
+}
+
+/**
+ * The draft with the pasted range replaced by its inline token chip. Boundary
+ * spaces keep the token visible when it lands beside prose; the caret sits
+ * right after the token.
+ */
+export function withPasteToken(next: string, paste: LargePaste, token: string): { text: string; edit: PasteTokenEdit } {
+  const before = next.slice(0, paste.start), after = next.slice(paste.end)
+  const lead = before && !/[\s([{"'“‘]/.test(before[before.length - 1]!) ? ' ' : ''
+  const trail = after && !/[\s,.;:!?)\]}"'”’]/.test(after[0]!) ? ' ' : ''
+  const replacement = `${lead}${token}${trail}`
+  return { text: `${before}${replacement}${after}`, edit: { at: before.length, replacement, token } }
+}
+
+/** The draft with the token chip taken back out and the pasted text restored in its place. */
+export function restorePastedText(current: string, paste: LargePaste, edit: PasteTokenEdit): string {
+  const at = Math.min(Math.max(edit.at, 0), current.length)
+  if (current.slice(at, at + edit.replacement.length) === edit.replacement) {
+    return current.slice(0, at) + paste.text + current.slice(at + edit.replacement.length)
+  }
+  // Edited around meanwhile: put the text where the token still stands, else at the original paste place.
+  const found = current.indexOf(edit.token, Math.max(0, at - edit.replacement.length))
+  if (found >= 0) return current.slice(0, found) + paste.text + current.slice(found + edit.token.length)
+  return withPasteInline(current, paste)
 }
 
 /** `pasted-text.txt`, then `pasted-text-2.txt`…: a name no current attachment already uses. */

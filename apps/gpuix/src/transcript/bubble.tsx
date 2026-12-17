@@ -307,7 +307,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                             </div>
                           ))}
                         </div>
-                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} /> : chips ? (
+                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} onOpenAttachment={setTextPreview} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>

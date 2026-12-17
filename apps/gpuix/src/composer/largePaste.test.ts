@@ -1,7 +1,7 @@
 // Large pastes attach as a file; small ones and typing stay inline. The
 // threshold counts UTF-8 bytes, and the undo puts the text back where it was.
 import { expect, test } from 'bun:test'
-import { LARGE_PASTE_BYTES, pastePreview, pastedTextName, scanLargePaste, withPasteInline, withoutPaste } from './largePaste.ts'
+import { LARGE_PASTE_BYTES, pastePreview, pastedTextName, restorePastedText, scanLargePaste, withPasteInline, withPasteToken, withoutPaste } from './largePaste.ts'
 import { insertedRange } from './secretCatcher.ts'
 
 const big = 'x'.repeat(LARGE_PASTE_BYTES)
@@ -33,6 +33,27 @@ test('a paste into existing text keeps its place for the undo', () => {
 test('a replacement paste counts the new text only', () => {
   const paste = scan('old text here', big)
   expect(paste?.text).toBe(big)
+})
+
+test('a converted paste leaves an inline chip at its place and restores the text on undo', () => {
+  const next = `before ${big} after`
+  const paste = scan('before  after', next)!
+  const placed = withPasteToken(next, paste, '@pasted1')
+  expect(placed.text).toBe('before @pasted1 after')
+  expect(placed.edit).toEqual({ at: 7, replacement: '@pasted1', token: '@pasted1' })
+  expect(restorePastedText(placed.text, paste, placed.edit)).toBe(next)
+  // Beside words with no spaces, the chip keeps boundaries of its own.
+  const joined = withPasteToken(`foo${big}bar`, scan('foobar', `foo${big}bar`)!, '@pasted2')
+  expect(joined.text).toBe('foo @pasted2 bar')
+  expect(restorePastedText(joined.text, scan('foobar', `foo${big}bar`)!, joined.edit)).toBe(`foo${big}bar`)
+  // Text typed before the chip leaves the token found and put back.
+  expect(restorePastedText(`note: ${placed.text}`, paste, placed.edit)).toContain(big)
+})
+
+test('a typical long log paste (about 10 KB, 160 lines) converts', () => {
+  const log = Array.from({ length: 160 }, (_, i) => `${String(i + 1).padStart(4, '0')}: The quick brown fox jumps over the lazy dog near river.`).join('\n')
+  expect(new TextEncoder().encode(log).length).toBeGreaterThan(LARGE_PASTE_BYTES)
+  expect(scan('', log)?.bytes).toBe(new TextEncoder().encode(log).length)
 })
 
 test('file names avoid collisions', () => {

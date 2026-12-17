@@ -14,7 +14,7 @@
 import type { ContentPart } from "./protocol";
 
 /** Pastes at or above this many UTF-8 bytes fold, matching the desktop. */
-export const LARGE_PASTE_BYTES = 32 * 1024;
+export const LARGE_PASTE_BYTES = 4 * 1024;
 
 /** One folded paste held by the draft, anchored where it was pasted. */
 export interface FoldedPaste {

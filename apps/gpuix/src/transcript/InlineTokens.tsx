@@ -16,6 +16,7 @@ import { partToken } from '../../../../packages/koko-client/src/composerTokens.t
 import { createComposerThreadReference } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { parseKokoMention } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { tokenIcon } from '../composer/token-icons.ts'
 import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
@@ -40,7 +41,8 @@ function openReview(url: string, event?: Press) {
   void knownPullTarget(url).then(target => target ? openPullTab(target) : openUrl(url)).catch(() => openUrl(url))
 }
 
-type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget }
+type AttachmentPreview = { assetId: string; name: string; size: number }
+type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; attachment?: AttachmentPreview }
 const WORD_LIMIT = 400
 /** The sentence as text and token segments, as `UserBubble` builds it; null when there is no token to draw. */
 export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
@@ -63,12 +65,15 @@ export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
   for (const part of parts) {
     if (part.type === 'text') { text += part.text; continue }
     if (part.type === 'attachment' || part.type === 'image' || part.type === 'media') {
-      // The composer places a mentioned file right after its `@image1`.
-      const match = /(?:^|\s)(@(?:image|file)\d+)$/.exec(text)
+      // The composer places a mentioned file right after its `@image1` / `@pasted1`.
+      const match = /(?:^|\s)(@(?:image|file|pasted)\d+)$/.exec(text)
       if (match) {
         const label = match[1]!, start = text.length - label.length
         text = text.slice(0, start); flush()
-        segments.push({ token: label, kind: 'attachment', label: label.slice(1) }); any = true
+        const attachment = part.type === 'attachment' && isTextAttachment(part.name, part.media_type)
+          ? { assetId: part.asset_id, name: part.name, size: part.size }
+          : undefined
+        segments.push({ token: label, kind: 'attachment', label: label.slice(1), ...(attachment ? { attachment } : {}) }); any = true
       }
       continue
     }
@@ -110,16 +115,17 @@ export function Words({ text, color, weight }: { text: string; color: string; we
       : <Word key={i} text={piece} color={color} weight={weight} />)}</>
 }
 
-function Token({ segment, threadId }: { segment: Extract<Segment, { token: string }>; threadId?: ThreadId }) {
+function Token({ segment, threadId, onOpenAttachment }: { segment: Extract<Segment, { token: string }>; threadId?: ThreadId; onOpenAttachment?: (attachment: AttachmentPreview) => void }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
   const accent = t.v('--color-accent-blue')
   if (segment.skill) return <SkillToken segment={segment} target={segment.skill} threadId={threadId} />
   const [, first = '', rest = ''] = /^(\S*)([\s\S]*)$/.exec(segment.label) ?? []
-  const color = hover && segment.open ? t.link : accent
+  const open = segment.open ?? (segment.attachment && onOpenAttachment ? () => onOpenAttachment(segment.attachment!) : undefined)
+  const color = hover && open ? t.link : accent
   return <>
-    <div role={segment.open ? 'link' : undefined} testId={`inline-token-${segment.kind}`} onClick={segment.open} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-      style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: segment.open ? 'pointer' : 'default', flexShrink: 0 }}>
+    <div role={open ? 'link' : undefined} aria-label={segment.attachment ? `Preview ${segment.attachment.name}` : undefined} testId={`inline-token-${segment.kind}`} onClick={open} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: open ? 'pointer' : 'default', flexShrink: 0 }}>
       <Icon source={tokenIcon(segment.kind, segment.token)} size={13.3} color={accent} />
       <Word text={first} color={color} weight={500} />
     </div>
@@ -157,12 +163,12 @@ function SkillToken({ segment, target, threadId }: { segment: Extract<Segment, {
   </Tip>
 }
 
-export const TokenText = memo(function TokenText({ segments, threadId }: { segments: Segment[]; threadId?: ThreadId }) {
+export const TokenText = memo(function TokenText({ segments, threadId, onOpenAttachment }: { segments: Segment[]; threadId?: ThreadId; onOpenAttachment?: (attachment: AttachmentPreview) => void }) {
   const t = useTheme()
   const body = useMemo(() => segments, [segments])
   return <div testId="token-text" style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
     {body.map((segment, i) => {
-      if (!('text' in segment)) return <Token key={i} segment={segment} threadId={threadId} />
+      if (!('text' in segment)) return <Token key={i} segment={segment} threadId={threadId} onOpenAttachment={onOpenAttachment} />
       const { url } = segment
       if (!url) return <Words key={i} text={segment.text} color={t.text} />
       return wordPieces(url).map((piece, j) => <div key={i + '.' + j} role="link" onClick={e => openReview(url, e)} style={{ cursor: 'pointer' }}>

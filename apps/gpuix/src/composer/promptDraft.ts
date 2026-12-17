@@ -76,11 +76,11 @@ const pickedSkill = (name: string, path: string): [string, SkillInfo] => [
   { name, path, scope: 'user', enabled: true },
 ]
 
-/** `@image1` / `@file2` tokens the text carries outside fenced code, distinct, in first-appearance order. */
+/** `@image1` / `@file2` / `@pasted3` tokens the text carries outside fenced code, distinct, in first-appearance order. */
 function attachmentTokens(text: string): string[] {
   const seen: string[] = []
   const fences = fencedCodeRanges(text)
-  const pattern = /(^|[\s([{"'“‘])@((?:image|file)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g
+  const pattern = /(^|[\s([{"'“‘])@((?:image|file|pasted)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text))) {
     const start = match.index + match[1]!.length
@@ -160,8 +160,9 @@ export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
   const tokens = attachmentTokens(text)
   const taken = new Set<string>()
   const attachments: AttachmentSeed[] = seeds.map((seed) => {
-    const prefix = seed.media_type.startsWith('image/') ? 'image' : seed.media_type.startsWith('audio/') ? 'audio' : 'file'
-    const token = tokens.find((t) => t.startsWith(prefix) && !taken.has(t))
+    const kind = seed.media_type.startsWith('image/') ? 'image' : seed.media_type.startsWith('audio/') ? 'audio' : 'file'
+    const prefixes = kind === 'file' && seed.name.startsWith('pasted-text') ? ['pasted', 'file'] : [kind]
+    const token = tokens.find((t) => prefixes.some((prefix) => t.startsWith(prefix)) && !taken.has(t))
     const label = token ?? nextAttachmentLabel(seed.media_type, taken)
     taken.add(label)
     return { ...seed, label }

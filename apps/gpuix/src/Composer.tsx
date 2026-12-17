@@ -36,7 +36,7 @@ import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
-import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
+import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, nextPastedLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
 import { findModel, modelQualifier, selectedVariant, selectorEffort, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
 import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
@@ -138,7 +138,7 @@ import { seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
-import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
+import { pastedTextName, restorePastedText, scanLargePaste, withPasteToken, type LargePaste, type PasteTokenEdit } from './composer/largePaste.ts'
 import { PasteNotice } from './composer/PasteNotice.tsx'
 import { BranchNotice } from './composer/BranchNotice.tsx'
 import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
@@ -925,6 +925,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const saved = drafts.get(props.draftKey)
   const [text, setText] = useState(saved?.text ?? '')
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
+  const [textPreviewId, setTextPreviewId] = useState<string | null>(null)
   // Citation chips quoted from the transcript (`composer/quotes.ts`); they persist with the draft.
   const fitsDraft = (quote: Quote) => quoteFitsDraft(quote, props.currentThreadId, getPane(pane.id)?.machineId)
   const [quotes, setQuotes] = useState<Quote[]>(() => saved?.quotes?.filter(fitsDraft) ?? [])
@@ -936,6 +937,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   attachmentsNow.current = attachments
   const pendingPaths = useRef(new Set<string>())
   const pendingHashes = useRef(new Set<string>())
+  // Labels reserved by pasted-text uploads still in flight, so parallel pastes never share a chip.
+  const pendingLabels = useRef(new Set<string>())
   // Attachments uploading again to the machine a new chat moved to: each tile dims until its copy is there.
   const uploadTo = props.uploadMachine ?? ''
   const [moving, setMoving] = useState<ReadonlySet<string>>(() => new Set())
@@ -982,9 +985,9 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const [secretCatch, setSecretCatch] = useState<{ match: SecretMatch; phase: 'detected' | 'name' } | null>(null)
   const secretCatchRef = useRef(secretCatch)
   secretCatchRef.current = secretCatch
-  // A very large paste attached as a text file (`composer/largePaste.ts`): the notice stays until the person keeps the file
-  // or puts the text back inline. A cancelled hash keeps a late upload from re-attaching after an inline undo.
-  const [pasteNotice, setPasteNotice] = useState<{ paste: LargePaste; name: string; hash: string } | null>(null)
+  // A large paste attached as a text file (`composer/largePaste.ts`): its `@pastedN` chip stands in the draft; the notice
+  // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
+  const [pasteNotice, setPasteNotice] = useState<{ paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit } | null>(null)
   const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
@@ -1798,25 +1801,53 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     finally { setUploading((n) => n - 1); stableFocusEditor() }
   }, [renderer, props.currentThreadId, props.uploadMachine, uploadTo, stableFocusEditor])
 
-  /** A large paste, attached as a text file like a pasted image. A failed upload puts the text back inline: nothing is lost. */
-  const addPastedText = async (paste: LargePaste) => {
+  /** A large paste, attached as a text file like a pasted image. Its `@pastedN` chip takes the paste's place in the draft,
+   *  so it sends at that position and opens the text preview on click. A failed upload puts the text back inline: nothing is lost. */
+  const addPastedText = async (next: string, paste: LargePaste) => {
     const bytes = new TextEncoder().encode(paste.text)
     const hash = contentHash(bytes)
     const name = pastedTextName(attachmentsNow.current.map((a) => a.name))
-    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); return }
+    const previous = attachmentsNow.current.find((a) => a.hash === hash)
+    if (previous) {
+      // The same text is already attached: point at its chip instead of dropping this paste.
+      const placed = withPasteToken(next, paste, `@${previous.label}`)
+      textNow.current = placed.text
+      noteKeystroke()
+      setText(placed.text)
+      setFeedback(alreadyAttachedText([previous.label]))
+      focusEditor()
+      return
+    }
+    if (pendingHashes.current.has(hash)) {
+      // Still uploading: keep this paste inline rather than losing it or naming a chip that may never land.
+      textNow.current = next
+      noteKeystroke()
+      setText(next)
+      setFeedback(alreadyAttachedText([name]))
+      return
+    }
+    const label = nextPastedLabel([...attachmentsNow.current.map((a) => a.label), ...pendingLabels.current])
+    const placed = withPasteToken(next, paste, `@${label}`)
+    textNow.current = placed.text
+    noteKeystroke()
+    setText(placed.text)
     pendingHashes.current.add(hash)
+    pendingLabels.current.add(label)
     setUploading((n) => n + 1)
     setError(null)
-    setPasteNotice({ paste, name, hash })
+    setPasteNotice({ paste, name, hash, edit: placed.edit })
     const machine = uploadTo
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
-      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label }])
     } catch (e) {
       setError(problemLine(e, { action: 'attach the pasted text' }))
-      if (!cancelledPastes.current.has(hash)) { setPasteNotice(null); setText((current) => withPasteInline(current, paste)) }
-    } finally { pendingHashes.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
+      if (!cancelledPastes.current.has(hash)) {
+        setPasteNotice(null)
+        setText((current) => restorePastedText(current, paste, placed.edit))
+      }
+    } finally { pendingHashes.current.delete(hash); pendingLabels.current.delete(label); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
   }
 
   /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
@@ -1882,14 +1913,14 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     else void attachThreadSnapshot(thread)
   }
 
-  /** The inline undo: the file goes away (or never lands) and the text returns to where it was pasted. */
+  /** The inline undo: the file goes away (or never lands) and the text returns to where the paste chip stood. */
   const pasteInline = () => {
     const notice = pasteNotice
     if (!notice) return
     cancelledPastes.current.add(notice.hash)
     setAttachments((list) => list.filter((a) => a.hash !== notice.hash))
     setPasteNotice(null)
-    setText((current) => withPasteInline(current, notice.paste))
+    setText((current) => restorePastedText(current, notice.paste, notice.edit))
     focusEditor()
   }
 
@@ -2001,6 +2032,12 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       : [...completion.tokens, ...attachmentRefs.map(r => ({ token: r.token, label: r.token.slice(1), icon: tokenIcon('attachment', r.token) }))]),
     [completion.tokens, attachmentRefs],
   )
+  /** A click on a text attachment's chip (`@pasted1`, `@file1`) opens the full-text preview dialog. */
+  const openTokenPreview = useCallback((token: string) => {
+    const label = token.startsWith('@') ? token.slice(1) : token
+    const target = attachments.find((a) => a.label === label)
+    if (target && !target.stale && isTextAttachment(target.name, target.media_type)) setTextPreviewId(target.id)
+  }, [attachments])
   const footerActionsRef = useRef<ComposerFooterActions>(null as unknown as ComposerFooterActions)
   footerActionsRef.current = {
     addFiles: () => void addFiles(),
@@ -2062,8 +2099,10 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       onReattach={reattach}
       onPreviewClose={stableFocusEditor}
       tileNodes={tileNodes.current}
+      textPreviewId={textPreviewId}
+      onTextPreviewId={setTextPreviewId}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId])
 
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
@@ -2220,6 +2259,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
               minRows={MIN_ROWS}
               maxRows={maxRows}
               onClick={readSelection}
+              onTokenClick={openTokenPreview}
               onChange={(e) => {
                 const selection = readSelection()
                 setFeedback(pastePending.current ? 'Pasted text' : null)
@@ -2235,11 +2275,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                   // when both apply, and IME composition text is never converted.
                   const large = !hit && !selection?.composing ? scanLargePaste(next, inserted) : null
                   if (large) {
-                    const kept = withoutPaste(next, large)
-                    textNow.current = kept
-                    noteKeystroke()
-                    setText(kept)
-                    void addPastedText(large)
+                    void addPastedText(next, large)
                   } else {
                     // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
                     const links = !selection?.composing && inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
@@ -2741,7 +2777,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach }: { items: Attachment[]; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void }) {
+export function Attachments({ items, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId }: { items: Attachment[]; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void }) {
   const t = useTheme()
   const g = useGlass()
   const renderer = useGpuixRequired()
@@ -2768,10 +2804,12 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
     return !!box && e.x !== undefined && e.y !== undefined && e.x >= box.x && e.x < box.x + box.width && e.y >= box.y && e.y < box.y + box.height
   }
   const openPreview = (id: string, from: MorphSource | null) => setExpanded({ id, from })
-  // A text attachment's card opens its text preview; the × still only removes (the same guard as image tiles).
-  const [textPreviewId, setTextPreviewId] = useState<string | null>(null)
-  const textPreview = textPreviewId ? items.find(a => a.id === textPreviewId) : undefined
-  useEffect(() => { if (textPreviewId && !textPreview) setTextPreviewId(null) }, [textPreviewId, textPreview])
+  // A text attachment's card or inline chip opens its text preview; the × still only removes (the same guard as image tiles).
+  const [ownTextPreviewId, setOwnTextPreviewId] = useState<string | null>(null)
+  const previewId = textPreviewId !== undefined ? textPreviewId : ownTextPreviewId
+  const setPreviewId = onTextPreviewId ?? setOwnTextPreviewId
+  const textPreview = previewId ? items.find(a => a.id === previewId) : undefined
+  useEffect(() => { if (previewId && !textPreview) setPreviewId(null) }, [previewId, textPreview, setPreviewId])
   const away = expanded?.from && PATCHED_NATIVE && !REDUCED_MOTION ? expanded.id : null
   const elevated = t.v('--color-background-elevated-secondary')
   // Only the ✕ removal leaves with an exit; sending clears the tray at once.
@@ -2809,8 +2847,8 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 role: 'button',
                 tabIndex: 0,
                 'aria-label': `Preview ${a.name}`,
-                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setTextPreviewId(a.id) },
-                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setTextPreviewId(a.id) },
+                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setPreviewId(a.id) },
+                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setPreviewId(a.id) },
               } : {})}
               style={{
                 position: 'relative',
@@ -2864,7 +2902,7 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
         </div>
       )}
       {open && expanded && <ImageViewer key={open.id} testId="attachment-lightbox" src={open.path} label={open.name} from={expanded.from} source={() => tileSource(open.id)} onClose={() => { setExpanded(null); onPreviewClose?.() }} />}
-      {textPreview && <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id} name={textPreview.name} size={textPreview.size} machineId={textPreview.machine || undefined} onClose={() => { setTextPreviewId(null); onPreviewClose?.() }} />}
+      {textPreview && <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id} name={textPreview.name} size={textPreview.size} machineId={textPreview.machine || undefined} onClose={() => { setPreviewId(null); onPreviewClose?.() }} />}
     </div>
   )
 }
