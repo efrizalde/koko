@@ -1157,6 +1157,232 @@ impl FakeHttpServer {
     }
 }
 
+/// The client's response-body cap, mirrored so the HTTP fakes below can cross it.
+const HTTP_BODY_CAP: usize = 8 * 1024 * 1024;
+
+#[derive(Clone)]
+struct RecordedHttp {
+    method: String,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+struct FakeHttp {
+    url: String,
+    requests: std::sync::Arc<Mutex<Vec<RecordedHttp>>>,
+}
+
+impl FakeHttp {
+    fn deletes(&self) -> Vec<RecordedHttp> {
+        self.requests.lock().unwrap().iter().filter(|request| request.method == "DELETE").cloned().collect()
+    }
+}
+
+struct FakeHttpResponse {
+    status: u16,
+    content_type: &'static str,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    declared_length: Option<usize>,
+    chunked: bool,
+    delay: Duration,
+}
+
+impl FakeHttpResponse {
+    fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            content_type: "application/json",
+            headers: Vec::new(),
+            body: body.into(),
+            declared_length: None,
+            chunked: false,
+            delay: Duration::ZERO,
+        }
+    }
+}
+
+/// What the fake HTTP server answers, by mode: a normal session issuing `session-abc`, with the
+/// `tools/list` answer or the DELETE behaviour varied per test.
+fn fake_http_response(mode: &str, request: &RecordedHttp) -> FakeHttpResponse {
+    if request.method == "DELETE" {
+        return match mode {
+            "delete-hang" => FakeHttpResponse { delay: Duration::from_secs(10), ..FakeHttpResponse::new(200, Vec::new()) },
+            "delete-405" => FakeHttpResponse::new(405, Vec::new()),
+            _ => FakeHttpResponse::new(200, Vec::new()),
+        };
+    }
+    let rpc: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
+    let id = rpc.get("id").cloned().unwrap_or_default();
+    let tools = json!({ "tools": [{ "name": "echo", "inputSchema": { "type": "object" } }] });
+    match rpc.get("method").and_then(serde_json::Value::as_str) {
+        Some("initialize") => {
+            let result = json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "fake-http", "version": "1" },
+            });
+            let mut response = FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+            response.headers.push(("mcp-session-id", "session-abc".into()));
+            response
+        }
+        Some("tools/list") => match mode {
+            // A declared length over the cap, with almost no body behind it: only refusing the
+            // declaration up front answers "too large" instead of a cut-off body.
+            "plain-declared" => {
+                let mut response = FakeHttpResponse::new(200, "{}");
+                response.declared_length = Some(HTTP_BODY_CAP + 1);
+                response
+            }
+            "plain-chunked" => {
+                let mut response = FakeHttpResponse::new(200, format!("{{\"pad\":\"{}\"}}", "x".repeat(HTTP_BODY_CAP)));
+                response.chunked = true;
+                response
+            }
+            "sse-normal" => {
+                let events = [
+                    json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }).to_string(),
+                    json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progress": 1 } }).to_string(),
+                    json!({ "jsonrpc": "2.0", "id": id, "result": tools }).to_string(),
+                ];
+                let body = events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>();
+                let mut response = FakeHttpResponse::new(200, body);
+                response.content_type = "text/event-stream";
+                response
+            }
+            // Many events, each far under the cap, totalling over it before the answer: only a
+            // cumulative count refuses this, since each event drains out of the buffer.
+            "sse-oversized" => {
+                let pad = "x".repeat(64 * 1024);
+                let event =
+                    format!("data: {}\n\n", json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "pad": pad } }));
+                let mut body = event.repeat(HTTP_BODY_CAP / event.len() + 2);
+                body.push_str(&format!("data: {}\n\n", json!({ "jsonrpc": "2.0", "id": id, "result": tools })));
+                let mut response = FakeHttpResponse::new(200, body);
+                response.content_type = "text/event-stream";
+                response
+            }
+            _ => FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": tools }).to_string()),
+        },
+        Some(_) if rpc.get("id").is_none() => FakeHttpResponse::new(202, Vec::new()),
+        _ => FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()),
+    }
+}
+
+/// A one-endpoint HTTP MCP server on loopback, recording every request it receives.
+async fn fake_http(mode: &'static str) -> FakeHttp {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 8192];
+                let (head_end, content_length) = loop {
+                    if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(str::to_owned))
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if raw.len() >= end + 4 + length {
+                            break (end, length);
+                        }
+                    }
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+                let mut lines = head.lines();
+                let method = lines.next().and_then(|line| line.split_whitespace().next()).unwrap_or_default().to_owned();
+                let headers = lines
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+                    .collect();
+                let body = String::from_utf8_lossy(&raw[head_end + 4..head_end + 4 + content_length]).into_owned();
+                let request = RecordedHttp { method, headers, body };
+                let response = fake_http_response(mode, &request);
+                recorded.lock().unwrap().push(request);
+                if !response.delay.is_zero() {
+                    tokio::time::sleep(response.delay).await;
+                }
+                let reason = match response.status {
+                    200 => "OK",
+                    202 => "Accepted",
+                    405 => "Method Not Allowed",
+                    _ => "Status",
+                };
+                let mut head =
+                    format!("HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\nconnection: close\r\n", response.status, response.content_type);
+                for (name, value) in &response.headers {
+                    head.push_str(&format!("{name}: {value}\r\n"));
+                }
+                if response.chunked {
+                    head.push_str("transfer-encoding: chunked\r\n\r\n");
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    for chunk in response.body.chunks(64 * 1024) {
+                        // The client stops reading once the cap is crossed; a broken pipe is
+                        // the expected end of an oversized answer.
+                        if socket.write_all(format!("{:x}\r\n", chunk.len()).as_bytes()).await.is_err()
+                            || socket.write_all(chunk).await.is_err()
+                            || socket.write_all(b"\r\n").await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                    let _ = socket.write_all(b"0\r\n\r\n").await;
+                } else {
+                    let length = response.declared_length.unwrap_or(response.body.len());
+                    head.push_str(&format!("content-length: {length}\r\n\r\n"));
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&response.body).await;
+                }
+                let _ = socket.flush().await;
+            });
+        }
+    });
+    FakeHttp { url, requests }
+}
+
+async fn open_fake_http(url: &str) -> Connection {
+    let headers = BTreeMap::from([("Authorization".to_owned(), "Bearer test-token".to_owned())]);
+    Connection::open(Endpoint::Http { url: url.to_owned(), headers }, Duration::from_secs(5)).await.unwrap()
+}
+
+#[tokio::test]
+async fn closing_an_http_connection_deletes_its_session_once() {
+    // 405 is a server that does not offer DELETE: the close still completes, silently.
+    let fake = fake_http("delete-405").await;
+    let connection = open_fake_http(&fake.url).await;
+    assert_eq!(connection.list_tools().await.unwrap()[0].name, "echo");
+    connection.close().await;
+    connection.close().await;
+    let deletes = fake.deletes();
+    assert_eq!(deletes.len(), 1, "exactly one DELETE, however often close is called");
+    assert_eq!(deletes[0].headers.get("mcp-session-id").map(String::as_str), Some("session-abc"));
+    assert_eq!(deletes[0].headers.get("authorization").map(String::as_str), Some("Bearer test-token"));
+    assert_eq!(deletes[0].headers.get("mcp-protocol-version").map(String::as_str), Some("2025-06-18"));
+}
+
+#[tokio::test]
+async fn an_oversized_plain_body_is_refused_while_streaming() {
+    for mode in ["plain-declared", "plain-chunked"] {
+        let fake = fake_http(mode).await;
+        let connection = open_fake_http(&fake.url).await;
+        let error = connection.list_tools().await.unwrap_err().to_string();
+        assert!(error.contains("too large"), "{mode}: {error}");
+        connection.close().await;
+    }
+}
+
 #[tokio::test]
 async fn an_expired_http_session_reinitializes_and_retries_once() {
     let server = fake_http_server();
@@ -1250,6 +1476,52 @@ async fn only_the_session_expired_signal_retries() {
     let error = connection.call_tool("echo", json!({})).await.unwrap_err();
     assert!(error.to_string().contains("HTTP 404"), "{error}");
     assert_eq!(server.counts(), (1, 1), "no session was carried, so nothing re-initializes");
+}
+
+#[tokio::test]
+async fn an_event_stream_is_capped_cumulatively_and_normal_streams_pass() {
+    let fake = fake_http("sse-normal").await;
+    let connection = open_fake_http(&fake.url).await;
+    assert_eq!(connection.list_tools().await.unwrap()[0].name, "echo", "a multi-event stream under the cap is unaffected");
+    assert!(connection.tools_changed_generation() >= 1, "notifications in the stream are still counted");
+    connection.close().await;
+
+    let fake = fake_http("sse-oversized").await;
+    let connection = open_fake_http(&fake.url).await;
+    let error = connection.list_tools().await.unwrap_err().to_string();
+    assert!(error.contains("too large"), "{error}");
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn shutdown_deletes_every_http_session_without_stacking_silent_servers() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let mut fakes = Vec::new();
+    for name in ["web-a", "web-b", "web-c"] {
+        let fake = fake_http("delete-hang").await;
+        let server = McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http { url: fake.url.clone(), headers: BTreeMap::new() },
+            scope: McpGatewayScope::default(),
+        };
+        gateway.save_server(McpGatewaySaveServerParams { server, previous_name: None, found: None }, None).await.unwrap();
+        fakes.push(fake);
+    }
+    let thread = thread(Uuid::now_v7());
+    assert_eq!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.len(), 3);
+    // Each DELETE goes unanswered for ten seconds; shutdown shares one short bound across
+    // them instead of waiting for each in turn, and still sends every one.
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), gateway.shutdown()).await.expect("shutdown waited on silent servers");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    for fake in &fakes {
+        let deletes = fake.deletes();
+        assert_eq!(deletes.len(), 1);
+        assert_eq!(deletes[0].headers.get("mcp-session-id").map(String::as_str), Some("session-abc"));
+    }
 }
 
 /// A stdio server whose `hang` tool answers only once a release file appears, from another
