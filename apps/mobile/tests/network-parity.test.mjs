@@ -104,12 +104,16 @@ test("paired devices are grouped by device across machines and say where they re
     { machineId: "mac", machineName: "Mac Studio", token: token("3", "Phone", null) },
     { machineId: "mac", machineName: "Mac Studio", token: token("4", "Old laptop", "2026-09-01T00:00:00Z", { revoked: true }) },
   ]);
-  assert.deepEqual(groups.map((group) => group.label), ["iPad", "Phone"]);
+  // A revoked device stays listed (so it can be restored or deleted), marked revoked.
+  assert.deepEqual(groups.map((group) => group.label), ["iPad", "Old laptop", "Phone"]);
   assert.deepEqual(groups[0].machines, ["Mac Studio", "satyamas"]);
   assert.equal(groups[0].tokens.length, 2);
   assert.equal(groups[0].lastUsedAt, "2026-11-01T00:00:00Z");
+  assert.equal(groups[0].revoked, false);
   assert.match(deviceSubtitle(groups[0]), /^On Mac Studio and satyamas · Last used /);
-  assert.equal(deviceSubtitle(groups[1]), "On Mac Studio · Not used yet");
+  assert.equal(groups[1].revoked, true);
+  assert.match(deviceSubtitle(groups[1]), /^Revoked · On Mac Studio · Last used /);
+  assert.equal(deviceSubtitle(groups[2]), "On Mac Studio · Not used yet");
 });
 
 test("the reach sentence reads naturally for one, two and three machines", () => {
