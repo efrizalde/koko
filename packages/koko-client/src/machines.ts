@@ -298,6 +298,8 @@ export interface MachineConnection {
   error?: MachineError;
   /** A connection attempt is running. */
   connecting: boolean;
+  /** Failed attempts since the machine last answered; diagnosis detail, never a row claim. */
+  attempts?: number;
   latencyMs?: number;
   /** When this machine last answered, in ms. Shown as "Offline · last seen 2 h ago". */
   lastSeenAt?: number;
@@ -620,6 +622,8 @@ export class MachineSet {
   private pushed: { slot: Slot; status: NetworkStatus } | undefined;
   private syncAgain = false;
   private disposed = false;
+  /** Machines this loading round dials in the background, decided before any dial starts. */
+  private backgroundDials = new Set<MachineId>();
   private _version = 0;
   private mergedView: MergedView | undefined;
   private owners: { version: number; threads: Map<string, MachineId[]>; projects: Map<string, MachineId[]> } | undefined;
@@ -728,9 +732,9 @@ export class MachineSet {
     // A machine that had no token may be mintable now that a member is up. An often-offline one
     // is dialed without holding loading up, as in `connectAll`.
     const unpaired = [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused && !slot.deauthorized);
-    for (const slot of unpaired) if (slot.record.oftenOffline) void this.connectSlot(slot);
+    for (const slot of unpaired) if (this.dialsInBackground(slot)) void this.connectSlot(slot);
     await mapLimit(
-      unpaired.filter((slot) => !slot.record.oftenOffline),
+      unpaired.filter((slot) => !this.dialsInBackground(slot)),
       4,
       (slot) => this.connectSlot(slot),
     );
@@ -1671,6 +1675,7 @@ export class MachineSet {
       phase: this.phaseOf(slot),
       features: new Set(info?.features ?? []),
       connecting: slot.attempt !== undefined,
+      ...(slot.failures > 0 ? { attempts: slot.failures } : {}),
       hasCache: this.hasCache(slot),
     };
     if (info) view.info = info;
@@ -1687,11 +1692,26 @@ export class MachineSet {
 
   // ---- connecting ----
 
+  /**
+   * Dialed without holding loading up: a machine learned often-offline, and, while another machine
+   * is already live, one with no cached threads. A sleeping second machine then cannot hold the
+   * list in a syncing state; it still connects, and its lists read when it answers. With nothing
+   * live yet the dial is awaited, so a first connection still completes loading.
+   */
+  private dialsInBackground(slot: Slot): boolean {
+    return slot.record.oftenOffline === true || this.backgroundDials.has(slot.record.machineId);
+  }
+
   private async connectAll(): Promise<void> {
     const todo = [...this.slots.values()].filter((slot) => !slot.record.paused && !slot.deauthorized && !LIVE.has(slot.status));
-    // A machine learned often-offline is dialed in the background: loading does not wait for it.
-    const awaited = todo.filter((slot) => !slot.record.oftenOffline);
-    for (const slot of todo) if (slot.record.oftenOffline) void this.connectSlot(slot);
+    // Decided before any dial starts: a machine that comes up during this round does not turn the
+    // machines loading beside it into background work (their relay and token rounds still complete).
+    const anyLive = [...this.slots.values()].some((slot) => LIVE.has(slot.status));
+    this.backgroundDials = new Set(
+      todo.filter((slot) => slot.record.oftenOffline || (anyLive && !slot.lists?.threads.length)).map((slot) => slot.record.machineId),
+    );
+    const awaited = todo.filter((slot) => !this.dialsInBackground(slot));
+    for (const slot of todo) if (this.dialsInBackground(slot)) void this.connectSlot(slot);
     await mapLimit(awaited, 4, (slot) => this.connectSlot(slot));
     // A machine only reachable through a member waits for that member to be up.
     // Only machines that now have a relay route they have not tried; the direct routes that failed are not probed again.
@@ -1701,7 +1721,9 @@ export class MachineSet {
         slot.status === "offline" &&
         this.candidates(slot).some((route) => !slot.tried?.has(routeId(route))),
     );
-    if (waiting.length) await mapLimit(waiting, 4, (slot) => this.connectSlot(slot));
+    for (const slot of waiting) if (this.dialsInBackground(slot)) void this.connectSlot(slot);
+    const awaitedWaiting = waiting.filter((slot) => !this.dialsInBackground(slot));
+    if (awaitedWaiting.length) await mapLimit(awaitedWaiting, 4, (slot) => this.connectSlot(slot));
   }
 
   /**
