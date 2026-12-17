@@ -19,6 +19,7 @@ import { LoadingLines } from './loading.tsx'
 import { ErrorLine } from './parts.tsx'
 import { addSideContext, canShareSideContext } from './shareContext.ts'
 import { chooseTab, closeTab, finishSideChat } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function StartSideChat({ thread }: { thread: Thread }) {
   const pending = useSideSelection()
@@ -166,7 +167,7 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   }, [sharing, group.active, host, pane, ownerId, targetId])
   return <>
     <div testId="dock-side-actions" style={{ display: 'flex', alignItems: 'center', height: 38, flexShrink: 0, gap: 4, paddingLeft: 8, paddingRight: 8, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
-      <Button size="sm" variant="ghost" icon={N.worktree} onClick={() => chooseTab(ownerId, 'agents')} testId="dock-side-lineage">Lineage</Button>
+      <Button size="sm" variant="ghost" icon={A.lineage} motion="lineage" onClick={() => chooseTab(ownerId, 'agents')} testId="dock-side-lineage">Lineage</Button>
       <div style={{ flexGrow: 1 }} />
       {side?.forked_from?.thread_id === ownerId && <Button size="sm" testId="dock-side-share" disabled={!available} onClick={() => {
         const main = mainChatPane(ownerId, host, machine)

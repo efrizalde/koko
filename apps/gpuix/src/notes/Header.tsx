@@ -32,7 +32,7 @@ export function NotesHeaderActions() {
   return (
     <>
       <Search />
-      <Menu testId="notes-display" align="end" sideOffset={6} trigger={() => <Button icon={CUSTOMIZE} chevron>Display</Button>}>
+      <Menu testId="notes-display" align="end" sideOffset={6} trigger={() => <Button icon={CUSTOMIZE} motion="displayNotes" chevron>Display</Button>}>
         {(['gallery', 'list'] as const).map((value) => <MenuItem key={value} id={value} testId={`notes-layout-${value}`} label={value === 'gallery' ? 'Gallery' : 'List'} checked={prefs.layout === value} onSelect={() => display({ layout: value })} />)}
         {(['none', 'date', 'project'] as const).map((value) => <MenuItem key={value} id={value} label={`Group: ${value === 'none' ? 'None' : value === 'date' ? 'Date' : 'Project'}`} checked={prefs.group === value} onSelect={() => display({ group: value })} />)}
         {(['edited', 'created', 'title'] as const).map((value) => <MenuItem key={value} id={value} label={`Sort: ${value === 'edited' ? 'Last edited' : value === 'created' ? 'Created' : 'Title'}`} checked={prefs.sort === value} onSelect={() => display({ sort: value })} />)}

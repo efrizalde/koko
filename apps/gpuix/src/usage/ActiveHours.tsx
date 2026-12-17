@@ -15,6 +15,7 @@ import { cellLevel, cellSummary, hourGrid, localDay, localOffsetMinutes, localWe
 import { cached, combine, missing } from './activity.ts'
 import { dollars } from './ActivityChart.tsx'
 import { column, row } from './controls.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 const HOURS = [0, 6, 12, 18] as const
 const dayName = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
@@ -120,9 +121,9 @@ export function ActiveHours({ provider, now, revision }: { provider: string; now
         <Label color={t.textSecondary} size={12}>{busiest == null ? 'Local time' : `Busiest around ${String(busiest).padStart(2, '0')}:00 · Local time`}</Label>
       </div>
       <div style={{ ...row, gap: 4 }}>
-        <Tip label="Previous week" size={24}><IconButton testId="usage-week-prev" icon={T.chevronLeft} label="Previous week" size="sm" onClick={() => move(-1)} /></Tip>
+        <Tip label="Previous week" size={24}><IconButton testId="usage-week-prev" icon={A.previousWeek} label="Previous week" size="sm" onClick={() => move(-1)} /></Tip>
         <Label color={t.text} weight={500} size={12} style={{ width: 178, textAlign: 'center' }}>{range}</Label>
-        <Tip label={page.back ? 'Next week' : 'Next week · Current week reached'} size={24}><IconButton testId="usage-week-next" icon={T.chevronRight} label="Next week" size="sm" disabled={!page.back} onClick={() => move(1)} /></Tip>
+        <Tip label={page.back ? 'Next week' : 'Next week · Current week reached'} size={24}><IconButton testId="usage-week-next" icon={A.nextWeek} label="Next week" size="sm" disabled={!page.back} onClick={() => move(1)} /></Tip>
       </div>
     </div>
     <div style={{ ...column, gap: 2, marginTop: 6 }}>
