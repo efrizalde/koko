@@ -194,6 +194,22 @@ test("#732: changing computer keeps the project copy, and zones keep current and
   assert.equal(editor.projectCopyOn(projects, "p1", "m-mac"), "p9");
   assert.equal(editor.projectCopyOn(projects, "p1", "m-other"), null);
   assert.deepEqual(editor.zoneChoices("Europe/Berlin", "Asia/Jakarta").slice(0, 2), ["Europe/Berlin", "Asia/Jakarta"]);
+  assert.deepEqual(editor.zoneChoices("", "Asia/Jakarta", "Europe/Berlin").slice(0, 2), ["Europe/Berlin", "Asia/Jakarta"], "the keeper's zone is offered before the phone's");
+});
+
+test("#732: an empty zone follows the keeper and the row names whose zone it is", () => {
+  assert.equal(editor.effectiveZone("", "Europe/Berlin"), "Europe/Berlin");
+  assert.equal(editor.effectiveZone("Asia/Jakarta", "Europe/Berlin"), "Asia/Jakarta");
+  assert.equal(editor.zoneRowValue("", "fedora", "Europe/Berlin"), "Europe/Berlin", "the row stays one line; the footer names whose");
+  assert.equal(editor.followZoneLabel("fedora", "Europe/Berlin"), "fedora's zone (Europe/Berlin)");
+  assert.equal(editor.zoneRowValue("", "fedora", ""), "fedora's zone", "an away keeper is named even before its zone is known");
+  assert.equal(editor.zoneRowValue("Asia/Jakarta", "fedora", "Europe/Berlin"), "Asia/Jakarta");
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  assert.match(screen, /timeZone: "",/, "a new draft follows the keeper, not the phone");
+  assert.doesNotMatch(screen, /timeZone: PHONE_ZONE/);
+  const state = readFileSync(new URL("../src/state/schedules.ts", import.meta.url), "utf8");
+  assert.match(state, /result\.time_zone/, "the list result's keeper zone is kept");
+  assert.match(state, /timeZone: m\.timeZone/, "presence zone reaches the editor before the list loads");
 });
 
 test("#732: the editor is registered, reachable, and saves only from a dirty bottom bar", () => {
