@@ -31,6 +31,7 @@ import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { mermaidAvailable, renderMermaid, type DiagramImage } from './mermaid.ts'
 import { diagramBody, diagramLabel, diagramNote, diagramPlaceholderHeight, type DiagramStatus } from './mermaidFallback.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
@@ -107,7 +108,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{diagramLabel(diagram.status)}</Label>}
       </div>
-      {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={T.expand} motion="openDiagram" size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
+      {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={A.openDiagram} motion="openDiagram" size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
       {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>}
       <CopyAction code text={code} testId="code-copy" />
     </div>
@@ -154,9 +155,9 @@ export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((e
   }, [full])
   const toolbar = () => <>
     <Tip label="Zoom out" side="bottom" size={24}><IconButton testId="mermaid-zoom-out" label="Zoom out" icon={MINUS} motion="zoomOut" size="sm" onClick={() => controller.step(-1)} /></Tip>
-    <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={PLUS} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
+    <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={A.zoomIn} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
     <div style={{ width: 1, height: 16, backgroundColor: t.borderLight, marginLeft: 2, marginRight: 2 }} />
-    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={SOURCE} motion="diagramSource" size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
+    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={A.diagramSource} motion="diagramSource" size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
     <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copySource} motion="copySource" size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
     <Tip label="Copy image" side="bottom" size={24}><IconButton testId="mermaid-tab-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>
     <Tip label={full ? 'Exit full screen' : 'Full screen'} side="bottom" size={24}><IconButton testId="mermaid-tab-fullscreen" label={full ? 'Exit full screen' : 'Full screen'} icon={full ? EXIT_FULL : FULL_SCREEN} motion={full ? 'exitFullscreen' : 'fullscreen'} size="sm" onClick={() => setFull(v => !v)} /></Tip>

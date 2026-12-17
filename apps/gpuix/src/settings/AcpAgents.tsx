@@ -40,6 +40,7 @@ import { useAcpIcons } from './acpIcons.ts'
 import { useResource } from './resource.ts'
 import { agentFacts, agentStatus, installFacts, installSteps, publisherName, registryOrder, shortDescription, splitArguments } from './acpAgentsModel.ts'
 import { setProviderEnabled, useSettings } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** How many agents "Agents you can add" shows before "Show all". */
 const FIRST_PAGE = 6
@@ -116,7 +117,7 @@ function AgentRow({ agent, icon, changed }: { agent: AcpAgentSummary; icon?: str
       <Menu
         testId={`acp-agent-menu-${agent.instance}`}
         align="end"
-        trigger={() => <div style={{ display: 'flex' }}><IconButton testId={`acp-agent-more-${agent.instance}`} icon={ICONS.ellipsis} motion="agentMenu" label={`More for ${agent.name}`} glyph={16} onClick={() => {}} /></div>}
+        trigger={() => <div style={{ display: 'flex' }}><IconButton testId={`acp-agent-more-${agent.instance}`} icon={A.agentMenu} motion="agentMenu" label={`More for ${agent.name}`} glyph={16} onClick={() => {}} /></div>}
       >
         {ownCommand && <MenuItem id="command" testId={`acp-agent-command-${agent.instance}`} label="Edit command…" onSelect={() => setPanel('command')} />}
         <MenuItem id="keys" testId={`acp-agent-keys-${agent.instance}`} label="API keys…" onSelect={() => setPanel('keys')} />

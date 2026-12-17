@@ -46,6 +46,7 @@ import { openIntro, tailscaleGuide, tailscaleNote } from '../machines/intro.ts'
 import { TAILSCALE_DOWNLOAD } from '../machines/NetworkIntro.tsx'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { MachineSetupSection } from '../machines/MachineSetup.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The shape this page last loaded, per environment, within the session (#786): while the member list is on
  * its way again the gated sections reserve that space, so the controls below them stay put. A context switch
@@ -290,7 +291,7 @@ export function MachineCardRow({ card, busy, infoPending = false, onRemove }: { 
           ? <TextField testId={`machine-name-${card.machineId}`} label="Machine name" size="md" width={240} autoFocus value={name} onChange={setName} onSubmit={save} onBlur={save} />
           : card.tsName ? <Tip label={card.tsName} side="bottom" size={Math.min(240, [...card.name].length * 8)}><div style={{ display: 'flex', flexShrink: 1, minWidth: 0 }}>{nameLabel}</div></Tip> : nameLabel}
         {row.isLocal && <Label color={t.textSecondary} size={12} lineHeight={18} style={{ flexShrink: 0 }}>This computer</Label>}
-        {card.canRename && !renaming && <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={`machine-rename-${card.machineId}`} label={`Rename ${card.name}`} icon={N.pencil} motion="renameMachine" size="sm" onClick={() => { setName(card.name); setRenaming(true) }} /></div>}
+        {card.canRename && !renaming && <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={`machine-rename-${card.machineId}`} label={`Rename ${card.name}`} icon={A.renameMachine} motion="renameMachine" size="sm" onClick={() => { setName(card.name); setRenaming(true) }} /></div>}
       </div>
       {actions}
     </div>
@@ -335,8 +336,8 @@ function TailscaleSetup({ status, failed, hasOther }: { status: NetworkStatus | 
   return <Row key={note} testId={`machines-tailscale-${note}`} lead={<TailscaleMark />} title={guide.title} description={description}>
     {note === 'missing' && <Button testId="machines-tailscale" variant="primary" size="sm" iconAfter={S.externalLink} motion="getTailscale" onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
     {note === 'missing' || connected
-      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={S.shieldCheck} motion="checkTailscale" size="sm" disabled={checking} onClick={() => void check()} />
-      : <Button testId="machines-tailscale-check" size="sm" icon={S.shieldCheck} motion="checkTailscale" busy={checking} onClick={() => void check()}>Check status</Button>}
+      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={A.checkTailscale} motion="checkTailscale" size="sm" disabled={checking} onClick={() => void check()} />
+      : <Button testId="machines-tailscale-check" size="sm" icon={A.checkTailscale} motion="checkTailscale" busy={checking} onClick={() => void check()}>Check status</Button>}
   </Row>
 }
 

@@ -79,6 +79,7 @@ import { pressRow } from '../shell/motion.ts'
 import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `DisclosureChevron`: a chevron that turns down with its content (220 ms, `motion/Chevron.tsx`). Rows re-export it for their callers. */
 export { Chevron }
@@ -394,7 +395,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               <Icon source={N.chevronDown} size={12} color={ink(t, 0.65)} />
             </div>
           )}>
-          <MenuItem id="projects" testId="view-projects" icon={N.projectsView} motion="projectsView" label="Projects" checked={view === 'projects'}
+          <MenuItem id="projects" testId="view-projects" icon={A.projectsView} motion="projectsView" label="Projects" checked={view === 'projects'}
             onSelect={() => setNav(s => ({ sidebarView: 'projects', activityCollapsed: rememberedActivitySections(s.activityCollapsed) }))} />
           <MenuItem id="activity" testId="view-activity" icon={N.activity} motion="activityView" label="Activity" checked={view === 'activity'} onSelect={() => setNav({ sidebarView: 'activity' })} />
         </Menu>
@@ -702,13 +703,13 @@ export const ProjectHeader = memo(function ProjectHeader({
             const { machineFilter } = getNav()
             openSessionScope(project.id, machineFilter && machinesOfProject(project.id).includes(machineFilter) ? machineFilter : undefined)
           }} />
-          <MenuItem id="rename" testId="project-menu-rename" icon={N.pencil} motion="rename" label={PROJECT_RENAME_COPY.menu} onSelect={() => startProjectRename(project.id)} />
-          {group && <MenuItem id="repositories" testId="project-menu-repositories" icon={N.repo} motion="repositories" label={GROUP_COPY.repositoriesMenuItem} onSelect={() => showDialog({ kind: 'repositories', projectId: project.id })} />}
+          <MenuItem id="rename" testId="project-menu-rename" icon={A.rename} motion="rename" label={PROJECT_RENAME_COPY.menu} onSelect={() => startProjectRename(project.id)} />
+          {group && <MenuItem id="repositories" testId="project-menu-repositories" icon={A.repositories} motion="repositories" label={GROUP_COPY.repositoriesMenuItem} onSelect={() => showDialog({ kind: 'repositories', projectId: project.id })} />}
           {(canMoveUp || canMoveDown) && (
             <>
               <MenuSeparator />
-              <MenuItem id="up" icon={N.arrowUp} motion="moveUp" label="Move up" disabled={!canMoveUp} onSelect={() => move(-1)} />
-              <MenuItem id="down" icon={N.arrowDown} motion="moveDown" label="Move down" disabled={!canMoveDown} onSelect={() => move(1)} />
+              <MenuItem id="up" icon={A.moveUp} motion="moveUp" label="Move up" disabled={!canMoveUp} onSelect={() => move(-1)} />
+              <MenuItem id="down" icon={A.moveDown} motion="moveDown" label="Move down" disabled={!canMoveDown} onSelect={() => move(1)} />
             </>
           )}
           <MoveToSpaceMenu project={project} />
@@ -1103,8 +1104,8 @@ function ThreadRowContextMenu({
   const pending = useNav((s) => s.pending)
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
-      <MenuItem id="rename" icon={N.pencil} motion="rename" label="Rename thread" onSelect={onRename} />
-      <MenuItem id="tags" testId="thread-menu-tags" icon={N.tag} motion="tags" label="Tags…" shortcut="T" onSelect={onTags} />
+      <MenuItem id="rename" icon={A.rename} motion="rename" label="Rename thread" onSelect={onRename} />
+      <MenuItem id="tags" testId="thread-menu-tags" icon={A.tags} motion="tags" label="Tags…" shortcut="T" onSelect={onTags} />
       {settleAction && <MenuItem id="settlement" testId="thread-menu-settlement" label={settleAction.label} icon={settleAction.icon} motion={settleAction.motion} onSelect={settleAction.run} />}
       <MenuItem
         id="pin"
@@ -1128,7 +1129,7 @@ function ThreadRowContextMenu({
       {!thread.coordinator_project_id && (
         <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
-      <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={N.copy} motion="copyReference" label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
+      <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={A.copyReference} motion="copyReference" label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
       <MenuItem id="export" testId="thread-menu-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />
       <MenuItem id="handoff" icon={N.handoff} motion="handoff" label="Hand off to another agent" onSelect={() => setNav({ handoff: { threadId: thread.id, target: null } })} />
       {forkTargetsOf(remote).length > 0 && <MenuItem id="fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
@@ -1137,7 +1138,7 @@ function ThreadRowContextMenu({
       <MenuItem id="right" icon={N.splitRight} motion="splitRight" label="Open to the right" disabled={!canOpenInSplit(thread.id, 'horizontal')} onSelect={() => { openThreadInSplit(thread.id, 'horizontal') }} />
       <MenuItem id="below" icon={N.splitDown} motion="splitDown" label="Open below" disabled={!canOpenInSplit(thread.id, 'vertical')} onSelect={() => { openThreadInSplit(thread.id, 'vertical') }} />
       <MenuSeparator />
-      {thread.worktree && <MenuItem id="cleanup" icon={N.worktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      {thread.worktree && <MenuItem id="cleanup" icon={A.removeWorktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
       {thread.worktree && <MenuItem id="branch" icon={N.branch} motion="branchInfo" label={thread.worktree.branch} disabled onSelect={() => {}} />}
       <MenuItem id="archive" icon={N.archive} motion="archive" label="Archive" destructive onSelect={() => void archiveThread(thread.id)} />
     </ContextMenu>
@@ -1294,7 +1295,7 @@ export const ChildRow = memo(function ChildRow({
         )}
         <div style={TRAILING}>
           <Reveal show={reveal}>
-            <SidebarIconButton icon={N.x} motion="dismiss" size="sm" glyph={15} label="Dismiss" tooltip="Dismiss" onClick={() => setLeaveAsked(true)} />
+            <SidebarIconButton icon={A.dismissThread} motion="dismiss" size="sm" glyph={15} label="Dismiss" tooltip="Dismiss" onClick={() => setLeaveAsked(true)} />
           </Reveal>
         </div>
       </div>

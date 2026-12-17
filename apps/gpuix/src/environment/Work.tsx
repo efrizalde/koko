@@ -27,6 +27,7 @@ import { clockDuration, Label, useTheme } from '../ui.tsx'
 import { column, row } from '../usage/controls.tsx'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { closeEnvironmentPanel } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
 interface Step { text: string; status: string; duration?: number; onClick?: () => void }
@@ -261,7 +262,7 @@ export function LinkedDetails(props: Props & { showEmpty: boolean; git: GitStatu
       <div style={{ ...column, flexGrow: 1, flexBasis: 0 }}>
         {add}
       </div>
-      {!!urls.length && <Tip label="Refresh linked items"><IconButton label="Refresh linked items" size="sm" testId="environment-links-refresh" icon={N.refresh} onClick={() => { setLatest(undefined); setRevision(n => n + 1) }} /></Tip>}
+      {!!urls.length && <Tip label="Refresh linked items"><IconButton label="Refresh linked items" size="sm" testId="environment-links-refresh" icon={A.refreshLinkedItems} onClick={() => { setLatest(undefined); setRevision(n => n + 1) }} /></Tip>}
     </div>}
     {(all ? urls : urls.slice(0, 1)).map(url => {
       const link = parseLink(url)
@@ -298,7 +299,7 @@ function LinkForm({ project, machine, urls, add, cancel }: { project: Project; m
     <Label size={12} color={t.textSecondary}>PR, MR or GitHub issue URL</Label>
     <div style={{ ...row, gap: 4 }}>
       <TextField testId="environment-link-url" autoFocus size="sm" label="PR, MR or GitHub issue URL" value={text} onChange={value => { setText(value); setError(undefined) }} shell={{ flexGrow: 1, minWidth: 0 }} disabled={!!pending} invalid={!!error} onSubmit={submit} onKeyDown={e => { if (e.key === 'escape') cancel() }} />
-      <Tip label="Cancel linking"><IconButton size="sm" label="Cancel linking" testId="environment-link-cancel" icon={N.x} onClick={cancel} /></Tip>
+      <Tip label="Cancel linking"><IconButton size="sm" label="Cancel linking" testId="environment-link-cancel" icon={A.cancelLinking} onClick={cancel} /></Tip>
       <Button testId="environment-link-submit" size="sm" busy={!!pending} disabled={!text.trim() || !!pending} onClick={submit}>Link</Button>
     </div>
     {error && <Label color={t.red} size={12}>{error}</Label>}
@@ -328,6 +329,6 @@ function LinkedRow({ thread, machineId, project, link, initial, unlink }: Props 
     <div style={{ ...column, flexGrow: 1, flexBasis: 0 }}>
       <DetailRow icon={pull ? N.pullRequest : N.info} label={title} detail={meta} tooltip={`${title} · ${meta}`} onClick={open} testId={`environment-linked-${link.kind}-${link.number}`} />
     </div>
-    <Tip label={`Unlink ${name}`}><IconButton size="sm" icon={N.x} label={`Unlink ${name}`} testId={`environment-unlink-${link.kind}-${link.number}`} onClick={unlink} /></Tip>
+    <Tip label={`Unlink ${name}`}><IconButton size="sm" icon={A.unlinkRepository} label={`Unlink ${name}`} testId={`environment-unlink-${link.kind}-${link.number}`} onClick={unlink} /></Tip>
   </div>
 }

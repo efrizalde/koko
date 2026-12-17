@@ -14,6 +14,7 @@ const REMOVE_ITEM = glyph(MinusSignCircleIcon), ADD_ITEM = glyph(ListPlusIcon), 
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { reconcileDrafts, validateKey, type FmDraft, type FmEdit, type FrontMatterDoc } from './frontMatter.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const draftId = (draft: FmDraft) => `${draft.entryRaw}\0${draft.field}\0${draft.itemIndex ?? ''}`
 
@@ -124,7 +125,7 @@ export function FrontMatterProperties({ doc, editable, onApply }: {
               {editable && <Label color={t.textTertiary} size={11}>Edit this value in Source.</Label>}
             </div>}
           </div>
-          {editable && <IconButton size="sm" icon={N.trash} motion="removeProperty" label={`Remove property ${entry.key}`} testId={`fm-remove-key-${entryIndex}`}
+          {editable && <IconButton size="sm" icon={A.removeProperty} motion="removeProperty" label={`Remove property ${entry.key}`} testId={`fm-remove-key-${entryIndex}`}
             onClick={() => { const error = onApply({ type: 'remove-key', entryIndex }); if (error) setErrors((prev) => ({ ...prev, [`row-${entryIndex}`]: error })) }} />}
         </div>
         {keyError && <Label color={t.red} size={12}>{keyError}</Label>}

@@ -61,6 +61,7 @@ import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.
 import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -868,8 +869,8 @@ function useChatLinkHandler() {
           detail={fileMenu.diffPath === undefined ? '…' : fileMenu.diffPath === null ? 'No changes' : undefined}
           disabled={!fileMenu.diffPath}
           onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
-        <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
-        <MenuItem id="open" label="Open" icon={N.external} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
+        <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
+        <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}

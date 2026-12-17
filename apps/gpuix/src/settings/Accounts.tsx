@@ -49,6 +49,7 @@ import { isUpdating } from '../../../../packages/koko-client/src/updateRun.ts'
 import { IDLE_COMPACTION_HARNESSES } from '../../../../packages/koko-client/src/compaction.ts'
 import { retryMachineUpdate, useUpdateRun } from '../machines/network.ts'
 import { leftOf, outdatedMachineLabel, outdatedMachines, standings, type HarnessGroup, type MachineAccounts, type UnifiedAccount } from '../accounts/unified.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Skeleton rows fade in after 150 ms (the fade's own `delay`, no timer), so a fast answer never flashes them. */
 const SKELETON_DELAY = PATCHED_NATIVE ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { delay: 0.15, duration: DURATION.quick, ease: [0.23, 1, 0.32, 1] as [number, number, number, number] } } : undefined
@@ -407,7 +408,7 @@ function MachineLine({ row, account, view, onPending }: { row: MachineRow; accou
 function MachineMenu({ id, machine, children }: { id: string; machine: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   useSettingsModal(open)
-  return <Menu testId={`machine-menu-${id}`} align="end" minWidth={208} onOpenChange={setOpen} trigger={() => <IconButton testId={`machine-more-${id}`} size="sm" icon={N.ellipsis} motion="machineMenu" label={`More for ${machine}`} active={open} />}>{children}</Menu>
+  return <Menu testId={`machine-menu-${id}`} align="end" minWidth={208} onOpenChange={setOpen} trigger={() => <IconButton testId={`machine-more-${id}`} size="sm" icon={A.machineMenu} motion="machineMenu" label={`More for ${machine}`} active={open} />}>{children}</Menu>
 }
 
 function AgentMachineLine({ row, kind, view }: { row: MachineRow; kind: ProviderKind; view: UnifiedView }) {

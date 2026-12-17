@@ -19,6 +19,7 @@ import { MoreMenu } from './TaskMenus.tsx'
 import { openTask, prefs, useTasks } from './store.ts'
 import { openThread } from '../nav/history.ts'
 import { ICONS } from '../icons.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 // The task page hands its previous/next order to the title bar.
 let detailSequence: string[] = []
@@ -69,7 +70,7 @@ export function TasksBar() {
       <Label color={t.text} size={13} lineHeight={19.5} weight={500} truncate>{query.trim() ? 'Search' : filterLabel(filter, (id) => projects.find((p) => p.id === id)?.name)}</Label>
       <div style={{ flexGrow: 1 }} />
       <Segmented testId="task-view" tone="neutral" aria-label="View" value={view} onChange={(value) => prefs({ view: value as 'list' | 'board' })} options={[{ value: 'list', label: 'List', icon: LIST, motion: 'taskListView' }, { value: 'board', label: 'Board', icon: BOARD, motion: 'taskBoardView' }]} />
-      <DisplayMenu trigger={() => <Button icon={CUSTOMIZE} motion="displayTasks" chevron label="Display">Display</Button>} />
+      <DisplayMenu trigger={() => <Button icon={A.displayTasks} motion="displayTasks" chevron label="Display">Display</Button>} />
     </div>
   )
 }

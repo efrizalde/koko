@@ -22,6 +22,7 @@ import { column, row } from '../usage/controls.tsx'
 import { appendLinkedIssues, LINKED_SORTS, linkedItemKey, linkedSortOf, matchingLinkedItems, restoreLinkedView, sortLinkedPulls, type LinkedItem, type LinkedSort, type LinkedView } from './linkedItemsModel.ts'
 import { DockEmpty } from './parts.tsx'
 import { chooseTab, setDock } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const KINDS = [{ value: 'pulls', label: 'Pull requests' }, { value: 'issues', label: 'Issues' }]
 const STATES = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'all', label: 'All' }]
@@ -144,7 +145,7 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
       <div style={{ ...row, gap: 8 }}>
         <Segmented testId="dock-links-kind" size="sm" tone="neutral" aria-label="Project items" options={KINDS} value={kind} onChange={value => { update({ ...view, kind: value as LinkedView['kind'] }); setQuery(''); refresh() }} />
         <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{project.name}</Label>
-        <IconButton testId="dock-links-refresh" label={`Refresh ${noun}`} icon={N.refresh} motion="refreshLinks" disabled={offset !== null} onClick={refresh} />
+        <IconButton testId="dock-links-refresh" label={`Refresh ${noun}`} icon={A.refreshLinks} motion="refreshLinks" disabled={offset !== null} onClick={refresh} />
       </div>
       <div style={{ ...row, gap: 8 }}>
         <Segmented testId="dock-links-state" size="sm" tone="neutral" aria-label="State" options={STATES} value={state} onChange={value => { update({ ...view, state: value as LinkedView['state'] }); refresh() }} />

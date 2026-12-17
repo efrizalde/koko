@@ -18,6 +18,7 @@ import { Checkbox } from '../kit/Checkbox.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { canToggleTasks, splitTaskSegments, toggleTask, type TaskItem } from './taskList.ts'
 import { N } from '../nav/glyphs.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const OUTLINE_ICON = glyph(TextAlignLeftIcon)
 const HIDE_ICON = glyph(PanelRightCloseIcon)
@@ -250,7 +251,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
         <Label color={t.textTertiary} size={11} weight={600} style={{ flexGrow: 1 }}>Outline</Label>
         <IconButton size="sm" icon={COLLAPSE_ICON} motion="collapseHeadings" label="Collapse all headings" testId="md-outline-collapse-all" onClick={() => setCollapsed(new Set(collapsibleHeadings(headings)))} />
         <IconButton size="sm" icon={EXPAND_ICON} motion="expandHeadings" label="Expand all headings" testId="md-outline-expand-all" onClick={() => setCollapsed(new Set())} />
-        <IconButton size="sm" icon={HIDE_ICON} motion="hideOutline" label="Hide outline" testId="md-outline-hide" onClick={() => setOutlinePrefs({ hidden: true })} />
+        <IconButton size="sm" icon={A.hideOutline} motion="hideOutline" label="Hide outline" testId="md-outline-hide" onClick={() => setOutlinePrefs({ hidden: true })} />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 1, paddingLeft: 8, paddingRight: 6, paddingBottom: 8, flexShrink: 0 }}>
         <Label color={t.textTertiary} size={11} style={{ marginRight: 4 }}>Depth</Label>

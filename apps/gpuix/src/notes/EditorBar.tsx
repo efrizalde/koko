@@ -12,6 +12,7 @@ import { NoteMenu } from './NoteMenu.tsx'
 import { notesTokens, NOTES_UI, SHARE } from './kit.tsx'
 import { noteSession } from './session.ts'
 import { gallery, recordNote, rpc, useNotes } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 function IconButton({ icon, motion, label, shortcut, testId, onClick, pressed }: { icon: string; motion?: IconMotion; label: string; shortcut?: string[]; testId?: string; onClick?: () => void; pressed?: boolean }) {
   return (
@@ -33,16 +34,16 @@ export function NoteEditorBar({ id }: { id: string }) {
   return (
     <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', paddingLeft: 12 - 8, paddingRight: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center' }}>
-        <IconButton icon={N.arrowLeft} motion="backNotes" label="Back to Notes" shortcut={['Esc']} testId="notes-back" onClick={gallery} />
+        <IconButton icon={A.backNotes} motion="backNotes" label="Back to Notes" shortcut={['Esc']} testId="notes-back" onClick={gallery} />
         <div testId="notes-crumb-root" onClick={gallery} style={{ display: 'flex', marginLeft: 2, paddingTop: 2, paddingBottom: 2, paddingLeft: 4, paddingRight: 4, borderRadius: 6, cursor: 'pointer' }}><Label color={k.fg3} size={NOTES_UI} lineHeight={21}>Notes</Label></div>
         <div style={{ marginLeft: 6, marginRight: 6 }}><Label color={k.fg4} size={NOTES_UI} lineHeight={21}>/</Label></div>
         <Label color={k.fg} size={NOTES_UI} lineHeight={21} weight={500} truncate>{title}</Label>
       </div>
       <div style={{ flexGrow: 1 }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        {!note.deleted_at && <IconButton icon={note.pinned ? N.pinFilled : N.pin} motion="pinNote" label={note.pinned ? 'Unpin' : 'Pin'} testId="note-pin" pressed={note.pinned} onClick={() => void rpc(id).call('notes.pin', { id, pinned: !note.pinned }).then(recordNote).catch(() => {})} />}
+        {!note.deleted_at && <IconButton icon={note.pinned ? A.pinNoteFilled : A.pinNote} motion="pinNote" label={note.pinned ? 'Unpin' : 'Pin'} testId="note-pin" pressed={note.pinned} onClick={() => void rpc(id).call('notes.pin', { id, pinned: !note.pinned }).then(recordNote).catch(() => {})} />}
         <NoteMenu note={note} readText={readText} part="share" trigger={() => <IconButton icon={SHARE} motion="shareNote" label="Share" />} />
-        <NoteMenu note={note} readText={readText} part="more" trigger={() => <IconButton icon={ICONS.ellipsis} motion="menuNote" label="More" />} />
+        <NoteMenu note={note} readText={readText} part="more" trigger={() => <IconButton icon={A.menuNote} motion="menuNote" label="More" />} />
       </div>
     </div>
   )

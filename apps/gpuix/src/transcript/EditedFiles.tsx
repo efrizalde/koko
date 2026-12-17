@@ -38,6 +38,7 @@ import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { filePatch, loadFilePatch, reportError, revertTo, useRowState } from './store.ts'
 import { actOnThreadFile } from './threadFiles.ts'
 import { useTranscriptRowLease } from './Window.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export const MAX_VISIBLE_CHANGED_FILES = 5
 const CARD_RADIUS = 10.4
@@ -261,8 +262,8 @@ const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath }: { 
   if (!menuOpen) return trigger()
   return (
     <Menu open onOpenChange={setMenuOpen} testId={`edited-actions-${filePath}`} align="end" trigger={() => <RowActionButton icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => {}} />}>
-      <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
-      <MenuItem id="open" label="Open" icon={N.external} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
+      <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
+      <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
       <ShowInExplorerItem threadId={threadId} file={filePath} />
     </Menu>
   )
@@ -350,7 +351,7 @@ export const EditedFilesHeader = memo(function EditedFilesHeader({
           <Button variant="ghost" size="sm" testId="edited-undo" busy={reverting} iconAfter={T.undo} motion="undoEdited" onClick={() => void undo()}>Undo</Button>
         )}
         <Button testId="edited-review" size="sm" onClick={() => openTab(threadId, { kind: 'diff' })}>Review</Button>
-        <IconButton testId="edited-files-toggle" label={discarded ? (expanded ? 'Hide discarded files' : 'Show discarded files') : expanded ? 'Hide edited files' : 'Show edited files'} icon={T.chevronDown} motion="discardedToggle" size="sm" onClick={onToggleExpanded}>
+        <IconButton testId="edited-files-toggle" label={discarded ? (expanded ? 'Hide discarded files' : 'Show discarded files') : expanded ? 'Hide edited files' : 'Show edited files'} icon={A.discardedToggle} motion="discardedToggle" size="sm" onClick={onToggleExpanded}>
           <Chevron open={expanded} color={muted(t, t.variant === 'dark' ? 0.5 : 0.7)} />
         </IconButton>
       </div>
@@ -665,8 +666,8 @@ export const EditedFileRow = memo(function EditedFileRow({
             {showQuickActions
               ? (
                 <div style={{ display: 'flex', width: 48, flexShrink: 0 }}>
-                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label="Open" icon={N.external} motion="openFileExternal" onClick={openFile} />
-                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label={osLabels().reveal} icon={N.folder} motion="revealFile" onClick={revealFile} />
+                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label="Open" icon={A.openFileExternal} motion="openFileExternal" onClick={openFile} />
+                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onClick={revealFile} />
                 </div>
               )
               : <div style={{ width: 48, height: 24, flexShrink: 0 }} />}

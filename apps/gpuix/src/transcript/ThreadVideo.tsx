@@ -35,6 +35,7 @@ import { openTarget, osLabels } from '../platform/os.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 import { actOnThreadFile, threadFilesAreLocal } from './threadFiles.ts'
 import { muted } from './kit.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 const PLAY = glyph(PlayIcon)
 const VIDEO = glyph(Video01Icon)
@@ -440,7 +441,7 @@ export function VideoViewer({ threadId, path, label, onClose, finalFocus }: { th
           <div testId="video-viewer-bar" style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 80, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
             <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
             <BarButton label={osLabels().reveal.replace('Reveal', 'Show')} testId="video-viewer-reveal" right={44} onPress={() => void actOnThreadFile(threadId, path, 'reveal')} icon={N.folderOpen} />
-            <BarButton label="Close" testId="video-viewer-close" right={8} onPress={close} icon={N.x} />
+            <BarButton label="Close" testId="video-viewer-close" right={8} onPress={close} icon={A.closeDialog} />
           </div>
         </div>
       </div>

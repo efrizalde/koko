@@ -5,6 +5,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.ts
 import { load, save } from '../shell/persist.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { defaults, defaultOrder, sectionHidden, sectionOrder, sections, type Section, type Hidden } from './detailLayout.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Layout {
   order: Section[]
@@ -49,11 +50,11 @@ export function useDetailLayout(scope: string): Layout {
 }
 
 export function DetailSettings({ layout, height }: { layout: Layout; height: number }) {
-  if (layout.sorting) return <Tip side="bottom" size={24} label="Finish reordering"><IconButton testId="environment-sort-done" label="Finish reordering" size="sm" icon={N.check} onClick={() => layout.setSorting(false)} /></Tip>
+  if (layout.sorting) return <Tip side="bottom" size={24} label="Finish reordering"><IconButton testId="environment-sort-done" label="Finish reordering" size="sm" icon={A.finishReordering} onClick={() => layout.setSorting(false)} /></Tip>
   return <Menu testId="environment-sections" align="end" width={230} panel={{ maxHeight: Math.min(580, height), overflow: 'scroll' }}
-    trigger={open => <Tip side="bottom" size={24} label="Customize thread details" disabled={open}><IconButton label="Customize thread details" size="sm" icon={N.settings} /></Tip>}>
-    <MenuItem id="order" label="Reorder sections" testId="environment-sort" icon={N.arrowUp} onSelect={() => layout.setSorting(true)} />
-    <MenuItem id="reset" label="Restore defaults" icon={N.refresh} onSelect={layout.reset} />
+    trigger={open => <Tip side="bottom" size={24} label="Customize thread details" disabled={open}><IconButton label="Customize thread details" size="sm" icon={A.customizeThreadDetails} /></Tip>}>
+    <MenuItem id="order" label="Reorder sections" testId="environment-sort" icon={A.reorderSections} onSelect={() => layout.setSorting(true)} />
+    <MenuItem id="reset" label="Restore defaults" icon={A.restoreDefaults} onSelect={layout.reset} />
     <MenuSeparator />
     <MenuLabel>Show in this thread</MenuLabel>
     {layout.order.map(id => <MenuItem key={id} id={id} testId={`environment-section-${id}`} label={sections[id]} checked={!layout.hidden[id] && !layout.empty[id]} keepOpen onSelect={() => layout.toggle(id)} />)}

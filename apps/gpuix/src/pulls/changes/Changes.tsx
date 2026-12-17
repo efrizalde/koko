@@ -30,6 +30,7 @@ import { useChangedFiles, usePatch } from './useFiles.ts'
 import { readView, saveView } from '../viewState.ts'
 import { useReadingPosition } from '../useReadingPosition.ts'
 import { useClosedFolders } from './folders.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 const ROW_HEIGHT = 26
 const INDENT = 14
@@ -138,7 +139,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
             <div style={{ ...row, gap: 0, height: 37, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.v('--background') }}>
               <div style={{ flexGrow: 1, minWidth: 0 }}><NativeDiffHeader file={{ ...selected, oldPath: selected.old_path }} showStats={!gitlab || !!(selected.additions || selected.deletions)} /></div>
               <Tip label="Wrap lines" side="bottom" size={24}><IconButton testId="pr-diff-wrap" icon={glyph(TextWrapIcon)} motion="wrapLines" size="sm" glyph={14} active={wrap} label="Wrap lines" onClick={toggleWrap} /></Tip>
-              <IconButton icon={glyph(LinkSquare02Icon)} motion="openFileForge" size="sm" glyph={14} label={`Open file on ${forge}`} onClick={openFile} />
+              <IconButton icon={A.openFileForge} motion="openFileForge" size="sm" glyph={14} label={`Open file on ${forge}`} onClick={openFile} />
             </div>
             {patchOf.loading ? <div style={{ padding: 16 }}><PrLoading label="Loading patch…" rows={5} /></div> : file?.patch ? <diff ref={diffScroll} key={file.path} {...PR_SCROLL_LAYOUT} testId="pr-native-diff" patch={patch} scroll softWrap={wrap} theme={diffTheme} maxLines={visibleLines} onShowMore={() => setVisibleLines(n => n + 600)} onLineClick={e => {
               if (forge !== 'GitHub') { setLineError('Open the changes in your browser to leave inline comments on ' + forge + '.'); return }

@@ -11,6 +11,7 @@ import { toneColor } from '../kit/tone.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { G } from './glyphs.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export const RAIL_WIDTH = 152
 const ROW_HEIGHT = 30
@@ -64,7 +65,7 @@ export const ModelRail = memo(function ModelRail({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>{rest.map((tab, i) => row(tab, i + 1))}</div>
       </div>
       {divider}
-      <Button testId="model-add-provider" variant="ghost" icon="plus" motion="addProvider" block onClick={onAddProvider}
+      <Button testId="model-add-provider" variant="ghost" icon={A.addProvider} motion="addProvider" block onClick={onAddProvider}
         style={{ height: ROW_HEIGHT, justifyContent: 'flex-start', paddingLeft: 8, gap: 8, borderRadius: ROW_RADIUS }}>
         Add Provider
       </Button>

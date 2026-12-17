@@ -32,6 +32,7 @@ import { measureName, NODE_HEIGHT, PipelineGraph, ROW_GAP } from './Graph.tsx'
 import { JobLog } from './JobLog.tsx'
 import { LiveClock } from './LiveClock.tsx'
 import { markStarted } from './watch.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 /** Below this width the steps stack above the log. */
 const SPLIT = 760
@@ -144,14 +145,14 @@ export function RunDetail({ target, runId, initial, listed, reference, usual, wi
   const graphMax = Math.max(168, Math.round(height * 0.36))
   return <div testId="actions-run" style={{ ...column, flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ ...row, gap: 8, minHeight: 46, flexShrink: 0, paddingLeft: showBack ? 12 : PAD, paddingRight: 12, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} motion="backRuns" label="Back to runs" testId="actions-back" onClick={onBack} />}
+      {showBack && <IconButton icon={A.backRuns} motion="backRuns" label="Back to runs" testId="actions-back" onClick={onBack} />}
       {run && <RunStatus run={run} />}
       {summary && <div testId="actions-run-summary" style={{ display: 'flex', flexShrink: 1, minWidth: 0, paddingLeft: 4 }}><Label color={t.textSecondary} size={13} lineHeight={18} truncate>{summary}</Label></div>}
       <div style={{ flexGrow: 1 }} />
       {run && active && run.status !== 'canceling' && <Button size="sm" variant="secondary" danger icon={STOP} motion="cancelRun" testId="actions-cancel" busy={busy === 'cancel'} disabled={!!busy} onClick={() => act('cancel')}>{gitlab ? 'Cancel pipeline' : 'Cancel run'}</Button>}
       {run && !gitlab && !active && <Button size="sm" testId="actions-rerun-all" variant="secondary" busy={busy === 'rerun'} disabled={!!busy} onClick={() => act('rerun')}>Rerun all jobs</Button>}
       {run && (gitlab ? canRetry : !active && failed) && <Button size="sm" variant="primary" testId="actions-rerun-failed" busy={busy === 'rerun_failed'} disabled={!!busy} onClick={() => act('rerun_failed')}>{gitlab ? 'Retry pipeline' : 'Rerun failed jobs'}</Button>}
-      {run && <Menu testId="actions-run-more" align="end" trigger={() => <IconButton icon={N.ellipsis} motion="menuRun" label="More run actions" testId="actions-run-more-trigger" />}>
+      {run && <Menu testId="actions-run-more" align="end" trigger={() => <IconButton icon={A.menuRun} motion="menuRun" label="More run actions" testId="actions-run-more-trigger" />}>
         <MenuItem id="refresh" label="Refresh" onSelect={() => refresh(n => n + 1)} />
         <MenuItem id="copy" label="Copy link" onSelect={() => copy(run.url)} />
         <MenuItem id="provider" label={`Open on ${provider}`} onSelect={() => openUrl(run.url)} />

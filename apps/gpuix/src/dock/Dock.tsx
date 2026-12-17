@@ -51,6 +51,7 @@ import { leftSource } from '../drag/leave.ts'
 import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabContext, TabSlot, trackTabDrag } from './reorder.tsx'
 import { chooseTab, closeTab, dirtyDockBuffer, dockBufferKey, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
 import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /**
  * The dock's width (`App.tsx`: stiffness 420, damping 42, mass 0.7, an overdamped spring that is visually done in ~300 ms). The width
@@ -63,19 +64,19 @@ const dockSlide = () => ({ type: 'spring' as const, duration: panelDuration(0.3)
 /** The spring ends at 300 ms (scaled); the guard that releases the content after a close waits a little longer. */
 const dockExitGuardMs = () => Math.max(420, Math.round(panelDuration(0.3) * 1000) + 120)
 const PANELS: { id: DockTab; label: string; icon: string; motion: IconMotion; width: number }[] = [
-  { id: 'agents', label: 'Lineage', icon: N.worktree, motion: 'panelLineage', width: 102 },
+  { id: 'agents', label: 'Lineage', icon: A.panelLineage, motion: 'panelLineage', width: 102 },
   { id: 'side', label: 'New side chat', icon: T.chatBubble, motion: 'panelSideChat', width: 132 },
-  { id: 'project', label: 'Project', icon: N.repo, motion: 'panelProject', width: 104 },
+  { id: 'project', label: 'Project', icon: A.panelProject, motion: 'panelProject', width: 104 },
   { id: 'map', label: 'Map', icon: DOCK_ICONS.map, motion: 'panelMap', width: 90 },
   { id: 'activity', label: 'Activity', icon: DOCK_ICONS.activity, motion: 'panelActivity', width: 104 },
-  { id: 'changes', label: 'Changes', icon: DOCK_ICONS.changes, motion: 'panelChanges', width: 104 },
-  { id: 'review', label: 'Review', icon: N.pullRequest, motion: 'panelReview', width: 96 },
-  { id: 'links', label: 'PRs & issues', icon: DOCK_ICONS.links, motion: 'panelLinks', width: 128 },
+  { id: 'changes', label: 'Changes', icon: A.panelChanges, motion: 'panelChanges', width: 104 },
+  { id: 'review', label: 'Review', icon: A.panelReview, motion: 'panelReview', width: 96 },
+  { id: 'links', label: 'PRs & issues', icon: A.panelLinks, motion: 'panelLinks', width: 128 },
   { id: 'devices', label: 'Devices', icon: deviceIcon, motion: 'panelDevices', width: 100 },
-  { id: 'artifacts', label: 'Artifacts', icon: DOCK_ICONS.artifacts, motion: 'panelArtifacts', width: 110 },
-  { id: 'explorer', label: 'Explorer', icon: DOCK_ICONS.explorer, motion: 'panelExplorer', width: 110 },
-  { id: 'notes', label: 'Notes', icon: N.note, motion: 'panelNotes', width: 96 },
-  { id: 'tasks', label: 'Tasks', icon: N.tasks, motion: 'panelTasks', width: 96 },
+  { id: 'artifacts', label: 'Artifacts', icon: A.panelArtifacts, motion: 'panelArtifacts', width: 110 },
+  { id: 'explorer', label: 'Explorer', icon: A.panelExplorer, motion: 'panelExplorer', width: 110 },
+  { id: 'notes', label: 'Notes', icon: A.panelNotes, motion: 'panelNotes', width: 96 },
+  { id: 'tasks', label: 'Tasks', icon: A.panelTasks, motion: 'panelTasks', width: 96 },
 ]
 
 /** Panels that exist only on a project's Coordinator thread. */

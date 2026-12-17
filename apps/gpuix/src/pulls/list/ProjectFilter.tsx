@@ -9,6 +9,7 @@ import { row } from '../../usage/controls.tsx'
 import type { Project } from '../../../../../packages/koko-client/src/types.ts'
 import { isGroup, listableMembers, repoHue, toggleRepo, pickProject, type Scope } from './model.ts'
 import { repoDot } from './parts.tsx'
+import { A } from '../../motion/actionGlyphs.ts'
 
 /** The 16 px lead of a menu row: a check when it is chosen, so single and multiple choices line up. */
 function Lead({ on, children }: { on: boolean; children?: React.ReactNode }) {
@@ -32,7 +33,7 @@ export function ProjectFilter({ projects, scope, remembered, onChange, counts, c
   const label = current ? current.name : 'All projects'
   const count = (key: string) => counts.get(key)
   return <Menu testId="pr-project-filter" align="start" width={264} {...(compact ? { rootStyle: { flexShrink: 0 } } : {})} trigger={open => compact
-    ? <IconButton icon={FOLDER} motion="projectFilter" label={`Project: ${label}`} active={open || !!current} />
+    ? <IconButton icon={A.projectFilter} motion="projectFilter" label={`Project: ${label}`} active={open || !!current} />
     : <PickerChip size="sm" open={open} truncate maxWidth={150} label={`Project: ${label}`}>{label}</PickerChip>}>
     <MenuItem id="all" iconNode={<Lead on={!scope.project} />} label="All projects" onSelect={() => onChange(pickProject(null))} />
     {groups.length > 0 && <>

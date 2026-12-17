@@ -18,6 +18,7 @@ import { resolveAction } from '../problems/actions.ts'
 import { getState } from '../state.ts'
 import { formatBytes, formatDuration } from './recordTimeline.ts'
 import { dismissRecording, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const recordIcon = glyph(RecordIcon)
 
@@ -115,7 +116,7 @@ export function RecordStrip({ threadId }: { threadId: string }) {
       </div>
       <div style={{ flexGrow: 1 }} />
       <Button size="sm" variant="ghost" testId="preview-record-save" onClick={() => void saveCopy()}>Save a copy…</Button>
-      <IconButton icon={N.x} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
+      <IconButton icon={A.dismissRecording} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
     </>}
     {s.phase === 'failed' && <>
       <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -125,7 +126,7 @@ export function RecordStrip({ threadId }: { threadId: string }) {
       <div style={{ flexGrow: 1 }} />
       {install && <Button size="sm" testId={install.testId} onClick={install.onClick}>{install.label}</Button>}
       {s.needsFfmpeg && <Button size="sm" variant="ghost" testId="preview-record-retry" onClick={() => void retryExport(threadId)}>Finish export</Button>}
-      <IconButton icon={N.x} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
+      <IconButton icon={A.dismissRecording} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
     </>}
   </div>
 }

@@ -19,6 +19,7 @@ import { getBuffer, setBufferText } from './fileBuffers.ts'
 import { noteEditorFocus } from './editorFocus.ts'
 import { useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { editorLineSelection, type LineSelection } from './fileQuoteSelection.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export interface FileEditorHandle {
   /** Show text that came from disk: one native edit of the changed span, so the caret and scroll stay (and ⌘Z undoes it). */
@@ -167,8 +168,8 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
         onKeyDown={(event) => { if (event.key === 'escape') { event.preventDefault(); closeFind() } }} />
       <Label color={t.textSecondary} size={12} style={{ minWidth: 72 }}>{!find.query ? '' : find.count ? `${find.index + 1} of ${find.count}${find.count >= MAX_MATCHES ? '+' : ''}` : 'No results'}</Label>
       <div style={{ flexGrow: 1 }} />
-      <IconButton testId="file-find-previous" icon={N.arrowUp} motion="findPrev" label="Previous match" disabled={!find.count} onClick={() => select(find.query, true)} />
-      <IconButton testId="file-find-next" icon={N.arrowDown} motion="findNext" label="Next match" disabled={!find.count} onClick={() => select(find.query, false)} />
+      <IconButton testId="file-find-previous" icon={A.previousMatch} motion="findPrev" label="Previous match" disabled={!find.count} onClick={() => select(find.query, true)} />
+      <IconButton testId="file-find-next" icon={A.nextMatch} motion="findNext" label="Next match" disabled={!find.count} onClick={() => select(find.query, false)} />
       <IconButton testId="file-find-close" icon={N.x} motion="closeFind" label="Close find" onClick={closeFind} />
     </div>}
     <CodeEditorInput

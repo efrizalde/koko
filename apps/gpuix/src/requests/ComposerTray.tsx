@@ -45,6 +45,7 @@ import { isActiveTask } from '../dock/Activity.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Row height. The body scrolls once its rows and the labels after the first pass `MAX_ROWS` rows of height; a half row peeks
  *  under the edge. */
@@ -552,12 +553,12 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
 function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, move, markKeyboardMove, edit, merge, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
   return <>
-    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
-    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
+    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
     <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
     {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
     {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
-    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
+    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} size="sm" onClick={remove} {...focus} />
   </>
 }
 

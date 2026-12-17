@@ -20,6 +20,7 @@ import { SearchField } from '../kit/SearchField.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { openExternal } from './external.ts'
 import { S } from './glyphs.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const LABELS: Record<IntegrationAction, string> = { install: 'Install', uninstall: 'Uninstall', enable: 'Enable', disable: 'Disable', update: 'Update' }
 const CONNECTORS_URL = 'https://claude.ai/settings/connectors'
@@ -102,7 +103,7 @@ export function Integrations() {
       <Select compact testId="integrations-project" label="Project" value={projectId} disabled={!!busy} onChange={setProjectId} options={projects.length ? projects.map((p) => ({ value: p.id, label: p.name })) : [{ value: '', label: 'Select project' }]} />
       <div style={{ flexGrow: 1 }} />
       {canSignIn && <Button testId="integrations-add-connector" variant="ghost" icon={S.integrations} motion="addConnector" onClick={openConnectors}>Add connector</Button>}
-      <Button testId="integrations-refresh" variant="ghost" icon={S.refresh} motion="refreshIntegrations" disabled={!connected || loading || !!busy} onClick={() => setRefresh((value) => value + 1)}>{loading ? 'Loading…' : 'Refresh'}</Button>
+      <Button testId="integrations-refresh" variant="ghost" icon={A.refreshIntegrations} motion="refreshIntegrations" disabled={!connected || loading || !!busy} onClick={() => setRefresh((value) => value + 1)}>{loading ? 'Loading…' : 'Refresh'}</Button>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
       <Segmented testId="integrations-kind" aria-label="Integration type" value={category} options={[{ value: 'plugin', label: 'Plugins' }, { value: 'connector', label: 'Connectors' }]} onChange={(value) => { setCategory(value as typeof category); setCount(40) }} />

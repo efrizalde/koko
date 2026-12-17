@@ -40,6 +40,7 @@ import { completeRun } from './knownPulls.ts'
 import { openRunTarget } from './openRun.ts'
 import { githubPull, resolveActions } from './tabTargets.ts'
 import { goPage } from '../nav/history.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Tab = PrSection
 /** What a confirmation dialog is for: the merge and close of the verdict card, and "Check out in conversation" of the ⋯ menu. */
@@ -133,7 +134,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     onOpenActions={pr && !bitbucket && !gitlab ? () => { goPage('pulls'); focusActions({ projectId: project.id, ...(repo ? { repo } : {}), branch: pr.head }) } : undefined} />
   return <div testId="pr-detail" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 6, minHeight: 46, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} motion="backPulls" label="Back to pull requests" testId="pr-back" onClick={onBack} />}
+      {showBack && <IconButton icon={A.backPulls} motion="backPulls" label="Back to pull requests" testId="pr-back" onClick={onBack} />}
       {/* Summary, Changes and Timeline are tabs (ADE-55 §2.7), not a segmented control. */}
       <div style={{ ...row, height: 38, flexShrink: 1, minWidth: 0 }}>
         <Tabs testId="pr-tab" minWidth={0} overflow={false} animate={false} underlineGap={9} active={tab} onSelect={(key) => go(key as Tab)}
@@ -147,7 +148,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
       {loading && <SpinIcon testId="pr-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
       {pr && <IconButton icon={N.external} motion="openBrowser" label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
       <div style={{ position: 'relative', display: 'flex' }}>
-        <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={N.ellipsis} motion="menuPull" label="More actions" testId="pr-more-trigger" />}>
+        <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={A.menuPull} motion="menuPull" label="More actions" testId="pr-more-trigger" />}>
           <MenuItem id="refresh" testId="pr-refresh-detail" label="Refresh" disabled={loading} onSelect={review.refresh} />
           <MenuItem id="copy" testId="pr-copy-link" label="Copy link" disabled={!pr} onSelect={() => pr && copy(pr.url)} />
           <MenuItem id="github" testId="pr-open-github" label={`Open on ${forge}`} disabled={!pr} onSelect={() => pr && openUrl(pr.url)} />

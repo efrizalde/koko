@@ -13,6 +13,7 @@ import { useSpaceProjects } from '../spaces/current.ts'
 import { deleteTasks, setTasks, taskState, updateMany, updateTask, useTasks } from './store.ts'
 import { Button } from '../kit/Button.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function TaskMenus({ ids, property, label, value, bar }: { ids: string[]; property: 'status' | 'priority'; label?: string; value?: boolean; bar?: boolean }) {
   const t = useTheme()
@@ -98,7 +99,7 @@ export function MoreMenu({ task, sequence, onOpenChange, icon }: { task: TaskIte
     <Menu
       onOpenChange={onOpenChange}
       testId={`task-more-${task.id}`}
-      trigger={() => (icon ? <IconButton icon={icon} motion="menuTask" label="More actions" glyph={16} /> : <IconButton icon={ICONS.ellipsis} motion="menuTask" label="More actions" />)}
+      trigger={() => (icon ? <IconButton icon={A.menuTask} motion="menuTask" label="More actions" glyph={16} /> : <IconButton icon={A.menuTask} motion="menuTask" label="More actions" />)}
     >
       <MenuItem id="status" label="Change status…" shortcut="S" onSelect={() => setTasks({ focused: task.id, menu: 'status' })} />
       <MenuItem id="priority" label="Change priority…" shortcut="P" onSelect={() => setTasks({ focused: task.id, menu: 'priority' })} />

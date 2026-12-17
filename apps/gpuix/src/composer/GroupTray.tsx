@@ -32,6 +32,7 @@ import { muted, PickerItem, PickerLabel, PickerMenu } from './Menu.tsx'
 import { useMachineTarget } from './machineTarget.ts'
 import { groupPathsKey } from './groupPaths.ts'
 import { patchDraft, useComposer } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The draft's group choice for this project (a fresh one when the draft holds another project's). */
 export function useGroupChoice(projectId: string, machineId?: string) {
@@ -84,14 +85,14 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
       trigger={(open) => (
         // A repository missing on disk turns the count to the warning colour; its row in the menu says where it went.
         missing.length && extra ? (
-          <PickerChip bare icon={G.branch} motion="branchPicker" open={open} truncate maxWidth={256} label={`${label} ${extra}`}>
+          <PickerChip bare icon={A.branchPicker} motion="branchPicker" open={open} truncate maxWidth={256} label={`${label} ${extra}`}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{label}</Label>
               <Label color={t.warning} size={13} lineHeight={18} weight={500}>{extra}</Label>
             </div>
           </PickerChip>
         ) : (
-          <PickerChip bare icon={G.branch} motion="branchPicker" open={open} truncate maxWidth={256} secondary={extra}>{label}</PickerChip>
+          <PickerChip bare icon={A.branchPicker} motion="branchPicker" open={open} truncate maxWidth={256} secondary={extra}>{label}</PickerChip>
         )
       )}
     >

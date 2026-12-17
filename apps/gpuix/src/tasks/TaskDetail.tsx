@@ -26,6 +26,7 @@ import { TaskDock } from './TaskDock.tsx'
 import { useGlass } from '../platform/glass.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { openTask, taskState, taskTyping, setTasks, updateTask } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 
 /** `width`: the task is a tab beside a chat (ADE-54) and lays out by its own width rather than the window's. */
@@ -130,7 +131,7 @@ export function TaskDetail({ task, sequence, width }: { task: TaskItem; sequence
             </div>
           ))}
           <div key="add-criterion" style={{ ...padding, display: 'flex', alignItems: 'center' }}>
-            <Button testId="task-add-criterion" variant="ghost" size="sm" icon={ADD_CRITERION} motion="addCriterion" onClick={() => { changeCriteria([...criteria, { checked: false, text: '' }], false); setFocusRow({ index: criteria.length, token: Date.now() }) }}>Add a criterion</Button>
+            <Button testId="task-add-criterion" variant="ghost" size="sm" icon={A.addCriterion} motion="addCriterion" onClick={() => { changeCriteria([...criteria, { checked: false, text: '' }], false); setFocusRow({ index: criteria.length, token: Date.now() }) }}>Add a criterion</Button>
           </div>
           <div key="notes-title" style={{ ...padding, paddingTop: 36, paddingBottom: 8, display: 'flex', alignItems: 'center' }}>
             <Label color={t.text} size={13} lineHeight={19.5} weight={600}>Linked notes</Label>

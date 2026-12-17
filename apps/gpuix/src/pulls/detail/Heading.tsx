@@ -18,6 +18,7 @@ import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { RepoBadge } from '../list/parts.tsx'
 import { isGitLabMergeRequest } from "../../../../../packages/koko-client/src/pullRequests.ts"
 import { actionFailure, canRenameTitle, checkTitle, titleLimit, wantsToMerge } from './model.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 /** The state pill. When the state changes after the pull request opened (a merge), the label swaps and the pill pops (`t-pop`, once). */
 export function StatePill({ pr }: { pr: PrDetailResult['pull_request'] }) {
@@ -110,7 +111,7 @@ function Title({ detail, compact, onRename, renameError }: { detail: PrDetailRes
             <Label color={t.text} size={size} lineHeight={lineHeight} weight={600} style={{ flexGrow: 1, minWidth: 0 }}>{p.title}</Label>
             {onRename && canRenameTitle(detail) && (
               <div style={{ paddingTop: 2 }}>
-                <IconButton ref={pencil} icon={N.pencil} motion="renameTitle" label={`Rename ${noun} title`} testId="pr-title-rename" size="sm" onClick={begin} />
+                <IconButton ref={pencil} icon={A.renameTitle} motion="renameTitle" label={`Rename ${noun} title`} testId="pr-title-rename" size="sm" onClick={begin} />
               </div>
             )}
           </>

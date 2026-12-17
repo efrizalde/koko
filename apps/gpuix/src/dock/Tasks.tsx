@@ -17,6 +17,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { DockFooter, DockSection, ScopeHeader } from './Notes.tsx'
 import { DockEmpty, ErrorLine, Section } from './parts.tsx'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 /** A task opens as a tab beside the chat (ADE-54); the Tasks page is a click away from its footer. */
 const open = (id: string) => { if (!openTabFromPane(getFocusedPaneId(), { kind: 'task', id })) { openTask(id); goPage('tasks') } }
 export function TasksPane({ thread }: { thread: Thread }) {
@@ -35,7 +36,7 @@ export function TasksPane({ thread }: { thread: Thread }) {
   }
   if (entries.length) entries.push({ key: 'footer', height: 40, render: () => <DockFooter testId="dock-all-tasks" onClick={() => { chooseFilter(project ? `project:${project}` : 'global'); goPage('tasks') }}>{sorted.length > 50 ? `Show all ${sorted.length} in Tasks` : 'Show all in Tasks'}</DockFooter> })
   return <div testId="dock-tasks" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-    <ScopeHeader thread={thread} action={<IconButton icon={DOCK_ICONS.taskAdd} motion="newTask" size="sm" label="New task" testId="dock-new-task" onClick={() => setAdding(true)} />} />
+    <ScopeHeader thread={thread} action={<IconButton icon={A.newTask} motion="newTask" size="sm" label="New task" testId="dock-new-task" onClick={() => setAdding(true)} />} />
     {own && <><Section label="This thread" /><TaskRow task={own} /><Section label={`${splitTaskBody(own.body).criteria.filter(c => c.checked).length} of ${splitTaskBody(own.body).criteria.length} done`}><Button variant="ghost" size="sm" onClick={() => open(own.id)}>Open task</Button></Section></>}
     {adding && <QuickAdd project={project} done={() => setAdding(false)} />}
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshTasks()} />

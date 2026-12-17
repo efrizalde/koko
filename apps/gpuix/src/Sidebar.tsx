@@ -58,6 +58,7 @@ import { useSpaces } from './spaces/store.ts'
 import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
 import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
+import { A } from './motion/actionGlyphs.ts'
 
 // ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
 function childLayoutSelector() {
@@ -701,7 +702,7 @@ function NotificationBell() {
             />
           ))}
           <MenuLabel>Notifications</MenuLabel>
-          <MenuItem id="toggle" icon={N.bell} motion="notifications" label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
+          <MenuItem id="toggle" icon={A.notifications} motion="notifications" label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
           <MenuItem id="dismiss" icon={N.check} motion="dismissAll" label="Dismiss all" disabled={items.length === 0} onSelect={dismissAll} />
         </ContextMenu>
       )}

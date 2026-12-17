@@ -21,6 +21,7 @@ import { goPage, openThread } from './nav/history.ts'
 import { setNav } from './nav/store.ts'
 import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource.ts'
 import { N } from './nav/glyphs.ts'
+import { A } from './motion/actionGlyphs.ts'
 import { activeEnvironment } from './shell/environment.ts'
 import { Tip } from './nav/overlay.tsx'
 import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } from './shell/persist.ts'
@@ -222,7 +223,6 @@ import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
-
 export const COMPOSER_RADIUS = 19.2
 const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention, $ skills, or / commands'
 
@@ -2133,7 +2133,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                 <Label color={t.text} size={13} lineHeight={18} weight={500}>Stashed prompts</Label>
                 <Label color={t.textTertiary} size={12} lineHeight={16}>{`${stashEntries.length} of 100`}</Label>
                 <div style={{ flexGrow: 1 }} />
-                <IconButton testId="stash-close" label="Close stashed prompts" icon={G.x} motion="closeStash" glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
+                <IconButton testId="stash-close" label="Close stashed prompts" icon={A.closeStash} motion="closeStash" glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'scroll' }}>
                 <StashRows>{() => stashEntries.map((entry) => (
@@ -2145,7 +2145,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                       </Label>
                     </div>
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
-                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} motion="deleteStash" glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
+                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={A.deleteStash} motion="deleteStash" glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
                 ))}</StashRows>
               </div>
@@ -2554,7 +2554,7 @@ const ComposerFooter = memo(function ComposerFooter({
           <PickerItem id="folder" testId="add-folder" icon={G.folder} motion="addFolder" onSelect={() => actionsRef.current.addFolder()}>
             <Label color={t.text}>Add folder…</Label>
           </PickerItem>
-          <PickerItem id="stash" testId="stash-prompt" icon={G.stash} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
+          <PickerItem id="stash" testId="stash-prompt" icon={A.stashPrompt} motion="stashPrompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
             <Label color={t.text}>Stash prompt</Label>
             <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
           </PickerItem>

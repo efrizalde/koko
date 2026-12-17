@@ -13,6 +13,7 @@ import { MachineSymbol, SETUP_ICONS, SetupStatus } from './SetupVisuals.tsx'
 import { Icon } from '../icons.tsx'
 import { RefreshCcwIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 const RETRY_ICON = glyph(RefreshCcwIcon)
 
 export function MachineSetupSection() {
@@ -47,7 +48,7 @@ export function MachineSetupPanel({ state, onCheck, onRetry, onInstall, onCancel
             {setupBusy(row.phase) ? <>
               <Spinner size={14} color={t.textSecondary} />
               <Button testId={`machine-setup-cancel-${row.target.id}`} size="sm" onClick={() => onCancel(row)}>Cancel</Button>
-            </> : row.phase === 'install' ? <Button testId={`machine-setup-install-${row.target.id}`} icon={SETUP_ICONS.download} motion="installMachine" size="sm" onClick={() => onInstall(row)}>Install and connect</Button>
+            </> : row.phase === 'install' ? <Button testId={`machine-setup-install-${row.target.id}`} icon={A.installMachine} motion="installMachine" size="sm" onClick={() => onInstall(row)}>Install and connect</Button>
               : row.phase === 'access' ? <Button testId={`machine-setup-access-${row.target.id}`} icon="shield" motion="accessMachine" size="sm" onClick={() => onAccess(row)}>Set up access</Button>
                 : ['error', 'canceled', 'off'].includes(row.phase) ? <Button testId={`machine-setup-retry-${row.target.id}`} icon={RETRY_ICON} motion="retryMachine" size="sm" onClick={() => onRetry(row)}>Retry</Button> : null}
           </div>

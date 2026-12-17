@@ -9,6 +9,7 @@ import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 const REMOVE_FROM_RUN = glyph(ListMinusIcon)
 import { Label, useTheme } from '../ui.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Rows past this scroll inside the menu. */
 const MENU_MAX_HEIGHT = 264
@@ -23,7 +24,7 @@ export function TasksChip({ tasks, onRemove }: { tasks: TaskItem[]; onRemove: (i
       align="start"
       sideOffset={8}
       width={320}
-      trigger={(open) => <PickerChip bare icon={N.tasks} motion="batchTasks" open={open}>{`${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={A.batchTasks} motion="batchTasks" open={open}>{`${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`}</PickerChip>}
     >
       <PickerLabel>Tasks in this run</PickerLabel>
       <div style={{ display: 'flex', flexDirection: 'column', maxHeight: MENU_MAX_HEIGHT, overflowY: 'scroll' }}>

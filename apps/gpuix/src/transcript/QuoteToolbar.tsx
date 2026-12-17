@@ -28,6 +28,7 @@ import {
   type QuoteSelection,
 } from './quoteSelection.ts'
 import { newChatFromSelection, quoteSelection, saveSelectionToNote, sideChatFromSelection } from './selectionActions.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Below this pane width the chord hints leave; below the next, the labels do. */
 const HINTS_MIN_WIDTH = 680
@@ -83,9 +84,9 @@ export function QuoteToolbar({ paneId, threadId, paneWidth }: { paneId: string; 
     >
       <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 2 }}>
         <BarAction testId="quote-selection" icon={T.quote} motion="quote" label="Quote" chord={citeChord} showHint={showHint} showLabel={showLabel} onClick={() => quoteSelection(selection)} />
-        <BarAction testId="save-selection" icon={T.note} motion="saveNote" label="Note" chord={saveChord} showHint={showHint} showLabel={showLabel} onClick={() => saveSelectionToNote(selection)} />
-        <BarAction testId="new-chat-selection" icon={T.chatBubble} motion="newChatSelection" label="New chat" chord={null} showHint={showHint} showLabel={showLabel} onClick={() => newChatFromSelection(selection)} />
-        {hostLeaf(paneId) === paneId && <BarAction testId="side-chat-selection" icon={T.fork} motion="sideChat" label="Start side chat" chord={sideChord} showHint={showHint} showLabel={showLabel} onClick={() => sideChatFromSelection(selection)} />}
+        <BarAction testId="save-selection" icon={A.saveNote} motion="saveNote" label="Note" chord={saveChord} showHint={showHint} showLabel={showLabel} onClick={() => saveSelectionToNote(selection)} />
+        <BarAction testId="new-chat-selection" icon={A.newChatSelection} motion="newChatSelection" label="New chat" chord={null} showHint={showHint} showLabel={showLabel} onClick={() => newChatFromSelection(selection)} />
+        {hostLeaf(paneId) === paneId && <BarAction testId="side-chat-selection" icon={A.sideChat} motion="sideChat" label="Start side chat" chord={sideChord} showHint={showHint} showLabel={showLabel} onClick={() => sideChatFromSelection(selection)} />}
       </div>
     </PopupLayer>
   )
@@ -117,9 +118,9 @@ export function MessageMenu({ paneId, threadId }: { paneId: string; threadId: Th
       {selection && (
         <>
           <MenuItem id="quote" testId="message-menu-quote" label="Quote" icon={T.quote} motion="quote" shortcut={citeChord ? chordCaps(citeChord).join('') : undefined} onSelect={act(quoteSelection)} />
-          <MenuItem id="note" testId="message-menu-note" label="Save to note" icon={T.note} motion="saveNote" shortcut={saveChord ? chordCaps(saveChord).join('') : undefined} onSelect={act(saveSelectionToNote)} />
-          <MenuItem id="new-chat" testId="message-menu-new-chat" label="New chat from selection" icon={T.chatBubble} motion="newChatSelection" onSelect={act(newChatFromSelection)} />
-          {hostLeaf(paneId) === paneId && <MenuItem id="side-chat" testId="message-menu-side-chat" label="Start side chat" icon={T.fork} motion="sideChat" shortcut={sideChord ? chordCaps(sideChord).join('') : undefined} onSelect={act(sideChatFromSelection)} />}
+          <MenuItem id="note" testId="message-menu-note" label="Save to note" icon={A.saveNote} motion="saveNote" shortcut={saveChord ? chordCaps(saveChord).join('') : undefined} onSelect={act(saveSelectionToNote)} />
+          <MenuItem id="new-chat" testId="message-menu-new-chat" label="New chat from selection" icon={A.newChatSelection} motion="newChatSelection" onSelect={act(newChatFromSelection)} />
+          {hostLeaf(paneId) === paneId && <MenuItem id="side-chat" testId="message-menu-side-chat" label="Start side chat" icon={A.sideChat} motion="sideChat" shortcut={sideChord ? chordCaps(sideChord).join('') : undefined} onSelect={act(sideChatFromSelection)} />}
         </>
       )}
     </ContextMenu>

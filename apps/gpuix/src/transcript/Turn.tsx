@@ -62,6 +62,7 @@ import { EditedFilesCard } from './EditedFiles.tsx'
 import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
 import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -405,7 +406,7 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   const [choosing, setChoosing] = useState(false)
   return (
     <>
-      <IconButton testId="answer-fork" label="Fork from here" icon={T.fork} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
+      <IconButton testId="answer-fork" label="Fork from here" icon={A.forkHere} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
       {choosing && <ForkFromTurnDialog threadId={threadId} turnId={turnId} onClose={() => setChoosing(false)} />}
     </>
   )

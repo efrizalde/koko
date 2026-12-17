@@ -14,6 +14,7 @@ import { BLUR, DURATION, EASE } from '../motion/tokens.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const TRASH = glyph(Delete02Icon)
 const CLEAR = glyph(Eraser01Icon)
@@ -42,7 +43,7 @@ export function SelectionBar({ ids, show, hints }: { ids: string[]; show: boolea
         <Button testId="task-batch-open" variant="primary" size="lg" label="Send to agent" style={{ marginRight: 6 }} onClick={() => setTasks({ composer: last })}>Send to agent</Button>
         <TaskMenus ids={last} property="status" label="Status" bar />
         <TaskMenus ids={last} property="priority" label="Priority" bar />
-        <Button testId="task-selection-delete" variant="ghost" danger size="lg" icon={TRASH} motion="deleteTasks" onClick={() => void deleteTasks(last)}>Delete</Button>
+        <Button testId="task-selection-delete" variant="ghost" danger size="lg" icon={A.deleteTasks} motion="deleteTasks" onClick={() => void deleteTasks(last)}>Delete</Button>
         <IconButton testId="task-selection-clear" size="lg" label="Clear selection" icon={CLEAR} motion="clearSelection" glyph={15} style={{ marginLeft: 4 }} onClick={() => setTasks({ selected: new Set() })} />
       </div>
     </Presence>
