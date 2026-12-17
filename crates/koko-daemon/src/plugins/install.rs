@@ -202,6 +202,7 @@ async fn apply(
     p: &MachinePlugin,
     existing: Option<&MachinePlugin>,
     inventory: &PluginInventory,
+    force_install: bool,
 ) -> Result<(), String> {
     let source = p.source.as_deref().ok_or("No source")?;
     if let Some(market) = &p.marketplace {
@@ -233,7 +234,9 @@ async fn apply(
     if p.kind == PluginKind::Marketplace {
         return Ok(());
     }
-    let needs_install = existing.is_none_or(|v| v.source != p.source || v.version != p.version);
+    // An ordinary folder set aside for this plugin leaves nothing installed, whatever the
+    // declaration said, so the installer runs even when the declaration already matched.
+    let needs_install = force_install || existing.is_none_or(|v| v.source != p.source || v.version != p.version);
     match p.provider {
         ProviderKind::ClaudeCode => {
             if needs_install {
@@ -292,6 +295,40 @@ async fn apply(
     Ok(())
 }
 
+/// Rename a folder aside, or copy it and remove the original across file systems. Links inside
+/// are recreated on Unix and copied through elsewhere, so the backup holds what the folder held.
+fn move_aside(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)?.flatten() {
+            let meta = std::fs::symlink_metadata(entry.path())?;
+            let target = to.join(entry.file_name());
+            if meta.file_type().is_symlink() {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
+                #[cfg(not(unix))]
+                {
+                    if entry.path().is_dir() {
+                        copy_tree(&entry.path(), &target)?;
+                    } else {
+                        std::fs::copy(entry.path(), &target)?;
+                    }
+                }
+            } else if meta.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else if meta.is_file() {
+                std::fs::copy(entry.path(), &target)?;
+            }
+        }
+        Ok(())
+    }
+    copy_tree(from, to).map_err(|error| error.to_string())?;
+    std::fs::remove_dir_all(from).map_err(|error| error.to_string())
+}
+
 pub async fn install(state: &AppState, from: &str, request: PluginInstallRequest) -> Result<PluginInstallResult, RpcError> {
     validate(&request.plugin).map_err(RpcError::invalid_params)?;
     let _lock = state.plugin_runtime.lock.lock().await;
@@ -312,9 +349,22 @@ pub async fn install(state: &AppState, from: &str, request: PluginInstallRequest
     let p = &request.plugin;
     let existing = inventory.plugins.iter().find(|v| v.provider == p.provider && v.id == p.id);
     let mut result = PluginInstallResult { state: PluginInstallState::Failed, message: String::new(), actual: existing.cloned() };
+    // What stands where this plugin would land, judged now under the install lock. An ordinary
+    // folder there is the user's, not a plugin: it is set aside only when the exact folder the
+    // user reviewed was confirmed, and rechecked immediately before it moves.
+    let target = inventory::target_folder(&ctx, p);
+    let ordinary = match &target {
+        inventory::TargetFolder::Ordinary(occupied) => Some(occupied.clone()),
+        _ => None,
+    };
+    let ordinary_confirmed =
+        ordinary.as_ref().is_some_and(|occupied| request.replaces_ordinary.as_deref() == Some(occupied.fingerprint.as_str()));
     if let Some(warning) = inventory.warnings.iter().find(|w| w.starts_with(p.provider.as_str())) {
         result.message = warning.clone();
-    } else if existing.is_some_and(|v| v.fingerprint == p.fingerprint) {
+    } else if let inventory::TargetFolder::Blocked(path) = &target {
+        result.message =
+            format!("{} is a file or link where this plugin would go, so it was kept. Move it on this machine first.", path.display());
+    } else if existing.is_some_and(|v| v.fingerprint == p.fingerprint) && ordinary.is_none() {
         result.state = PluginInstallState::AlreadyThere;
         result.message = "Already there".into();
     } else if existing.is_some_and(|v| v.problem.is_some()) {
@@ -322,10 +372,80 @@ pub async fn install(state: &AppState, from: &str, request: PluginInstallRequest
     } else if existing.is_some_and(|v| request.replaces.as_ref() != Some(&v.fingerprint))
         || existing.is_none() && request.replaces.is_some()
     {
+        // A folder that became a plugin since the review lands here: its declaration was never
+        // confirmed for replacement, so the stricter declaration rules keep it.
         result.message = "Target changed or has a different declaration. Refresh and explicitly replace the version shown.".into();
+    } else if existing.is_none() && request.replaces_ordinary.is_some() && matches!(target, inventory::TargetFolder::PluginFolder(_)) {
+        // The reviewed ordinary folder has become a plugin since: only a reviewed declaration
+        // replacement may replace it, never the ordinary-folder confirmation.
+        result.message =
+            "A plugin is where this plugin would go now, so it was kept. Refresh and explicitly replace the version shown.".into();
+    } else if ordinary.is_some() && !ordinary_confirmed {
+        let occupied = ordinary.as_ref().unwrap();
+        result.message = format!(
+            "A folder called {} is where this plugin would go on this machine ({}), and it isn't a plugin, so it was kept. Refresh and confirm replacing that folder.",
+            p.name, occupied.path
+        );
     } else {
-        match apply(state, &ctx, p, existing, &inventory).await {
-            Err(e) => result.message = koko_drivers::account_auth::redact(&e),
+        // Recheck immediately before anything moves or installs, still under the lock: the
+        // declaration and the ordinary folder must be the ones that were reviewed.
+        let fresh = inventory::read(&ctx);
+        let fresh_existing = fresh.plugins.iter().find(|v| v.provider == p.provider && v.id == p.id);
+        let declaration_unchanged = match (existing, fresh_existing) {
+            (None, None) => true,
+            (Some(before), Some(now)) => before.fingerprint == now.fingerprint,
+            _ => false,
+        };
+        let mut backup: Option<PathBuf> = None;
+        let mut set_aside_error: Option<String> = None;
+        if !declaration_unchanged {
+            set_aside_error = Some("Target changed while preparing the install. Refresh and review it again.".into());
+        } else if let Some(occupied) = &ordinary {
+            match inventory::target_folder(&ctx, p) {
+                inventory::TargetFolder::Ordinary(now) if now.fingerprint == occupied.fingerprint && now.path == occupied.path => {
+                    let stamp = format!(
+                        "{}-{}",
+                        chrono::Utc::now().format("%Y%m%dT%H%M%S"),
+                        &uuid::Uuid::now_v7().simple().to_string()[24..]
+                    );
+                    let safe_id: String = p.id.chars().map(|c| if c.is_ascii_alphanumeric() || "-._".contains(c) { c } else { '-' }).collect();
+                    let aside = state.paths.root.join("plugins-replaced").join(stamp).join(p.provider.as_str()).join(safe_id);
+                    let moved = aside
+                        .parent()
+                        .map(|parent| std::fs::create_dir_all(parent).map_err(|error| error.to_string()))
+                        .unwrap_or(Ok(()))
+                        .and_then(|()| move_aside(Path::new(&occupied.path), &aside));
+                    match moved {
+                        Ok(()) => backup = Some(aside),
+                        Err(error) => {
+                            set_aside_error = Some(format!("Could not set the folder at {} aside, so nothing was installed: {error}", occupied.path))
+                        }
+                    }
+                }
+                _ => {
+                    set_aside_error =
+                        Some("The folder where this plugin would go changed while preparing the install, so it was kept. Refresh and review it again.".into())
+                }
+            }
+        }
+        let applied = match set_aside_error {
+            Some(error) => Err(error),
+            None => apply(state, &ctx, p, existing, &inventory, backup.is_some()).await,
+        };
+        match applied {
+            Err(e) => {
+                result.message = koko_drivers::account_auth::redact(&e);
+                if let Some(aside) = &backup {
+                    // Put the folder back when the installer left its place empty; otherwise it
+                    // stays in Koko's data folder and the message says so.
+                    let occupied = ordinary.as_ref().unwrap();
+                    if std::fs::symlink_metadata(&occupied.path).is_err() && move_aside(aside, Path::new(&occupied.path)).is_ok() {
+                        result.message.push_str(" The folder that was there was put back.");
+                    } else {
+                        result.message.push_str(&format!(" The folder that was there is kept at {}.", aside.display()));
+                    }
+                }
+            }
             Ok(()) => {
                 result.actual = inventory::read(&ctx).plugins.into_iter().find(|v| v.provider == p.provider && v.id == p.id);
                 if result.actual.as_ref().is_some_and(|v| v.enabled == p.enabled && v.source == p.source) {
@@ -339,8 +459,14 @@ pub async fn install(state: &AppState, from: &str, request: PluginInstallRequest
                         "Installed"
                     }
                     .into();
+                    if backup.is_some() {
+                        result.message.push_str(" The folder that was there is kept in Koko's data folder.");
+                    }
                 } else {
                     result.message = "Installer finished, but the requested state could not be verified. Review it on the target.".into();
+                    if let Some(aside) = &backup {
+                        result.message.push_str(&format!(" The folder that was there is kept at {}.", aside.display()));
+                    }
                 }
             }
         }

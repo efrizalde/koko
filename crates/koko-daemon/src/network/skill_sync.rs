@@ -15,7 +15,11 @@
 //! * **Landing.** A home that lacks the skill gets it; one with the same hash is left alone; one with a different
 //!   version keeps it unless that version's hash is in `replaces`, and a replaced folder is moved to
 //!   `<data dir>/skills-replaced/<time>/<home>/<name>`, outside every home so no harness loads the backup as a
-//!   skill. A link is never replaced. Every write stays under the canonical home folder, through no link.
+//!   skill. An ordinary folder with the skill's name (no `SKILL.md`) is reported as occupied, never as a
+//!   skill, and is set aside the same way only when its reviewed fingerprint is in `replaces_ordinary`.
+//!   Landing holds one lock and rechecks every home immediately before its write, so a folder that became
+//!   a skill since the review is judged by its hash, not replaced as ordinary. A link is never replaced.
+//!   Every write stays under the canonical home folder, through no link.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -131,7 +135,13 @@ fn check_hash(value: &str) -> Result<(), RpcError> {
 }
 
 /// The shape of a `PushDest::Skill`, checked when a send is announced.
-pub fn check_dest(name: &str, homes: &[SkillHome], hash: &str, replaces: &[String]) -> Result<(), RpcError> {
+pub fn check_dest(
+    name: &str,
+    homes: &[SkillHome],
+    hash: &str,
+    replaces: &[String],
+    replaces_ordinary: &[SkillOrdinaryReplace],
+) -> Result<(), RpcError> {
     check_name(name)?;
     check_hash(hash)?;
     if homes.is_empty() || homes.len() > SkillHome::ALL.len() {
@@ -140,7 +150,65 @@ pub fn check_dest(name: &str, homes: &[SkillHome], hash: &str, replaces: &[Strin
     if replaces.len() > 32 {
         return Err(invalid("Too many versions to replace."));
     }
-    replaces.iter().try_for_each(|value| check_hash(value))
+    replaces.iter().try_for_each(|value| check_hash(value))?;
+    if replaces_ordinary.len() > homes.len()
+        || replaces_ordinary.iter().any(|item| !homes.contains(&item.home))
+        || replaces_ordinary.iter().enumerate().any(|(index, item)| replaces_ordinary[..index].iter().any(|known| known.home == item.home))
+    {
+        return Err(invalid("Choose the folders to replace again."));
+    }
+    replaces_ordinary.iter().try_for_each(|item| check_hash(&item.fingerprint))
+}
+
+/// The fingerprint of an ordinary folder: its entries' paths, kinds, sizes, times and link targets,
+/// bounded so a huge folder cannot stall an inventory. It identifies the folder the user reviewed;
+/// contents are never read, so a same-size edit inside one time tick can slip past it, and the folder
+/// is moved to the backup rather than deleted either way.
+pub(crate) fn ordinary_fingerprint(dir: &Path) -> String {
+    const MAX_ENTRIES: usize = 2_000;
+    const MAX_DEPTH: usize = 16;
+    let mut hasher = Sha256::new();
+    hasher.update(b"koko-ordinary-v1\n");
+    let mut seen = 0usize;
+    fn visit(dir: &Path, prefix: &str, depth: usize, seen: &mut usize, hasher: &mut Sha256) {
+        if *seen >= MAX_ENTRIES || depth > MAX_DEPTH {
+            hasher.update(b"truncated\n");
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            hasher.update(format!("{prefix}\0unreadable\n").as_bytes());
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            if *seen >= MAX_ENTRIES {
+                hasher.update(b"truncated\n");
+                return;
+            }
+            *seen += 1;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|span| format!("{}.{:09}", span.as_secs(), span.subsec_nanos()))
+                .unwrap_or_default();
+            if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(entry.path()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+                hasher.update(format!("{rel}\0link\0{target}\n").as_bytes());
+            } else if meta.is_dir() {
+                hasher.update(format!("{rel}\0dir\0{modified}\n").as_bytes());
+                visit(&entry.path(), &rel, depth + 1, seen, hasher);
+            } else {
+                hasher.update(format!("{rel}\0file\0{}\0{modified}\n", meta.len()).as_bytes());
+            }
+        }
+    }
+    visit(dir, "", 0, &mut seen, &mut hasher);
+    hex(&hasher.finalize())
 }
 
 // ---- reading a skill folder ----
@@ -368,6 +436,44 @@ fn find_skills(root: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// The ordinary folders under one home: real folders without a `SKILL.md`, searched the way skills
+/// are, so a name a copy could land on is reported occupied instead of looking missing. A skill
+/// folder is not occupied and is not searched inside; a link is never an ordinary folder to replace.
+fn find_occupied(root: &Path, home: SkillHome) -> Vec<SkillOccupied> {
+    let mut found = Vec::new();
+    fn visit(dir: &Path, prefix: &str, depth: usize, home: SkillHome, found: &mut Vec<SkillOccupied>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "node_modules" || super::files_push::clean_name(&name).is_err() || found.len() >= 4_000 {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                continue;
+            }
+            if path.join("SKILL.md").is_file() {
+                continue;
+            }
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            found.push(SkillOccupied {
+                name: rel.clone(),
+                home,
+                path: path.to_string_lossy().into_owned(),
+                fingerprint: ordinary_fingerprint(&path),
+            });
+            if depth + 1 < MAX_DEPTH {
+                visit(&path, &rel, depth + 1, home, found);
+            }
+        }
+    }
+    visit(root, "", 0, home, &mut found);
+    found
+}
+
 /// One copy of `name` at `path` in `home`, or `None` when nothing is there.
 fn copy_at(
     roots: &[(SkillHome, PathBuf)],
@@ -446,7 +552,8 @@ pub fn inventory_of(roots: &[(SkillHome, PathBuf)]) -> SkillInventory {
     }
     let mut skills: Vec<MachineSkill> = skills.into_values().collect();
     skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
-    SkillInventory { homes, skills, os: os_name() }
+    let occupied = roots.iter().flat_map(|(home, root)| find_occupied(root, *home)).collect();
+    SkillInventory { homes, skills, occupied, os: os_name() }
 }
 
 /// `skills.inventory` and `peer.skills.inventory`.
@@ -584,7 +691,23 @@ pub fn view_of(
             if entry.description.is_none() {
                 entry.description = skill.description.clone();
             }
-            entry.machines.push(SkillOnMachine { machine_id: machine.id.clone(), copies: skill.copies.clone() });
+            entry.machines.push(SkillOnMachine { machine_id: machine.id.clone(), copies: skill.copies.clone(), occupied: Vec::new() });
+        }
+    }
+    // An ordinary folder only matters where a skill of that name exists somewhere: it then marks
+    // that machine as holding the name, so the copy sheet asks instead of calling it missing.
+    for (machine, inventory) in &answers {
+        let Some(inventory) = inventory else { continue };
+        for occupied in &inventory.occupied {
+            let Some(entry) = skills.get_mut(&occupied.name) else { continue };
+            match entry.machines.iter_mut().find(|on| on.machine_id == machine.id) {
+                Some(on) => on.occupied.push(occupied.clone()),
+                None => entry.machines.push(SkillOnMachine {
+                    machine_id: machine.id.clone(),
+                    copies: Vec::new(),
+                    occupied: vec![occupied.clone()],
+                }),
+            }
         }
     }
     for entry in skills.values_mut() {
@@ -757,9 +880,16 @@ async fn copy_here(state: &AppState, params: SkillsCopyParams) -> Result<SkillsC
                 unique.push(home);
             }
         }
-        check_dest(&params.name, &unique, &source.hash, &target.replaces)?;
+        // An agreement for a home this copy does not write is simply not used.
+        let replaces_ordinary: Vec<SkillOrdinaryReplace> =
+            target.replaces_ordinary.iter().filter(|item| unique.contains(&item.home)).cloned().collect();
+        check_dest(&params.name, &unique, &source.hash, &target.replaces, &replaces_ordinary)?;
         if !chosen.iter().any(|(known, _, _)| *known == id) {
-            chosen.push((id, name, SkillCopyTarget { machine: target.machine.clone(), homes: unique, replaces: target.replaces.clone() }));
+            chosen.push((
+                id,
+                name,
+                SkillCopyTarget { machine: target.machine.clone(), homes: unique, replaces: target.replaces.clone(), replaces_ordinary },
+            ));
         }
     }
     let mut targets = Vec::new();
@@ -786,10 +916,11 @@ async fn copy_here(state: &AppState, params: SkillsCopyParams) -> Result<SkillsC
                 })
                 .collect();
             let (roots, name, hash, backups) = (roots.clone(), params.name.clone(), source.hash.clone(), state.paths.root.join(BACKUPS));
-            let placed =
-                tokio::task::spawn_blocking(move || place(&roots, &files, &name, &target.homes, &hash, &target.replaces, &backups))
-                    .await
-                    .map_err(RpcError::internal)?;
+            let placed = tokio::task::spawn_blocking(move || {
+                place(&roots, &files, &name, &target.homes, &hash, &target.replaces, &target.replaces_ordinary, &backups)
+            })
+            .await
+            .map_err(RpcError::internal)?;
             targets.push(match placed {
                 Ok(placed) => outcome(SkillCopyState::Done, None, placed, None),
                 Err(error) => outcome(SkillCopyState::Failed, None, Vec::new(), Some(error.message)),
@@ -812,6 +943,7 @@ async fn copy_here(state: &AppState, params: SkillsCopyParams) -> Result<SkillsC
             from_home: source.home,
             homes: target.homes.clone(),
             replaces: target.replaces.clone(),
+            replaces_ordinary: target.replaces_ordinary.clone(),
         };
         supersede_queued(state, &id, &params.name);
         let item = super::outbox::queue(
@@ -893,6 +1025,7 @@ pub async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
             homes: payload.homes.clone(),
             hash: hash.clone(),
             replaces: payload.replaces.clone(),
+            replaces_ordinary: payload.replaces_ordinary.clone(),
         },
         entries,
     };
@@ -908,6 +1041,12 @@ pub async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
                 .and_then(|value| serde_json::from_value::<SkillConflict>(value.clone()).ok())
         {
             let machine = hub.target(target).map_or_else(|| "That machine".to_string(), |target| target.name);
+            if conflict.ordinary {
+                return Delivery::Failed(format!(
+                    "{machine} has a folder called {name} in {} that isn't a skill, so it was kept. Look at the skills again and choose Replace to set that folder aside.",
+                    conflict.home.usual_path()
+                ));
+            }
             return Delivery::Failed(format!(
                 "{machine} has a different {name} in {} now, so it was kept. Look at the skills again and choose Replace to copy over it.",
                 conflict.home.usual_path()
@@ -943,7 +1082,13 @@ enum Plan {
 }
 
 fn conflict(home: SkillHome, path: &Path, hash: Option<String>, message: String) -> RpcError {
-    let data = SkillConflict { home, path: path.to_string_lossy().into_owned(), hash };
+    let data = SkillConflict { home, path: path.to_string_lossy().into_owned(), hash, ordinary: false, fingerprint: None };
+    RpcError::new(codes::CONFLICT, message).with_data(json!({ "skill_conflict": data }))
+}
+
+fn ordinary_conflict(home: SkillHome, path: &Path, fingerprint: String, message: String) -> RpcError {
+    let data =
+        SkillConflict { home, path: path.to_string_lossy().into_owned(), hash: None, ordinary: true, fingerprint: Some(fingerprint) };
     RpcError::new(codes::CONFLICT, message).with_data(json!({ "skill_conflict": data }))
 }
 
@@ -956,6 +1101,7 @@ fn plan_home(
     homes: &[SkillHome],
     hash: &str,
     replaces: &[String],
+    replaces_ordinary: &[SkillOrdinaryReplace],
 ) -> Result<(PathBuf, PathBuf, Plan), RpcError> {
     let root = root_of(roots, home)
         .ok_or_else(|| RpcError::new(codes::NOT_AVAILABLE, format!("This machine has no {} folder.", home.usual_path())))?;
@@ -1016,18 +1162,37 @@ fn plan_home(
             }
         }
         Ok(meta) if meta.is_dir() => {
-            let scan = scan_skill(&dest);
-            let there = if scan.problem.is_none() { digest(&scan).ok().map(|(hash, _)| hash) } else { None };
-            match there {
-                Some(there) if there == hash => Plan::Same,
-                Some(there) if replaces.contains(&there) => Plan::Replace,
-                there => {
-                    return Err(conflict(
+            if !dest.join("SKILL.md").is_file() {
+                // An ordinary folder, not a skill: only the reviewed folder, by fingerprint, may be
+                // set aside. Anything else is a distinct conflict the copy sheet can ask about.
+                let fingerprint = ordinary_fingerprint(&dest);
+                if replaces_ordinary.iter().any(|item| item.home == home && item.fingerprint == fingerprint) {
+                    Plan::Replace
+                } else {
+                    return Err(ordinary_conflict(
                         home,
                         &dest,
-                        there,
-                        format!("{} holds a different version, so it was kept. Choose Replace to copy over it.", spelled(&dest)),
+                        fingerprint,
+                        format!(
+                            "{} is a folder that isn't a skill, so it was kept. Choose Replace to set that folder aside.",
+                            spelled(&dest)
+                        ),
                     ));
+                }
+            } else {
+                let scan = scan_skill(&dest);
+                let there = if scan.problem.is_none() { digest(&scan).ok().map(|(hash, _)| hash) } else { None };
+                match there {
+                    Some(there) if there == hash => Plan::Same,
+                    Some(there) if replaces.contains(&there) => Plan::Replace,
+                    there => {
+                        return Err(conflict(
+                            home,
+                            &dest,
+                            there,
+                            format!("{} holds a different version, so it was kept. Choose Replace to copy over it.", spelled(&dest)),
+                        ));
+                    }
                 }
             }
         }
@@ -1037,10 +1202,17 @@ fn plan_home(
 }
 
 /// Check every home before a send moves its bytes: the same checks [`place`] makes, writing nothing.
-pub fn preflight(roots: &[(SkillHome, PathBuf)], name: &str, homes: &[SkillHome], hash: &str, replaces: &[String]) -> Result<(), RpcError> {
+pub fn preflight(
+    roots: &[(SkillHome, PathBuf)],
+    name: &str,
+    homes: &[SkillHome],
+    hash: &str,
+    replaces: &[String],
+    replaces_ordinary: &[SkillOrdinaryReplace],
+) -> Result<(), RpcError> {
     let parts = check_name(name)?;
     for home in homes {
-        plan_home(roots, &parts, name, *home, homes, hash, replaces)?;
+        plan_home(roots, &parts, name, *home, homes, hash, replaces, replaces_ordinary)?;
     }
     Ok(())
 }
@@ -1054,8 +1226,13 @@ pub fn place(
     homes: &[SkillHome],
     hash: &str,
     replaces: &[String],
+    replaces_ordinary: &[SkillOrdinaryReplace],
     backups: &Path,
 ) -> Result<Vec<SkillPlaced>, RpcError> {
+    // One landing at a time on this machine, held across planning, the write-time recheck and the
+    // writes, so two copies cannot interleave a check with another copy's replacement.
+    static PLACE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _guard = PLACE_LOCK.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let parts = check_name(name)?;
     if folder_hash(files.iter().map(|file| (file.rel.as_str(), file.sha256.as_str()))) != hash
         || !files.iter().any(|file| file.rel == "SKILL.md")
@@ -1073,12 +1250,16 @@ pub fn place(
         if plans.iter().any(|(known, _, _, _)| known == home) {
             continue;
         }
-        let (base, dest, plan) = plan_home(roots, &parts, name, *home, homes, hash, replaces)?;
+        let (base, dest, plan) = plan_home(roots, &parts, name, *home, homes, hash, replaces, replaces_ordinary)?;
         plans.push((*home, base, dest, plan));
     }
     let stamp = format!("{}-{}", Utc::now().format("%Y%m%dT%H%M%S"), &Uuid::now_v7().simple().to_string()[24..]);
     let mut placed = Vec::new();
-    for (home, base, dest, plan) in plans {
+    for (home, _, _, _) in plans {
+        // Recheck this home immediately before its write, under the same lock: a folder that became
+        // a skill, changed, or appeared since planning is judged as it stands now, and an
+        // unauthorized one fails here with its files untouched.
+        let (base, dest, plan) = plan_home(roots, &parts, name, home, homes, hash, replaces, replaces_ordinary)?;
         let path = dest.to_string_lossy().into_owned();
         match plan {
             Plan::Same => placed.push(SkillPlaced { home, path, action: SkillPlaceAction::Same, backup: None }),
@@ -1388,7 +1569,7 @@ mod tests {
         let backups = base.join("data").join(BACKUPS);
 
         // Missing in both homes: written to both, executable bit kept.
-        let placed = place(&roots, &files, "review", &[SkillHome::Agents, SkillHome::Claude], &hash, &[], &backups).unwrap();
+        let placed = place(&roots, &files, "review", &[SkillHome::Agents, SkillHome::Claude], &hash, &[], &[], &backups).unwrap();
         assert_eq!(placed.iter().map(|placed| placed.action).collect::<Vec<_>>(), [SkillPlaceAction::Written, SkillPlaceAction::Written]);
         let landed = home.join(".claude/skills/review");
         assert_eq!(std::fs::read_to_string(landed.join("SKILL.md")).unwrap(), "---\nname: review\n---\nv2");
@@ -1399,22 +1580,22 @@ mod tests {
             assert_eq!(std::fs::metadata(landed.join("SKILL.md")).unwrap().permissions().mode() & 0o777, 0o644);
         }
         // Again: the same version is left alone.
-        let again = place(&roots, &files, "review", &[SkillHome::Claude], &hash, &[], &backups).unwrap();
+        let again = place(&roots, &files, "review", &[SkillHome::Claude], &hash, &[], &[], &backups).unwrap();
         assert_eq!(again[0].action, SkillPlaceAction::Same);
 
         // A different version in Codex is kept unless its hash was agreed to, and then nothing else is written.
         let old = home.join(".codex/skills/review");
         skill(&old, "mine");
         let old_hash = digest(&scan_skill(&old)).unwrap().0;
-        let refused = place(&roots, &files, "review", &[SkillHome::Cursor, SkillHome::Codex], &hash, &[], &backups).unwrap_err();
+        let refused = place(&roots, &files, "review", &[SkillHome::Cursor, SkillHome::Codex], &hash, &[], &[], &backups).unwrap_err();
         assert_eq!(refused.code, codes::CONFLICT);
         let data: SkillConflict = serde_json::from_value(refused.data.unwrap()["skill_conflict"].clone()).unwrap();
         assert_eq!((data.home, data.hash.as_deref()), (SkillHome::Codex, Some(old_hash.as_str())));
         assert!(!home.join(".cursor/skills/review").exists(), "a conflict in one home writes no home");
         assert_eq!(std::fs::read_to_string(old.join("SKILL.md")).unwrap(), "mine");
-        assert!(preflight(&roots, "review", &[SkillHome::Codex], &hash, &[]).is_err(), "the announcement is refused the same way");
+        assert!(preflight(&roots, "review", &[SkillHome::Codex], &hash, &[], &[]).is_err(), "the announcement is refused the same way");
 
-        let replaced = place(&roots, &files, "review", &[SkillHome::Codex], &hash, std::slice::from_ref(&old_hash), &backups).unwrap();
+        let replaced = place(&roots, &files, "review", &[SkillHome::Codex], &hash, std::slice::from_ref(&old_hash), &[], &backups).unwrap();
         assert_eq!(replaced[0].action, SkillPlaceAction::Replaced);
         let backup = PathBuf::from(replaced[0].backup.as_ref().unwrap());
         assert!(backup.starts_with(&backups), "the backup is outside every home: {backup:?}");
@@ -1430,7 +1611,7 @@ mod tests {
         // Files that do not hash to the announced version are refused.
         let mut tampered = files.clone();
         tampered[0].sha256 = "0".repeat(64);
-        assert!(place(&roots, &tampered, "review", &[SkillHome::Pi], &hash, &[], &backups).is_err());
+        assert!(place(&roots, &tampered, "review", &[SkillHome::Pi], &hash, &[], &[], &backups).is_err());
     }
 
     #[cfg(unix)]
@@ -1452,7 +1633,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude/skills")).unwrap();
         std::os::unix::fs::symlink(outside.join("review"), home.join(".claude/skills/review")).unwrap();
         let refused =
-            place(&roots, &files, "review", &[SkillHome::Claude], &hash, std::slice::from_ref(&outside_hash), &backups).unwrap_err();
+            place(&roots, &files, "review", &[SkillHome::Claude], &hash, std::slice::from_ref(&outside_hash), &[], &backups).unwrap_err();
         assert_eq!(refused.code, codes::CONFLICT);
         assert_eq!(std::fs::read_to_string(outside.join("review/SKILL.md")).unwrap(), "elsewhere");
 
@@ -1462,7 +1643,7 @@ mod tests {
         std::os::unix::fs::symlink(home.join(".agents/skills/review"), home.join(".claude/skills/review")).unwrap();
         skill(&home.join(".agents/skills/review"), "v1");
         let v1 = digest(&scan_skill(&home.join(".agents/skills/review"))).unwrap().0;
-        let placed = place(&roots, &files, "review", &[SkillHome::Agents, SkillHome::Claude], &hash, &[v1], &backups).unwrap();
+        let placed = place(&roots, &files, "review", &[SkillHome::Agents, SkillHome::Claude], &hash, &[v1], &[], &backups).unwrap();
         assert_eq!(placed.iter().map(|placed| placed.action).collect::<Vec<_>>(), [SkillPlaceAction::Replaced, SkillPlaceAction::Linked]);
         assert!(std::fs::symlink_metadata(home.join(".claude/skills/review")).unwrap().file_type().is_symlink(), "the link stays a link");
         assert_eq!(std::fs::read_to_string(home.join(".claude/skills/review/SKILL.md")).unwrap(), "v2");
@@ -1471,8 +1652,72 @@ mod tests {
         std::os::unix::fs::symlink(&outside, home.join(".cursor-team")).unwrap();
         std::fs::create_dir_all(home.join(".cursor/skills")).unwrap();
         std::os::unix::fs::symlink(&outside, home.join(".cursor/skills/team")).unwrap();
-        let through = place(&roots, &files, "team/review", &[SkillHome::Cursor], &hash, &[], &backups).unwrap_err();
+        let through = place(&roots, &files, "team/review", &[SkillHome::Cursor], &hash, &[], &[], &backups).unwrap_err();
         assert_eq!(through.code, codes::FORBIDDEN);
+    }
+
+    #[test]
+    fn an_ordinary_folder_is_occupied_not_missing_and_only_its_reviewed_fingerprint_replaces_it() {
+        let dir = TempDir::new("skill-ordinary");
+        let base = canonical(&dir);
+        let source = base.join("source/review");
+        skill(&source, "---\nname: review\n---\nv2");
+        let (files, hash) = files_of(&source);
+        let home = base.join("home");
+        let roots = homes_in(&home, &[]);
+        let backups = base.join("data").join(BACKUPS);
+        // Notes where the skill would land, and a sibling that must never be touched.
+        let notes = home.join(".claude/skills/review");
+        std::fs::create_dir_all(notes.join("drafts")).unwrap();
+        std::fs::write(notes.join("notes.md"), "my notes\n").unwrap();
+        std::fs::write(notes.join("drafts/idea.txt"), "idea").unwrap();
+        std::fs::create_dir_all(home.join(".claude/skills/keep")).unwrap();
+        std::fs::write(home.join(".claude/skills/keep/notes.md"), "keep me").unwrap();
+
+        // The inventory reports it occupied, never as a skill.
+        let inventory = inventory_of(&roots);
+        assert!(inventory.skills.iter().all(|skill| skill.name != "review"));
+        let occupied = inventory
+            .occupied
+            .iter()
+            .find(|item| item.name == "review" && item.home == SkillHome::Claude)
+            .expect("the notes folder is occupied");
+        let reviewed = SkillOrdinaryReplace { home: SkillHome::Claude, fingerprint: occupied.fingerprint.clone() };
+
+        // Without agreement: a distinct ordinary conflict, and every file byte-for-byte intact.
+        let refused = place(&roots, &files, "review", &[SkillHome::Claude], &hash, &[], &[], &backups).unwrap_err();
+        assert_eq!(refused.code, codes::CONFLICT);
+        let data: SkillConflict = serde_json::from_value(refused.data.unwrap()["skill_conflict"].clone()).unwrap();
+        assert!(data.ordinary && data.hash.is_none());
+        assert_eq!(data.fingerprint.as_deref(), Some(reviewed.fingerprint.as_str()));
+        assert_eq!(std::fs::read(notes.join("notes.md")).unwrap(), b"my notes\n");
+        assert!(preflight(&roots, "review", &[SkillHome::Claude], &hash, &[], &[]).is_err());
+
+        // The folder changed after review: the old agreement no longer replaces it.
+        std::fs::write(notes.join("notes.md"), "edited notes, longer\n").unwrap();
+        assert!(place(&roots, &files, "review", &[SkillHome::Claude], &hash, &[], std::slice::from_ref(&reviewed), &backups).is_err());
+        assert_eq!(std::fs::read(notes.join("notes.md")).unwrap(), b"edited notes, longer\n");
+
+        // It became a skill: the ordinary agreement cannot replace it, only its hash can.
+        std::fs::write(notes.join("SKILL.md"), "mine now").unwrap();
+        let became =
+            place(&roots, &files, "review", &[SkillHome::Claude], &hash, &[], std::slice::from_ref(&reviewed), &backups).unwrap_err();
+        let data: SkillConflict = serde_json::from_value(became.data.unwrap()["skill_conflict"].clone()).unwrap();
+        assert!(!data.ordinary && data.hash.is_some(), "a skill is judged by the hash rules");
+        assert_eq!(std::fs::read_to_string(notes.join("SKILL.md")).unwrap(), "mine now");
+        std::fs::remove_file(notes.join("SKILL.md")).unwrap();
+
+        // Reviewed as it stands now: replaced, the folder kept in the backup, the sibling untouched.
+        let now = inventory_of(&roots).occupied.into_iter().find(|item| item.name == "review" && item.home == SkillHome::Claude).unwrap();
+        let agree = [SkillOrdinaryReplace { home: SkillHome::Claude, fingerprint: now.fingerprint }];
+        let placed = place(&roots, &files, "review", &[SkillHome::Claude], &hash, &[], &agree, &backups).unwrap();
+        assert_eq!(placed[0].action, SkillPlaceAction::Replaced);
+        let backup = PathBuf::from(placed[0].backup.as_ref().unwrap());
+        assert!(backup.starts_with(&backups));
+        assert_eq!(std::fs::read(backup.join("notes.md")).unwrap(), b"edited notes, longer\n");
+        assert_eq!(std::fs::read(backup.join("drafts/idea.txt")).unwrap(), b"idea");
+        assert_eq!(std::fs::read_to_string(notes.join("SKILL.md")).unwrap(), "---\nname: review\n---\nv2");
+        assert_eq!(std::fs::read_to_string(home.join(".claude/skills/keep/notes.md")).unwrap(), "keep me");
     }
 
     #[test]
@@ -1503,6 +1748,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, copies)| MachineSkill { name: name.into(), display_name: None, description: None, copies })
                 .collect(),
+            occupied: Vec::new(),
             os: "linux".into(),
         };
         let view = view_of(

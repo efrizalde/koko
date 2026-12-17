@@ -224,6 +224,11 @@ fn codex(ctx: &Context) -> Result<Vec<MachinePlugin>, String> {
                 continue;
             };
             let m = manifest(&path);
+            if m.get("name").and_then(Value::as_str).is_none() {
+                // A cache folder without a plugin manifest is an ordinary folder occupying the
+                // name, not a plugin; `occupied` reports it so a copy can ask before replacing it.
+                continue;
+            }
             let name = plugin.file_name().unwrap().to_string_lossy();
             let market_name = market.file_name().unwrap().to_string_lossy();
             let id = format!("{name}@{market_name}");
@@ -380,6 +385,164 @@ fn local_extensions(ctx: &Context, provider: ProviderKind) -> Vec<MachinePlugin>
         })
         .collect()
 }
+/// What stands where a plugin would land on this machine.
+pub(super) enum TargetFolder {
+    /// Nothing stands there.
+    Clear,
+    /// A folder that declares itself a plugin or package, under the declaration rules.
+    PluginFolder(PathBuf),
+    /// An ordinary folder: no declaration and no plugin manifest or package name.
+    Ordinary(PluginOccupied),
+    /// A file or link: never overwritten by an install.
+    Blocked(PathBuf),
+}
+
+/// Where `p` lands, when Koko knows the folder its installer or package manager writes. A
+/// marketplace source has no single landing folder Koko can name, so it is not checked here.
+fn target_path(ctx: &Context, p: &MachinePlugin) -> Option<PathBuf> {
+    if p.kind == PluginKind::Marketplace || !safe_id(&p.id) {
+        return None;
+    }
+    let cache = |root: PathBuf| {
+        let (name, market) = p.id.rsplit_once('@')?;
+        if name.is_empty() || market.is_empty() || name.contains('/') || market.contains('/') {
+            return None;
+        }
+        Some(root.join("plugins/cache").join(market).join(name))
+    };
+    match p.provider {
+        ProviderKind::ClaudeCode => cache(ctx.root(p.provider)),
+        ProviderKind::Codex => cache(ctx.root(p.provider)),
+        ProviderKind::Omp if p.marketplace.is_some() => cache(ctx.omp_data()),
+        ProviderKind::Omp => Some(ctx.omp_data().join("plugins/node_modules").join(&p.id)),
+        ProviderKind::Pi => Some(ctx.root(p.provider).join("npm/node_modules").join(&p.id)),
+        ProviderKind::Opencode => Some(ctx.root(p.provider).join("node_modules").join(&p.id)),
+        _ => None,
+    }
+}
+
+/// A folder that declares itself a plugin or package: a manifest with a name in it or in a
+/// version folder under it, or a `package.json` naming the package that would land there.
+fn plugin_shaped(path: &Path, id: &str) -> bool {
+    // A plugin manifest, not a bare `package.json`: a folder with its own package name is still
+    // the user's folder unless that name is the package that would land there (checked below).
+    let named = |dir: &Path| {
+        [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ".omp-plugin/plugin.json", "plugin.json"]
+            .into_iter()
+            .filter_map(|name| json(&dir.join(name)).ok())
+            .any(|value| value.get("name").and_then(Value::as_str).is_some())
+    };
+    if named(path) {
+        return true;
+    }
+    if dirs(path).iter().any(|version| named(version)) {
+        return true;
+    }
+    let package = json(&path.join("package.json")).unwrap_or_default();
+    package.get("name").and_then(Value::as_str)
+        == Some(id.rsplit_once('@').map_or(id, |(name, _)| if id.starts_with('@') { id } else { name }))
+}
+
+/// What stands where `p` would land, judged as it stands now. Called again immediately before an
+/// ordinary folder is set aside, so a folder that became a plugin is never replaced as ordinary.
+pub(super) fn target_folder(ctx: &Context, p: &MachinePlugin) -> TargetFolder {
+    let Some(path) = target_path(ctx, p) else { return TargetFolder::Clear };
+    let Ok(meta) = std::fs::symlink_metadata(&path) else { return TargetFolder::Clear };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return TargetFolder::Blocked(path);
+    }
+    if plugin_shaped(&path, &p.id) {
+        return TargetFolder::PluginFolder(path);
+    }
+    TargetFolder::Ordinary(PluginOccupied {
+        provider: p.provider,
+        id: p.id.clone(),
+        fingerprint: crate::network::skill_sync::ordinary_fingerprint(&path),
+        path: path.to_string_lossy().into_owned(),
+    })
+}
+
+/// Ordinary folders occupying a plugin's landing place, for the copy sheet to ask about. Only
+/// plugin-shaped locations are scanned, and only folders that do not declare themselves a plugin
+/// or package, so installed dependencies and caches are never listed.
+fn occupied(ctx: &Context, declared: &[MachinePlugin]) -> Vec<PluginOccupied> {
+    let mut found = Vec::new();
+    let mut consider = |provider: ProviderKind, id: String, path: PathBuf, found: &mut Vec<PluginOccupied>| {
+        if declared.iter().any(|p| p.provider == provider && p.id == id && p.kind == PluginKind::Plugin) {
+            return;
+        }
+        let probe = MachinePlugin {
+            id: id.clone(),
+            provider,
+            kind: PluginKind::Plugin,
+            name: id.clone(),
+            marketplace: id.rsplit_once('@').map(|(_, market)| market.into()),
+            source: None,
+            version: None,
+            enabled: Some(true),
+            resources: BTreeMap::new(),
+            contents: PluginContents::default(),
+            problem: None,
+            fingerprint: String::new(),
+        };
+        // The probe's own landing path must be the folder found, so a scoped package or a cache
+        // folder is judged exactly as an install of that plugin would judge it.
+        if target_path(ctx, &probe).as_deref() != Some(path.as_path()) {
+            return;
+        }
+        if let TargetFolder::Ordinary(occupied) = target_folder(ctx, &probe) {
+            found.push(occupied);
+        }
+    };
+    for (provider, root) in [
+        (ProviderKind::ClaudeCode, ctx.root(ProviderKind::ClaudeCode)),
+        (ProviderKind::Codex, ctx.root(ProviderKind::Codex)),
+        (ProviderKind::Omp, ctx.omp_data()),
+    ] {
+        for market in dirs(&root.join("plugins/cache")) {
+            let Some(market_name) = market.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
+            if market_name.starts_with('.') {
+                continue;
+            }
+            for plugin in dirs(&market) {
+                let Some(name) = plugin.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
+                if name.starts_with('.') {
+                    continue;
+                }
+                consider(provider, format!("{name}@{market_name}"), plugin, &mut found);
+            }
+        }
+    }
+    for (provider, modules) in [
+        (ProviderKind::Pi, ctx.root(ProviderKind::Pi).join("npm/node_modules")),
+        (ProviderKind::Opencode, ctx.root(ProviderKind::Opencode).join("node_modules")),
+        (ProviderKind::Omp, ctx.omp_data().join("plugins/node_modules")),
+    ] {
+        for entry in dirs(&modules) {
+            let Some(name) = entry.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Some(scope) = name.strip_prefix('@') {
+                if scope.is_empty() {
+                    continue;
+                }
+                for package in dirs(&entry) {
+                    let Some(package_name) = package.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
+                    if !package_name.starts_with('.') {
+                        consider(provider, format!("@{scope}/{package_name}"), package, &mut found);
+                    }
+                }
+            } else {
+                consider(provider, name, entry, &mut found);
+            }
+        }
+    }
+    found.sort_by(|a, b| (a.provider.as_str(), &a.id).cmp(&(b.provider.as_str(), &b.id)));
+    found.dedup_by(|a, b| a.provider == b.provider && a.id == b.id);
+    found
+}
+
 pub(super) fn read(ctx: &Context) -> PluginInventory {
     let mut result = PluginInventory::default();
     for provider in ProviderKind::ALL {
@@ -411,5 +574,6 @@ pub(super) fn read(ctx: &Context) -> PluginInventory {
         item.fingerprint = fingerprint(item);
     }
     result.plugins.sort_by(|a, b| (a.provider.as_str(), &a.id).cmp(&(b.provider.as_str(), &b.id)));
+    result.occupied = occupied(ctx, &result.plugins);
     result
 }

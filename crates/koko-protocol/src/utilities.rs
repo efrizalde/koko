@@ -68,6 +68,9 @@ pub enum PushDest {
         hash: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         replaces: Vec<String>,
+        /// Ordinary folders the user agreed to replace, by home and fingerprint; rechecked on landing.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        replaces_ordinary: Vec<crate::SkillOrdinaryReplace>,
     },
 }
 

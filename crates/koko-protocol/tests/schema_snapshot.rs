@@ -514,8 +514,14 @@ fn skill_homes_name_their_folders_and_readers() {
     }
     assert!(SkillHome::Agents.readers().len() > 1);
     assert_eq!(
-        serde_json::to_value(PushDest::Skill { name: "x".into(), homes: vec![SkillHome::Agents], hash: "h".into(), replaces: vec![] })
-            .unwrap()["kind"],
+        serde_json::to_value(PushDest::Skill {
+            name: "x".into(),
+            homes: vec![SkillHome::Agents],
+            hash: "h".into(),
+            replaces: vec![],
+            replaces_ordinary: vec![]
+        })
+        .unwrap()["kind"],
         "skill"
     );
 }
