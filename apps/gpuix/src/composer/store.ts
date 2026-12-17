@@ -5,6 +5,7 @@ import { addPending, pendingFor, removePending, updatePending, type PendingSend 
 import { asSendFailure, sendFailure } from './failure.ts'
 import { newChats } from './newChats.ts'
 import { queueSend, watchOutbox } from './outbox.ts'
+import { observeSteerFeedback, steerPreview, type SteerFeedbackCopy, type SteerObservation, type SteerOutcome } from './steerFeedback.ts'
 import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-client/src/newChat.ts'
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
 import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../../../packages/koko-client/src/queueMove.ts'
@@ -446,8 +447,20 @@ export async function loadQueue(threadId: ThreadId) {
 /** Optimistic: a send or steer shows as a pending user block on this frame and this returns before the daemon answers;
  * a rejection stays on that block as "Not sent" with Retry (`pending.ts`). A queued follow-up joins the queue list at
  * once and rejects (the composer gets the text back) when `queue.add` fails. */
-/** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`). */
-export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer', fromQueue = false): Promise<string> {
+/** Confirmed outcomes of steers someone is watching (`steerQueued`), by send id. `deliverPending`
+ *  reports each outcome once; watching never changes the send. */
+const steerWatchers = new Map<string, (outcome: SteerOutcome) => void>()
+function noteSteerOutcome(send: PendingSend, outcome: SteerOutcome) {
+  if (send.delivery !== 'steer') return
+  const watch = steerWatchers.get(send.id)
+  if (!watch) return
+  steerWatchers.delete(send.id)
+  watch(outcome)
+}
+
+/** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`).
+ *  `onSteerOutcome` hears the confirmed outcome of a steer (`steerFeedback.ts`); it does not steer the send. */
+export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer', fromQueue = false, onSteerOutcome?: (outcome: SteerOutcome) => void): Promise<string> {
   // A new chat the daemon has not made yet has no queue to join: a follow-up typed while it starts
   // (or while its failure shows) goes as a pending send behind the first prompt (`deliverPending`),
   // so it can neither overtake it nor replace it, and a failed create keeps it as a bubble.
@@ -491,6 +504,7 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
   const open = getState().open
   const expectedTurnId = delivery === 'steer' && !fromQueue && open.thread?.id === threadId ? runningTurnId(open.blocks, open.thread.status) : undefined
   const send: PendingSend = { id: crypto.randomUUID(), threadId, message, at: new Date().toISOString(), delivery, state: 'sending', ...(expectedTurnId ? { expectedTurnId } : {}) }
+  if (delivery === 'steer' && onSteerOutcome) steerWatchers.set(send.id, onSteerOutcome)
   addPending(send)
   const before = inflight.get(threadId)
   if (delivery === 'steer') { void (before ?? Promise.resolve()).then(() => deliverPending(send)); return send.id }
@@ -548,7 +562,21 @@ async function deliverPending(send: PendingSend) {
         if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
       }
     } else if (send.delivery === 'send') await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
-    else await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message, ...(send.expectedTurnId ? { expected_turn_id: send.expectedTurnId } : {}) })
+    else {
+      const result = await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message, ...(send.expectedTurnId ? { expected_turn_id: send.expectedTurnId } : {}) })
+      if (result?.queued) {
+        // The turn could not take it and the daemon queued it as a normal
+        // follow-up under this id: the tray row is its one representation,
+        // not an accepted bubble beside it, and it was not steered.
+        removePending(send.threadId, send.id)
+        noteSteerOutcome(send, 'returned-to-queue')
+        await loadQueue(send.threadId)
+        return
+      }
+      updatePending(send.threadId, send.id, { state: 'accepted' })
+      noteSteerOutcome(send, 'steered')
+      return
+    }
     updatePending(send.threadId, send.id, { state: 'accepted' })
   } catch (e) {
     // A named steer whose turn ended was refused before anything was
@@ -560,12 +588,18 @@ async function deliverPending(send: PendingSend) {
     // goes when the machine returns, shown waiting only after the local queue write lands.
     const machine = e instanceof OfflineError ? machineOfThreadId(send.threadId) : undefined
     if (machine) {
-      try { return await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id }) } catch (queueError) {
+      try {
+        await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id })
+        // Held in the outbox for the away machine: confirmed queued, not steered and not failed.
+        noteSteerOutcome(send, 'still-queued')
+        return
+      } catch (queueError) {
         // The local write failed, so the send was never accepted: the draft and its attachments go
         // back to the composer for editing and retry, and no bubble stays behind. With no composer
         // showing the thread, the failed bubble keeps the message instead of losing it.
         if (restoreToComposer(`thread:${send.threadId}`, send.message.parts, send.message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''))) {
           removePending(send.threadId, send.id)
+          noteSteerOutcome(send, 'failed')
           void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(queueError, { action: 'queue your message for the other machine' })).catch(() => {})
           return
         }
@@ -573,6 +607,7 @@ async function deliverPending(send: PendingSend) {
       }
     }
     updatePending(send.threadId, send.id, { state: 'failed', error: sendFailure(e) })
+    noteSteerOutcome(send, 'failed')
   }
 }
 
@@ -583,6 +618,7 @@ async function requeueRefusedSteer(send: PendingSend) {
     await rpc(send.threadId).call('queue.add', { id: send.id, thread_id: send.threadId, message: send.message })
   } catch (e) {
     updatePending(send.threadId, send.id, { state: 'failed', error: sendFailure(e) })
+    noteSteerOutcome(send, 'failed')
     return
   }
   patch((d) => {
@@ -590,6 +626,7 @@ async function requeueRefusedSteer(send: PendingSend) {
     return queued.some((m) => m.id === send.id) ? {} : { queued: { ...d.queued, [send.threadId]: [...queued, { id: send.id, thread_id: send.threadId, message: send.message }] } }
   })
   removePending(send.threadId, send.id)
+  noteSteerOutcome(send, 'returned-to-queue')
   await loadQueue(send.threadId)
 }
 
@@ -905,11 +942,45 @@ export function requestEditFromHere(threadId: ThreadId, draft: EditFromHereDraft
 }
 
 /** A queued follow-up sent into the running turn now. It leaves the queue first, so the turn's end cannot deliver it too;
- *  if the queue no longer has it (the turn just ended and sent it), nothing more is sent. A steer whose turn has ended by
- *  then goes as a normal send (`deliverPending`). */
-export async function steerQueued(threadId: ThreadId, item: QueuedMessage) {
+ *  if the queue no longer has it (the turn just ended and sent it), nothing more is sent. What happened is reported for
+ *  that message (`steerFeedback.ts`): steered, back in the queue as a normal follow-up, still queued after a short wait,
+ *  or unconfirmed after a longer one. Reporting only observes the send by id; it never cancels, resends, or reorders it.
+ *  `onFeedback` replaces the toast (tests, a caller with its own surface). */
+export async function steerQueued(threadId: ThreadId, item: QueuedMessage, onFeedback?: (outcome: SteerOutcome, copy: SteerFeedbackCopy, sendId: string) => void) {
   await removeQueued(threadId, item.id)
-  await sendToThread(threadId, item.message, 'steer', true)
+  // The send can confirm before its id comes back here; buffer that outcome
+  // until the observer exists so a fast steer is still reported.
+  let observer: ReturnType<typeof observeSteerFeedback> | null = null
+  let buffered: SteerOutcome | null = null
+  const sendId = await sendToThread(threadId, item.message, 'steer', true, (outcome) => {
+    if (observer) observer.settle(outcome)
+    else buffered = outcome
+  })
+  const report = onFeedback
+    ? (outcome: SteerOutcome, copy: SteerFeedbackCopy) => onFeedback(outcome, copy, sendId)
+    : (outcome: SteerOutcome, copy: SteerFeedbackCopy) => {
+        // One toast per tracked message: a later confirmed outcome updates
+        // the still-queued or unconfirmed toast in place.
+        void import('../shell/toasts.tsx')
+          .then(({ toast }) => toast[copy.kind](copy.title, { id: `steer-${sendId}`, description: copy.description, duration: copy.duration }))
+          .catch(() => {})
+      }
+  observer = observeSteerFeedback({
+    preview: steerPreview(item.message.parts),
+    report,
+    observe: (): SteerObservation => {
+      if ((data.queued[threadId] ?? []).some((m) => m.id === sendId)) return 'queued'
+      const pending = pendingFor(threadId).find((p) => p.id === sendId)
+      if (pending?.state === 'failed') return 'failed'
+      if (pending?.state === 'waiting' || pending?.state === 'waiting_update') return 'queued'
+      const open = getState().open
+      if (open.thread?.id === threadId && open.blocks.some((b) => b.kind === 'user' && b.id === sendId)) return 'landed'
+      return pending ? 'in-flight' : 'unknown'
+    },
+    onExpire: () => { steerWatchers.delete(sendId) },
+  })
+  if (buffered) observer.settle(buffered)
+  return sendId
 }
 
 export async function interruptThread(threadId: ThreadId) {
