@@ -2,6 +2,7 @@ import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from ".
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
 import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
 import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
+import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from "../../../../packages/koko-client/src/stopPending";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import { ChatFileContext } from "../../src/state/chatFileContext";
 import { randomUUID } from "expo-crypto";
@@ -719,11 +720,33 @@ function ThreadScreenBody() {
       };
     }, [id, connection.open]),
   );
+  // The shared stopping state (#735): button, menu and /stop all enter it
+  // through `stop`, repeats send no second interrupt, and it clears on run
+  // end, failure, disconnect, thread change or the timeout.
+  const [stopPending, setStopPending] = useState<StopPending | null>(null);
+  const stopPendingRef = useRef<StopPending | null>(null);
+  const threadRunning = thread?.status === "running" || thread?.status === "awaiting-approval";
+  const stopping = stopPendingActive(stopPending, id, threadRunning, Date.now());
+  const clearStopping = useCallback(() => {
+    stopPendingRef.current = null;
+    setStopPending(null);
+  }, []);
+  useEffect(() => {
+    if (!stopPending) return;
+    if (!connection.open || !threadRunning || stopPending.threadId !== id) { clearStopping(); return; }
+    const timer = setTimeout(clearStopping, Math.max(0, stopPending.requestedAt + STOP_PENDING_TIMEOUT_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [stopPending, connection.open, threadRunning, id, clearStopping]);
   const stop = useCallback(() => {
-    void rpc("threads.interrupt", { thread_id: id }).catch((e) =>
-      setError(problemFor(e, "stop the agent", { params: { thread_id: id } })),
-    );
-  }, [id]);
+    const next = requestStopPending(stopPendingRef.current, id, threadRunning, Date.now());
+    if (!next.send) return;
+    stopPendingRef.current = next.pending;
+    setStopPending(next.pending);
+    void rpc("threads.interrupt", { thread_id: id }).catch((e) => {
+      if (stopPendingRef.current?.threadId === id) clearStopping();
+      setError(problemFor(e, "stop the agent", { params: { thread_id: id } }));
+    });
+  }, [id, threadRunning, clearStopping]);
   const loadGap = useCallback(() => {
     setFollowing(false);
     setHistoryError("");
@@ -1281,6 +1304,7 @@ function ThreadScreenBody() {
                     : undefined
                 }
                 onStop={subagent ? undefined : stop}
+                stopping={stopping}
                 onSend={send}
                 prompt={editPrompt}
                 promptAttachments={editAttachments}

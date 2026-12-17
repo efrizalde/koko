@@ -30,3 +30,13 @@ test("math fences typeset; other fences and prices stay literal", () => {
 test("an unclosed display formula stays prose while it streams", () => {
   assert.deepEqual(splitMath("Result: \\[a +"), [{ kind: "markdown", text: "Result: \\[a +" }]);
 });
+
+test("display math nested in a blockquote or list item splits out; an alert keeps its formula", () => {
+  assert.deepEqual(splitMath("> $$\n> x^2\n> $$\n> after").map((s) => s.kind), ["math", "markdown"]);
+  assert.deepEqual(splitMath("- $$\n  x^2\n  $$\n- next").map((s) => s.kind), ["math", "markdown"]);
+  assert.deepEqual(splitMath("> ```math\n> x^2\n> ```"), [
+    { kind: "math", tex: "x^2", source: "x^2", fence: true },
+  ]);
+  const alert = "> [!NOTE]\n> $$\n> x\n> $$";
+  assert.deepEqual(splitMath(alert), [{ kind: "markdown", text: alert }]);
+});

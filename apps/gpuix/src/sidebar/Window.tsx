@@ -24,7 +24,7 @@ export interface SidebarWindowEntry {
 
 /** Sparse hosts share stable logical metadata with the native height summary.
  * Geometry is observed, never polled; leased owners stay mounted offscreen. */
-export function SidebarWindow({ entries, list, box, setList, onVisible, onSticky }: {
+export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, setList, onVisible, onSticky }: {
   entries: SidebarWindowEntry[]
   list: PublicInstance | null
   box: PublicInstance | null
@@ -128,7 +128,7 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onSticky
       mounted={sparse || process.env.KOKO_SIDEBAR_WINDOW === '0' || !!entry.pinned || entry.height === null || (index >= window.start && index < window.end)}
       sync={sync} observe={observeRows} render={entry.render} /> })}
   </virtual-list></SparseRetention.Provider>
-}
+})
 
 const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, observe, render }: {
   rowKey: string; height: number | null; mounted: boolean

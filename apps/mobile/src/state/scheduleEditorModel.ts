@@ -153,7 +153,7 @@ export function draftOfSchedule(schedule: ListedSchedule, keeperName: string): S
   };
 }
 
-/** A new schedule's starting draft: weekdays at 9, in the phone's zone, on the chosen computer. */
+/** A new schedule's starting draft: weekdays at 9 on the chosen computer. An empty zone follows the keeper. */
 export function newDraft(input: {
   projectId: string;
   provider: ScheduleDraft["provider"];
@@ -364,13 +364,32 @@ const ZONES = [
 ];
 
 /**
- * Time zones the picker offers: the schedule's own and the phone's first (so neither is silently
- * shifted), then the common ones. An empty zone means the keeper's own.
+ * Time zones the picker offers: the schedule's own, the keeper's, and the phone's first (so none
+ * is silently shifted), then the common ones. An empty zone means the keeper's own.
  */
-export function zoneChoices(current: string, phoneZone: string): string[] {
+export function zoneChoices(current: string, phoneZone: string, keeperZone = ""): string[] {
   const out: string[] = [];
-  for (const zone of [current, phoneZone, ...ZONES]) if (zone && !out.includes(zone)) out.push(zone);
+  for (const zone of [current, keeperZone, phoneZone, ...ZONES]) if (zone && !out.includes(zone)) out.push(zone);
   return out;
+}
+
+/** The zone a draft's clock times are read in: its own, else the keeper's (empty follows the keeper). */
+export function effectiveZone(draftZone: string, keeperZone: string): string {
+  return draftZone || keeperZone;
+}
+
+/**
+ * The Time zone row's value: the zone itself when known (the footer names whose it is, so the
+ * row stays one line), else whose zone an empty draft follows.
+ */
+export function zoneRowValue(draftZone: string, keeperName: string, keeperZone: string): string {
+  return draftZone || keeperZone || `${keeperName || "Keeper"}'s zone`;
+}
+
+/** The picker's follow-the-keeper entry: whose zone, and which zone that is when known. */
+export function followZoneLabel(keeperName: string, keeperZone: string): string {
+  const whose = `${keeperName || "Keeper"}'s zone`;
+  return keeperZone ? `${whose} (${keeperZone})` : whose;
 }
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {

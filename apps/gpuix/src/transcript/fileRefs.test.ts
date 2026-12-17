@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { chatLink } from '../../../../packages/koko-client/src/chatLinks.ts'
-import { fileRefCandidate, fileRefCandidates, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
+import { bareAbsolutePathCandidates, fileRefCandidate, fileRefCandidates, linkifyBareAbsolutePaths, linkifyFileRefs, MAX_BARE_PATHS } from '../../../../packages/koko-client/src/fileRefs.ts'
 import { fromLine } from './markdown.tsx'
 import { evictUnused } from './fileRefs.ts'
 
@@ -105,5 +105,78 @@ describe('inline code file references', () => {
     expect(fromLine(text, 2)).toEqual({ text, start: 1 })
     expect(fromLine(text, 99)).toEqual({ text, start: 1 })
     expect(fromLine(text, undefined).start).toBe(1)
+  })
+})
+
+describe('bare absolute paths in prose', () => {
+  const confirmed: Record<string, string> = {
+    '/home/me/app/src/main.ts': 'src/main.ts',
+    '/tmp/scratch/plan.md': '/tmp/scratch/plan.md',
+    '/a/one.ts': '/a/one.ts',
+    '/b/two.ts': '/b/two.ts',
+    '/c/three.ts': '/c/three.ts',
+    '/d/four.ts': '/d/four.ts',
+    'C:\\Users\\me\\app.ts': 'C:\\Users\\me\\app.ts',
+    'C:/Users/me/b.ts': 'C:/Users/me/b.ts',
+  }
+  const confirm = (path: string) => confirmed[path] ?? null
+
+  test('a confirmed workspace file links to its workspace path; a missing file stays plain', () => {
+    const text = 'See /home/me/app/src/main.ts and /tmp/scratch/plan.md. Missing /nope/missing.ts stays plain.'
+    expect(bareAbsolutePathCandidates(text)).toEqual(['/home/me/app/src/main.ts', '/tmp/scratch/plan.md', '/nope/missing.ts'])
+    expect(linkifyBareAbsolutePaths(text, confirm)).toBe(
+      'See [/home/me/app/src/main.ts](<src/main.ts>) and [/tmp/scratch/plan.md](</tmp/scratch/plan.md>). Missing /nope/missing.ts stays plain.',
+    )
+    // Nothing answered yet: the reply renders plain first, as code spans do.
+    expect(linkifyBareAbsolutePaths(text, () => undefined)).toBe(text)
+  })
+
+  test('two paths joined by punctuation link as two links', () => {
+    const text = 'Files /a/one.ts,/b/two.ts; /c/three.ts:/d/four.ts end'
+    expect(bareAbsolutePathCandidates(text)).toEqual(['/a/one.ts', '/b/two.ts', '/c/three.ts', '/d/four.ts'])
+    expect(linkifyBareAbsolutePaths(text, confirm)).toBe(
+      'Files [/a/one.ts](</a/one.ts>),[/b/two.ts](</b/two.ts>); [/c/three.ts](</c/three.ts>):[/d/four.ts](</d/four.ts>) end',
+    )
+  })
+
+  test('prose punctuation is not swallowed into the path', () => {
+    const text = '(see /a/one.ts) and "/b/two.ts" and \'/c/three.ts\'.'
+    expect(linkifyBareAbsolutePaths(text, confirm)).toBe(
+      '(see [/a/one.ts](</a/one.ts>)) and "[/b/two.ts](</b/two.ts>)" and \'[/c/three.ts](</c/three.ts>)\'.',
+    )
+    expect(bareAbsolutePathCandidates('Route /api/health is up, see /panduan.')).toEqual(['/api/health'])
+    expect(bareAbsolutePathCandidates('Route file is /home/me/app/[id]/page.ts and /home/me/a(b).ts.')).toEqual(['/home/me/app/[id]/page.ts', '/home/me/a(b).ts'])
+    expect(linkifyBareAbsolutePaths('Route /api/health is up.', confirm)).toBe('Route /api/health is up.')
+  })
+
+  test('code spans, fences, existing links, and URLs keep their current handling', () => {
+    const text = [
+      'Code `/a/one.ts` and [label](/b/two.ts) and [/c/three.ts](/d/four.ts) and </a/one.ts>.',
+      'Live at https://example.com/a/one.ts and file:///b/two.ts, relative src/main.ts and ~/c/three.ts.',
+      '```',
+      '/d/four.ts',
+      '```',
+      '[ref]: /a/one.ts',
+    ].join('\n')
+    expect(bareAbsolutePathCandidates(text)).toEqual([])
+    expect(linkifyBareAbsolutePaths(text, confirm)).toBe(text)
+  })
+
+  test('windows drive paths and line suffixes link like other file links', () => {
+    const text = 'Win C:\\Users\\me\\app.ts:42 and C:/Users/me/b.ts#L7.'
+    expect(bareAbsolutePathCandidates(text)).toEqual(['C:\\Users\\me\\app.ts', 'C:/Users/me/b.ts'])
+    const out = linkifyBareAbsolutePaths(text, confirm)
+    expect(out).toBe('Win [C:\\\\Users\\\\me\\\\app.ts:42](<C:/Users/me/app.ts#L42>) and [C:/Users/me/b.ts#L7](<C:/Users/me/b.ts#L7>).')
+    // The destination opens the same file at the same line through the chat link parser.
+    expect(chatLink('<C:/Users/me/app.ts#L42>')).toEqual({ kind: 'file', path: 'C:/Users/me/app.ts', line: 42 })
+  })
+
+  test('linkification stays bounded per reply', () => {
+    const text = Array.from({ length: MAX_BARE_PATHS + 5 }, (_, i) => `/a/file${i}.ts`).join(' ')
+    expect(bareAbsolutePathCandidates(text)).toHaveLength(MAX_BARE_PATHS)
+    const out = linkifyBareAbsolutePaths(text, path => path)
+    expect(out.match(/\]\(</g)).toHaveLength(MAX_BARE_PATHS)
+    expect(out).toContain(`/a/file${MAX_BARE_PATHS}.ts`)
+    expect(out).not.toContain(`[/a/file${MAX_BARE_PATHS}.ts]`)
   })
 })

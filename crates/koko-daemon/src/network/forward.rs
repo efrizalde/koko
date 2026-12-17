@@ -319,6 +319,7 @@ mod tests {
             online,
             paused,
             features: features.map(|list| list.iter().map(|feature| feature.to_string()).collect()),
+            time_zone: None,
         };
         let ready = [features::TOOLS_FORWARD_V1, features::COMPUTER_USE_V1];
         let targets = [

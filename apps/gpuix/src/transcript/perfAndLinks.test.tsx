@@ -6,6 +6,7 @@ import { getPaneState, getState, PaneProvider, set } from '../state.ts'
 import { emptyThreadState } from '../../../../packages/koko-client/src/transcript.ts'
 import { ThemeProvider } from '../ui.tsx'
 import { BoundedMarkdown, FencedMarkdown, splitImages } from './markdown.tsx'
+import { getNotes, setNotes } from '../notes/store.ts'
 import { hasWindowSelection, noteWindowSelectionChange } from './quoteSelection.ts'
 import { isAnimatedWebpBytes, localImageMediaType } from './imageFiles.ts'
 import { activateInlineVideo, deactivateInlineVideo, getActiveInlineVideo, videoFallbackReason } from './ThreadVideo.tsx'
@@ -210,5 +211,46 @@ test('FencedMarkdown renders accessible details disclosures and keyboard Enter/S
     }
   } finally {
     flushSync(() => root.unmount())
+  }
+})
+
+test('FencedMarkdown wiki opt-in resolves known targets in file previews only (#55)', () => {
+  const sources: string[] = []
+  const renderer = {
+    applyBatch(json: string) {
+      for (const [op, , a, b] of JSON.parse(json) as [string, number, unknown, unknown][]) {
+        if ((op === 'setCustomProp' || op === 'setProp') && a === 'source' && typeof b === 'string') sources.push(b)
+      }
+      return []
+    },
+    setWindowKeyEvents() {},
+    setWindowSelectionChange() {},
+    registerFont() {},
+    getWindowSize: () => ({ width: 1200, height: 800 }),
+    addLayoutObserver() { return 1 },
+  }
+  const root = createRoot(renderer)
+  const snapshot = { ...getState(), selectedId: 'wiki-preview-test', open: emptyThreadState() }
+  const prevNotes = getNotes().notes
+  setNotes({ notes: [{ id: 'note-1', scope: 'global', title: 'Release Notes', preview: '', checklist: { done: 0, total: 0 }, pinned: false, revision: 1, created_at: '', updated_at: '' } as never] })
+  const md = 'See [[Release Notes]] and [[Missing]] and `[[Release Notes]]`'
+  try {
+    flushSync(() => {
+      root.render(
+        <ThemeProvider>
+          <PaneProvider id="main" snapshot={snapshot}>
+            <FencedMarkdown wiki source={md} />
+            <FencedMarkdown source={md} />
+          </PaneProvider>
+        </ThemeProvider>,
+      )
+    })
+    // The preview resolves the known note; unknown and code-span targets stay literal.
+    expect(sources.some(source => source.includes('[Release Notes](<koko://note/note-1>)') && source.includes('[[Missing]]') && source.includes('`[[Release Notes]]`'))).toBe(true)
+    // Without the opt-in (PR bodies, release notes) the text is untouched.
+    expect(sources.some(source => source === md)).toBe(true)
+  } finally {
+    flushSync(() => root.unmount())
+    setNotes({ notes: prevNotes })
   }
 })

@@ -324,6 +324,7 @@ async fn a_delivery_receipt_separated_from_its_checkout_by_a_scan_batch_is_honor
     assert_eq!(pending, None, "the receipt across the batch boundary is honored");
 }
 
+#[cfg(unix)]
 fn emit_persisted_task(
     fixture: &Fixture,
     thread: &Thread,

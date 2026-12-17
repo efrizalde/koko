@@ -492,6 +492,7 @@ mod tests {
                 online: true,
                 paused: false,
                 features: self.features.clone(),
+                time_zone: None,
             })
         }
         fn targets(&self) -> Vec<crate::orchestrator::remote_delegation::RemoteTarget> {

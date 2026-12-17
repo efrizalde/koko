@@ -33,6 +33,7 @@ fn card_now(state: &AppState, machine_id: &str) -> Option<MachineCard> {
         card.network_protocol = presence.network_protocol;
         card.features = presence.features;
         card.harnesses = presence.harnesses;
+        card.time_zone = presence.time_zone;
         card.online_ratio_7d = super::online::ratio(&state.store, machine_id, &me, chrono::Utc::now());
         card.often_offline = super::online::often_offline(&state.store, machine_id, &me, chrono::Utc::now());
         return Some(card);
@@ -46,6 +47,7 @@ fn card_now(state: &AppState, machine_id: &str) -> Option<MachineCard> {
         card.network_protocol = presence.network_protocol;
         card.features = presence.features;
         card.harnesses = presence.harnesses;
+        card.time_zone = presence.time_zone;
     }
     // A machine with a session up is seen now; its stored time moves on about once a minute.
     if peer.online
@@ -84,6 +86,7 @@ async fn lone_card(state: &AppState) -> MachineCard {
         last_seen_at: None,
         relay_via: None,
         harnesses: presence.harnesses,
+        time_zone: presence.time_zone,
         allow: Default::default(),
         added_by: None,
         added_via: None,

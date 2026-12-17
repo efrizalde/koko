@@ -2215,8 +2215,28 @@ export interface UnrecognizedEventEntry {
   samples?: unknown[];
 }
 
+export type ProviderPumpState = "starting" | "healthy" | "degraded" | "recovering";
+
+/** Health of one live provider session's event pump: evidence about Koko's event path, not provider availability. */
+export interface ProviderPumpHealth {
+  thread_id: ThreadId;
+  thread_title?: string | null;
+  state: ProviderPumpState;
+  consecutive_failures: number;
+  accepted: number;
+  /** Events that failed after write retries and were set aside. */
+  quarantined: number;
+  last_event_at?: DateTime | null;
+  last_error_at?: DateTime | null;
+  last_error?: string | null;
+  last_quarantined_id?: string | null;
+  last_quarantined_at?: DateTime | null;
+}
+
 export interface UnrecognizedEvents {
   entries?: UnrecognizedEventEntry[];
+  /** Live provider event pumps, worst first. Absent from older daemons. */
+  pumps?: ProviderPumpHealth[];
 }
 
 /** What the daemon is holding open right now. */
@@ -3268,6 +3288,7 @@ export interface McpGatewayServerStatus {
   tools?: string[];
   omitted_tools?: string[];
   missing_secrets?: string[];
+  missing_variables?: string[];
   checked_at?: string | null;
 }
 
@@ -3438,7 +3459,8 @@ export interface Schedule extends ScheduleDraft {
   /** Set when an agent proposed it (#106). It runs only while a person approved its current content; an agent's
    * revision or an edit of what it runs or when changes that content, so it waits for approval again. */
   proposal?: ScheduleProposal | null;
-  /** Failed runs since a person last opened it (#106); `schedules.mark_seen` clears the count. Absent: none. */
+  /** Unresolved failed runs since a person last opened it (#106); a later started, succeeded, skipped,
+   * or still-starting run supersedes older failures. `schedules.mark_seen` clears the count. Absent: none. */
   unseen_failed_runs?: number;
 }
 
@@ -5520,6 +5542,8 @@ export interface FilesReadParams {
   max_bytes?: number;
   /** A `version` from an earlier read: an unchanged file returns `unchanged` with no content. */
   if_version?: string;
+  /** Manual override: decode as this legacy encoding label instead of detecting. */
+  encoding?: string;
 }
 
 export interface ThreadFileReadParams {
@@ -5527,6 +5551,8 @@ export interface ThreadFileReadParams {
   path: string;
   max_bytes?: number;
   if_version?: string;
+  /** Manual override: decode as this legacy encoding label instead of detecting. */
+  encoding?: string;
 }
 
 /** Replace an existing text file (atomically). `expected_version` makes a newer file on disk a CONFLICT error. */
@@ -5535,6 +5561,10 @@ export interface FilesWriteParams {
   path: string;
   content: string;
   expected_version?: string;
+  /** The legacy encoding the file was read in; the save writes it back in that encoding. */
+  encoding?: string;
+  /** The user explicitly chose to convert the file to UTF-8 on this save. */
+  convert_to_utf8?: boolean;
 }
 
 export interface ThreadFileWriteParams {
@@ -5542,6 +5572,10 @@ export interface ThreadFileWriteParams {
   path: string;
   content: string;
   expected_version?: string;
+  /** The legacy encoding the file was read in; the save writes it back in that encoding. */
+  encoding?: string;
+  /** The user explicitly chose to convert the file to UTF-8 on this save. */
+  convert_to_utf8?: boolean;
 }
 
 export interface FilesWriteResult {
@@ -5599,6 +5633,8 @@ export interface ThreadVideoResult {
 
 export interface FilesReadResult {
   content: string;
+  /** The legacy encoding `content` was decoded from, when it was not UTF-8. */
+  encoding?: string;
   truncated: boolean;
   binary: boolean;
   size: number;
@@ -5636,6 +5672,39 @@ export interface SkillsListParams {
   provider: ProviderKind;
   /** Also list the skills in other agents' folders, each tagged with its `home`. An older daemon ignores it. */
   include_other_agents?: boolean;
+}
+
+/**
+ * `skills.read`: one skill for its page. Only a skill the daemon lists opens (the project's for `provider`, or without a
+ * project one in a user skill folder), and only files inside its folder.
+ */
+export interface SkillsReadParams {
+  /** The skill's `SKILL.md`, as `skills.list` gives it, or its folder. */
+  path: string;
+  /** A file of the skill's folder, relative to it. Omitted: `SKILL.md`. */
+  file?: string;
+  project_id?: ProjectId;
+  provider?: ProviderKind;
+  instance?: string;
+  max_bytes?: number;
+}
+
+/** A file of a skill's folder, relative to it with `/` between parts. */
+export interface SkillFileEntry {
+  path: string;
+  size: number;
+}
+
+export interface SkillsReadResult {
+  skill: SkillInfo;
+  /** The skill's folder, absolute. */
+  folder: string;
+  /** The file read, relative to `folder`. */
+  file: string;
+  read: FilesReadResult;
+  /** `SKILL.md` first; hidden folders and `node_modules` left out. */
+  files: SkillFileEntry[];
+  files_truncated?: boolean;
 }
 
 export interface SkillsListResult {
@@ -5985,6 +6054,8 @@ export interface MachineCard {
   /** Learned by the serving daemon: online less than about 22 hours on most recent days. Absent when false. */
   often_offline?: boolean;
   harnesses?: HarnessSummary[];
+  /** The machine's local IANA time zone, from its presence (#732). Absent on older daemons. */
+  time_zone?: string | null;
   /** Capability name (`delegate`, `files`, ...) to whether the machine this card is served from may use it. */
   allow?: Record<string, boolean>;
   added_by?: MachineId | null;
@@ -6244,6 +6315,8 @@ export interface PeerPresence {
   network_protocol: number;
   features: string[];
   harnesses: HarnessSummary[];
+  /** The machine's local IANA time zone (#732). Absent on older daemons. */
+  time_zone?: string | null;
   load?: number | null;
   battery?: number | null;
   at: DateTime;
@@ -7117,6 +7190,7 @@ export interface Methods {
   "threads.files.outside": [ThreadFileOutsideParams, ThreadFileOutsideResult];
   "threads.videos.get": [ThreadVideoParams, ThreadVideoResult];
   "skills.list": [SkillsListParams, SkillsListResult];
+  "skills.read": [SkillsReadParams, SkillsReadResult];
   "threads.visuals.publish": [{ thread_id: ThreadId; html: string; title: string; height: number; await_answer?: boolean | null; answer_schema?: JsonValue | null; timeout_seconds?: number | null }, { visual: HtmlVisual }];
   "threads.visuals.snapshot": [{ thread_id: ThreadId; visual_id: Uuid; width: number; theme: JsonValue; lock?: JsonValue | null }, HtmlSnapshotResult];
   "threads.visuals.preview": [{ thread_id: ThreadId; html: string; width?: number; appearance?: "dark" | "light" }, { width: number; content_height: number; captured_height: number; console_messages: {level: string; text: string}[]; missing_images: string[]; screenshot: string }];

@@ -288,6 +288,54 @@ async fn skills_list_adds_other_agents_homes_only_when_asked() {
     assert!(free.skills.iter().any(|skill| skill.name == "from-claude"));
 }
 
+#[tokio::test]
+async fn skills_read_opens_only_listed_skills_and_their_own_files() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let home = host.root.join("home");
+    let skill = home.join(".agents/skills/review");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: review\ndescription: Reviews a change\n---\n# Review\nBody").unwrap();
+    std::fs::write(skill.join("references/checklist.md"), "- tests pass").unwrap();
+    std::fs::write(home.join("private.txt"), "not a skill").unwrap();
+    host.state.skill_homes.set(Default::default(), home.clone());
+    let mut settings = host.state.settings.get();
+    let provider = settings.providers.entry(ProviderKind::Pi).or_default();
+    provider.env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    provider.binary = Some(host.root.join("no-agent-binary").to_string_lossy().into_owned());
+    host.state.settings.set(settings).unwrap();
+    let client = host.client().await;
+    let read = |path: PathBuf, file: Option<&str>, project: bool| {
+        let client = &client;
+        let file = file.map(str::to_string);
+        async move {
+            client
+                .call::<SkillsRead>(SkillsReadParams {
+                    path: path.to_string_lossy().into_owned(),
+                    file,
+                    project_id: project.then_some(thread.project_id),
+                    provider: project.then_some(ProviderKind::Pi),
+                    instance: None,
+                    max_bytes: 64 * 1024,
+                })
+                .await
+        }
+    };
+    // From a thread's project (the agent's own skills and other agents' folders) and from Settings (user folders).
+    for project in [true, false] {
+        let page = read(skill.join("SKILL.md"), None, project).await.unwrap();
+        assert_eq!((page.skill.name.as_str(), page.file.as_str()), ("review", "SKILL.md"));
+        assert!(page.read.content.contains("# Review"));
+        assert_eq!(page.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["SKILL.md", "references/checklist.md"]);
+        let reference = read(skill.clone(), Some("references/checklist.md"), project).await.unwrap();
+        assert_eq!(reference.read.content, "- tests pass");
+    }
+    // Nothing that is not a listed skill, and nothing outside the skill's folder.
+    assert!(read(home.join("private.txt"), None, true).await.is_err());
+    assert!(read(skill.join("references/checklist.md"), None, false).await.is_err());
+    assert!(read(skill.join("SKILL.md"), Some("../../../private.txt"), true).await.is_err());
+}
+
 // Successful cleanup requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]
@@ -2024,7 +2072,13 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
         worktree.join("2026-09-10-hermes-prompt.md").to_string_lossy().into_owned(),
     ] {
         let file = client
-            .call::<ThreadFileRead>(ThreadFileReadParams { thread_id: thread.id, path, max_bytes: 128000, if_version: None })
+            .call::<ThreadFileRead>(ThreadFileReadParams {
+                thread_id: thread.id,
+                path,
+                max_bytes: 128000,
+                if_version: None,
+                encoding: None,
+            })
             .await
             .unwrap();
         assert_eq!(file.content, content);
@@ -2036,6 +2090,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 5,
             if_version: None,
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2047,7 +2102,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                 thread_id: thread.id,
                 path: "binary.bin".into(),
                 max_bytes: 128000,
-                if_version: None
+                if_version: None,
+                encoding: None
             })
             .await
             .unwrap()
@@ -2060,7 +2116,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: path.into(),
                     max_bytes: 128000,
-                    if_version: None
+                    if_version: None,
+                    encoding: None
                 })
                 .await
                 .is_err()
@@ -2075,7 +2132,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: "escape.md".into(),
                     max_bytes: 128000,
-                    if_version: None
+                    if_version: None,
+                    encoding: None
                 })
                 .await
                 .is_err()
@@ -2088,6 +2146,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 128000,
             if_version: None,
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2097,6 +2156,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             content: "const connected = false;\n".into(),
             expected_version: code.version.clone(),
+            encoding: None,
+            convert_to_utf8: false,
         })
         .await
         .unwrap();
@@ -2107,6 +2168,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             content: "lost".into(),
             expected_version: code.version,
+            encoding: None,
+            convert_to_utf8: false,
         })
         .await
         .unwrap_err()
@@ -2119,7 +2182,9 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: path.into(),
                     content: "x".into(),
-                    expected_version: None
+                    expected_version: None,
+                    encoding: None,
+                    convert_to_utf8: false
                 })
                 .await
                 .is_err()
@@ -2131,6 +2196,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 128000,
             if_version: Some(saved.version),
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2145,6 +2211,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                 path: "2026-09-10-hermes-prompt.md".into(),
                 max_bytes: 128000,
                 if_version: None,
+                encoding: None,
             })
             .await
             .is_err()
@@ -2886,7 +2953,7 @@ async fn files_outside_the_workspace_open_read_only_after_the_desktop_allows_the
         client.call::<ThreadFileOutside>(ThreadFileOutsideParams { thread_id, path, allow }).await
     }
     async fn read(client: &Client, thread_id: ThreadId, path: String) -> anyhow::Result<FilesReadResult> {
-        client.call::<ThreadFileRead>(ThreadFileReadParams { thread_id, path, max_bytes: 4096, if_version: None }).await
+        client.call::<ThreadFileRead>(ThreadFileReadParams { thread_id, path, max_bytes: 4096, if_version: None, encoding: None }).await
     }
 
     // Nothing is allowed yet: the desktop is asked, everything else is refused, and reads keep today's refusal.
@@ -2922,6 +2989,8 @@ async fn files_outside_the_workspace_open_read_only_after_the_desktop_allows_the
                 path: path("plan.md"),
                 content: "changed".into(),
                 expected_version: None,
+                encoding: None,
+                convert_to_utf8: false,
             })
             .await;
         assert!(write.is_err());

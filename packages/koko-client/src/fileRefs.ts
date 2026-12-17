@@ -1,8 +1,11 @@
 /**
  * File references an agent writes as inline code (`src/main.rs`, `lib.rs:42`,
  * `app.ts#L10`) read as file links once the daemon confirms the file exists in
- * the thread's workspace (`threads.files.resolve`). A bare `http(s)://` URL in
- * a code span is a link straight away, as a bare URL in running text is.
+ * the thread's workspace (`threads.files.resolve`). A bare absolute path in
+ * running text does the same once the daemon confirms it names a file this
+ * client can open (`threads.files.outside`, which also places workspace
+ * files). A bare `http(s)://` URL in a code span is a link straight away, as
+ * a bare URL in running text is.
  */
 
 import { TEXT_ATTACHMENT_NAMES } from "./mediaTypes.ts";
@@ -124,5 +127,196 @@ export function linkifyFileRefs(markdown: string, resolved: (path: string) => st
     const file = resolved(candidate.path);
     if (!file) return null;
     return `[${code}](${destination(candidate.line ? `${file}#L${candidate.line}` : file)})`;
+  });
+}
+
+/** Most distinct bare absolute paths one reply asks the daemon about, as with absolute Markdown links. */
+export const MAX_BARE_PATHS = 20;
+
+// A bare absolute path: Unix (`/home/me/app.ts`) or a Windows drive
+// (`C:\Users\me\app.ts`, `C:/Users/me/app.ts`), with an optional `:line` /
+// `#Lline` suffix. No spaces (those paths link as Markdown links or code
+// spans, as today), and prose punctuation ends the path: commas, semicolons
+// and colons join two paths, a sentence period or closing parenthesis is not
+// part of it; a balanced `(…)` or `[…]` in a name (`a(b).ts`, `[id]/page.ts`)
+// is part of it. The daemon still has to confirm the file exists and opens from
+// this client before any of these becomes a link, so prose that merely looks
+// like a path (`/api/health`) stays plain when no such file is there.
+const BARE_PATH = /(?:[A-Za-z]:[\\/]|\/(?![/\s]))(?:[^\s<>"'`|*?()[\]{},;:!#^。、「」『』【】〈〉《》）？！：；“”‘’]+|\([^()\s]*\)|\[[^\[\]\s]*\])+(?:(?::\d+(?::\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)(?![A-Za-z0-9_]))?/g;
+const BARE_BOUNDARY = /[\s([{"'“‘«*_>=,;:|—–-]/;
+
+interface BarePath {
+  /** The path as written, with any line suffix, without trailing prose punctuation. */
+  text: string;
+  /** The path to confirm, without its line suffix. */
+  path: string;
+  line?: number;
+}
+
+function barePath(raw: string, before: string | undefined): BarePath | null {
+  const location = LOCATION.exec(raw);
+  const line = location ? Number(location[1] ?? location[2]) : undefined;
+  let path = location ? raw.slice(0, location.index) : raw;
+  // A sentence period, an ellipsis, or a folder's trailing slash is prose;
+  // a closing emphasis underscore is too when the path opened with one.
+  path = path.replace(/[./\\]+$/, "");
+  if (before === "_" && path.endsWith("_")) path = path.slice(0, -1).replace(/[./\\]+$/, "");
+  if (!path || path.length > 300 || !/[A-Za-z]/.test(path)) return null;
+  const segments = path.split(/[\\/]/).filter(Boolean);
+  const last = segments.at(-1) ?? "";
+  if (!last || last === "." || last === "..") return null;
+  // `/panduan` is a route until proven otherwise; a lone root file needs an
+  // extension or a well-known name, as an inline code span does.
+  const wellKnown = TEXT_ATTACHMENT_NAMES.includes(last.toLowerCase());
+  if (segments.length < 2 && !(wellKnown || /\.[A-Za-z0-9]{1,12}$/.test(last))) return null;
+  const text = path + (location ? raw.slice(location.index) : "");
+  return { text, path, ...(line && Number.isSafeInteger(line) && line > 0 ? { line } : {}) };
+}
+
+/** The end of the Markdown link or image starting at `start` (`[` or `![`), or -1 when it is not one. */
+function linkEnd(line: string, start: number): number {
+  let i = start + (line[start] === "!" ? 2 : 1);
+  let depth = 1;
+  // Bounded lookahead: a label or destination longer than this is not treated
+  // as a link, so bracket-heavy prose cannot make the scan quadratic.
+  const limit = Math.min(line.length, start + 2048);
+  for (; i < limit; i++) {
+    const char = line[i]!;
+    if (char === "\\") { i++; continue; }
+    if (char === "`") {
+      let ticks = 0;
+      while (line[i + ticks] === "`") ticks++;
+      const close = line.slice(i + ticks, limit).indexOf("`".repeat(ticks));
+      if (close >= 0) { i = i + ticks + close + ticks - 1; continue; }
+    }
+    if (char === "[") depth++;
+    else if (char === "]" && --depth === 0) break;
+  }
+  if (depth !== 0) return -1;
+  i++;
+  if (line[i] === "[") {
+    const close = line.slice(i + 1, limit).indexOf("]");
+    return close >= 0 ? i + 1 + close + 1 : -1;
+  }
+  if (line[i] !== "(") return -1;
+  depth = 1;
+  for (i++; i < limit; i++) {
+    const char = line[i]!;
+    if (char === "\\") { i++; continue; }
+    if (char === "<") {
+      const close = line.slice(i + 1, limit).indexOf(">");
+      if (close >= 0) { i = i + 1 + close; continue; }
+    }
+    if (char === '"' || char === "'") {
+      const close = line.slice(i + 1, limit).indexOf(char);
+      if (close >= 0) { i = i + 1 + close; continue; }
+    }
+    if (char === "(") depth++;
+    else if (char === ")" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * Rewrite each line outside fenced code with `rewrite(stretch, before)` for
+ * every stretch of prose that is not already a code span, a Markdown link or
+ * image, an autolink or HTML tag, display math, or a reference definition.
+ * `before` is the character just before the stretch, for boundary checks.
+ */
+function eachProseStretch(markdown: string, rewrite: (stretch: string, before: string | undefined) => string): string {
+  let fence: string | null = null;
+  return markdown.split("\n").map((line) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
+      return line;
+    }
+    if (marker) { fence = marker[1]!; return line; }
+    // A reference or footnote definition is not rendered; its destination is not prose.
+    if (/^ {0,3}(?:> ?)*\[[^\]\n]+\]:/.test(line)) return line;
+    let out = "", plain = 0, i = 0;
+    const flush = (end: number) => { out += rewrite(line.slice(plain, end), plain > 0 ? line[plain - 1] : undefined); };
+    while (i < line.length) {
+      const char = line[i]!;
+      let end = -1;
+      if (char === "`") {
+        let ticks = 0;
+        while (line[i + ticks] === "`") ticks++;
+        const close = line.slice(i + ticks, i + 2048).indexOf("`".repeat(ticks));
+        if (close >= 0) end = i + ticks + close + ticks;
+      } else if (char === "[" || (char === "!" && line[i + 1] === "[")) {
+        end = linkEnd(line, i);
+      } else if (char === "<") {
+        const tag = /^<\/?[A-Za-z][^>\n]*>|^<[^>\s\n]+>/.exec(line.slice(i, i + 2048));
+        if (tag) end = i + tag[0].length;
+      } else if (line.startsWith("$$", i) || line.startsWith("\\[", i) || line.startsWith("\\(", i)) {
+        const close = line.slice(i + 2, i + 8192).indexOf(line[i] === "$" ? "$$" : line[i + 1] === "[" ? "\\]" : "\\)");
+        if (close >= 0) end = i + 2 + close + 2;
+      }
+      if (end < 0) { i++; continue; }
+      flush(i);
+      out += line.slice(i, end);
+      i = plain = end;
+    }
+    flush(line.length);
+    return out;
+  }).join("\n");
+}
+
+/** Every bare absolute path in one prose stretch, in order. */
+function barePathsIn(stretch: string, before: string | undefined): (BarePath & { index: number; raw: string })[] {
+  const found: (BarePath & { index: number; raw: string })[] = [];
+  for (const match of stretch.matchAll(BARE_PATH)) {
+    const index = match.index ?? 0;
+    const prev = index > 0 ? stretch[index - 1] : before;
+    // Glued to a word, a relative path, a URL, or a `file:` URI: not bare prose.
+    if (prev !== undefined && !BARE_BOUNDARY.test(prev)) continue;
+    if (/(?:^|[^A-Za-z0-9])file:$/i.test(stretch.slice(0, index))) continue;
+    const candidate = barePath(match[0], prev);
+    if (candidate) found.push({ ...candidate, index, raw: match[0] });
+  }
+  return found;
+}
+
+/** Every distinct bare absolute path the answer's prose might name, in order, at most `MAX_BARE_PATHS`. */
+export function bareAbsolutePathCandidates(markdown: string): string[] {
+  if (!markdown.includes("/") && !markdown.includes("\\")) return [];
+  const paths = new Set<string>();
+  eachProseStretch(markdown, (stretch, before) => {
+    for (const candidate of barePathsIn(stretch, before)) {
+      if (paths.size < MAX_BARE_PATHS) paths.add(candidate.path);
+    }
+    return stretch;
+  });
+  return [...paths];
+}
+
+/**
+ * The answer with each bare absolute path the daemon confirmed (see
+ * `bareAbsolutePathCandidates`) turned into a link around the path as
+ * written. `confirmed(path)` returns what the link opens (a workspace path,
+ * or the absolute path outside it), or null/undefined to leave the path as
+ * plain text: a missing file, or one this client cannot open.
+ */
+export function linkifyBareAbsolutePaths(markdown: string, confirmed: (path: string) => string | null | undefined): string {
+  if (!markdown.includes("/") && !markdown.includes("\\")) return markdown;
+  const linked = new Set<string>();
+  return eachProseStretch(markdown, (stretch, before) => {
+    const candidates = barePathsIn(stretch, before);
+    if (!candidates.length) return stretch;
+    let out = "", last = 0;
+    for (const candidate of candidates) {
+      const file = linked.has(candidate.path) || linked.size < MAX_BARE_PATHS ? confirmed(candidate.path) : null;
+      if (!file) continue;
+      linked.add(candidate.path);
+      const label = candidate.text.replace(/([\\[\]])/g, "\\$1");
+      const target = candidate.line ? `${file}#L${candidate.line}` : file;
+      // A Windows separator would escape the next character in the destination;
+      // the forward-slash spelling opens the same file.
+      const encoded = target.replace(/\\/g, "/").replace(/%/g, "%25").replace(/[<>]/g, encodeURIComponent);
+      out += stretch.slice(last, candidate.index) + `[${label}](<${encoded}>)`;
+      last = candidate.index + candidate.text.length;
+    }
+    return out + stretch.slice(last);
   });
 }

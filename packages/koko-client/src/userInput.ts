@@ -113,6 +113,14 @@ export function pendingKind(approval: Pick<ApprovalRequest, "tool_name" | "input
   return answers && !connectorApproval(approval as ApprovalRequest) ? "question" : "approval"
 }
 
+/** A Plan turn's read-only approval: the daemon stamps it one-time only, so
+ *  no client offers a session or always row for it (approving it must not
+ *  widen the turn). The daemon also downgrades a remembered grant sent
+ *  anyway; hiding the row keeps the card saying only what will happen. */
+export function planReadOnce(approval: Pick<ApprovalRequest, "input">): boolean {
+  return record(approval.input).koko_plan_read_once === true
+}
+
 /** The daemon's reason when a restart cut a request off. */
 export const DAEMON_RESTARTED = "daemon restarted"
 

@@ -418,9 +418,10 @@ mod tests {
         let state = AppState::initialize_in_memory(&paths).unwrap();
         // A worktree folder outside every project checkout, as managed worktrees are.
         let worktree = dir.join("worktrees").join("repo").join("abc");
-        std::fs::create_dir_all(&worktree).unwrap();
+        let member = worktree.join("api");
+        std::fs::create_dir_all(&member).unwrap();
         let worktree = worktree.to_string_lossy().into_owned();
-        let member = format!("{worktree}/api");
+        let member = member.to_string_lossy().into_owned();
         let restricted = principal(Some(vec![uuid::Uuid::now_v7().to_string()]));
 
         // The thread's own folder (and a member folder inside its container) is allowed...
