@@ -1,5 +1,49 @@
 # Versions and what shipped
 
+### Stable 0.2.10 · 2026-12-17
+
+Re-opening the open thread returns focus to it, project disclosures stay stable with limits separated from usage, the machines panel reserves its layout and keeps last-good member state, and a keyboard toggle for thread read and unread can be assigned. Plan turns ask once for read-only inspection, stopping shows one pending state for every stop path, triple-click copy in the Markdown preview leaves the next block behind, downward touchpad gestures stay vertical in Changes, inline Markdown images render in prose, wiki links resolve in Markdown file previews, a suggested terminal command inserts at the prompt without running, display math typesets nested in quotes and lists, every skill opens on its own page, file tabs show saving, reloading, and saved state, and bare absolute paths link in reply prose. Legacy-encoded text files decode in the file pane and keep their encoding on save. On mobile, schedules name the keeper zone before the list loads and folded large pastes stash with the draft. Rendering, streaming, search, and Windows stability improve, the edited files card virtualizes without scroll hover layout thrashing, and Windows chat frame pacing, transcript stability, skill pages, and language stats get faster. Underneath, crash-looping stdio MCP servers back off instead of respawning and servers referencing unset variables are left out, project icons are found in static and lib assets, every HTTP route is classified by how it authenticates, silent client connections are reaped by an independent watchdog, provider warnings about lost session data surface, a custom TEMP is preserved on Windows startup instead of a blank TMP, superseded schedule failures stop counting as current errors, a vanished remote session settles once and honestly, a stalled worktree checkout retries once without the low-speed limit, held input is kept when login recovery cannot continue, unrecognized ACP and Antigravity events are captured in diagnostics, a terminal fallback report covers the app not starting, ACP starts that stall before the agent is ready fail, provider event-pump health surfaces in diagnostics, Codex avoids full history hydration on paginated threads, and CI selects the mobile job for mobile changes.
+
+- [Return focus when re-opening the open thread](https://github.com/efrizalde/koko/pull/962)
+- [Back off crash-looping stdio MCP servers instead of respawning](https://github.com/efrizalde/koko/pull/963)
+- [Find project icons in static and lib assets](https://github.com/efrizalde/koko/pull/965)
+- [Classify every HTTP route by how it authenticates](https://github.com/efrizalde/koko/pull/966)
+- [Reap silent client connections with an independent watchdog](https://github.com/efrizalde/koko/pull/967)
+- [Surface provider warnings about lost session data](https://github.com/efrizalde/koko/pull/968)
+- [Preserve a custom TEMP on Windows startup instead of a blank TMP](https://github.com/efrizalde/koko/pull/969)
+- [Stabilize project disclosures and separate limits from usage](https://github.com/efrizalde/koko/pull/970)
+- [Reserve machines panel layout and keep last-good member state](https://github.com/efrizalde/koko/pull/971)
+- [Stop counting superseded schedule failures as current errors](https://github.com/efrizalde/koko/pull/972)
+- [Settle a vanished remote session once, honestly](https://github.com/efrizalde/koko/pull/973)
+- [Ask once for read-only inspection in Plan turns](https://github.com/efrizalde/koko/pull/974)
+- [Leave out MCP servers referencing unset variables](https://github.com/efrizalde/koko/pull/976)
+- [Retry a stalled worktree checkout once without the low-speed limit](https://github.com/efrizalde/koko/pull/977)
+- [Name the schedule keeper zone before its list loads on mobile](https://github.com/efrizalde/koko/pull/979)
+- [One pending stopping state for every stop path](https://github.com/efrizalde/koko/pull/980)
+- [Triple-click copy in the Markdown preview leaves the next block behind](https://github.com/efrizalde/koko/pull/981)
+- [Keep downward touchpad gestures vertical in Changes](https://github.com/efrizalde/koko/pull/982)
+- [Stash folded large pastes with the mobile draft](https://github.com/efrizalde/koko/pull/983)
+- [Render inline Markdown images in prose](https://github.com/efrizalde/koko/pull/984)
+- [Assignable toggle for thread read and unread](https://github.com/efrizalde/koko/pull/985)
+- [Resolve wiki links in Markdown file previews](https://github.com/efrizalde/koko/pull/994)
+- [Insert a suggested terminal command at the prompt without running it](https://github.com/efrizalde/koko/pull/995)
+- [Avoid full history hydration on paginated Codex threads](https://github.com/efrizalde/koko/pull/996)
+- [Typeset display math nested in quotes and lists](https://github.com/efrizalde/koko/pull/998)
+- [Keep held input when login recovery cannot continue](https://github.com/efrizalde/koko/pull/999)
+- [Capture unrecognized ACP and Antigravity events in diagnostics](https://github.com/efrizalde/koko/pull/1001)
+- [Terminal fallback report when the app will not start](https://github.com/efrizalde/koko/pull/1002)
+- [Fail ACP starts that stall before the agent is ready](https://github.com/efrizalde/koko/pull/1003)
+- [Surface provider event-pump health in diagnostics](https://github.com/efrizalde/koko/pull/1004)
+- [Open every skill on its own page](https://github.com/efrizalde/koko/pull/1005)
+- [Decode legacy-encoded text files and preserve encoding on save](https://github.com/efrizalde/koko/pull/1006)
+- [Select the mobile CI job for mobile changes](https://github.com/efrizalde/koko/pull/1007)
+- [Show saving, reloading, and saved state on file tabs](https://github.com/efrizalde/koko/pull/1008)
+- [Phase 1 rendering, streaming, search, and Windows stability improvements](https://github.com/efrizalde/koko/pull/1010)
+- [Link bare absolute paths in reply prose](https://github.com/efrizalde/koko/pull/1012)
+- [Virtualize the edited files card and eliminate scroll hover layout thrashing](https://github.com/efrizalde/koko/pull/1013)
+- [Windows chat frame pacing, transcript stability, skill pages, and language stats](https://github.com/efrizalde/koko/pull/1014)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.10)
+
 ### Stable 0.2.9 · 2026-12-17
 
 Steer now reports what it actually did, palette thread results filter by machine, the Projects header can mark all as read, and settings can find a shortcut by pressing its chord. A failed rename keeps the typed name open for retry, a single-choice question can carry an option plus a note, each question opens at the top of its body, the focus ring stays visible on accent-filled controls, pasted links survive plain text with list markers, the PR card drops its redundant Open button, context menus cap at the window width, files open in a new kept tab from the tree menu, and collapsed code shows its hidden line count. Command chips show PowerShell pipeline receivers, search highlights never split a grapheme cluster, late subagent reports open as their own response, and retry warnings merge with recovered reconnects cleared. On mobile, confirmed archive and restore update the startup cache at once, leaving the app no longer pauses a queued message, and away machines stop claiming retry or sync. Underneath, a project id that matches no project is refused, a revoked device stops retrying and drops its key while staying visible, the Mermaid worker is embedded in desktop builds, deleted threads stay deleted, backslash traversal is rejected at the landing resolver, late results stay scoped to their thread, draft, and account, confirmed moves survive stale list reads, device-session HTTP requests hold until sign-in completes, and the session endpoint refuses browser origins and non-loopback peers. Concurrent approval answers settle once with credential detail redacted, and the MCP gateway cancels timed-out requests, ends HTTP sessions with DELETE while capping bodies as they stream, and re-initializes an expired HTTP session once.
