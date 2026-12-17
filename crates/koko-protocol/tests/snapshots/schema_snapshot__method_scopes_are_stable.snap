@@ -100,6 +100,8 @@ expression: scopes
   - "orchestration:read"
 - - threads.target.set
   - "orchestration:operate"
+- - threads.target.lapse_armed
+  - "orchestration:operate"
 - - threads.permissions.apply
   - "orchestration:operate"
 - - threads.switch_continue
@@ -263,6 +265,8 @@ expression: scopes
 - - queue.move
   - "orchestration:operate"
 - - queue.merge
+  - "orchestration:operate"
+- - queue.resume
   - "orchestration:operate"
 - - queue.edit_lock
   - "orchestration:operate"

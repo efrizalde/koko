@@ -11,6 +11,8 @@ export function inOlder(thread: Thread, signals: AttentionSignals = {}): boolean
   if (!thread.older_at || thread.pinned || thread.keep_out_of_older) return false;
   if (thread.status !== "idle" && thread.status !== "failed") return false;
   if (signals.pending?.[thread.id]) return false;
+  // A personal mention the reader has not seen keeps its group in the main list (#443).
+  if (signals.mentions?.[thread.id]) return false;
   return attentionKind(thread, signals) === null;
 }
 

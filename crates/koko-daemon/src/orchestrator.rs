@@ -14,7 +14,7 @@ use koko_drivers::{
     AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors,
 };
 use koko_git::{Repo, RepoState, checkpoint_ref};
-use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogResult};
+use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogParams, GitLogResult};
 use koko_protocol::*;
 use koko_store::{Store, TurnUsageRow};
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -76,6 +76,7 @@ mod project_map;
 pub(crate) mod project_roots;
 pub(crate) mod provision;
 mod pull_links;
+mod queue_hold;
 mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
@@ -671,7 +672,12 @@ struct Inner {
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     retained_sessions: Mutex<RetainedSessions>,
-    releasing: Mutex<HashMap<ThreadId, tokio::sync::watch::Receiver<()>>>,
+    /// Close barriers for sessions being released, oldest first. Several can
+    /// overlap for one thread (a pump cleanup and a forced stop, say): a
+    /// later barrier never replaces an earlier one, and finishing one never
+    /// clears another, so a waiting send cannot spawn a second writer while
+    /// any previous process is still closing.
+    releasing: std::sync::Mutex<HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>>,
     harness_gates: HashMap<ProviderKind, Arc<HarnessGate>>,
     /// Helper-model health from real one-shot requests (#297), in memory only.
     helper_health: Arc<crate::helper_health::HelperHealth>,
@@ -1804,6 +1810,34 @@ pub struct SessionActivity {
 
 pub const DEFAULT_TITLE: &str = "New thread";
 
+/// Total budget for a thread's first generated title, shared by every
+/// candidate and retry in the helper chain (#297). Tens of seconds: long
+/// enough for a cold helper CLI, short enough that a hanging provider
+/// leaves the plain derived title instead of a regenerating shimmer
+/// minutes after the turn finished. Explicit regeneration is unbudgeted.
+const FIRST_TITLE_BUDGET: Duration = Duration::from_secs(30);
+
+/// How one helper request runs down its candidate chain: which feature it
+/// serves, the provider the person explicitly configured for it (when
+/// there is one), and the total budget every candidate shares.
+struct HelperChain {
+    feature: methods::HelperTextFeature,
+    configured: Option<ProviderKind>,
+    budget: Option<Duration>,
+}
+
+/// Run one helper attempt inside the chain's shared deadline, if any.
+/// `None` means the deadline cancelled the attempt.
+async fn within_helper_budget<T>(
+    deadline: Option<(tokio::time::Instant, Duration)>,
+    attempt: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match deadline {
+        Some((deadline, _)) => tokio::time::timeout_at(deadline, attempt).await.ok(),
+        None => Some(attempt.await),
+    }
+}
+
 impl Orchestrator {
     pub fn new(
         store: Store,
@@ -1845,7 +1879,7 @@ impl Orchestrator {
                 computer,
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
-                releasing: Mutex::new(HashMap::new()),
+                releasing: std::sync::Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
@@ -2011,24 +2045,23 @@ impl Orchestrator {
     /// Release only a parked session owned by this daemon. Never adopt or kill
     /// an unidentified process merely because it holds a provider writer lock.
     pub async fn release_session(&self, thread_id: ThreadId) -> Result<()> {
-        let (live, done) = {
+        let (live, done, waiting) = {
             let mut sessions = self.inner.sessions.lock().await;
             let live = sessions.get(&thread_id).cloned().ok_or_else(|| anyhow!("Koko has no live agent process for this thread. If another app owns the conversation, close that session there and retry."))?;
             if !self.session_parked(thread_id, &live).await? {
                 return Err(anyhow!("This agent has active work or approvals. Wait for them to finish before reconnecting."));
             }
-            let (done, waiting) = tokio::sync::watch::channel(());
-            self.inner.releasing.lock().await.insert(thread_id, waiting);
+            let (done, waiting) = self.begin_release(thread_id);
             sessions.remove(&thread_id);
             live.mark_released();
             self.revoke_native_session(&live);
-            (live, done)
+            (live, done, waiting)
         };
         let this = self.clone();
         // Disconnecting the requesting client must not cancel cleanup.
         tokio::spawn(async move {
             let result = live.session.close().await;
-            this.inner.releasing.lock().await.remove(&thread_id);
+            this.finish_release(thread_id, &waiting);
             drop(done);
             result?;
             this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Manual })?;
@@ -2152,12 +2185,11 @@ impl Orchestrator {
                     rotations.push((thread_id, live));
                     continue;
                 }
-                let (done, waiting) = tokio::sync::watch::channel(());
-                self.inner.releasing.lock().await.insert(thread_id, waiting);
+                let (done, waiting) = self.begin_release(thread_id);
                 sessions.remove(&thread_id);
                 live.mark_released();
                 self.revoke_native_session(&live);
-                claimed.push((thread_id, live, reason, done));
+                claimed.push((thread_id, live, reason, done, waiting));
             }
         }
         for (thread_id, live) in rotations {
@@ -2167,13 +2199,13 @@ impl Orchestrator {
         // cancelled. Keep each resume barrier until its own process is closed.
         let closing = claimed
             .into_iter()
-            .map(|(thread_id, live, reason, done)| {
+            .map(|(thread_id, live, reason, done, waiting)| {
                 let this = self.clone();
                 tokio::spawn(async move {
                     if let Err(error) = live.session.close().await {
                         tracing::warn!(%thread_id, %error, "agent process did not close cleanly");
                     }
-                    this.inner.releasing.lock().await.remove(&thread_id);
+                    this.finish_release(thread_id, &waiting);
                     drop(done);
                     tracing::info!(%thread_id, ?reason, "released idle agent process");
                     this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason })?;
@@ -3219,8 +3251,11 @@ impl Orchestrator {
         let unique = thread_id.to_string();
         let branch = format!("koko/{unique}");
         let dir = self.worktree_dir(project, &unique);
+        // Progress is written before the fresh fetch or any checkout, and
+        // the forwarder's drop clears it on failure or cancellation.
+        let progress = self.workspace_progress(thread_id, 1);
+        progress.announce(0, None, Some(project.name.clone()), if fresh == Some(true) { "fetching" } else { "preparing" });
         std::fs::create_dir_all(dir.parent().unwrap())?;
-        self.send_workspace_progress(thread_id, 0, 1, None);
         let repo = Repo::new(&project.path);
         let start = match fresh {
             Some(fetch) => base_branch::fresh_start(Path::new(&project.path), base, fetch).await,
@@ -3235,7 +3270,7 @@ impl Orchestrator {
                 None => true,
             }
         {
-            self.send_workspace_progress(thread_id, 0, 1, None);
+            progress.finish(0);
             return Err(anyhow!(
                 "The base branch \"{base}\" could not be resolved in {}. Check the branch name, then start the chat again.",
                 project.name
@@ -3253,18 +3288,10 @@ impl Orchestrator {
             vec![(PathBuf::from(&project.path), (!had_dir).then(|| dir.clone()), (!had_branch).then(|| branch.clone()))],
             None,
         );
-        let added = repo.worktree_add(&dir, &branch, start.as_deref()).await;
+        let added = self.worktree_add_reported(&progress, &repo, &dir, &branch, start.as_deref()).await;
         if added.is_ok() {
-            self.seed_worktree(
-                project,
-                thread_id,
-                Path::new(&project.path),
-                &dir,
-                group_git::SeedProgress { done: 0, total: 1, current: None },
-            )
-            .await;
+            self.seed_worktree(project, thread_id, Path::new(&project.path), &dir, &progress).await;
         }
-        self.send_workspace_progress(thread_id, u32::from(added.is_ok()), 1, None);
         if let Err(error) = added {
             // `git worktree add` can fail after making the branch and folder (a checkout hook, LFS, a full
             // disk). Undo what this call made, so Retry with the same thread id can start again.
@@ -3276,9 +3303,11 @@ impl Orchestrator {
             if !had_branch {
                 let _ = repo.delete_branch(&branch, true).await;
             }
+            progress.finish(0);
             guard.disarm();
             return Err(error);
         }
+        progress.finish(1);
         guard.disarm();
         Ok(WorktreeInfo { path: dir.to_string_lossy().to_string(), branch })
     }
@@ -3957,6 +3986,11 @@ impl Orchestrator {
             return Err(anyhow!("follow-up has already started or was removed; refresh the thread"));
         }
         self.emit(thread_id, None, EventPayload::MessageRemoved { message_id: id })?;
+        // Emptying the queue clears a pause on it (`queue_hold.rs`): what
+        // is queued later is new work, not the paused follow-ups.
+        if queued.len() == 1 {
+            self.acknowledge_queue_hold(thread_id);
+        }
         // Cancelling clears the message and any edit lock on it, so later
         // queued messages proceed in order even if the editor vanished.
         if let Ok(mut locks) = self.inner.queue_edit_locks.lock() {
@@ -4670,8 +4704,9 @@ impl Orchestrator {
     /// never settled is queued here, unless the driver saw it delivered. A steer
     /// whose `steer()` call is still in flight is left to that call's result
     /// (`PendingSteerState::Drained`), so it is never both delivered and queued.
-    /// `turn_fails` says the turn ends Failed, which holds the queue until the
-    /// person sends again; a stopped turn sends its queue next.
+    /// `turn_fails` says the turn ends Failed. Either way the queue pauses
+    /// once the turn settles (`queue_hold.rs`) until the person resumes it,
+    /// sends manually, or empties it; the wording below says which.
     fn drain_pending_steers_on_exit(
         &self,
         thread_id: ThreadId,
@@ -4715,7 +4750,7 @@ impl Orchestrator {
         thread_id: ThreadId,
         notice_turn: Option<TurnId>,
         messages: Vec<(TurnId, methods::QueuedMessage)>,
-        turn_fails: bool,
+        _turn_fails: bool,
     ) {
         let mut queued_count = 0usize;
         let mut failed_count = 0usize;
@@ -4746,15 +4781,12 @@ impl Orchestrator {
         }
         if queued_count > 0 {
             let provider = self.provider_name(thread_id).unwrap_or("The agent");
-            let text = match (queued_count == 1, turn_fails) {
-                (true, true) => {
-                    format!("{provider} stopped before it confirmed your message. It's queued and sends after your next message.")
-                }
-                (false, true) => {
-                    format!("{provider} stopped before it confirmed your messages. They're queued and send after your next message.")
-                }
-                (true, false) => format!("{provider} stopped before it confirmed your message. It's queued to send next."),
-                (false, false) => format!("{provider} stopped before it confirmed your messages. They're queued to send next."),
+            // The queue pauses once this turn settles (`queue_hold.rs`), so
+            // the notice names the resume, not a send that will not happen.
+            let text = if queued_count == 1 {
+                format!("{provider} stopped before it confirmed your message. It's queued and paused; resume it when you're ready.")
+            } else {
+                format!("{provider} stopped before it confirmed your messages. They're queued and paused; resume them when you're ready.")
             };
             if let Err(error) = self.emit(
                 thread_id,
@@ -4785,7 +4817,8 @@ impl Orchestrator {
     }
 
     /// One daemon-owned worker consumes accepted follow-ups, independently of clients.
-    /// Failed turns retain their queue until the user sends a new successful turn.
+    /// A stopped, failed, or usage-limited turn pauses its queue (`queue_hold.rs`)
+    /// until the user resumes it, sends manually, or empties it.
     ///
     /// Returns whether a follow-up is still waiting on a busy thread, so the
     /// worker knows to check back soon.
@@ -4837,8 +4870,11 @@ impl Orchestrator {
             return Ok(!self.inner.store.queue_list(None)?.is_empty());
         }
         let mut waiting = false;
+        // One hold reading per thread per pass (`queue_hold.rs`): a paused
+        // queue does not poll; resume, a manual send, or emptying wakes us.
+        let mut holds: HashMap<ThreadId, queue_hold::QueueHoldState> = HashMap::new();
         for queued in self.inner.store.queue_list(None)? {
-            let Some(thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
+            let Some(mut thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
             if thread.status == ThreadStatus::Archived {
                 continue;
             }
@@ -4851,6 +4887,33 @@ impl Orchestrator {
             if self.is_rotating(thread.id) {
                 waiting = true;
                 continue;
+            }
+            if matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed) {
+                let state = match holds.get(&thread.id) {
+                    Some(state) => state.clone(),
+                    None => {
+                        let state = self.queue_hold_state(&thread)?;
+                        holds.insert(thread.id, state.clone());
+                        state
+                    }
+                };
+                match state {
+                    // Paused after a stopped, failed, or limited turn: the
+                    // person resumes, sends manually, or empties the queue.
+                    queue_hold::QueueHoldState::Held(_) => continue,
+                    // Acknowledged: a failed thread returns to Idle so its
+                    // queue can dispatch (resume already did this; emptying
+                    // then queueing again lands here).
+                    queue_hold::QueueHoldState::Acknowledged if thread.status == ThreadStatus::Failed => {
+                        thread.status = ThreadStatus::Idle;
+                        thread = self.update_thread(thread)?;
+                    }
+                    queue_hold::QueueHoldState::Acknowledged => {}
+                    // A failed thread with no settlement to acknowledge
+                    // keeps its queue, as before.
+                    queue_hold::QueueHoldState::None if thread.status == ThreadStatus::Failed => continue,
+                    queue_hold::QueueHoldState::None => {}
+                }
             }
             if thread.status != ThreadStatus::Idle {
                 waiting |= matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
@@ -5335,7 +5398,7 @@ impl Orchestrator {
     }
 
     async fn force_interrupt(&self, thread_id: ThreadId, live: &Arc<LiveSession>, response_id: Option<Uuid>) -> Result<()> {
-        let done = {
+        let (done, waiting) = {
             let mut sessions = self.inner.sessions.lock().await;
             let turn = live.turn.lock().await;
             if !sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, live))
@@ -5344,13 +5407,12 @@ impl Orchestrator {
             {
                 return Ok(());
             }
-            let (done, waiting) = tokio::sync::watch::channel(());
-            self.inner.releasing.lock().await.insert(thread_id, waiting);
+            let barrier = self.begin_release(thread_id);
             live.mark_released();
             live.stop_cleanup.store(true, Ordering::Relaxed);
             sessions.remove(&thread_id);
             self.revoke_native_session(live);
-            done
+            barrier
         };
         let result = async {
             // close() terminates the owned process tree if graceful EOF fails.
@@ -5392,7 +5454,7 @@ impl Orchestrator {
             restored
         }
         .await;
-        self.inner.releasing.lock().await.remove(&thread_id);
+        self.finish_release(thread_id, &waiting);
         drop(done);
         result
     }
@@ -6348,14 +6410,14 @@ impl Orchestrator {
         }
         let this = self.clone();
         let thread = thread.clone();
-        // Beside turn startup, never in its way, and with its own deadline: a
-        // slow helper delays the title, not the turn (#297).
+        // Beside turn startup, never in its way, and inside one short total
+        // budget shared by every candidate and retry: a hanging helper
+        // delays the title by at most the budget, not the turn, and the
+        // plain derived title stays when it expires (#297). A title the
+        // person explicitly regenerates is not budgeted this way; it may
+        // wait for the generator's own timeout.
         tokio::spawn(async move {
-            let generated = tokio::time::timeout(Duration::from_secs(90), this.generate_title(&thread, &first)).await;
-            match generated.unwrap_or_else(|_| {
-                tracing::warn!(thread_id = %thread.id, "title generation hit its deadline");
-                Ok(None)
-            }) {
+            match this.generate_title_within(&thread, &first, Some(FIRST_TITLE_BUDGET)).await {
                 Ok(Some(title)) => {
                     // The person may have renamed the thread while the model
                     // answered: a hand-set title is never overwritten.
@@ -6372,12 +6434,16 @@ impl Orchestrator {
     }
 
     pub async fn generate_title(&self, thread: &Thread, first: &UserMessage) -> Result<Option<String>> {
+        self.generate_title_within(thread, first, None).await
+    }
+
+    async fn generate_title_within(&self, thread: &Thread, first: &UserMessage, budget: Option<Duration>) -> Result<Option<String>> {
         let prompt = format!(
             "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
             first.plain_text().chars().take(1500).collect::<String>()
         );
         match self
-            .one_shot_title_path(thread, methods::HelperTextFeature::ThreadTitles, &prompt, |text| {
+            .one_shot_title_path(thread, methods::HelperTextFeature::ThreadTitles, &prompt, budget, |text| {
                 let title = clean_title(text);
                 (!title.is_empty()).then_some(title)
             })
@@ -6401,6 +6467,7 @@ impl Orchestrator {
         thread: &Thread,
         feature: methods::HelperTextFeature,
         prompt: &str,
+        budget: Option<Duration>,
         clean: impl Fn(&str) -> Option<String>,
     ) -> Result<String> {
         let settings = self.inner.settings.get();
@@ -6410,7 +6477,7 @@ impl Orchestrator {
         }
         kinds.push(ProviderKind::ClaudeCode);
         kinds.push(ProviderKind::Codex);
-        self.one_shot_chain(thread, feature, settings.title_provider, kinds, prompt, clean).await
+        self.one_shot_chain(thread, HelperChain { feature, configured: settings.title_provider, budget }, kinds, prompt, clean).await
     }
 
     /// Run one helper request down its candidate chain, recording health from
@@ -6423,12 +6490,16 @@ impl Orchestrator {
     async fn one_shot_chain(
         &self,
         thread: &Thread,
-        feature: methods::HelperTextFeature,
-        configured: Option<ProviderKind>,
+        chain: HelperChain,
         kinds: Vec<ProviderKind>,
         prompt: &str,
         clean: impl Fn(&str) -> Option<String>,
     ) -> Result<String> {
+        let HelperChain { feature, configured, budget } = chain;
+        // One deadline for the whole chain when budgeted: candidates and
+        // their internal retries share it, so a hang cannot restart the
+        // clock per candidate (#297).
+        let deadline = budget.map(|budget| (tokio::time::Instant::now() + budget, budget));
         let health = &self.inner.helper_health;
         health.note_account(&format!("{}:{}", thread.provider.kind.as_str(), thread.provider.instance));
         let settings = self.inner.settings.get();
@@ -6463,9 +6534,30 @@ impl Orchestrator {
                 reasons.push(format!("{name} cannot generate for this thread's account"));
                 continue;
             };
-            let _harness = self.inner.harness_gates[&kind].lock.read().await;
+            if let Some((deadline, budget)) = deadline
+                && tokio::time::Instant::now() >= deadline
+            {
+                reasons.push(format!("the {}s helper budget ran out", budget.as_secs()));
+                break;
+            }
             let binary = self.binary_for(kind);
-            match driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await {
+            let attempt = async {
+                let _harness = self.inner.harness_gates[&kind].lock.read().await;
+                driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await
+            };
+            let outcome = match within_helper_budget(deadline, attempt).await {
+                Some(outcome) => outcome,
+                None => {
+                    // Deadline-cancelled, so health never counts it: the
+                    // hang is bounded here, and a candidate that also
+                    // fails on its own records that failure then.
+                    let budget = deadline.map(|(_, budget)| budget.as_secs()).unwrap_or_default();
+                    tracing::warn!(%kind, budget_secs = budget, "helper candidate hit the title budget");
+                    reasons.push(format!("{name} did not answer within the {budget}s helper budget"));
+                    break;
+                }
+            };
+            match outcome {
                 Ok(text) => match clean(&text) {
                     Some(cleaned) => {
                         health.record_success(kind, &failed_before);
@@ -6522,7 +6614,7 @@ impl Orchestrator {
     /// Ask a model for a short prompt answer using the thread's provider, falling back to others.
     async fn one_shot_any(&self, thread: &Thread, feature: methods::HelperTextFeature, prompt: &str) -> Result<String> {
         let kinds = vec![thread.provider.kind, ProviderKind::ClaudeCode, ProviderKind::Codex];
-        self.one_shot_chain(thread, feature, None, kinds, prompt, |text| {
+        self.one_shot_chain(thread, HelperChain { feature, configured: None, budget: None }, kinds, prompt, |text| {
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_string())
         })
@@ -6720,21 +6812,44 @@ impl Orchestrator {
         Ok(diff)
     }
 
-    /// The newest commits of a thread's branch, for the diff source picker.
-    pub async fn git_log(&self, thread_id: ThreadId, limit: Option<u32>) -> Result<GitLogResult> {
-        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+    /// One page of a thread's commit history for the desktop graph:
+    /// branch lanes, refs, and search, read-only. Paging and search run
+    /// over a streamed walk, so a large repository never loads whole.
+    pub async fn git_log(&self, params: GitLogParams) -> Result<GitLogResult> {
+        let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         let repo = Repo::new(&thread.cwd);
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        let limit = limit.unwrap_or(30).clamp(1, 200) as usize;
-        let (entries, branch) = tokio::try_join!(repo.log(limit), async { Ok::<_, anyhow::Error>(repo.current_branch().await) })?;
+        let limit = params.limit.unwrap_or(30).clamp(1, 1000) as usize;
+        let offset = params.offset.unwrap_or(0).min(1_000_000) as usize;
+        let query: String = params.query.as_deref().unwrap_or("").trim().chars().take(200).collect();
+        let (page, branch) = tokio::try_join!(repo.history(limit, offset, params.all_branches, &query), async {
+            Ok::<_, anyhow::Error>(repo.current_branch().await)
+        })?;
+        let lanes = |values: Vec<usize>| values.into_iter().map(|lane| lane as u32).collect();
         Ok(GitLogResult {
-            commits: entries
+            commits: page
+                .entries
                 .into_iter()
-                .map(|e| GitLogEntry { hash: e.hash, author: e.author, date: e.date, subject: e.subject })
+                .map(|row| GitLogEntry {
+                    hash: row.entry.hash,
+                    author: row.entry.author,
+                    date: row.entry.date,
+                    subject: row.entry.subject,
+                    parents: row.entry.parents,
+                    refs: row.entry.refs,
+                    message: row.entry.message,
+                    lane: row.lane as u32,
+                    incoming: lanes(row.incoming),
+                    through: lanes(row.through),
+                    outgoing: lanes(row.outgoing),
+                    lane_count: row.lane_count as u32,
+                    is_head: row.is_head,
+                })
                 .collect(),
             branch,
+            has_more: page.has_more,
         })
     }
 
@@ -7123,8 +7238,8 @@ impl Orchestrator {
                 tracing::warn!(thread_id = %thread.id, %error, "retained session did not close cleanly; starting a fresh one");
             }
         }
-        let waiting = self.inner.releasing.lock().await.get(&thread.id).cloned();
-        if let Some(waiting) = waiting {
+        let waiting = self.releasing().get(&thread.id).cloned().unwrap_or_default();
+        if !waiting.is_empty() {
             // Bounded: a close that never finishes must fail this turn with a
             // clear reason instead of hanging every later send behind it.
             Self::wait_for_release(waiting, RELEASE_WAIT).await?;
@@ -7171,9 +7286,43 @@ impl Orchestrator {
         }
     }
 
-    /// Wait for a previous session's close barrier, bounded by `limit`.
-    async fn wait_for_release(mut waiting: tokio::sync::watch::Receiver<()>, limit: Duration) -> Result<()> {
-        match tokio::time::timeout(limit, waiting.changed()).await {
+    /// Register a close barrier for `thread_id`. The returned receiver is
+    /// the barrier's identity: hand it to [`Self::finish_release`] once the
+    /// process is closed, then drop the sender to wake waiting sends.
+    /// Barriers accumulate instead of replacing each other, so overlapping
+    /// releases each hold the next spawn until their own close lands.
+    pub(super) fn begin_release(&self, thread_id: ThreadId) -> (tokio::sync::watch::Sender<()>, tokio::sync::watch::Receiver<()>) {
+        let (done, waiting) = tokio::sync::watch::channel(());
+        self.releasing().entry(thread_id).or_default().push(waiting.clone());
+        (done, waiting)
+    }
+
+    /// The barrier map, locked briefly: registering and clearing a barrier
+    /// never waits, so callers can do it under the sessions or command lock
+    /// without holding either across an await.
+    fn releasing(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Vec<tokio::sync::watch::Receiver<()>>>> {
+        self.inner.releasing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Clear only the barrier `waiting` identifies; a newer release of the
+    /// same thread keeps holding its own barrier.
+    pub(super) fn finish_release(&self, thread_id: ThreadId, waiting: &tokio::sync::watch::Receiver<()>) {
+        let mut releasing = self.releasing();
+        if let Some(barriers) = releasing.get_mut(&thread_id) {
+            barriers.retain(|barrier| !barrier.same_channel(waiting));
+            if barriers.is_empty() {
+                releasing.remove(&thread_id);
+            }
+        }
+    }
+
+    /// Wait for every previous session's close barrier, bounded by `limit`
+    /// for the whole wait, not per barrier.
+    async fn wait_for_release(waiting: Vec<tokio::sync::watch::Receiver<()>>, limit: Duration) -> Result<()> {
+        let waits = waiting.into_iter().map(|mut barrier| async move {
+            let _ = barrier.changed().await;
+        });
+        match tokio::time::timeout(limit, futures::future::join_all(waits)).await {
             Ok(_) => Ok(()),
             Err(_) => Err(anyhow!("The previous agent process for this thread is still closing. Send your message again in a moment.")),
         }
@@ -7900,12 +8049,11 @@ impl Orchestrator {
                 return;
             }
             if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                let (done, waiting) = tokio::sync::watch::channel(());
-                self.inner.releasing.lock().await.insert(thread_id, waiting);
+                let barrier = self.begin_release(thread_id);
                 live.mark_released();
                 sessions.remove(&thread_id);
                 self.revoke_native_session(&live);
-                Some(done)
+                Some(barrier)
             } else {
                 None
             }
@@ -7965,10 +8113,10 @@ impl Orchestrator {
             // No turn was waiting, but the next one would resume the same missing conversation.
             self.forget_conversation_after_exit(thread_id, error);
         }
-        if cleanup_barrier.is_some() {
-            self.inner.releasing.lock().await.remove(&thread_id);
+        if let Some((done, waiting)) = cleanup_barrier {
+            self.finish_release(thread_id, &waiting);
+            drop(done);
         }
-        drop(cleanup_barrier);
     }
 
     /// What a harness that stopped by itself means for the person, with
@@ -9968,6 +10116,32 @@ mod tests {
             }],
             instances: vec!["default".into()],
         }
+    }
+
+    /// The first-title budget is one deadline for the whole chain (#297):
+    /// a candidate that hangs past it is cancelled at the deadline, and
+    /// an unbudgeted attempt (explicit regeneration) waits for its own
+    /// generator timeout instead.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_helper_attempt_is_cancelled_at_the_shared_deadline() {
+        use super::{FIRST_TITLE_BUDGET, within_helper_budget};
+        assert_eq!(FIRST_TITLE_BUDGET, Duration::from_secs(30), "tens of seconds, not minutes");
+        let deadline = Some((tokio::time::Instant::now() + FIRST_TITLE_BUDGET, FIRST_TITLE_BUDGET));
+        let hung = within_helper_budget(deadline, async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            "too late"
+        })
+        .await;
+        assert_eq!(hung, None, "the shared deadline cancels the hang");
+        let fresh = Some((tokio::time::Instant::now() + FIRST_TITLE_BUDGET, FIRST_TITLE_BUDGET));
+        let quick = within_helper_budget(fresh, async { "a title" }).await;
+        assert_eq!(quick, Some("a title"));
+        let unbudgeted = within_helper_budget(None, async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            "waited"
+        })
+        .await;
+        assert_eq!(unbudgeted, Some("waited"), "no budget, no cancellation");
     }
 
     #[test]
@@ -12316,7 +12490,7 @@ mod tests {
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].status, RuntimeTaskStatus::Interrupted);
             assert!(tasks[0].completed_at.is_some());
-            assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+            assert!(fixture.orchestrator.releasing().is_empty());
         }
     }
 
@@ -12546,7 +12720,7 @@ mod tests {
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         assert!(live.turn.lock().await.is_none());
         assert!(!fixture.has_session(&thread).await);
-        assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
+        assert!(fixture.orchestrator.releasing().is_empty());
         let terminal: Vec<_> = fixture
             .store
             .events_for_thread(thread.id)
@@ -13464,7 +13638,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(notices, vec!["Cursor stopped before it confirmed your messages. They're queued and send after your next message."]);
+        assert_eq!(
+            notices,
+            vec!["Cursor stopped before it confirmed your messages. They're queued and paused; resume them when you're ready."]
+        );
     }
 
     fn unconfirmed_steer_notices(fixture: &Fixture, thread: &Thread) -> Vec<String> {
@@ -13553,7 +13730,7 @@ mod tests {
                 assert_eq!(queue.iter().map(|m| m.id).collect::<Vec<_>>(), vec![prompt.id]);
                 assert_eq!(
                     unconfirmed_steer_notices(&fixture, &thread),
-                    vec!["Cursor stopped before it confirmed your message. It's queued and sends after your next message."]
+                    vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."]
                 );
             }
         }
@@ -13584,10 +13761,10 @@ mod tests {
         assert_eq!(message_steered_count(&fixture, &thread, unsettled.id), 0);
         let queued: Vec<MessageId> = fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect();
         assert_eq!(queued, vec![unsettled.id], "only the unsettled steer is queued");
-        // A stopped turn sends its queue next.
+        // A stopped turn pauses its queue until resumed.
         assert_eq!(
             unconfirmed_steer_notices(&fixture, &thread),
-            vec!["Cursor stopped before it confirmed your message. It's queued to send next."]
+            vec!["Cursor stopped before it confirmed your message. It's queued and paused; resume it when you're ready."]
         );
 
         // The pump then reads the buffered settlement: nothing changes.
@@ -13666,7 +13843,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_cleanup_still_settles_pending_steers_and_drains_after_interrupted_turn() {
+    async fn stop_cleanup_still_settles_pending_steers_and_pauses_the_queue_after_interrupted_turn() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let messages = Arc::new(Mutex::new(Vec::new()));
@@ -13722,9 +13899,16 @@ mod tests {
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].id, reverted.id);
 
-        // User Stop transitions the interrupted turn to Idle and drains queued follow-ups.
+        // User Stop transitions the interrupted turn to Idle and pauses the
+        // queue (`queue_hold.rs`): the reverted steer waits for a resume.
         fixture.orchestrator.process_driver_event(thread.id, &live, completed_response(StopReason::Interrupted), true).await.unwrap();
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1, "the reverted steer did not fire after Stop");
+        let holds = fixture.orchestrator.queue_holds(&fixture.store.queue_list(Some(thread.id)).unwrap()).unwrap();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].reason, methods::QueueHoldReason::Stopped);
+        assert!(fixture.orchestrator.resume_queue(thread.id, holds[0].turn_id).unwrap());
         fixture.orchestrator.drain_queues().await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), live.turn_ready.notified()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -14903,8 +15087,7 @@ mod tests {
     async fn resume_waits_for_the_previous_writer_to_close() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
-        let (done, waiting) = tokio::sync::watch::channel(());
-        fixture.orchestrator.inner.releasing.lock().await.insert(thread.id, waiting);
+        let (done, _waiting) = fixture.orchestrator.begin_release(thread.id);
         let orchestrator = fixture.orchestrator.clone();
         let resume = tokio::spawn(async move { orchestrator.ensure_session(&thread).await });
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -14914,6 +15097,46 @@ mod tests {
         // This fixture has no drivers: getting this error proves spawn only ran
         // after the old writer's close barrier completed.
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn overlapping_releases_each_hold_the_next_spawn() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        // Two closes overlap for one thread: finishing the first must not
+        // clear the second's barrier, or a waiting send spawns a second
+        // writer while that process is still closing.
+        let (first_done, first_waiting) = fixture.orchestrator.begin_release(thread.id);
+        let (second_done, second_waiting) = fixture.orchestrator.begin_release(thread.id);
+        let orchestrator = fixture.orchestrator.clone();
+        let waiting_thread = thread.clone();
+        let resume = tokio::spawn(async move { orchestrator.ensure_session(&waiting_thread).await });
+        fixture.orchestrator.finish_release(thread.id, &first_waiting);
+        drop(first_done);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!resume.is_finished(), "the second release still holds the spawn");
+        fixture.orchestrator.finish_release(thread.id, &second_waiting);
+        drop(second_done);
+        let result = tokio::time::timeout(Duration::from_secs(1), resume).await.unwrap().unwrap();
+        assert!(result.is_err(), "no drivers in this fixture: the spawn ran once both barriers cleared");
+        assert!(fixture.orchestrator.releasing().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_permission_respawn_never_evicts_a_replacement_session() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (stale, stale_closes) = fixture.park(&thread, Instant::now()).await;
+        let (replacement, _) = fixture.park(&thread, Instant::now()).await;
+        // The session this respawn meant to close is no longer the thread's
+        // session: it must refuse instead of removing (and orphaning) the
+        // replacement, then spawning a second writer beside it.
+        let error = fixture.orchestrator.respawn_with_permission(&stale, &thread).await.unwrap_err();
+        assert!(error.to_string().contains("changed while"), "{error}");
+        assert_eq!(stale_closes.load(Ordering::SeqCst), 0, "the stale session was not closed by the refused respawn");
+        let current = fixture.orchestrator.inner.sessions.lock().await.get(&thread.id).cloned().unwrap();
+        assert!(Arc::ptr_eq(&current, &replacement), "the replacement stays installed");
+        assert!(fixture.orchestrator.releasing().is_empty(), "no barrier is left behind");
     }
 
     #[test]
@@ -14938,11 +15161,11 @@ mod tests {
     #[tokio::test]
     async fn a_release_that_never_finishes_fails_the_waiting_send_with_a_reason() {
         let (_done, waiting) = tokio::sync::watch::channel(());
-        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        let error = Orchestrator::wait_for_release(vec![waiting], Duration::from_millis(20)).await.unwrap_err();
         assert!(error.to_string().contains("still closing"), "{error}");
         let (done, waiting) = tokio::sync::watch::channel(());
         drop(done);
-        Orchestrator::wait_for_release(waiting, Duration::from_secs(1)).await.unwrap();
+        Orchestrator::wait_for_release(vec![waiting], Duration::from_secs(1)).await.unwrap();
     }
 
     #[tokio::test]
@@ -16267,4 +16490,5 @@ for line in sys.stdin:
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
     include!("orchestrator/harness_switch_tests.rs");
+    include!("orchestrator/queue_hold_tests.rs");
 }

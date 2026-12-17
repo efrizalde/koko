@@ -69,7 +69,7 @@ export default function Activity() {
               separator={index < mentions.length - 1}
               label={`Mention in ${title(reminder.group_id)}: ${reminder.preview}`}
               menu={[
-                { title: "Dismiss mentions in this group", icon: "checkmark", onPress: () => dismissGroupMentionReminders(reminder.group_id) },
+                { title: "Dismiss mentions in this group", icon: "envelope.open", onPress: () => dismissGroupMentionReminders(reminder.group_id) },
               ]}
               onPressIn={() => warmPressedThread(reminder.group_id)}
               onPress={() => {

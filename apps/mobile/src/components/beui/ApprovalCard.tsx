@@ -73,7 +73,7 @@ export function QuestionChoices({
               selected.includes(option.label)
                 ? multiple
                   ? "checkmark.square.fill"
-                  : "checkmark.circle.fill"
+                  : "circle.inset.filled"
                 : multiple
                   ? "square"
                   : "circle"

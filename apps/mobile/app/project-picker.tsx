@@ -58,7 +58,7 @@ export default function ProjectPicker() {
         />
       )}
       <View>
-        <Button icon="plus" onPress={() => router.push("/add-project")}>
+        <Button icon="folder.badge.plus" onPress={() => router.push("/add-project")}>
           Add project
         </Button>
       </View>

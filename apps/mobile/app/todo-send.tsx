@@ -367,7 +367,7 @@ export default function SendTask() {
         {(provider?.models?.length ?? 0) > 0 && (
           <ListRow
             title="Model"
-            leading="sparkle"
+            leading="cpu"
             value={model ? modelLabel(config.provider, model.display_name) : "Agent default"}
             valueMenu={modelItems}
           />

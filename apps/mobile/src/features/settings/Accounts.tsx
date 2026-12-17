@@ -62,7 +62,7 @@ function AccountsBody() {
       : [
           {
             title: "Make default",
-            icon: "checkmark.circle" as const,
+            icon: "person.crop.circle.badge.checkmark" as const,
             onPress: () =>
               void makeDefaultAccount(settings, account).then((saved) => {
                 if (saved)
@@ -70,10 +70,10 @@ function AccountsBody() {
               }),
           },
         ]),
-    { title: "Rename…", icon: "pencil", onPress: () => rename(account) },
+    { title: "Rename…", icon: "pencil.line", onPress: () => rename(account) },
     {
       title: "Colour",
-      icon: "circle",
+      icon: "paintpalette",
       children: ACCOUNT_COLORS.map((color) => ({
         title: sentence(color),
         checked: account.color === color,
