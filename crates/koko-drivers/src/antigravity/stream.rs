@@ -122,7 +122,14 @@ impl TurnMapper {
                 self.error_event = Some(text.unwrap_or("Antigravity reported an error").to_string());
                 Vec::new()
             }
-            _ => Vec::new(),
+            Some(other) => {
+                // A stream event this mapper does not know: keep bounded,
+                // redacted diagnostics instead of dropping it silently. The
+                // turn itself is unaffected.
+                crate::diagnostics::record_unrecognized("antigravity", other, line);
+                Vec::new()
+            }
+            None => Vec::new(),
         }
     }
 
@@ -157,7 +164,14 @@ impl TurnMapper {
                 self.reached_model = true;
                 self.tool(update, index, done || matches!(state, Some("ERROR" | "FAILED" | "CANCELED" | "CANCELLED")))
             }
-            _ => Vec::new(),
+            // Recognized bookkeeping: the person's own input echoed back, and
+            // system steps with nothing to show.
+            Some("user_input" | "system_message") => Vec::new(),
+            Some(other) => {
+                crate::diagnostics::record_unrecognized("antigravity", &format!("step:{other}"), update);
+                Vec::new()
+            }
+            None => Vec::new(),
         }
     }
 

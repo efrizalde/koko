@@ -39,10 +39,16 @@ import { loadFull as loadFullThreadImage, useThreadImage } from '../transcript/T
 import { useAssetSource } from '../transcript/assetSource.ts'
 import { imageSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { ZoomPane } from '../motion/ZoomSurface.tsx'
+import { SkillPage } from '../skills/SkillPage.tsx'
+import { skillReadScope, useThreadSkillContext } from '../skills/threadSkills.ts'
+import { openSkillFile } from '../transcript/skillChip.ts'
+import { resolveWorkspaceFile } from '../transcript/fileLinks.ts'
+import { allowOutsideFile } from '../transcript/outsideFile.ts'
 import { activeTab, CHAT, tabKey, type Tab } from './model.ts'
 import { closeTabAction, keepTab, openTab, registerHostedPane } from './open.ts'
 import { useThreadRecord } from './Strip.tsx'
 import { ChatHidden, DocumentKeys, type DocumentKey } from './hidden.ts'
+import { registerDocumentFocus } from './documentFocus.ts'
 
 /**
  * A leaf's content: `children` is its conversation page. A document tab is drawn over it; the chat stays mounted underneath
@@ -67,7 +73,7 @@ export function GroupContent({ leafId, children }: { leafId: string; children: R
       </div>
     )}
     {doc && (
-      <DocumentHost key={key} testId={`tab-body-${key}`} onUsed={preview ? () => keepTab(leafId, key) : undefined}>
+      <DocumentHost key={key} leafId={leafId} testId={`tab-body-${key}`} onUsed={preview ? () => keepTab(leafId, key) : undefined}>
         <ErrorBoundary label="this tab">
           <TabBody leafId={leafId} threadId={group.threadId!} tab={tab}>{children}</TabBody>
         </ErrorBoundary>
@@ -79,11 +85,13 @@ export function GroupContent({ leafId, children }: { leafId: string; children: R
 /** A document tab's box. It takes keyboard focus when it opens, so typing never lands in the hidden chat's composer. A preview
  *  tab the reader scrolls or types in is kept (single click → italic tab → permanent once used). */
 
-export function DocumentHost({ testId, onUsed, children }: { testId: string; onUsed?: () => void; children: ReactNode }) {
+export function DocumentHost({ testId, leafId, onUsed, children }: { testId: string; leafId?: string; onUsed?: () => void; children: ReactNode }) {
   const renderer = useGpuixRequired()
   const [node, setNode] = useState<PublicInstance | null>(null)
   const keys = useRef<((event: DocumentKey) => boolean) | null>(null)
   useEffect(() => { if (node) renderer.focusElement?.(node.id) }, [node, renderer])
+  // Re-opening the thread returns focus to the document on top (#771).
+  useEffect(() => leafId && node ? registerDocumentFocus(leafId, () => renderer.focusElement?.(node.id)) : undefined, [leafId, node, renderer])
   return <div ref={setNode} testId={testId} tabIndex={-1} onScroll={onUsed}
     onKeyDown={(event: DocumentKey & { preventDefault(): void }) => { if (keys.current?.(event)) { event.preventDefault(); return } onUsed?.() }}
     style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', position: 'relative' }}><DocumentKeys.Provider value={keys}>{children}</DocumentKeys.Provider></div>
@@ -109,7 +117,27 @@ function TabBody({ leafId, threadId, tab, children }: { leafId: string; threadId
     case 'svg': return <SvgTab code={tab.code} />
     case 'image': return <ImageTab threadId={threadId} source={tab.source} label={tab.label} />
     case 'thread': return <ChildThreadTab leafId={leafId} childId={tab.id}>{children}</ChildThreadTab>
+    case 'skill': return <SkillTab leafId={leafId} threadId={threadId} tab={tab} />
   }
+}
+
+/** A skill's page, read with the thread's project and agent on the machine the skill was named on. "Open in editor" opens
+ *  a file of it the way a chat file link does (a workspace tab, or read-only once allowed outside the workspace). */
+function SkillTab({ leafId, threadId, tab }: { leafId: string; threadId: string; tab: Extract<Tab, { kind: 'skill' }> }) {
+  const { context } = useThreadSkillContext(threadId)
+  const machineId = tab.machineId ?? context?.machineId
+  const client = threadClientOrNull(threadId, machineId)
+  const openFile = (path: string) => {
+    void (async () => {
+      if (!client) throw new Error("This skill's machine isn't connected.")
+      await openSkillFile({
+        resolveWorkspace: (file) => resolveWorkspaceFile(client, threadId, file),
+        allowOutside: (file) => allowOutsideFile(client, threadId, file),
+        openTab: (file) => { openTab(threadId, { kind: 'file', path: file, root: 'thread' }, { leaf: leafId }) },
+      }, { name: tab.name, path })
+    })().catch((error) => toastProblem(error, { action: 'open the file' }))
+  }
+  return <Measured>{(width) => <SkillPage key={tab.path} path={tab.path} name={tab.name} client={client} scope={context ? skillReadScope(context) : undefined} threadId={threadId} width={width} onOpenFile={openFile} />}</Measured>
 }
 
 /** Width for bodies that lay out by it (Review, a PR). */

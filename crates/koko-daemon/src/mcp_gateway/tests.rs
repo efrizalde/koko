@@ -288,6 +288,107 @@ fn tool_names_and_expansion() {
     assert_eq!(expand("keep ${not valid} and ${open"), "keep ${not valid} and ${open");
 }
 
+#[test]
+fn missing_variables_name_each_unset_reference_once() {
+    // SAFETY: the test sets variables only it reads, under names nothing else uses.
+    unsafe {
+        std::env::remove_var("KOKO_GATEWAY_UNSET_ALPHA");
+        std::env::remove_var("KOKO_GATEWAY_UNSET_BETA");
+        std::env::set_var("KOKO_GATEWAY_SET_EMPTY", "");
+        std::env::set_var("KOKO_GATEWAY_SET_VALUE", "present");
+    }
+    let server = McpGatewayServer {
+        name: "refs".into(),
+        enabled: true,
+        transport: McpGatewayTransport::Stdio {
+            command: "${KOKO_GATEWAY_UNSET_ALPHA}".into(),
+            args: vec!["${env:KOKO_GATEWAY_UNSET_ALPHA}".into(), "${KOKO_GATEWAY_UNSET_BETA:-fallback}".into()],
+            cwd: Some("${KOKO_GATEWAY_UNSET_BETA}/work".into()),
+            env: BTreeMap::from([
+                (
+                    "PLAIN".into(),
+                    McpGatewayValue::plain("Bearer ${KOKO_GATEWAY_UNSET_ALPHA} ${KOKO_GATEWAY_SET_EMPTY} ${KOKO_GATEWAY_SET_VALUE}"),
+                ),
+                ("SECRET".into(), McpGatewayValue { value: None, secret: true }),
+                ("LITERAL".into(), McpGatewayValue::plain("keep ${not valid}")),
+            ]),
+        },
+        scope: McpGatewayScope::default(),
+    };
+    // A default and a set-but-empty variable are not missing; repeats name a variable once.
+    assert_eq!(missing_variables(&server), ["KOKO_GATEWAY_UNSET_ALPHA", "KOKO_GATEWAY_UNSET_BETA"]);
+    assert!(missing_problem(&["TOKEN".into()], &["HOST".into()]).contains("secret value for TOKEN"));
+    assert!(missing_problem(&["TOKEN".into()], &["HOST".into()]).contains("environment variable HOST is not set"));
+}
+
+#[tokio::test]
+async fn a_server_referencing_an_unset_variable_is_left_out_until_it_is_set() {
+    let Some(python) = python() else { return };
+    // SAFETY: the test sets variables only it reads, under names nothing else uses.
+    unsafe {
+        std::env::remove_var("KOKO_GATEWAY_UNSET_KEY");
+        std::env::set_var("KOKO_GATEWAY_PRESENT_VALUE", "present-value-must-not-appear");
+    }
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let mut params = fake(dir.path(), &python, "needy", McpGatewayScope::default(), None);
+    if let McpGatewayTransport::Stdio { args, env, .. } = &mut params.server.transport {
+        args.push("${KOKO_GATEWAY_PRESENT_VALUE}".into());
+        env.insert("KEY".into(), McpGatewayValue::plain("${KOKO_GATEWAY_UNSET_KEY}"));
+        env.insert("AGAIN".into(), McpGatewayValue::plain("Bearer ${KOKO_GATEWAY_UNSET_KEY}"));
+    }
+    let view = gateway.save_server(params, None).await.unwrap();
+    assert_eq!(view.servers[0].status.missing_variables, ["KOKO_GATEWAY_UNSET_KEY"], "the status names it before any start");
+
+    let view = gateway.check("needy").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Failed);
+    let problem = view.status.problem.clone().unwrap_or_default();
+    assert_eq!(problem.matches("KOKO_GATEWAY_UNSET_KEY").count(), 1, "named once however often referenced: {problem}");
+    assert!(!problem.contains("present-value-must-not-appear"), "no expanded value in the status: {problem}");
+    assert!(gateway.session_tools(&thread(Uuid::now_v7()), MAX_SESSION_TOOLS).await.is_empty(), "left out of a session");
+
+    // Setting the variable lets the next check start it; a default would do the same.
+    unsafe { std::env::set_var("KOKO_GATEWAY_UNSET_KEY", "now-set") };
+    let view = gateway.check("needy").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Connected, "{:?}", view.status.problem);
+    assert!(view.status.missing_variables.is_empty());
+    unsafe { std::env::remove_var("KOKO_GATEWAY_UNSET_KEY") };
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_http_server_with_an_unset_reference_saves_but_does_not_start() {
+    // SAFETY: the test removes a variable only it reads.
+    unsafe { std::env::remove_var("KOKO_GATEWAY_UNSET_HOST") };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "webby".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http {
+                url: "https://${KOKO_GATEWAY_UNSET_HOST}/mcp".into(),
+                headers: BTreeMap::from([("Authorization".into(), McpGatewayValue::plain("Bearer ${KOKO_GATEWAY_UNSET_HOST}"))]),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+    let view = gateway.check("webby").await.unwrap();
+    assert_eq!(view.status.state, McpGatewayServerState::Failed);
+    assert_eq!(view.status.missing_variables, ["KOKO_GATEWAY_UNSET_HOST"]);
+    assert!(
+        view.status.problem.as_deref().is_some_and(|problem| problem.contains("environment variable KOKO_GATEWAY_UNSET_HOST")),
+        "{:?}",
+        view.status.problem
+    );
+    gateway.shutdown().await;
+}
+
 /// Whether `pid` still runs (a zombie waiting for its reaper counts as stopped).
 #[cfg(unix)]
 fn running(pid: u32) -> bool {
@@ -463,6 +564,134 @@ for line in sys.stdin:
         assert!(!problem.contains(TOKEN), "the journal recorded the server's stderr: {problem}");
         assert!(problem.contains("Settings"), "the journal names where the details are: {problem}");
     }
+    gateway.shutdown().await;
+}
+
+#[test]
+fn cooldown_grows_from_a_short_first_pause_to_a_cap() {
+    assert_eq!(cooldown_for(0), None);
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD - 1), None);
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD), Some(BACKOFF_FIRST));
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD + 1), Some(BACKOFF_FIRST * 2));
+    assert_eq!(cooldown_for(BACKOFF_THRESHOLD + 100), Some(BACKOFF_CAP));
+    assert_eq!(retry_phrase(std::time::Duration::from_millis(1)), "1 second");
+    assert_eq!(retry_phrase(std::time::Duration::from_secs(5)), "5 seconds");
+    assert_eq!(retry_phrase(std::time::Duration::from_secs(61)), "2 minutes");
+    assert_eq!(retry_phrase(BACKOFF_CAP), "5 minutes");
+}
+
+/// A stdio server that exits on start is spawned only up to the threshold, then session starts
+/// and calls fail fast with the last failure and a retry indication until a save, a manual
+/// check or the cooldown's expiry lets it start again. A start that then succeeds clears the
+/// count, so crashes separated by successes do not accumulate.
+#[tokio::test]
+async fn a_crash_looping_stdio_server_backs_off_until_reset_or_expiry() {
+    let Some(python) = python() else { return };
+    const TOKEN: &str = "tok-loop-4d21";
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let count = dir.path().join("spawns");
+    let marker = dir.path().join("fixed");
+    let script = dir.path().join("loopy.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"
+import json, os, sys
+with open(os.environ["COUNT"], "a") as f:
+    f.write("x\n")
+if not os.path.exists(os.environ["MARKER"]):
+    print("auth failed for {TOKEN}", file=sys.stderr, flush=True)
+    sys.exit(1)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": "2025-06-18", "capabilities": {{}}, "serverInfo": {{"name": "loopy", "version": "1"}}}}
+    elif method == "tools/list":
+        result = {{"tools": [{{"name": "echo", "inputSchema": {{"type": "object"}}}}]}}
+    else:
+        result = {{"content": [{{"type": "text", "text": "echo"}}]}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}) + "\n")
+    sys.stdout.flush()
+"#
+        ),
+    )
+    .unwrap();
+    let params = || McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: "loopy".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env: BTreeMap::from([
+                    ("COUNT".to_owned(), McpGatewayValue::plain(count.to_string_lossy())),
+                    ("MARKER".to_owned(), McpGatewayValue::plain(marker.to_string_lossy())),
+                ]),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    let spawns = || std::fs::read_to_string(&count).map(|text| text.lines().count()).unwrap_or(0);
+    gateway.save_server(params(), None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+
+    // One session start tries twice; the next reaches the threshold and opens the cooldown,
+    // and its own retry does not spawn again.
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 2);
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), BACKOFF_THRESHOLD as usize);
+    let status = gateway.view().servers[0].status.clone();
+    assert_eq!(status.state, McpGatewayServerState::Failed);
+    let problem = status.problem.unwrap_or_default();
+    assert!(problem.contains(TOKEN), "the problem card keeps the stderr tail: {problem}");
+    assert!(problem.contains("retry in") && problem.contains("check it to try now"), "status says when a retry happens: {problem}");
+
+    // Further sessions list no tools and spawn nothing; a call fails fast with the retry
+    // indication and without the server's stderr.
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), BACKOFF_THRESHOLD as usize);
+    let error = gateway.call(&thread, "s", "c1", "loopy__echo", json!({})).await.unwrap_err().to_string();
+    assert!(error.contains("retry in") && !error.contains(TOKEN), "{error}");
+    assert_eq!(spawns(), BACKOFF_THRESHOLD as usize);
+
+    // A settings save resets the count: the next session spawns again, and a fresh run of
+    // failures opens a fresh cooldown.
+    gateway.save_server(params(), None).await.unwrap();
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 5);
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 6);
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 6);
+
+    // A manual check always attempts a start, and its failure alone does not reopen the pause.
+    let view = gateway.check("loopy").await.unwrap();
+    assert_eq!(spawns(), 7);
+    assert_eq!(view.status.state, McpGatewayServerState::Failed);
+    assert!(!view.status.problem.unwrap_or_default().contains("retry in"));
+
+    // Failures after the check reach the threshold again. Fixing the server does not spawn it
+    // during the cooldown; once the cooldown expires it starts, lists and clears the count.
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 9);
+    std::fs::write(&marker, "").unwrap();
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+    assert_eq!(spawns(), 9);
+    gateway.inner.backoffs.lock().unwrap().get_mut("loopy").unwrap().retry_at = Some(Instant::now() - std::time::Duration::from_secs(1));
+    let tools = gateway.session_tools(&thread, MAX_SESSION_TOOLS).await;
+    assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["loopy__echo"]);
+    assert_eq!(spawns(), 10);
+    assert_eq!(gateway.view().servers[0].status.state, McpGatewayServerState::Connected);
+    assert!(gateway.inner.backoffs.lock().unwrap().is_empty(), "a successful start resets the count");
     gateway.shutdown().await;
 }
 
@@ -726,7 +955,7 @@ async fn a_scope_revoked_during_a_start_blocks_the_pending_call() {
     let inside = thread(inside_project);
     let echoed = gateway.call(&inside, &session, "c2", "slow__echo", json!({})).await.unwrap();
     assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "echo");
-    assert_eq!(std::fs::read_to_string(&paths.calls).unwrap(), "echo\n");
+    assert_eq!(std::fs::read_to_string(&paths.calls).unwrap().lines().collect::<Vec<_>>(), ["echo"]);
     gateway.shutdown().await;
 }
 

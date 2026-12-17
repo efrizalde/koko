@@ -235,7 +235,7 @@ expression: schema_for!(PeerSchedulesAdoptParams)
           ]
         },
         "unseen_failed_runs": {
-          "description": "Failed runs since a person last opened this schedule (#106). Opening it (`schedules.mark_seen`) clears the count.",
+          "description": "Unresolved failed runs since a person last opened this schedule (#106): a later run that started,\nsucceeded, skipped, or is still starting supersedes older failures, so they stop counting.\nOpening it (`schedules.mark_seen`) clears the count.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0

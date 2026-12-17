@@ -10,8 +10,8 @@ import { traceThreadClick } from '../perf/startup.ts'
 import { useSyncExternalStore } from 'react'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { machineMemoryKey } from '../../../../packages/koko-client/src/machineTarget.ts'
-import { getFocusedPaneId, getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
-import { cancelSearchJumpsExcept, jumpToSearchHit } from '../find/store.ts'
+import { focusPane, getFocusedPaneId, getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
+import { cancelSearchJumpsExcept, getFind, jumpToSearchHit } from '../find/store.ts'
 import type { SearchJumpTarget } from '../find/model.ts'
 import { patchDraft } from '../composer/store.ts'
 import { chooseMachine } from '../composer/machineTarget.ts'
@@ -22,6 +22,15 @@ import { resolveNewThreadScope } from './newThreadScope.ts'
 import { getNav, setNav, subscribeNav, type NavEntry, type NavHistory, type Page } from './store.ts'
 import { clearThreadUnread } from './manualUnread.ts'
 import { loadView, saveView } from '../environments/workspace.ts'
+import { focusThreadComposer } from '../composer/focus.ts'
+import { focusTerminal } from '../terminal/focus.ts'
+import { focusDocument } from '../tabs/documentFocus.ts'
+import { activeTab } from '../tabs/model.ts'
+import { getGroup, groupsOfThread } from '../split/store.ts'
+import { dialogOpen } from '../dialogs/store.ts'
+import { fullscreenLayerOpen } from '../shell/fullscreenLayer.ts'
+import { navDialogOpen, navMenuOpen } from './overlayState.ts'
+import { refocusTarget, takeThreadRowPress } from './openThreadFocus.ts'
 
 /** Not persisted: history starts fresh with each window. */
 export const NAV_HISTORY_LIMIT = 50
@@ -270,7 +279,37 @@ export function useNavigationAvailability(): { canBack: boolean; canForward: boo
 export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
   traceThreadClick(id)
   setNav({ page: 'home', settingsOpen: false })
-  if (getState().selectedId !== id) void selectThread(id, machineId)
+  const rowPress = takeThreadRowPress(id)
+  // Already open (#771): no selection change, so no focus-on-entry would run
+  // and the keyboard would stay on the sidebar row. Return it to the surface
+  // opening the thread would focus, in the pane already showing it. A search
+  // jump keeps its own landing instead.
+  const leaves = groupsOfThread(id)
+  if (!jump && rowPress?.ordinary !== false && (getState().selectedId === id || leaves.length)) {
+    const paneId = leaves.includes(getFocusedPaneId()) ? getFocusedPaneId() : leaves[0] ?? getFocusedPaneId()
+    const tab = leaves.length ? activeTab(getGroup(paneId)) : null
+    const target = refocusTarget({
+      leaves: leaves.length ? leaves : [paneId],
+      focusedPaneId: getFocusedPaneId(),
+      activeTab: tab ? { kind: tab.kind, ...(tab.kind === 'terminal' ? { terminalId: tab.id } : {}) } : null,
+      pressedTerminalId: rowPress?.terminalId ?? null,
+    })
+    if (target) {
+      focusPane(target.paneId)
+      // After the gesture settles: a menu or palette that opened the thread
+      // closes first, and a dialog, find bar or layer that owns the keyboard
+      // by then is never stolen from.
+      queueMicrotask(() => {
+        const nav = getNav()
+        if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return
+        if (navMenuOpen() || navDialogOpen() || dialogOpen() || fullscreenLayerOpen() || getFind(target.paneId)) return
+        if (getState().selectedId !== id) return
+        if (target.kind === 'terminal') focusTerminal(target.terminalId)
+        else if (target.kind === 'document') focusDocument(target.paneId)
+        else focusThreadComposer(target.paneId)
+      })
+    }
+  } else if (getState().selectedId !== id) void selectThread(id, machineId)
   if (jump) {
     // Selection is synchronous unless leaving the current thread is blocked;
     // then the deferred switch opens the thread plainly rather than jumping late.

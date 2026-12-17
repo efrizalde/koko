@@ -51,11 +51,121 @@ function displayBracketClose(line: string, from: number): number {
   return -1
 }
 
+type NestedBlock =
+  | { kind: 'math'; tex: string; source: string; fence: boolean; end: number; tail?: string }
+  | { kind: 'prose'; end: number }
+
+const ALERT_HEADER = /^ {0,3}(?:>[ \t]?)+\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i
+
+/**
+ * A display formula or fence nested in a blockquote and/or a list item, spanning lines:
+ * `> $$` … `> x` … `> $$`, `- $$` with indented body lines, `> ```math` … `> ``` `. The formula
+ * lifts out of its container exactly as a same-line nested formula already does (`> $$x$$`), so it
+ * draws with the one rendered-fence anatomy (Preview/Source, Copy) instead of raw delimiters; prose
+ * after the closing delimiter re-enters the container. A non-math nested fence is consumed as prose
+ * so dollars inside nested code are never split out. Same-line nested formulas stay with
+ * `sameLineDisplay`, and a formula inside a GitHub alert stays with the alert: splitting it out
+ * would orphan the `[!NOTE]` header from its callout (the desktop alert path strips the quote and
+ * then typesets the body; mobile keeps it literal for now). An unclosed display delimiter
+ * (streaming) stays prose until closed, as at the top level.
+ */
+function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBlock | null {
+  const line = lines[start]!
+  const quoted = /^ {0,3}((?:>[ \t]?)*)(.*)$/.exec(line)!
+  const depth = (quoted[1]!.match(/>/g) ?? []).length
+  let rest = quoted[2]!
+  let listIndent = 0
+  const item = /^([-*+]|\d{1,9}[.)])([ \t]+)(?:\[[ xX]\][ \t]+)?(.*)$/.exec(rest)
+  if (item && item[2]!.length <= 4) {
+    listIndent = item[1]!.length + item[2]!.length
+    rest = item[3]!
+  }
+  if (!depth && !listIndent) return null
+  // Up to three spaces of indent still open a block; four is indented code.
+  const opener = /^ {0,3}(\$\$|\\\[|`{3,}|~{3,})(.*)$/.exec(rest)
+  if (!opener) return null
+  if (depth && inAlert) return null
+  const strip = (raw: string): string | null => {
+    let text = raw
+    for (let d = 0; d < depth; d++) {
+      const marker = /^ {0,3}>[ \t]?/.exec(text)
+      if (!marker) return null
+      text = text.slice(marker[0].length)
+    }
+    if (listIndent) {
+      if (!text.trim()) return ''
+      // A list body line is indented; an unindented line has left the item.
+      if (!/^[ \t]/.test(text)) return null
+      let remove = listIndent
+      while (remove > 0 && text.startsWith(' ')) { text = text.slice(1); remove-- }
+      if (text.startsWith('\t')) text = text.slice(1)
+    }
+    return text
+  }
+  const tailLine = (tail: string): string | undefined =>
+    tail.trim() ? `${'> '.repeat(depth)}${' '.repeat(listIndent)}${tail.trimStart()}` : undefined
+
+  const delim = opener[1]!
+  if (delim[0] === '`' || delim[0] === '~') {
+    if (delim[0] === '`' && opener[2]!.includes('`')) return null
+    const body: string[] = []
+    let end = start + 1
+    let closed = false
+    while (end < lines.length) {
+      const stripped = strip(lines[end]!)
+      if (stripped === null) break
+      const fenceEnd = FENCE.exec(stripped)
+      if (fenceEnd && fenceEnd[1]![0] === delim[0] && fenceEnd[1]!.length >= delim.length && !fenceEnd[2]!.trim()) {
+        closed = true
+        break
+      }
+      body.push(stripped)
+      end++
+    }
+    if (!isMathLanguage(opener[2]!.trim())) return { kind: 'prose', end: closed ? end : end - 1 }
+    const tex = body.join('\n')
+    // An unclosed math fence still typesets its body at the top level; nested, only when the
+    // container runs to the end of the text, so following prose is never swallowed.
+    if ((!closed && end < lines.length) || !tex.trim() || tex.length > DISPLAY_TEX_LIMIT) {
+      return closed ? { kind: 'prose', end } : null
+    }
+    return { kind: 'math', tex, source: tex, fence: true, end: closed ? end : end - 1 }
+  }
+
+  const isDollar = delim === '$$'
+  const findClose = isDollar ? displayDollarClose : displayBracketClose
+  // A formula that closes on its opening line is `sameLineDisplay`'s, currency guard included.
+  if (findClose(opener[2]!, 0) >= 0) return null
+  const body = [opener[2]!]
+  for (let end = start + 1; end < lines.length; end++) {
+    const stripped = strip(lines[end]!)
+    if (stripped === null) return null
+    const at = findClose(stripped, 0)
+    if (at >= 0) {
+      body.push(stripped.slice(0, at))
+      const tex = body.join('\n')
+      if (!tex.trim() || tex.length > DISPLAY_TEX_LIMIT) return null
+      return {
+        kind: 'math',
+        tex,
+        source: `${delim}${tex}${isDollar ? '$$' : '\\]'}`,
+        fence: false,
+        end,
+        tail: tailLine(stripped.slice(at + 2)),
+      }
+    }
+    body.push(stripped)
+    if (body.join('\n').length > DISPLAY_TEX_LIMIT) return null
+  }
+  return null
+}
+
 /**
  * `source` cut at its display formulas: `$$...$$` and `\[...\]` blocks (opened at the start of a
- * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, and top-level
- * math fences (`math`, `latex`, `tex`, `katex`). Math inside another fence stays in Markdown, where
- * its own block draws it. An unclosed delimiter (streaming) stays prose until closed.
+ * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, math fences
+ * (`math`, `latex`, `tex`, `katex`), and any of those nested in a blockquote or list item across
+ * lines. Math inside another fence stays in Markdown, where its own block draws it. An unclosed
+ * delimiter (streaming) stays prose until closed.
  */
 export function splitMath(source: string): MathSegment[] {
   if (!hasMath(source)) return [{ kind: 'markdown', text: source }]
@@ -72,8 +182,11 @@ export function splitMath(source: string): MathSegment[] {
     segments.push({ kind: 'math', tex, source: written, fence })
   }
 
+  let inAlert = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
+    if (ALERT_HEADER.test(line)) inAlert = true
+    else if (!/^ {0,3}>/.test(line)) inAlert = false
     const fence = FENCE.exec(line)
     if (fence && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) {
       const marker = fence[1]!
@@ -147,9 +260,23 @@ export function splitMath(source: string): MathSegment[] {
       }
     }
 
+    const nested = nestedBlock(lines, i, inAlert)
+    if (nested) {
+      if (nested.kind === 'prose') {
+        prose.push(...lines.slice(i, nested.end + 1))
+      } else {
+        pushMath(nested.tex, nested.source, nested.fence)
+        if (nested.tail) lines.splice(nested.end + 1, 0, nested.tail)
+      }
+      i = nested.end
+      continue
+    }
+
     // A footnote definition whose text starts with inline `$$…$$` (or `\[…\]`) stays a footnote:
     // splitting the formula out would orphan the definition marker from its body.
     if (FOOTNOTE_DEFINITION.test(line)) { prose.push(line); continue }
+    // Indented code inside a quote or list item is code, not a same-line formula.
+    if (/^ {0,3}(?:(?:>[ \t]?)*>(?: {5,}|\t)|(?:[-*+]|\d{1,9}[.)])[ \t]{5,})(?:\$\$|\\\[)/.test(line)) { prose.push(line); continue }
     const inline = sameLineDisplay(line)
     if (inline) {
       if (inline.before.trim()) prose.push(inline.before)

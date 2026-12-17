@@ -3,13 +3,14 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const all = { macos: true, rust: true, release: true, gpuix: true }
+const all = { macos: true, rust: true, release: true, gpuix: true, mobile: true }
 const self = /^(\.github\/(workflows\/ci\.yml|actions\/setup-pnpm-apps\/)|scripts\/ci-paths\.(mjs|test\.mjs)$)/
 const paths = {
   macos: /^apps\/gpuix\/(native\/(webview\.m|build-webview\.ts)|packaging\/notifications\.m|scripts\/(companion-flags|package-app)\.ts|src\/native\/(notifications|webview)[^/]*\.ts)$/,
   rust: /^(crates\/|fixtures\/|Cargo\.(toml|lock)$|rust(-toolchain|fmt)\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/report-flaky-tests\.mjs$)/,
   release: /^(scripts\/|\.github\/|dist-workspace\.toml$|Cargo\.toml$|crates\/koko\/dist\.toml$|crates\/koko-drivers\/src\/cursor\/sdk\/|(pr-)?screenshots?-\d+\/)/,
   gpuix: /^(apps\/gpuix\/|packages\/|assets\/release-background\.png$|fixtures\/|crates\/koko-daemon\/src\/visuals\/)/,
+  mobile: /^apps\/mobile\//,
 }
 
 export function affectedJobs(files) {

@@ -37,6 +37,10 @@ const CANDIDATES: &[&str] = &[
     "logo.png",
 ];
 
+/// Checked only after every candidate above and any declared entry-page icon,
+/// so a project that already shows an icon never changes icon.
+const FALLBACK_CANDIDATES: &[&str] = &["static/favicon.svg", "static/favicon.ico", "static/favicon.png", "src/lib/assets/favicon.svg"];
+
 fn read(root: &Path, path: &str, limit: usize) -> Option<Vec<u8>> {
     let target = files::resolve(root, path).ok()?;
     let file = files::open_verified_read(root, &target).ok()?;
@@ -89,7 +93,10 @@ pub(crate) fn load(root: &Path) -> Option<link_icon::SiteIcons> {
         }
     }
     // Flutter's generated placeholder should not outrank a declared mark.
-    decode(root, "web/favicon.png")
+    if let Some(icon) = decode(root, "web/favicon.png") {
+        return Some(icon);
+    }
+    FALLBACK_CANDIDATES.iter().find_map(|path| decode(root, path))
 }
 
 #[cfg(test)]
@@ -116,6 +123,40 @@ mod tests {
         assert!(declared.png.starts_with(b"\x89PNG"));
         fs::write(root.join("public/favicon.svg"), mark.replace("<circle", "<circle fill='white' ")).unwrap();
         assert!(load(&root).unwrap().light.tone.luminance > declared.tone.luminance);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn project_icon_falls_back_to_static_and_lib_assets_without_outranking_declared() {
+        let base = std::env::temp_dir().join(format!("koko-project-icon-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        let dark = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>"#;
+        let light = dark.replace("<circle", "<circle fill='white' ");
+        let luminance = |root: &Path| load(root).unwrap().light.tone.luminance;
+
+        fs::create_dir_all(root.join("src/lib/assets")).unwrap();
+        fs::write(root.join("src/lib/assets/favicon.svg"), dark).unwrap();
+        assert!(luminance(&root) < 0.5, "src/lib/assets/favicon.svg alone resolves");
+
+        fs::create_dir_all(root.join("static")).unwrap();
+        fs::write(root.join("static/favicon.svg"), &light).unwrap();
+        assert!(luminance(&root) > 0.5, "static/favicon.svg alone resolves and outranks src/lib/assets");
+
+        fs::create_dir_all(root.join("public")).unwrap();
+        fs::write(root.join("index.html"), r#"<link rel="icon" href="/brand.svg">"#).unwrap();
+        fs::write(root.join("public/brand.svg"), dark).unwrap();
+        assert!(luminance(&root) < 0.5, "a declared entry-page icon keeps winning over static/favicon.svg");
+
+        fs::remove_file(root.join("index.html")).unwrap();
+        fs::remove_file(root.join("public/brand.svg")).unwrap();
+        fs::write(root.join("static/favicon.svg"), b"bad icon").unwrap();
+        fs::write(root.join("static/favicon.ico"), &light).unwrap();
+        assert!(luminance(&root) > 0.5, "a broken static/favicon.svg falls through to static/favicon.ico");
+        fs::write(root.join("static/favicon.ico"), b"bad icon").unwrap();
+        fs::remove_file(root.join("src/lib/assets/favicon.svg")).unwrap();
+        fs::write(root.join("static/favicon.png"), dark).unwrap();
+        assert!(luminance(&root) < 0.5, "a broken static/favicon.ico falls through to static/favicon.png");
+
         fs::remove_dir_all(base).unwrap();
     }
 }

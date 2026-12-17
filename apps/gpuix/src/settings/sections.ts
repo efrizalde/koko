@@ -47,7 +47,7 @@ export const SETTINGS_SECTIONS = [
   section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
   // Keyboard
-  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat unassigned'),
+  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned'),
   section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
   // Agent providers
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),

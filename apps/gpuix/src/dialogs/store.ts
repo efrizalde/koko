@@ -40,6 +40,7 @@ let instance = 0
 const listeners = new Set<() => void>()
 export type WorkspaceDialog = NonNullable<typeof dialog>
 export function showDialog(next: Dialog | null) { dialog = next; instance++; for (const listener of listeners) listener() }
+export const dialogOpen = () => dialog !== null
 /** Close only if `opened` is still the dialog on screen. Returns whether it closed. */
 export function closeDialog(opened: number) {
   if (opened !== instance || !dialog) return false

@@ -1,5 +1,169 @@
 [
   {
+    "version": "0.2.10",
+    "channel": "Stable",
+    "date": "2026-12-17",
+    "summary": "Re-opening the open thread returns focus to it, project disclosures stay stable with limits separated from usage, the machines panel reserves its layout and keeps last-good member state, and a keyboard toggle for thread read and unread can be assigned. Plan turns ask once for read-only inspection, stopping shows one pending state for every stop path, triple-click copy in the Markdown preview leaves the next block behind, downward touchpad gestures stay vertical in Changes, inline Markdown images render in prose, wiki links resolve in Markdown file previews, a suggested terminal command inserts at the prompt without running, display math typesets nested in quotes and lists, every skill opens on its own page, file tabs show saving, reloading, and saved state, and bare absolute paths link in reply prose. Legacy-encoded text files decode in the file pane and keep their encoding on save. On mobile, schedules name the keeper zone before the list loads and folded large pastes stash with the draft. Rendering, streaming, search, and Windows stability improve, the edited files card virtualizes without scroll hover layout thrashing, and Windows chat frame pacing, transcript stability, skill pages, and language stats get faster. Underneath, crash-looping stdio MCP servers back off instead of respawning and servers referencing unset variables are left out, project icons are found in static and lib assets, every HTTP route is classified by how it authenticates, silent client connections are reaped by an independent watchdog, provider warnings about lost session data surface, a custom TEMP is preserved on Windows startup instead of a blank TMP, superseded schedule failures stop counting as current errors, a vanished remote session settles once and honestly, a stalled worktree checkout retries once without the low-speed limit, held input is kept when login recovery cannot continue, unrecognized ACP and Antigravity events are captured in diagnostics, a terminal fallback report covers the app not starting, ACP starts that stall before the agent is ready fail, provider event-pump health surfaces in diagnostics, Codex avoids full history hydration on paginated threads, and CI selects the mobile job for mobile changes.",
+    "links": [
+      {
+        "label": "Return focus when re-opening the open thread",
+        "url": "https://github.com/efrizalde/koko/pull/962"
+      },
+      {
+        "label": "Back off crash-looping stdio MCP servers instead of respawning",
+        "url": "https://github.com/efrizalde/koko/pull/963"
+      },
+      {
+        "label": "Find project icons in static and lib assets",
+        "url": "https://github.com/efrizalde/koko/pull/965"
+      },
+      {
+        "label": "Classify every HTTP route by how it authenticates",
+        "url": "https://github.com/efrizalde/koko/pull/966"
+      },
+      {
+        "label": "Reap silent client connections with an independent watchdog",
+        "url": "https://github.com/efrizalde/koko/pull/967"
+      },
+      {
+        "label": "Surface provider warnings about lost session data",
+        "url": "https://github.com/efrizalde/koko/pull/968"
+      },
+      {
+        "label": "Preserve a custom TEMP on Windows startup instead of a blank TMP",
+        "url": "https://github.com/efrizalde/koko/pull/969"
+      },
+      {
+        "label": "Stabilize project disclosures and separate limits from usage",
+        "url": "https://github.com/efrizalde/koko/pull/970"
+      },
+      {
+        "label": "Reserve machines panel layout and keep last-good member state",
+        "url": "https://github.com/efrizalde/koko/pull/971"
+      },
+      {
+        "label": "Stop counting superseded schedule failures as current errors",
+        "url": "https://github.com/efrizalde/koko/pull/972"
+      },
+      {
+        "label": "Settle a vanished remote session once, honestly",
+        "url": "https://github.com/efrizalde/koko/pull/973"
+      },
+      {
+        "label": "Ask once for read-only inspection in Plan turns",
+        "url": "https://github.com/efrizalde/koko/pull/974"
+      },
+      {
+        "label": "Leave out MCP servers referencing unset variables",
+        "url": "https://github.com/efrizalde/koko/pull/976"
+      },
+      {
+        "label": "Retry a stalled worktree checkout once without the low-speed limit",
+        "url": "https://github.com/efrizalde/koko/pull/977"
+      },
+      {
+        "label": "Name the schedule keeper zone before its list loads on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/979"
+      },
+      {
+        "label": "One pending stopping state for every stop path",
+        "url": "https://github.com/efrizalde/koko/pull/980"
+      },
+      {
+        "label": "Triple-click copy in the Markdown preview leaves the next block behind",
+        "url": "https://github.com/efrizalde/koko/pull/981"
+      },
+      {
+        "label": "Keep downward touchpad gestures vertical in Changes",
+        "url": "https://github.com/efrizalde/koko/pull/982"
+      },
+      {
+        "label": "Stash folded large pastes with the mobile draft",
+        "url": "https://github.com/efrizalde/koko/pull/983"
+      },
+      {
+        "label": "Render inline Markdown images in prose",
+        "url": "https://github.com/efrizalde/koko/pull/984"
+      },
+      {
+        "label": "Assignable toggle for thread read and unread",
+        "url": "https://github.com/efrizalde/koko/pull/985"
+      },
+      {
+        "label": "Resolve wiki links in Markdown file previews",
+        "url": "https://github.com/efrizalde/koko/pull/994"
+      },
+      {
+        "label": "Insert a suggested terminal command at the prompt without running it",
+        "url": "https://github.com/efrizalde/koko/pull/995"
+      },
+      {
+        "label": "Avoid full history hydration on paginated Codex threads",
+        "url": "https://github.com/efrizalde/koko/pull/996"
+      },
+      {
+        "label": "Typeset display math nested in quotes and lists",
+        "url": "https://github.com/efrizalde/koko/pull/998"
+      },
+      {
+        "label": "Keep held input when login recovery cannot continue",
+        "url": "https://github.com/efrizalde/koko/pull/999"
+      },
+      {
+        "label": "Capture unrecognized ACP and Antigravity events in diagnostics",
+        "url": "https://github.com/efrizalde/koko/pull/1001"
+      },
+      {
+        "label": "Terminal fallback report when the app will not start",
+        "url": "https://github.com/efrizalde/koko/pull/1002"
+      },
+      {
+        "label": "Fail ACP starts that stall before the agent is ready",
+        "url": "https://github.com/efrizalde/koko/pull/1003"
+      },
+      {
+        "label": "Surface provider event-pump health in diagnostics",
+        "url": "https://github.com/efrizalde/koko/pull/1004"
+      },
+      {
+        "label": "Open every skill on its own page",
+        "url": "https://github.com/efrizalde/koko/pull/1005"
+      },
+      {
+        "label": "Decode legacy-encoded text files and preserve encoding on save",
+        "url": "https://github.com/efrizalde/koko/pull/1006"
+      },
+      {
+        "label": "Select the mobile CI job for mobile changes",
+        "url": "https://github.com/efrizalde/koko/pull/1007"
+      },
+      {
+        "label": "Show saving, reloading, and saved state on file tabs",
+        "url": "https://github.com/efrizalde/koko/pull/1008"
+      },
+      {
+        "label": "Phase 1 rendering, streaming, search, and Windows stability improvements",
+        "url": "https://github.com/efrizalde/koko/pull/1010"
+      },
+      {
+        "label": "Link bare absolute paths in reply prose",
+        "url": "https://github.com/efrizalde/koko/pull/1012"
+      },
+      {
+        "label": "Virtualize the edited files card and eliminate scroll hover layout thrashing",
+        "url": "https://github.com/efrizalde/koko/pull/1013"
+      },
+      {
+        "label": "Windows chat frame pacing, transcript stability, skill pages, and language stats",
+        "url": "https://github.com/efrizalde/koko/pull/1014"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.10"
+      }
+    ]
+  },
+  {
     "version": "0.2.9",
     "channel": "Stable",
     "date": "2026-12-17",

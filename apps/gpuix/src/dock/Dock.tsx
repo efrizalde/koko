@@ -9,7 +9,7 @@ import { T } from '../transcript/glyphs.ts'
 import { LinkedItems } from './LinkedItems.tsx'
 import { DevicePanel, deviceIcon } from '../devices/DevicePanel.tsx'
 import { addBrowser, addTerminal, DockDocument, DockTabMenu, documentLabel, receiveTerminal, type TabMenu } from './documents.tsx'
-import { useDirtyKeys } from './fileBuffers.ts'
+import { parseFileTabActivities, useDirtyKeys, useFileTabActivities } from './fileBuffers.ts'
 import { popAnimation } from '../kit/Pop.tsx'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { useSidebarWidth, useWindowWidth } from '../shell/layout.ts'
@@ -48,7 +48,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
 import { leftSource } from '../drag/leave.ts'
 import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabContext, TabSlot, trackTabDrag } from './reorder.tsx'
-import { chooseTab, closeTab, dirtyDockBuffer, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
+import { chooseTab, closeTab, dirtyDockBuffer, dockBufferKey, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
 import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 
 /**
@@ -248,6 +248,7 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
   const dock = useDock(threadId)
   const [menu, setMenu] = useState<TabMenu | null>(null)
   useDirtyKeys()
+  const activity = parseFileTabActivities(useFileTabActivities())
   const keyboard = useNav((s) => s.keyboardNav)
   const { renderer } = useGpuix()
   const nodes = useRef(new Map<string, PublicInstance>())
@@ -282,6 +283,7 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
     label: panel.label,
     preview: panel.id === dock.preview,
     dirty: !!dirtyDockBuffer(threadId, panel.id),
+    ...(activity.has(dockBufferKey(threadId, panel.id) ?? '') ? { status: activity.get(dockBufferKey(threadId, panel.id)!) } : {}),
     ...(unseen ? { detail: terminalMarker(unseen.outcome) } : {}),
     tooltip: panel.id.startsWith('file:') ? panel.id.slice(panel.id.indexOf(':', 5) + 1) : panel.label + (unseen ? ` · ${unseen.outcome === 'idle' ? 'output stopped' : unseen.outcome}, not viewed yet` : ''),
     icon: panel.icon,

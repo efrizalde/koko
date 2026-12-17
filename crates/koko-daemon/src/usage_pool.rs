@@ -62,9 +62,6 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
     let mut rows: BTreeMap<(Cow<'_, str>, Option<ProviderKind>), UsageRow> = BTreeMap::new();
     let mut total = UsageRow { key: "total".into(), ..Default::default() };
     for row in detail {
-        if pricing.untracked_providers.contains(&row.provider) {
-            continue;
-        }
         let model_label = row.model.as_deref().unwrap_or("(default)");
         let mapped = pricing.mapped_model(model_label);
         // Pi accumulates a missing /cost/total as zero. For API comparisons only,
@@ -344,6 +341,16 @@ mod tests {
             }],
             model_mappings: vec![ModelMapping { from: "model-a-preview".into(), to: "model-a".into() }],
         }
+    }
+
+    #[test]
+    fn limits_selection_preserves_omp_usage() {
+        let mut settings = pricing();
+        settings.untracked_providers.insert(ProviderKind::Omp);
+        let rows = [detail("2026-12-10", ProviderKind::Omp, Some("model-a"), "t1", 100, 20, None)];
+        let (_, total) = summarize(&rows, &settings, UsageGroup::Model);
+        assert_eq!(total.turns, 1);
+        assert_eq!(total.usage.input_tokens, 100);
     }
 
     #[test]
