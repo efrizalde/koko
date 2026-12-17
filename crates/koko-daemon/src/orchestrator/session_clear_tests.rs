@@ -7,6 +7,7 @@ fn git_fixture(fixture: &Fixture) {
         assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).status().unwrap().success());
     };
     git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
     git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
 }
 

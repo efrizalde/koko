@@ -866,19 +866,19 @@ impl AgentDriver for CodexDriver {
         if let Some(m) = &config.model {
             params["model"] = Value::String(m.clone());
         }
-        let (method, params) = match (&config.resume_session_id, config.fork) {
-            (Some(id), false) => {
-                params["threadId"] = Value::String(id.clone());
-                ("thread/resume", params)
-            }
-            (Some(id), true) => {
-                params["threadId"] = Value::String(id.clone());
+        let method = if let Some(id) = &config.resume_session_id {
+            params["threadId"] = Value::String(id.clone());
+            params["excludeTurns"] = Value::Bool(true);
+            if config.fork {
                 if let Some(turn) = config.rewind.as_ref().and_then(|r| r.drop_from.turn_id.clone()) {
                     params["beforeTurnId"] = Value::String(turn);
                 }
-                ("thread/fork", params)
+                "thread/fork"
+            } else {
+                "thread/resume"
             }
-            (None, _) => ("thread/start", params),
+        } else {
+            "thread/start"
         };
         let resp = session.call(method, params).await?;
         let thread_id = resp
@@ -1379,6 +1379,13 @@ struct Handle(Arc<CodexSession>, #[allow(dead_code)] crate::ndjson::SessionLifet
 impl CodexSession {
     async fn emit(&self, ev: DriverEvent) {
         let _ = self.events.send(ev).await;
+    }
+
+    async fn active_subagent_turn(&self, thread_id: &str) -> Result<Option<String>> {
+        // Only the newest turn can still be running. Its items aren't needed to interrupt it.
+        let params = json!({ "threadId": thread_id, "sortDirection": "desc", "limit": 1, "itemsView": "notLoaded" });
+        let page = self.call("thread/turns/list", params).await?;
+        Ok(page.pointer("/data/0").filter(|turn| turn["status"] == "inProgress").and_then(|turn| turn["id"].as_str()).map(str::to_owned))
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -3100,19 +3107,8 @@ impl AgentSession for Handle {
             RuntimeTaskKind::Agent => {
                 let thread_id = task.provider_thread_id.as_deref().unwrap_or(&task.id);
                 let mut turn_id = self.0.state.lock().await.subagents.get(thread_id).cloned().flatten();
-                if turn_id.is_none()
-                    && let Ok(thread) = self.0.call("thread/read", json!({ "threadId": thread_id, "includeTurns": true })).await
-                {
-                    turn_id = thread
-                        .pointer("/thread/turns")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .find(|turn| turn.get("status").and_then(Value::as_str) == Some("inProgress"))
-                        .and_then(|turn| turn.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
+                if turn_id.is_none() {
+                    turn_id = self.0.active_subagent_turn(thread_id).await?;
                 }
                 let turn_id = turn_id.ok_or_else(|| DriverError::Unsupported("this subagent has no active turn to interrupt".into()))?;
                 self.0.call("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id })).await.map(|_| ())
@@ -3170,6 +3166,27 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
 #[cfg(test)]
 mod tests {
     use super::{ensure_requested_codex_model, parse_codex_model};
+
+    #[tokio::test]
+    async fn subagent_lookup_only_requests_the_latest_turn_without_items() {
+        use super::*;
+
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, _rx) = mpsc::channel(8);
+        let session = test_session(child, events, Some("root"), None);
+        for (status, expected) in [("inProgress", Some("latest")), ("completed", None)] {
+            let child = session.clone();
+            let lookup = tokio::spawn(async move { child.active_subagent_turn("child").await });
+            let request =
+                tokio::time::timeout(std::time::Duration::from_secs(2), session.child.lines.lock().await.recv()).await.unwrap().unwrap();
+            assert_eq!(request["method"], "thread/turns/list");
+            assert_eq!(request["params"], json!({"threadId":"child","sortDirection":"desc","limit":1,"itemsView":"notLoaded"}));
+            let reply = session.pending.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap();
+            reply.send(Ok(json!({"data":[{"id":"latest","status":status}]}))).unwrap();
+            assert_eq!(lookup.await.unwrap().unwrap().as_deref(), expected);
+        }
+        session.child.kill().await;
+    }
 
     #[test]
     fn model_catalog_preserves_exact_ids_defaults_and_effort_levels() {
@@ -3585,6 +3602,7 @@ wait
             let lines = recorded.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
             assert_eq!(lines.len(), 3);
             assert_eq!(lines[2]["method"], method);
+            assert_eq!(lines[2]["params"].get("excludeTurns").and_then(Value::as_bool), resume.map(|_| true));
             assert!(lines.iter().all(|line| line["method"] != "config/read"));
             assert_eq!(lines[2]["params"].get("developerInstructions").is_some(), coordinator || guide);
             match (guide, coordinator) {

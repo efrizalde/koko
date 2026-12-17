@@ -35,7 +35,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // true has consumed the event.
 import type { EventPayload } from '@gpuix/react'
 import { closeFocusedTab, toggleDock } from '../dock/store.ts'
-import { getState, set } from '../state.ts'
+import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
 import { chordMatches, commandChord } from './keybindings.ts'
@@ -48,6 +48,11 @@ import { copyActiveSurface } from './copySurfaceAction.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { editableHasFocus } from '../platform/editableFocus.ts'
 import { runLatestUndo } from './undo.ts'
+import { renameThreadRow } from '../sidebar/renameThread.ts'
+import { getFind } from '../find/store.ts'
+import { editorHasFocus } from '../dock/editorFocus.ts'
+import { dialogOpen } from '../dialogs/store.ts'
+import { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { handleSwitcherKeyDown, handleSwitcherKeyUp, isSwitcherChord, switcherActive } from './threadSwitcher.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
 
@@ -108,6 +113,23 @@ function regionShortcut(event: EventPayload): boolean {
   const nav = getNav()
   if (nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return false
   return cycleFocusRegion(m?.shift ? -1 : 1)
+}
+
+/**
+ * F2 renames the open thread (#771): re-clicking its sidebar row returns
+ * focus to the composer, so the row's own F2 handler no longer sees the key.
+ * A focused terminal keeps F2 for its program, as do the find bar, a file
+ * editor, and any open menu or dialog.
+ */
+function renameShortcut(event: EventPayload): boolean {
+  const m = event.modifiers
+  if (event.key !== 'f2' || m?.cmd || m?.ctrl || m?.alt || m?.shift) return false
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return false
+  if (terminalHasFocus() || editorHasFocus() || kitOverlayOpen() || navMenuOpen() || navDialogOpen() || dialogOpen()) return false
+  if (getFind(getFocusedPaneId())) return false
+  const id = getState().selectedId
+  return !!id && renameThreadRow(id)
 }
 
 function zoomShortcut(event: EventPayload): boolean {
@@ -208,12 +230,13 @@ export function onWindowKeyDown(event: EventPayload) {
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !tabShortcut(event) && !regionShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!shortcut(event) && !historyShortcut(event) && !tabShortcut(event) && !regionShortcut(event) && !renameShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
   if (event.key === 'f6' && !m?.cmd && !m?.ctrl && !m?.alt) return true
+  if (event.key === 'f2' && !m?.cmd && !m?.ctrl && !m?.alt && !m?.shift) return true
   if (m?.ctrl && !m.cmd && !m.alt && event.key === 'tab') return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true

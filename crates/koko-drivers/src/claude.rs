@@ -1214,6 +1214,120 @@ fn informational_notice(frame: &Value) -> Option<(NoticeLevel, String)> {
     Some((level, text.to_string()))
 }
 
+/// System subtypes that report lost or incomplete session data, as the warning a person reads in the
+/// thread: what was lost, in plain language, once per frame. `None` for every other subtype. The
+/// frame's own detail rides in the notice's data, without its ids, like `api_retry_data`.
+fn data_loss_notice(frame: &Value) -> Option<(String, Value)> {
+    let subtype = frame.get("subtype").and_then(Value::as_str).unwrap_or("");
+    let int = |key: &str| frame.get(key).and_then(Value::as_u64);
+    let (text, detail) = match subtype {
+        // A transcript-mirror batch was dropped after retrying, so the synced copy is incomplete.
+        "mirror_error" => {
+            let error = frame.get("error").and_then(Value::as_str).map(|error| bounded(error, 200)).unwrap_or_default();
+            (
+                "Part of this session's transcript could not be synced, so the saved copy may be incomplete.".to_string(),
+                json!({ "error": error }),
+            )
+        }
+        // The session's instruction files together pass the recommended size limit.
+        "instruction_size_warning" => {
+            let text = match (int("total_chars"), int("total_limit_chars")) {
+                (Some(total), Some(limit)) if int("file_count") == Some(1) => format!(
+                    "An instruction file for this session is {} characters, over the {}-character limit. Shortening it helps the agent follow it.",
+                    grouped(total),
+                    grouped(limit)
+                ),
+                (Some(total), Some(limit)) => format!(
+                    "Instruction files for this session add up to {} characters, over the {}-character limit. Shortening them helps the agent follow them.",
+                    grouped(total),
+                    grouped(limit)
+                ),
+                _ => "Instruction files for this session are over the size limit. Shortening them helps the agent follow them.".to_string(),
+            };
+            let mut detail = serde_json::Map::new();
+            for key in ["total_chars", "total_limit_chars", "file_count", "largest_chars"] {
+                if let Some(value) = frame.get(key) {
+                    detail.insert(key.into(), value.clone());
+                }
+            }
+            (text, Value::Object(detail))
+        }
+        // Session writes were lost, usually as the process exits: the results already received stand,
+        // but a resumed session may miss part of its conversation.
+        "session_writes_lost" => {
+            let lost: Vec<&str> =
+                frame.get("lost").and_then(Value::as_array).map(|lost| lost.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let cause = match frame.get("error_code").and_then(Value::as_str) {
+                Some("ENOSPC") => "the disk is full",
+                Some("EDQUOT") => "the disk quota is used up",
+                _ => "there was no room to save it",
+            };
+            let text = match (lost.contains(&"transcript"), lost.contains(&"global_config")) {
+                (true, true) => format!(
+                    "Part of this session and some session settings could not be saved because {cause}, so resuming it may miss some of the conversation."
+                ),
+                (true, false) => {
+                    format!("Part of this session could not be saved because {cause}, so resuming it may miss some of the conversation.")
+                }
+                (false, true) => format!("Some session settings could not be saved because {cause}."),
+                (false, false) => format!("Some session data could not be saved because {cause}."),
+            };
+            (text, json!({ "error_code": frame.get("error_code").cloned().unwrap_or(Value::Null), "lost": lost }))
+        }
+        // Files a message attached by reference never arrived; the turn runs on without them.
+        "file_attachments_missing" => {
+            let missing = frame.get("missing").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            if missing == 0 {
+                return None;
+            }
+            let reasons: Vec<&str> = frame
+                .get("missing")
+                .and_then(Value::as_array)
+                .map(|entries| entries.iter().filter_map(|entry| entry.get("reason").and_then(Value::as_str)).collect())
+                .unwrap_or_default();
+            let files = if missing == 1 { "1 attached file".to_string() } else { format!("{missing} attached files") };
+            let of = int("sent_count").filter(|sent| *sent > missing as u64).map(|sent| format!(" of {sent}")).unwrap_or_default();
+            (
+                format!(
+                    "{files}{of} did not reach the agent, so this turn is running without {}. Attach {} again if {} matter{}.",
+                    if missing == 1 { "it" } else { "them" },
+                    if missing == 1 { "it" } else { "them" },
+                    if missing == 1 { "it" } else { "they" },
+                    if missing == 1 { "s" } else { "" }
+                ),
+                json!({ "missing_count": missing, "sent_count": int("sent_count"), "reasons": reasons }),
+            )
+        }
+        _ => return None,
+    };
+    Some((text, json!({ "kind": "provider_data_loss", "subtype": subtype, "detail": detail })))
+}
+
+/// A count with thousands grouped, as a person reads a size: `157,300`.
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// System subtypes Koko knows and deliberately leaves quiet: notifications, memory recall, session
+/// state changes and interface chatter, plus the high-frequency hook and thinking progress frames.
+/// Anything else the driver does not map is recorded by name, so the next data-loss subtype is
+/// discoverable instead of invisible.
+fn quiet_system_subtype(subtype: &str) -> bool {
+    subtype.starts_with("ui_")
+        || matches!(
+            subtype,
+            "" | "notification" | "memory_recall" | "session_state_changed" | "hook_started" | "hook_progress" | "thinking_tokens"
+        )
+}
+
 /// What a retried API request means, in the words a person reads: what failed, when the next try goes out
 /// and which try it is. Claude Code's own error text is in the notice's data.
 fn api_retry_text(frame: &Value) -> String {
@@ -1893,7 +2007,8 @@ impl ClaudeSession {
     }
 
     async fn handle_system(&self, v: &Value) {
-        match v.get("subtype").and_then(|s| s.as_str()).unwrap_or("") {
+        let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
+        match subtype {
             "init" => {
                 let session_id = v.get("session_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
                 let mut st = self.state.lock().await;
@@ -1977,6 +2092,13 @@ impl ClaudeSession {
                 self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: api_retry_text(v), data: Some(api_retry_data(v)) })
                     .await;
             }
+            // Lost session data is a warning in the thread, never a turn failure: the turn carries on,
+            // and the person can re-attach, shorten, or restart while it is still cheap.
+            "mirror_error" | "instruction_size_warning" | "session_writes_lost" | "file_attachments_missing" => {
+                if let Some((text, data)) = data_loss_notice(v) {
+                    self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
+                }
+            }
             "task_started" => {
                 if let Some(mut task) = claude_task_started(v) {
                     self.fill_agent_role(&mut task).await;
@@ -2027,7 +2149,13 @@ impl ClaudeSession {
                     }
                 }
             }
-            _ => {}
+            // Routine subtypes stay quiet exactly as before. A subtype Koko does not map is recorded
+            // by name (and logged), with no user-facing noise, so it is discoverable instead of invisible.
+            other if quiet_system_subtype(other) => {}
+            other => {
+                tracing::debug!(subtype = other, "unmapped system subtype from claude");
+                crate::diagnostics::record_unrecognized("claude-code", &format!("system/{other}"), v);
+            }
         }
     }
 
@@ -4401,6 +4529,89 @@ pub(crate) mod harness_gap_tests {
                 (NoticeLevel::Warning, "The MCP server linear is slow to start".to_string()),
                 (NoticeLevel::Info, "Run /compact to save tokens".to_string()),
             ]
+        );
+        child.close().await;
+    }
+
+    /// Each data-loss subtype is one warning naming what was lost; routine subtypes and an unknown
+    /// subtype produce no notice, and the unknown one is recorded by name for diagnostics.
+    #[tokio::test]
+    async fn data_loss_subtypes_warn_once_and_routine_subtypes_stay_quiet() {
+        let (session, child, mut rx) = echo_session();
+        for frame in [
+            json!({"type":"system","subtype":"mirror_error","error":"store append timed out",
+                   "key":{"projectKey":"p","sessionId":"s"},"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"instruction_size_warning","total_chars":157_300,"total_limit_chars":150_000,
+                   "file_count":4,"largest_chars":129_600,"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"instruction_size_warning","total_chars":179_000,"total_limit_chars":150_000,
+                   "file_count":1,"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"session_writes_lost","error_code":"ENOSPC","lost":["transcript","global_config"],
+                   "transcript_session_ids":["s"],"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"session_writes_lost","error_code":"EDQUOT","lost":["global_config"],
+                   "uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"file_attachments_missing","message_uuid":"m","sent_count":3,
+                   "missing":[{"file_uuid":"a","reason":"not_found"},{"file_uuid":"b","reason":"too_large"}],
+                   "uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"file_attachments_missing","message_uuid":"m","sent_count":1,
+                   "missing":[{"file_uuid":"a","reason":"download"}],"uuid":"u","session_id":"s"}),
+            // Nothing missing is not a warning, however the frame is worded.
+            json!({"type":"system","subtype":"file_attachments_missing","message_uuid":"m","sent_count":1,
+                   "missing":[],"uuid":"u","session_id":"s"}),
+            // Routine subtypes look exactly as today: no notice at all.
+            json!({"type":"system","subtype":"notification","key":"k","text":"hi","priority":"low","uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"memory_recall","mode":"select","memories":[],"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"session_state_changed","state":"running","uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"ui_toast","op":"show","uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":10,"estimated_tokens_delta":2,"uuid":"u","session_id":"s"}),
+            // An unknown subtype is logged and recorded, never shown.
+            json!({"type":"system","subtype":"some_future_loss","uuid":"u","session_id":"s"}),
+        ] {
+            session.handle_frame(frame).await;
+        }
+        let seen = notices(&mut rx);
+        let texts: Vec<_> = seen.iter().map(|(level, text, _)| (*level, text.as_str())).collect();
+        assert_eq!(
+            texts,
+            [
+                (NoticeLevel::Warning, "Part of this session's transcript could not be synced, so the saved copy may be incomplete."),
+                (
+                    NoticeLevel::Warning,
+                    "Instruction files for this session add up to 157,300 characters, over the 150,000-character limit. Shortening them helps the agent follow them."
+                ),
+                (
+                    NoticeLevel::Warning,
+                    "An instruction file for this session is 179,000 characters, over the 150,000-character limit. Shortening it helps the agent follow it."
+                ),
+                (
+                    NoticeLevel::Warning,
+                    "Part of this session and some session settings could not be saved because the disk is full, so resuming it may miss some of the conversation."
+                ),
+                (NoticeLevel::Warning, "Some session settings could not be saved because the disk quota is used up."),
+                (
+                    NoticeLevel::Warning,
+                    "2 attached files of 3 did not reach the agent, so this turn is running without them. Attach them again if they matter."
+                ),
+                (
+                    NoticeLevel::Warning,
+                    "1 attached file did not reach the agent, so this turn is running without it. Attach it again if it matters."
+                ),
+            ]
+        );
+        // Detail rides in data without ids, so no file or session identifier reaches the thread.
+        assert!(seen.iter().all(|(_, _, data)| data.as_ref().unwrap()["kind"] == "provider_data_loss"));
+        assert_eq!(seen[0].2.as_ref().unwrap()["detail"], json!({ "error": "store append timed out" }));
+        assert_eq!(
+            seen[5].2.as_ref().unwrap()["detail"],
+            json!({ "missing_count": 2, "sent_count": 3, "reasons": ["not_found", "too_large"] })
+        );
+        let recorded = crate::diagnostics::unrecognized_snapshot();
+        assert!(
+            recorded.iter().any(|entry| entry.harness == "claude-code" && entry.native_type == "system/some_future_loss"),
+            "the unknown subtype is recorded by name: {recorded:?}"
+        );
+        assert!(
+            !recorded.iter().any(|entry| entry.native_type.starts_with("system/ui_") || entry.native_type == "system/notification"),
+            "routine subtypes are not recorded as unrecognized: {recorded:?}"
         );
         child.close().await;
     }

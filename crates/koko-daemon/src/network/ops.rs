@@ -784,6 +784,7 @@ impl Projection {
             last_seen_at: None,
             relay_via: None,
             harnesses: Vec::new(),
+            time_zone: None,
             allow: self.allowed(machine_id),
             added_by: entry.added_by.clone(),
             added_via: entry.added_via,

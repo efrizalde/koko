@@ -49,6 +49,21 @@ const realDeps: WhatsNewDeps = {
   history: RELEASE_HISTORY,
 }
 
+// Run before connecting. By the time the dialog checks, a newly created
+// device ID can make an empty profile look like a pre-existing installation.
+export function recordFirstInstall(deps: WhatsNewDeps = realDeps): void {
+  if (FORCED) return
+  try {
+    if (Object.keys(deps.read()).length) return
+    const version = deps.version()
+    compareVersions(version, version)
+    deps.write(SEEN_KEY, version)
+  } catch {
+    // Suppress the dialog when the first-install marker cannot be kept.
+  }
+  settled = true
+}
+
 export type WhatsNewDecision =
   | { show: ReleaseEntry; claim: string }
   | { show: null; record: string | null }

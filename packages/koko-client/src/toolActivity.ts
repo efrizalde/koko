@@ -1670,6 +1670,11 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
       false
     )
 
+  // A harness's own skill tool (Claude's `Skill { skill }`, OpenCode's `skill { name }`): name the skill it loads.
+  if (["skill", "useskill", "loadskill"].some((value) => value === tool || value === leaf)) {
+    const skill = inputString(input, ["skill", "skill_name", "skillName", "name"])
+    if (skill) return line("other", skill, complete, false, complete ? "Used skill" : "Using skill")
+  }
   const titled = titleLine(inputString(input, ["title"]), complete)
   if (titled) return titled
   const command = inputString(input, ["command", "cmd"])

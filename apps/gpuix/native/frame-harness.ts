@@ -3,12 +3,13 @@ import { spawn } from 'node:child_process'
 
 /** Automation launch with an explicit process lifetime and startup deadline.
  * The upstream launch helper doesn't reject when a child exits before handshake. */
-export async function launchFixture(entry: string, env: Record<string, string>) {
+export async function launchFixture(entry: string, env: Record<string, string>, onStderr?: (chunk: string) => void) {
   const child = spawn('bun', [entry], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''; let renders = 0; let wakes = 0; let commits = 0; let pending = ''; let frames=0; const frameTimes:number[]=[]; const frameEvents:{native:number;received:number}[]=[]
   const regions:string[]=[]
   child.stderr.on('data', chunk => {
     const text = String(chunk)
+    onStderr?.(text)
     stderr = (stderr + text).slice(-8000)
     pending += text
     const end = pending.lastIndexOf('\n')

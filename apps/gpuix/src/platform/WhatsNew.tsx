@@ -7,6 +7,8 @@ import { useEffect, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../icons.tsx'
+import { ISLAND } from '../MatrixLoader.tsx'
+import { useUiZoom } from '../shell/uiZoom.ts'
 import { Dialog, muted } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Chevron } from '../motion/Chevron.tsx'
@@ -27,17 +29,34 @@ const ICON = { arrowUpRight: glyph(ArrowUpRight01Icon) }
 export const whatsNewEyebrow = (entry: ReleaseEntry) =>
   `What’s new · v${entry.version}${entry.date ? ` · ${formatReleaseDate(entry.date)}` : ''}`
 
+// Measure after text wraps. A fixed-size native view can then replay these
+// static links while the conversation behind the dialog streams.
+function DialogLinks({ children }: { children: React.ReactNode }) {
+  const { width } = useWindowSize({ intervalMs: 250 })
+  const { zoom } = useUiZoom()
+  const [measurement, setMeasurement] = useState<{ width: number; zoom: number; height: number }>()
+  const height = measurement?.width === width && measurement.zoom === zoom ? measurement.height : undefined
+  return <div {...(height ? ISLAND : {})}
+    onLayout={e => {
+      if (!height && e.height) setMeasurement({ width, zoom, height: e.height })
+    }}
+    style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, width: '100%', height }}>
+    {children}
+  </div>
+}
+
 function ReleaseLinks({ entry, testIdPrefix }: { entry: ReleaseEntry; testIdPrefix: string }) {
   const t = useTheme()
   if (!entry.links.length) return null
+  const links = entry.links.map((link, i) => <div key={link.url} testId={`${testIdPrefix}-link-${i}`} role="button" aria-label={link.label} tabIndex={0}
+    onClick={() => openUrl(link.url)}
+    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openUrl(link.url) }}
+    style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 5, paddingBottom: 5, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.hover }, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring'), outlineOffset: 0 } }}>
+    <Label color={t.text} size={13} lineHeight={19} style={{ flexGrow: 1, minWidth: 0, pointerEvents: 'none' }}>{link.label}</Label>
+    <Icon source={ICON.arrowUpRight} size={13} color={t.textTertiary} style={{ pointerEvents: 'none', flexShrink: 0 }} />
+  </div>)
   return <div style={{ display: 'flex', flexDirection: 'column', marginTop: 4 }}>
-    {entry.links.map((link, i) => <div key={link.url} testId={`${testIdPrefix}-link-${i}`} role="button" aria-label={link.label} tabIndex={0}
-      onClick={() => openUrl(link.url)}
-      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openUrl(link.url) }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 5, paddingBottom: 5, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.hover }, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring'), outlineOffset: 0 } }}>
-      <Label color={t.text} size={13} lineHeight={19} style={{ flexGrow: 1, minWidth: 0, pointerEvents: 'none' }}>{link.label}</Label>
-      <Icon source={ICON.arrowUpRight} size={13} color={t.textTertiary} style={{ pointerEvents: 'none', flexShrink: 0 }} />
-    </div>)}
+    {testIdPrefix === 'whats-new' ? <DialogLinks>{links}</DialogLinks> : links}
   </div>
 }
 

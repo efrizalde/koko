@@ -26,7 +26,12 @@ export interface FileBuffer {
   dirty: boolean
   saving: boolean
   /** The file changed on disk while there were unsaved edits. */
-  conflict: { content: string; version: string | null } | null
+  conflict: { content: string; version: string | null; encoding: string | null } | null
+  /** The legacy encoding the file was read in; a save writes it back in that encoding. Null is UTF-8. */
+  encoding: string | null
+  /** A save failed: `text` holds characters `encoding` cannot represent. The notice offers converting to UTF-8;
+   * editing past that text re-arms saving, so the prompt never loops. */
+  convertPrompt: { encoding: string; text: string } | null
   /** The file is gone from disk (a checkout that deletes it, #591): edits are kept, never saved over the move. */
   gone: boolean
   /** The save that failed, as caught, so its words come from `describeProblem` (`ErrorLine`). */
@@ -65,12 +70,47 @@ export function useDirtyKeys(): string {
 /** The keys of every buffer with unsaved edits (closing the window asks about them). */
 export const dirtyBufferKeys = () => [...buffers.entries()].filter(([, buffer]) => buffer.dirty).map(([key]) => key)
 
+/** What a file tab's close slot says about its save: spinning while a save or an explicit reload is in flight, then a brief check. Kept beside the buffers, not on one, so a reload that discards its buffer first still reads on the tab. */
+export type FileTabActivity = 'saving' | 'reloading' | 'saved'
+const activity = new Map<string, FileTabActivity>()
+const savedTimers = new Map<string, ReturnType<typeof setTimeout>>()
+export const SAVED_CHECK_MS = 1800
+function setActivity(key: string, next: FileTabActivity | null) {
+  const timer = savedTimers.get(key)
+  if (timer) { clearTimeout(timer); savedTimers.delete(key) }
+  if ((activity.get(key) ?? null) === next) return
+  if (next) activity.set(key, next); else activity.delete(key)
+  emit()
+}
+function noteSaved(key: string) {
+  setActivity(key, 'saved')
+  savedTimers.set(key, setTimeout(() => { savedTimers.delete(key); if (activity.get(key) === 'saved') setActivity(key, null) }, SAVED_CHECK_MS))
+}
+export const fileTabActivity = (key: string | null): FileTabActivity | null => (key ? activity.get(key) ?? null : null)
+/** An explicit reload (the error retry, discarding a deleted file's edits) is reading the file again. The 2 s disk poll is not one: it stays silent. */
+export function noteFileReloading(key: string, reloading: boolean) {
+  if (reloading) setActivity(key, 'reloading')
+  else if (activity.get(key) === 'reloading') setActivity(key, null)
+}
+/** Every buffer's tab activity as one string (a stable snapshot), `status\0key` per line. */
+export function useFileTabActivities(): string {
+  return useSyncExternalStore(subscribe, () => [...activity.entries()].map(([key, status]) => `${status}\0${key}`).join('\n'))
+}
+export function parseFileTabActivities(snapshot: string): Map<string, FileTabActivity> {
+  const parsed = new Map<string, FileTabActivity>()
+  for (const line of snapshot.split('\n')) {
+    const at = line.indexOf('\0')
+    if (at > 0) parsed.set(line.slice(at + 1), line.slice(0, at) as FileTabActivity)
+  }
+  return parsed
+}
+
 /** The buffer for a read, created from it the first time. */
 export function openBuffer(root: FileRoot, path: string, file: FilesReadResult): FileBuffer {
   const key = bufferKey(root, path)
   const existing = buffers.get(key)
   if (existing) return existing
-  const created: FileBuffer = { root, path, base: file.content, version: file.version ?? null, text: file.content, dirty: false, saving: false, conflict: null, gone: false, error: null }
+  const created: FileBuffer = { root, path, base: file.content, version: file.version ?? null, text: file.content, dirty: false, saving: false, conflict: null, gone: false, error: null, encoding: file.encoding ?? null, convertPrompt: null }
   discarded.delete(key)
   buffers.set(key, created)
   emit()
@@ -90,6 +130,7 @@ export function setBufferText(key: string, text: string) {
   const buffer = buffers.get(key)
   if (!buffer) return
   buffer.text = text
+  if (activity.get(key) === 'saved' && text !== buffer.base) setActivity(key, null)
   const dirty = text !== buffer.base
   if (dirty !== buffer.dirty) { buffer.dirty = dirty; emit() }
   for (const listener of textListeners) listener(key)
@@ -104,14 +145,14 @@ export function adoptRead(key: string, file: FilesReadResult): string | null {
   if (!buffer || file.unchanged || file.binary || file.truncated) return null
   const version = file.version ?? null
   if (file.content === buffer.base) {
-    if (version !== buffer.version || buffer.gone) patch(key, { version, conflict: null, gone: false })
+    if (version !== buffer.version || buffer.gone || (file.encoding ?? null) !== buffer.encoding) patch(key, { version, conflict: null, gone: false, encoding: file.encoding ?? null })
     return null
   }
   if (!buffer.dirty || file.content === buffer.text) {
-    patch(key, { base: file.content, version, text: file.content, dirty: false, conflict: null, gone: false })
+    patch(key, { base: file.content, version, text: file.content, dirty: false, conflict: null, gone: false, encoding: file.encoding ?? null, convertPrompt: null })
     return file.content
   }
-  if (buffer.conflict?.version !== version || buffer.gone) patch(key, { conflict: { content: file.content, version }, gone: false })
+  if (buffer.conflict?.version !== version || buffer.gone) patch(key, { conflict: { content: file.content, version, encoding: file.encoding ?? null }, gone: false })
   return null
 }
 
@@ -127,7 +168,7 @@ export function noteGone(key: string) {
 export function reloadBuffer(key: string): string | null {
   const conflict = buffers.get(key)?.conflict
   if (!conflict) return null
-  patch(key, { base: conflict.content, version: conflict.version, text: conflict.content, dirty: false, conflict: null, gone: false, error: null })
+  patch(key, { base: conflict.content, version: conflict.version, text: conflict.content, dirty: false, conflict: null, gone: false, error: null, encoding: conflict.encoding, convertPrompt: null })
   return conflict.content
 }
 
@@ -135,7 +176,7 @@ export function reloadBuffer(key: string): string | null {
 export function keepMine(key: string) {
   const buffer = buffers.get(key)
   if (!buffer?.conflict) return
-  patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null, gone: false, error: null })
+  patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null, gone: false, error: null, encoding: buffer.conflict.encoding })
 }
 
 /** "Overwrite": the explicit conflict action — keep the edits and save them over the newer file now. */
@@ -161,10 +202,10 @@ function route(root: { projectId: string; threadId?: string }) {
 }
 
 // async: an offline machine rejects instead of throwing at the caller.
-export async function readFile(root: FileRoot, path: string, ifVersion?: string | null): Promise<FilesReadResult> {
+export async function readFile(root: FileRoot, path: string, ifVersion?: string | null, encoding?: string): Promise<FilesReadResult> {
   const if_version = ifVersion ?? undefined
-  if ('projectId' in root) { const { client, projectId } = route(root); return client.call('files.read', { project_id: projectId, path, max_bytes: EDITABLE_BYTES, if_version }) }
-  return requireThreadClient(root.threadId).call('threads.files.read', { thread_id: root.threadId, path, max_bytes: EDITABLE_BYTES, if_version })
+  if ('projectId' in root) { const { client, projectId } = route(root); return client.call('files.read', { project_id: projectId, path, max_bytes: EDITABLE_BYTES, if_version, encoding }) }
+  return requireThreadClient(root.threadId).call('threads.files.read', { thread_id: root.threadId, path, max_bytes: EDITABLE_BYTES, if_version, encoding })
 }
 
 const CONFLICT = -32004
@@ -174,7 +215,7 @@ const CONFLICT = -32004
 // but its completion never resurrects the buffer.
 const inFlight = new Map<string, Promise<boolean>>()
 const discarded = new Set<string>()
-export async function saveBuffer(key: string): Promise<boolean> {
+export async function saveBuffer(key: string, convertToUtf8 = false): Promise<boolean> {
   const running = inFlight.get(key)
   if (running) {
     await running.catch(() => false)
@@ -182,35 +223,50 @@ export async function saveBuffer(key: string): Promise<boolean> {
     const buffer = buffers.get(key)
     if (!buffer || buffer.conflict || buffer.gone) return false
     if (!buffer.dirty) return !buffer.error
-    return saveBuffer(key)
+    return saveBuffer(key, convertToUtf8)
   }
-  const attempt = writeBuffer(key)
+  const attempt = writeBuffer(key, convertToUtf8)
   inFlight.set(key, attempt)
   try { return await attempt } finally { if (inFlight.get(key) === attempt) inFlight.delete(key) }
 }
 
 /** ⌘S. A file that changed on disk since the buffer's version is not overwritten: the conflict bar offers Reload / Overwrite. */
-async function writeBuffer(key: string): Promise<boolean> {
+async function writeBuffer(key: string, convertToUtf8 = false): Promise<boolean> {
   const buffer = buffers.get(key)
   if (!buffer || buffer.conflict || buffer.gone) return false
   if (!buffer.dirty) return !buffer.error
+  // The convert notice is already asking about exactly this text; only an
+  // edit (or the explicit Convert action) tries again.
+  if (!convertToUtf8 && buffer.convertPrompt?.text === buffer.text) return false
   const text = buffer.text
+  setActivity(key, 'saving')
   patch(key, { saving: true, error: null })
-  const params = { path: buffer.path, content: text, expected_version: buffer.version ?? undefined }
+  const params = { path: buffer.path, content: text, expected_version: buffer.version ?? undefined, encoding: buffer.encoding ?? undefined, convert_to_utf8: convertToUtf8 || undefined }
   try {
     const saved = 'projectId' in buffer.root
       ? await route(buffer.root).client.call('files.write', { project_id: route(buffer.root).projectId, ...params })
       : await requireThreadClient(buffer.root.threadId).call('threads.files.write', { thread_id: buffer.root.threadId, ...params })
     const now = buffers.get(key)
-    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: !!now && now.text !== text })
+    const stillDirty = !!now && now.text !== text
+    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: stillDirty, encoding: convertToUtf8 ? null : buffer.encoding, convertPrompt: null })
+    // Typed during the save: the dot is the truth again, no check. A discarded buffer gets neither.
+    if (now && !stillDirty) noteSaved(key); else setActivity(key, null)
     return true
   } catch (error) {
     if ((error as { code?: number }).code === CONFLICT || /changed on disk/.test(errorMessage(error))) {
+      setActivity(key, null)
       patch(key, { saving: false })
       try {
         const file = await readFile(buffer.root, buffer.path)
-        patch(key, { conflict: { content: file.content, version: file.version ?? null } })
+        patch(key, { conflict: { content: file.content, version: file.version ?? null, encoding: file.encoding ?? null } })
       } catch { patch(key, { error: Object.assign(new Error('The file changed on disk. Reload it to see the new version.'), { data: { problem: { kind: 'conflict', detail: errorMessage(error), retryable: true } } }) }) }
+      return false
+    }
+    setActivity(key, null)
+    const unrepresentable = /cannot be saved in ([^.]+)\./.exec(errorMessage(error))
+    if (unrepresentable) {
+      // The convert notice is the failure notice; no error line duplicates it.
+      patch(key, { saving: false, error: null, convertPrompt: { encoding: unrepresentable[1], text } })
       return false
     }
     patch(key, { saving: false, error: asError(error) })
@@ -220,6 +276,7 @@ async function writeBuffer(key: string): Promise<boolean> {
 
 /** Close without saving ("Don't save"): the buffer goes; the next open reads the file again. A queued save drops. */
 export function discardBuffer(key: string) {
+  setActivity(key, null)
   discarded.add(key)
   if (buffers.delete(key)) emit()
 }

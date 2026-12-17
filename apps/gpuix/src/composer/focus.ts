@@ -1,7 +1,15 @@
 // The open thread composer's focus, per pane: a surface that held the keyboard (a live visual) gives it back here.
 const focusers = new Map<string, () => void>()
-export function setThreadComposerFocus(paneId: string, focus: () => void) { focusers.set(paneId, focus) }
-export function focusThreadComposer(paneId: string) { focusers.get(paneId)?.() }
+export function setThreadComposerFocus(paneId: string, focus: () => void): () => void {
+  focusers.set(paneId, focus)
+  return () => { if (focusers.get(paneId) === focus) focusers.delete(paneId) }
+}
+export function focusThreadComposer(paneId: string): boolean {
+  const focus = focusers.get(paneId)
+  if (!focus) return false
+  focus()
+  return true
+}
 
 // The open thread composer's model picker opener, per thread: failed-turn actions open it directly.
 const modelPickers = new Map<string, () => void>()

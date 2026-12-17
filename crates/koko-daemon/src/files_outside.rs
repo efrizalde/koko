@@ -209,15 +209,22 @@ pub(crate) fn open_verified(file: &Path, outside: &OutsideAccess) -> Result<std:
 }
 
 /// Read an allowed file outside the workspace. The result says it is read-only.
-pub async fn read_outside(file: &Path, max_bytes: u64, if_version: Option<&str>, outside: &OutsideAccess) -> Result<FilesReadResult> {
+pub async fn read_outside(
+    file: &Path,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    outside: &OutsideAccess,
+    encoding: Option<&str>,
+) -> Result<FilesReadResult> {
     let file = file.to_path_buf();
     let if_version = if_version.map(str::to_owned);
+    let encoding = encoding.map(str::to_owned);
     let outside = outside.clone();
     let key = file.to_string_lossy().into_owned();
     let name = crate::read_gate::display_name(&file);
     crate::read_gate::blocking(&key, &name, move || -> Result<FilesReadResult> {
         let opened = open_verified(&file, &outside)?;
-        files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true)
+        files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true, encoding.as_deref())
     })
     .await
 }
@@ -429,17 +436,17 @@ mod tests {
         let denied = OutsideAccess::new(&[], Vec::new(), &policy);
         assert!(!denied.allows(&good));
         assert_eq!(assess(&good, &policy, &denied, false).verdict, OutsideVerdict::Refused);
-        assert!(read_outside(&good, 1024, None, &denied).await.is_err());
+        assert!(read_outside(&good, 1024, None, &denied, None).await.is_err());
 
         // Even with folder grant on allowed_dir, a .env file or a link to .ssh fails on open_verified / read_outside.
         let granted = access(&policy, &[&allowed_dir], &[]);
-        assert!(read_outside(&allowed_dir.join(".env"), 1024, None, &granted).await.is_err());
+        assert!(read_outside(&allowed_dir.join(".env"), 1024, None, &granted, None).await.is_err());
         let link = allowed_dir.join("keys");
         #[cfg(windows)]
         junction::create(&secret_dir, &link).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&secret_dir, &link).unwrap();
-        assert!(read_outside(&link.join("id_ed25519"), 1024, None, &granted).await.is_err());
+        assert!(read_outside(&link.join("id_ed25519"), 1024, None, &granted, None).await.is_err());
 
         // Un-anchored OnceFiles handle open rejects symlink/junction redirection (cannot re-canonicalize to secret/data_dir).
         std::fs::create_dir_all(&policy.data_dir).unwrap();

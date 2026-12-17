@@ -1,5 +1,8 @@
 // Koko on GPUIX: the desktop client's look, painted by Zed's GPUI instead of
 // a web view. Run with `pnpm dev` (hot reload) or `pnpm start`.
+// A whitespace-only Windows `TMP` is pointed at a validated custom `TEMP` before anything reads
+// the temp folder (`platform/tempEnv.ts`); every other shape is left exactly as found.
+import './platform/tempEnv.ts'
 // A pending factory reset erases Koko's folders before anything below opens them (`shell/factoryReset.ts`).
 import './shell/factoryReset.ts'
 // Must stay the first import: it picks the native module before @gpuix loads.
@@ -24,6 +27,7 @@ import { startPickHub } from './pick/hub.ts'
 import { getAccessibilityDisplay } from './platform/material.ts'
 import { resolveScope, type ThemeVariant } from './platform/translucency.ts'
 import { backingFor, installWindowMaterial, nativeBackground } from './shell/windowMaterial.ts'
+import { recordFirstInstall } from './platform/whatsNew.ts'
 import { startAppUpdateChecks } from './platform/update.ts'
 import { installFrameSource } from './native/frame.ts'
 import { handbackOnFocus, installFocusHandback } from './native/focusHandback.ts'
@@ -113,6 +117,7 @@ if (process.env.KOKO_GPUIX_SMOKE === '1') {
 // A cold local start begins its login-shell PATH lookup now, before the window is created, so it runs during
 // window setup instead of after it; the startup lock and authenticated probes still decide who launches (#530).
 prepareLocalDaemonStartup()
+recordFirstInstall()
 // Restore selection before the socket opens, so its content can hydrate while
 // the workspace modules and native window initialize.
 startSplitView()
@@ -139,6 +144,8 @@ const launchBacking = backingFor(launchMaterial, resolveScope(launchMaterial, ge
 startupMark('render-start')
 // Before `render`, so a throw from a timer or promise degrades to a toast instead of GPUIX's full-window error screen.
 installRuntimeSafetyNet()
+// The real window receives `onSelectionChange`, so treat initial window selection as empty until native reports one.
+noteWindowSelectionChange(false)
 render(
   <ThemeProvider>
     <Fonts>

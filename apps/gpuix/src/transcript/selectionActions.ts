@@ -12,7 +12,11 @@ import { focusThreadComposer } from '../composer/focus.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { openSaveToNote } from '../notes/store.ts'
-import { clearNativeSelection } from '../platform/os.ts'
+import { clearNativeSelection, nativeSelectedText } from '../platform/os.ts'
+import { editableHasFocus } from '../platform/editableFocus.ts'
+import { editorHasFocus } from '../dock/editorFocus.ts'
+import { terminalHasFocus } from '../terminal/focus.ts'
+import { cleanedBoundaryCopy } from './selectionCopy.ts'
 import { copyText } from './store.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { focusPane, getPaneState } from '../state.ts'
@@ -69,7 +73,18 @@ export function installSelectionKeys(): () => void {
   const off = addWindowKeyHandler((event) => {
     const menu = getMessageMenu()
     const selection = menu ? menuSelection(menu) : getQuoteSelection()
-    if (!selection) return false
+    if (!selection) {
+      // A read-only prose selection outside the transcript (the Markdown preview) records no
+      // quote selection, so its copy chord reaches the native copy with a following block's
+      // marker still attached. Copy the cleaned text instead, only when cleaning changes it;
+      // an editable, editor, or terminal selection is the user's own text and stays native.
+      if (menu || event.key !== 'c' || !isPrimaryChord(event.modifiers)) return false
+      if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
+      const cleaned = cleanedBoundaryCopy(nativeSelectedText())
+      if (!cleaned) return false
+      copyText(cleaned)
+      return true
+    }
     const side = commandChord('start-side-chat-from-selection')
     if (side && chordMatches(side, event) && hostLeaf(selection.paneId) === selection.paneId) {
       return sideChatFromSelection(selection, true)

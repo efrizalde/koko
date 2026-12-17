@@ -7,10 +7,10 @@ import { N } from '../nav/glyphs.ts'
 import { useTheme } from '../ui.tsx'
 import { SpinIcon } from './Spin.tsx'
 
-export function Spinner({ size = 24, color, spinning = true, testId, style }: { size?: number; color?: string; spinning?: boolean; testId?: string; style?: StyleDesc }) {
+export function Spinner({ size = 24, color, spinning = true, testId, style, label = 'Loading' }: { size?: number; color?: string; spinning?: boolean; testId?: string; style?: StyleDesc; label?: string }) {
   const t = useTheme()
   return (
-    <div role="status" aria-label="Loading" style={{ display: 'flex', flexShrink: 0, width: size, height: size, pointerEvents: 'none', ...style }}>
+    <div role="status" aria-label={label} style={{ display: 'flex', flexShrink: 0, width: size, height: size, pointerEvents: 'none', ...style }}>
       <SpinIcon source={N.loader} size={size} color={color ?? t.text} spinning={spinning} testId={testId} />
     </div>
   )

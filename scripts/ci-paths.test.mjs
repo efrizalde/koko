@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { affectedJobs, selectJobs, versionOnlyPush, withoutWorkspaceVersion, workspaceVersion } from './ci-paths.mjs'
 
-const all = { macos: true, rust: true, release: true, gpuix: true }
-const none = { macos: false, rust: false, release: false, gpuix: false }
+const all = { macos: true, rust: true, release: true, gpuix: true, mobile: true }
+const none = { macos: false, rust: false, release: false, gpuix: false, mobile: false }
 const manifest = version => `[workspace]\nmembers = []\n[workspace.package]\nversion = "${version}"\nedition = "2024"\n[workspace.dependencies]\n`
 
 test('ordinary changes run only affected jobs, including cache inputs', () => {
@@ -18,6 +18,7 @@ test('ordinary changes run only affected jobs, including cache inputs', () => {
     assert.deepEqual(affectedJobs(['apps/gpuix/' + path]), { ...none, gpuix: true, macos: true })
   }
   assert.deepEqual(affectedJobs(['apps/gpuix/src/App.tsx']), { ...none, gpuix: true })
+  assert.deepEqual(affectedJobs(['apps/mobile/app/index.tsx']), { ...none, mobile: true })
   assert.deepEqual(affectedJobs(['packages/koko-client/src/types.ts']), { ...none, gpuix: true })
   assert.deepEqual(affectedJobs(['Cargo.lock', '.cargo/config.toml']), { ...none, rust: true })
   // The test jobs read nextest's profiles and run the flaky-test reporter.

@@ -115,6 +115,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     samples: entry.samples,
                 })
                 .collect(),
+            pumps: state.orchestrator.pump_health_diagnostics().await,
         }),
         DiagnosticsClear::NAME => {
             koko_drivers::diagnostics::clear_unrecognized();
@@ -1986,17 +1987,30 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: FilesReadParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::read_file(std::path::Path::new(&project.path), &p.path, p.max_bytes, p.if_version.as_deref())
-                .await
-                .map_err(bad)?)
+            ok(crate::files::read_file_as(
+                std::path::Path::new(&project.path),
+                &p.path,
+                p.max_bytes,
+                p.if_version.as_deref(),
+                p.encoding.as_deref(),
+            )
+            .await
+            .map_err(bad)?)
         }
         FilesWrite::NAME => {
             let p: FilesWriteParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::write_file(std::path::Path::new(&project.path), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_file_as(
+                std::path::Path::new(&project.path),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         _ => {
             *slot = Some(params);
@@ -2028,13 +2042,14 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: ThreadFileReadParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
             let outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
-            ok(crate::files::read_thread_file(
+            ok(crate::files::read_thread_file_as(
                 &state.file_indexes,
                 std::path::Path::new(&thread.cwd),
                 &p.path,
                 p.max_bytes,
                 p.if_version.as_deref(),
                 &outside,
+                p.encoding.as_deref(),
             )
             .await
             .map_err(bad)?)
@@ -2053,9 +2068,16 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ThreadFileWrite::NAME => {
             let p: ThreadFileWriteParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(crate::files::write_thread_file(std::path::Path::new(&thread.cwd), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_thread_file_as(
+                std::path::Path::new(&thread.cwd),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         ThreadFilesResolve::NAME => {
             let p: ThreadFilesResolveParams = parse(params)?;
@@ -2217,63 +2239,32 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         SkillsList::NAME => {
             let p: SkillsListParams = parse(params)?;
-            require_project(&ctx.principal, p.project_id)?;
-            // A machine that has never had a free chat has no free-chat project yet; a new free chat's `/` list still needs one.
-            let project = match state.store.project_get(p.project_id).map_err(internal)? {
-                Some(project) => project,
-                None if is_free_chat_project(p.project_id) => state.orchestrator.ensure_free_chat_project().map_err(internal)?,
-                None => return Err(RpcError::not_found("project")),
-            };
-            let cwd = std::path::Path::new(&project.path);
-            let settings = state.settings.get();
-            let mut provider_settings = settings.providers.get(&p.provider).cloned().unwrap_or_default();
-            crate::provider_assets::prepare(&provider_settings, p.provider).map_err(bad)?;
-            if p.provider == ProviderKind::Omp
-                && let Some(profile) = provider_settings.project_profiles.get(&project.path).cloned()
-            {
-                provider_settings.env.insert("OMP_PROFILE".into(), profile);
-            }
-            let instance = crate::provider_accounts::resolve(&provider_settings, cwd.to_str(), p.instance.as_deref());
-            provider_settings.env = crate::provider_accounts::environment(&provider_settings, p.provider, &instance).map_err(bad)?;
-            let binary = provider_settings.binary.as_ref().map(std::path::PathBuf::from);
-            let skills = match p.provider {
-                ProviderKind::ClaudeCode => {
-                    let mut skills = crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?;
-                    let context = koko_drivers::ProbeContext {
-                        binary: binary.clone(),
-                        cwd: Some(cwd.to_path_buf()),
-                        env: provider_settings.env.clone(),
-                    };
-                    if let Ok(roots) = koko_drivers::claude_integrations::skill_roots(&context).await {
-                        skills.extend(crate::skills::plugin_skills(roots).await.map_err(internal)?);
-                    }
-                    skills
-                }
-                ProviderKind::Codex => match koko_drivers::codex::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
-                    Some(skills) => skills,
-                    None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
-                },
-                ProviderKind::Opencode => {
-                    match koko_drivers::opencode::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
+            ok(SkillsListResult { skills: list_skills(state, &ctx.principal, p).await? })
+        }
+        SkillsRead::NAME => {
+            let p: SkillsReadParams = parse(params)?;
+            // Only a skill Koko lists opens: the project's, for its agent, or one in a user skill folder.
+            let skills = match p.project_id {
+                Some(project_id) => {
+                    let provider =
+                        p.provider.ok_or_else(|| RpcError::invalid_params("A project's skill is read with its agent (provider)."))?;
+                    require_project(&ctx.principal, project_id)?;
+                    match crate::skill_read::cached_listing(&skill_listing_key(project_id, provider, p.instance.as_deref())) {
                         Some(skills) => skills,
-                        None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+                        None => {
+                            let params =
+                                SkillsListParams { instance: p.instance.clone(), project_id, provider, include_other_agents: true };
+                            list_skills(state, &ctx.principal, params).await?
+                        }
                     }
                 }
-                _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+                None if ctx.principal.allowed_projects.is_some() => return Err(RpcError::forbidden("project access restricted")),
+                None => crate::skills::list_homes(state.skill_homes.resolve()).await.map_err(internal)?,
             };
-            // One plugin skill that is also installed standalone, with the same contents, is one row.
-            let mut skills = tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)?;
-            if p.include_other_agents {
-                // What the selected agent reads itself is already listed; the rest of the homes are "other agents".
-                let homes = state.skill_homes.resolve().into_iter().filter(|(home, _)| !home.readers().contains(&p.provider)).collect();
-                let own: std::collections::HashSet<String> = skills.iter().map(|skill| skill.name.to_ascii_lowercase()).collect();
-                let others = crate::skills::list_homes(homes).await.map_err(internal)?;
-                skills.extend(others.into_iter().filter(|skill| !own.contains(&skill.name.to_ascii_lowercase())));
-            }
-            if state.orchestrator.computer().offered_to(p.provider) {
-                skills.insert(0, crate::computer::ComputerUse::mention_skill());
-            }
-            ok(SkillsListResult { skills })
+            let requested = p.path.clone();
+            let found = tokio::task::spawn_blocking(move || crate::skill_read::find(&skills, &requested)).await.map_err(internal)?;
+            let Some((skill, file)) = found else { return Err(RpcError::not_found("skill")) };
+            ok(crate::skill_read::read(skill, &file, p.file.as_deref(), p.max_bytes).await.map_err(bad)?)
         }
         GitStatusMethod::NAME => {
             let p: GitStatusParams = parse(params)?;
@@ -2294,6 +2285,82 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             Err(RpcError::method_not_found(method))
         }
     }
+}
+
+/// `skills.read`'s cache key for one project's listing for one agent account.
+fn skill_listing_key(project_id: ProjectId, provider: ProviderKind, instance: Option<&str>) -> String {
+    format!("{project_id}|{provider:?}|{}", instance.unwrap_or(""))
+}
+
+/// One project's skills for one agent (`skills.list`). A listing that takes in other agents' folders is kept briefly for
+/// `skills.read`, so a skill page opened from a chip that just listed them does not run the agent's discovery again.
+async fn list_skills(state: &AppState, principal: &crate::auth::Principal, p: SkillsListParams) -> Result<Vec<SkillInfo>, RpcError> {
+    let key = skill_listing_key(p.project_id, p.provider, p.instance.as_deref());
+    let keep = p.include_other_agents;
+    let skills = list_skills_uncached(state, principal, p).await?;
+    if keep {
+        crate::skill_read::keep_listing(key, &skills);
+    }
+    Ok(skills)
+}
+
+async fn list_skills_uncached(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    p: SkillsListParams,
+) -> Result<Vec<SkillInfo>, RpcError> {
+    require_project(principal, p.project_id)?;
+    // A machine that has never had a free chat has no free-chat project yet; a new free chat's `/` list still needs one.
+    let project = match state.store.project_get(p.project_id).map_err(internal)? {
+        Some(project) => project,
+        None if is_free_chat_project(p.project_id) => state.orchestrator.ensure_free_chat_project().map_err(internal)?,
+        None => return Err(RpcError::not_found("project")),
+    };
+    let cwd = std::path::Path::new(&project.path);
+    let settings = state.settings.get();
+    let mut provider_settings = settings.providers.get(&p.provider).cloned().unwrap_or_default();
+    crate::provider_assets::prepare(&provider_settings, p.provider).map_err(bad)?;
+    if p.provider == ProviderKind::Omp
+        && let Some(profile) = provider_settings.project_profiles.get(&project.path).cloned()
+    {
+        provider_settings.env.insert("OMP_PROFILE".into(), profile);
+    }
+    let instance = crate::provider_accounts::resolve(&provider_settings, cwd.to_str(), p.instance.as_deref());
+    provider_settings.env = crate::provider_accounts::environment(&provider_settings, p.provider, &instance).map_err(bad)?;
+    let binary = provider_settings.binary.as_ref().map(std::path::PathBuf::from);
+    let skills = match p.provider {
+        ProviderKind::ClaudeCode => {
+            let mut skills = crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?;
+            let context =
+                koko_drivers::ProbeContext { binary: binary.clone(), cwd: Some(cwd.to_path_buf()), env: provider_settings.env.clone() };
+            if let Ok(roots) = koko_drivers::claude_integrations::skill_roots(&context).await {
+                skills.extend(crate::skills::plugin_skills(roots).await.map_err(internal)?);
+            }
+            skills
+        }
+        ProviderKind::Codex => match koko_drivers::codex::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
+            Some(skills) => skills,
+            None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+        },
+        ProviderKind::Opencode => match koko_drivers::opencode::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
+            Some(skills) => skills,
+            None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+        },
+        _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+    };
+    // One plugin skill that is also installed standalone, with the same contents, is one row.
+    let mut skills = tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)?;
+    if p.include_other_agents {
+        // What the selected agent reads itself is already listed; the rest of the homes are "other agents".
+        let homes = state.skill_homes.resolve().into_iter().filter(|(home, _)| !home.readers().contains(&p.provider)).collect();
+        let own: std::collections::HashSet<String> = skills.iter().map(|skill| skill.name.to_ascii_lowercase()).collect();
+        let others = crate::skills::list_homes(homes).await.map_err(internal)?;
+        skills.extend(others.into_iter().filter(|skill| !own.contains(&skill.name.to_ascii_lowercase())));
+    }
+    if state.orchestrator.computer().offered_to(p.provider) {
+        skills.insert(0, crate::computer::ComputerUse::mention_skill());
+    }
+    Ok(skills)
 }
 
 async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, slot: &mut Option<Value>) -> Result<Value, RpcError> {
@@ -3176,13 +3243,43 @@ fn provider_err(e: anyhow::Error) -> RpcError {
 }
 
 pub(crate) fn hostname() -> String {
+    // Windows applies computer renames on reboot. Avoid spawning hostname.exe on every heartbeat.
+    #[cfg(windows)]
+    {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        cached_hostname(&NAME, read_hostname)
+    }
+    #[cfg(not(windows))]
+    read_hostname().unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(any(windows, test))]
+fn cached_hostname(cache: &std::sync::OnceLock<String>, read: impl FnOnce() -> Option<String>) -> String {
+    if let Some(name) = cache.get() {
+        return name.clone();
+    }
+    match read() {
+        Some(name) => cache.get_or_init(|| name).clone(),
+        None => "unknown".into(),
+    }
+}
+
+#[test]
+fn hostname_retries_failures_and_reuses_success() {
+    let cache = std::sync::OnceLock::new();
+    assert_eq!(cached_hostname(&cache, || None), "unknown");
+    assert_eq!(cached_hostname(&cache, || Some("desktop".into())), "desktop");
+    assert_eq!(cached_hostname(&cache, || panic!("unexpected hostname subprocess")), "desktop");
+}
+
+fn read_hostname() -> Option<String> {
     std::process::Command::new("hostname")
         .no_window()
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
 }
 
 type PendingKinds = std::collections::HashMap<ThreadId, PendingRequestKind>;

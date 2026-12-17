@@ -17,6 +17,24 @@ export function terminalInputText(text: string): string {
   return text.endsWith('\n') ? text : `${text}\n`
 }
 
+/** ANSI escape sequences (CSI, OSC, and two-character escapes) a model reply may carry. */
+const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[@-Z\\-_])/g
+
+/**
+ * A suggested command safe to type at a prompt without running it (#104): one
+ * editable line, or null when there is nothing safe to insert. Multi-line text
+ * is refused rather than joined (joining would silently change what the lines
+ * mean, and a raw newline at a prompt runs), escape and control characters are
+ * stripped so model output cannot drive the terminal, and no trailing newline
+ * is ever added: the person reviews, edits, and presses Enter themselves.
+ */
+export function suggestedCommandText(text: string): string | null {
+  const line = text.replace(/\r\n|\r/g, '\n').replace(/\n+$/, '')
+  if (!line.trim() || line.includes('\n')) return null
+  const clean = line.replace(ANSI_ESCAPE, '').replace(/\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim()
+  return clean || null
+}
+
 /** More than one command line (a trailing newline alone does not make a block multi-line). */
 export function isMultiLineCommand(text: string): boolean {
   return text.replace(/\n+$/, '').includes('\n')
