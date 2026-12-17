@@ -99,6 +99,7 @@ async fn unknown_acp_frames_are_captured_and_the_turn_is_unaffected() {
         binary: Some(binary),
         env: Default::default(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;
