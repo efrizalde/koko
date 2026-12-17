@@ -42,6 +42,11 @@ test('a converted paste leaves an inline chip at its place and restores the text
   expect(placed.text).toBe('before @pasted1 after')
   expect(placed.edit).toEqual({ at: 7, replacement: '@pasted1', token: '@pasted1' })
   expect(restorePastedText(placed.text, paste, placed.edit)).toBe(next)
+  // A paste at the end carries a trailing space so the caret leaves the `@` query.
+  const atEnd = withPasteToken(big, scan('', big)!, '@pasted1')
+  expect(atEnd.text).toBe('@pasted1 ')
+  expect(atEnd.edit.replacement).toBe('@pasted1 ')
+  expect(restorePastedText(atEnd.text, scan('', big)!, atEnd.edit)).toBe(big)
   // Beside words with no spaces, the chip keeps boundaries of its own.
   const joined = withPasteToken(`foo${big}bar`, scan('foobar', `foo${big}bar`)!, '@pasted2')
   expect(joined.text).toBe('foo @pasted2 bar')

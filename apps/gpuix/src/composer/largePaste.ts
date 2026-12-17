@@ -55,7 +55,9 @@ export interface PasteTokenEdit {
 export function withPasteToken(next: string, paste: LargePaste, token: string): { text: string; edit: PasteTokenEdit } {
   const before = next.slice(0, paste.start), after = next.slice(paste.end)
   const lead = before && !/[\s([{"'“‘]/.test(before[before.length - 1]!) ? ' ' : ''
-  const trail = after && !/[\s,.;:!?)\]}"'”’]/.test(after[0]!) ? ' ' : ''
+  // A trailing space, as a picked chip has (an existing one is taken over): the caret stays
+  // after it and `@pastedN` never reads as an open `@` query over the composer.
+  const trail = /^\s/.test(after) ? '' : ' '
   const replacement = `${lead}${token}${trail}`
   return { text: `${before}${replacement}${after}`, edit: { at: before.length, replacement, token } }
 }
