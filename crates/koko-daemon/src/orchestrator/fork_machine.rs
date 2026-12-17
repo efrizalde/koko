@@ -203,6 +203,7 @@ impl Orchestrator {
             origin: origin.clone(),
             source_title: thread.title.clone(),
             tags: thread.tags.clone(),
+            goal: self.inner.store.thread_goal(thread.id).ok().flatten(),
             handoff_note: handoff_note.clone(),
             title: params.title.clone().filter(|title| !title.trim().is_empty()),
             repo: repo_identity,
@@ -754,6 +755,7 @@ impl Orchestrator {
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         self.inner.store.thread_set_tags(thread.id, &thread.tags).map_err(internal)?;
         let event = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
+        self.adopt_thread_goal(thread.id, params.goal.clone()).map_err(internal)?;
         let thread = Thread { last_seq: event.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         if let Err(error) = self.fork_send_note(thread.id, message_id, message).await {

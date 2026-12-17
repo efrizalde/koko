@@ -12,6 +12,7 @@ import { ForkFromTurnDialog } from '../transcript/ForkFromTurnDialog.tsx'
 import { ProvisionSheet } from '../provision/ProvisionSheet.tsx'
 import { AddSecret } from './AddSecret.tsx'
 import { SnoozeDialog } from './Snooze.tsx'
+import { GoalDialog } from './Goal.tsx'
 
 export function WorkspaceDialogs() {
   const { dialog, instance } = useDialogInstance()
@@ -33,6 +34,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'crash') return <CrashOffer key={key('crash')} draft={dialog.draft} close={close} />
   if (dialog?.kind === 'secret') return <AddSecret key={key(`${dialog.threadId ?? ''}:${dialog.projectId ?? ''}`)} threadId={dialog.threadId} projectId={dialog.projectId} close={close} />
   if (dialog?.kind === 'snooze') return <SnoozeDialog key={key(dialog.threadId)} threadId={dialog.threadId} close={close} />
+  if (dialog?.kind === 'goal') return <GoalDialog key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'account') return <Account key={key(`${dialog.provider ?? ''}:${dialog.instance ?? ''}:${dialog.named ? 'named' : ''}:${dialog.items?.map((item) => item.id).join(',') ?? ''}`)} close={close} provider={dialog.provider} instance={dialog.instance} named={dialog.named} items={dialog.items} />
   return null
 }

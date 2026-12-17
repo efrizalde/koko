@@ -6,6 +6,7 @@
 mod broker;
 mod command_history;
 mod find;
+mod goal;
 mod groups;
 mod mcp_app_context;
 mod mcp_gateway;
@@ -263,6 +264,9 @@ fn append_event_in_transaction(
         }
         EventPayload::MessagePinUpdated { message_id, pinned, pin } => {
             pins::apply_pin_event(c, thread_id, *message_id, *pinned, pin.as_ref())?;
+        }
+        EventPayload::ThreadGoalUpdated { goal } => {
+            goal::apply_goal_event(c, thread_id, goal.as_ref())?;
         }
         _ => {}
     }

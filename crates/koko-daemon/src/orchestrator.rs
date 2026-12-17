@@ -43,6 +43,7 @@ mod federated_tools;
 pub(crate) mod fork_machine;
 mod fork_turn;
 mod free_chat;
+mod goal;
 pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
@@ -5022,6 +5023,20 @@ impl Orchestrator {
                     // provider's copy only; the transcript keeps the
                     // person's own words, and `turn_started` records the mode.
                     let provider_message = match self.turn_interaction_mode(turn_id, &thread).instruction() {
+                        Some(instruction) => lead::with_brief_update(&provider_message, instruction),
+                        None => provider_message,
+                    };
+                    // The thread's persistent goal (#114) rides in front of
+                    // every turn while active, for every harness, read fresh
+                    // from the store so compaction, a harness switch and a
+                    // restart all keep it. Provider copy only: the
+                    // transcript keeps the person's own words, and a paused
+                    // goal is withheld until resumed.
+                    let goal_instruction = self.thread_goal_instruction(thread.id).unwrap_or_else(|error| {
+                        tracing::warn!(thread_id = %thread.id, %error, "could not read the thread goal");
+                        None
+                    });
+                    let provider_message = match &goal_instruction {
                         Some(instruction) => lead::with_brief_update(&provider_message, instruction),
                         None => provider_message,
                     };
@@ -16054,6 +16069,7 @@ for line in sys.stdin:
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");
     include!("orchestrator/interaction_mode_tests.rs");
+    include!("orchestrator/goal_tests.rs");
     include!("orchestrator/groups_tests.rs");
     include!("orchestrator/project_map_tests.rs");
     include!("orchestrator/rotation_tests.rs");
