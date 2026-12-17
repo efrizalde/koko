@@ -13,7 +13,7 @@ import {
   type ThreadId,
   type ThreadsWorkspaceProgress,
 } from '../../../../packages/koko-client/src/types.ts'
-import { getState, localClient, projectClient, refreshLists, requireProjectClient, set } from '../state.ts'
+import { getState, localClient, noteConfirmedProject, projectClient, refreshLists, requireProjectClient, set } from '../state.ts'
 import { useNav } from '../nav/store.ts'
 
 /** Group projects need daemon 0.15.0 (L3 spec §0). `KOKO_GROUPS=1` forces them on for fixtures and pre-release daemons. */
@@ -90,6 +90,7 @@ export async function updateGroup(projectId: ProjectId, patch: { members?: strin
   const client = requireProjectClient(projectId)
   const project = await client.call('projects.update', { project_id: projectId, ...patch })
   if (sameOwner(projectId, client)) {
+    noteConfirmedProject(project)
     set({ projects: getState().projects.map((p) => (p.id === project.id ? project : p)) })
     if (patch.members) void loadMemberStatus(projectId, true)
     void refreshLists()

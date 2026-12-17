@@ -92,6 +92,7 @@ export default function MachineDetail() {
             label={`${connection.record.name}, ${status}`}
           />
           {connection.info?.version ? <ListRow title="Koko" value={connection.info.version} /> : null}
+          {!live && connection.attempts ? <ListRow title="Failed attempts" value={String(connection.attempts)} /> : null}
         </Section>
         {rows.length ? (
           <Section title="Specs">

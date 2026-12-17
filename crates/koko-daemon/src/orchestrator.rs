@@ -643,6 +643,9 @@ struct Inner {
     /// taken once the turn has ended, lands before the next turn's "before"
     /// and before a revert.
     checkpoint_locks: std::sync::Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// One answer at a time per approval card, so two surfaces answering
+    /// at once settle it exactly once (`respond_approval_as`).
+    approval_locks: std::sync::Mutex<HashMap<ApprovalId, Arc<Mutex<()>>>>,
     workspace_ops: Mutex<()>,
     question_answers: Mutex<()>,
     lead_commands: Mutex<()>,
@@ -876,6 +879,15 @@ struct DaemonApproval {
     /// The operation that used this card's one-time answer. Only a retry of that
     /// operation may reuse the card; any other call with the same key opens a new one.
     consumed_by: Option<Uuid>,
+}
+
+/// How an answer to a request landed. Two surfaces can answer the same
+/// card at nearly the same time: exactly one settles it, and the other is
+/// told it was already settled, with nothing changed by its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalOutcome {
+    Settled,
+    AlreadySettled,
 }
 
 /// How a daemon-owned approval card was answered.
@@ -1626,8 +1638,8 @@ fn instructions_key(session_id: &str) -> String {
 }
 
 /// Harnesses that reply by themselves after a turn settled (Claude's background tasks, Antigravity's
-/// backgrounded commands on ACP): that reply reopens the settled turn (`TurnResumed`) instead of
-/// arriving with no turn.
+/// backgrounded commands on ACP): that reply reopens the settled turn (`TurnResumed`) as its own
+/// response segment instead of arriving with no turn or folding into the settled response.
 /// The thread's turns in the order they started, from the event log.
 fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
     let mut order = Vec::new();
@@ -1709,10 +1721,9 @@ struct ActiveTurn {
     /// clients never have to guess which assistant row is the final answer.
     terminal_message_id: Option<MessageId>,
     completed: bool,
-    /// Claude Code may emit a successful foreground `result` while native
-    /// background tasks are still active, then resume the root assistant from
-    /// an internal task notification. Hold that provisional result so the
-    /// continuation remains part of this turn and retains stable message ids.
+    /// Cumulative accounting of a settled response whose background tasks may
+    /// still report: the continuation reopens this turn as its own segment
+    /// and retains stable message ids, while usage and cost keep summing.
     pending_completion: Option<PendingTurnCompletion>,
     /// A Koko-internal turn (the rotation handoff): its output is collected
     /// here and never persisted, and clients never see the turn.
@@ -1812,6 +1823,7 @@ impl Orchestrator {
                 commands: std::sync::Mutex::new(()),
                 session_admission: Mutex::new(HashMap::new()),
                 checkpoint_locks: std::sync::Mutex::new(HashMap::new()),
+                approval_locks: std::sync::Mutex::new(HashMap::new()),
                 workspace_ops: Mutex::new(()),
                 question_answers: Mutex::new(()),
                 lead_commands: Mutex::new(()),
@@ -2236,8 +2248,9 @@ impl Orchestrator {
             });
             for a in self.inner.store.approvals_pending(Some(t.id))? {
                 let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
-                self.inner.store.approval_resolve(a.id, &decision)?;
-                self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
+                if self.inner.store.approval_resolve(a.id, &decision)? {
+                    self.emit(t.id, Some(a.turn_id), EventPayload::ApprovalResolved { approval_id: a.id, decision, answered_by: None })?;
+                }
             }
             // A restart is not the agent's failure: end the turn as interrupted and
             // leave the thread idle so its queue keeps draining. A schedule run cut off this way
@@ -3354,13 +3367,19 @@ impl Orchestrator {
         }
         // Machines this thread ran tools on archive their inbound threads for it.
         self.archive_forwarded(thread_id);
-        self.close_retained_sessions(thread_id).await?;
+        let retained = self.close_retained_sessions(thread_id).await;
         if let Some(live) = self.inner.sessions.lock().await.remove(&thread_id) {
             live.mark_released();
             self.revoke_native_session(&live);
             let _ = live.session.close().await;
         }
-        Ok(())
+        // Archiving is terminal for the session: a request nobody can answer
+        // any more must stop counting as needing attention on every watcher,
+        // subscribed or not, instead of resurrecting the archived thread in
+        // activity lists. Released after the close so a denial cannot let
+        // the agent carry on in a session that is going away.
+        self.release_pending_requests(thread_id, "thread archived").await?;
+        retained
     }
 
     pub async fn send(&self, thread_id: ThreadId, message: UserMessage) -> Result<(TurnId, MessageId)> {
@@ -5210,7 +5229,22 @@ impl Orchestrator {
         if self.stop_login_recovery(thread_id).await {
             return Ok(());
         }
-        let live = self.inner.sessions.lock().await.get(&thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
+        let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else {
+            // The session is already gone (closed or killed elsewhere) but a
+            // request it raised still counts as needing attention. Nobody can
+            // answer it without a session, so Stop releases it at once and
+            // the thread rests idle instead of waiting forever.
+            if self.release_pending_requests(thread_id, "turn ended").await? > 0 {
+                if let Some(mut thread) = self.inner.store.thread_get(thread_id)?
+                    && thread.status == ThreadStatus::AwaitingApproval
+                {
+                    thread.status = ThreadStatus::Idle;
+                    self.update_thread(thread)?;
+                }
+                return Ok(());
+            }
+            return Err(anyhow!("thread has no live session"));
+        };
         let response_id = live.turn.lock().await.as_ref().map(|turn| turn.response_id);
         // A failed turn registers its resend while it holds `live.turn`: one that did while Stop waited for
         // the lock has no turn left here, and ends through the resend instead.
@@ -5580,56 +5614,113 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub async fn respond_approval(&self, approval_id: ApprovalId, decision: ApprovalDecision) -> Result<()> {
+    pub async fn respond_approval(&self, approval_id: ApprovalId, decision: ApprovalDecision) -> Result<ApprovalOutcome> {
         self.respond_approval_as(approval_id, decision, None).await
+    }
+
+    /// The lock that serializes answers to one card. Entries no caller
+    /// holds are dropped, as with `checkpoint_lock`, so the map tracks
+    /// cards being answered rather than every card ever raised.
+    fn approval_lock(&self, approval_id: ApprovalId) -> Arc<Mutex<()>> {
+        let mut locks = self.inner.approval_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.retain(|id, lock| *id == approval_id || Arc::strong_count(lock) > 1);
+        locks.entry(approval_id).or_default().clone()
+    }
+
+    /// Whether a settler other than an answering surface has claimed this
+    /// card: a daemon card with its decision already set, or a card in
+    /// neither the daemon map nor the provider-pending map (claimed by a
+    /// withdrawal, a turn end, a timeout, or a daemon finish, each of
+    /// which records its decision next). A card a surface can see is
+    /// always in one of the two maps until a settler claims it.
+    async fn approval_claimed_elsewhere(&self, live: &LiveSession, approval_id: ApprovalId) -> bool {
+        {
+            let approvals = live.daemon_approvals.lock().await;
+            if let Some(entry) = approvals.get(&approval_id) {
+                return entry.decision.borrow().is_some();
+            }
+        }
+        !live.pending.lock().await.contains_key(&approval_id)
     }
 
     /// Answer a request. `answered_by` names a delegating agent answering for the user.
     /// A `koko_answers` response (normalized answers, attachments included) is turned
     /// into the harness's own response first.
+    ///
+    /// Answers to one card run one at a time under its lock, so concurrent
+    /// surfaces settle it exactly once: the first answer that lands is the
+    /// decision, and a later one changes nothing and reports
+    /// [`ApprovalOutcome::AlreadySettled`] rather than an error, whatever
+    /// decision it carried. An answer that fails to deliver settles
+    /// nothing, and the next surface may still answer.
     pub(super) async fn respond_approval_as(
         &self,
         approval_id: ApprovalId,
         decision: ApprovalDecision,
         answered_by: Option<RequestAnswerer>,
-    ) -> Result<()> {
+    ) -> Result<ApprovalOutcome> {
         if answered_by.is_none() {
             // A person answering cancels a running drain (#305).
             self.inner.drain.cancel_for_interaction();
         }
+        let _answering = self.approval_lock(approval_id).lock_owned().await;
         let (approval, resolved) = self.inner.store.approval_get(approval_id)?.ok_or_else(|| anyhow!("approval not found"))?;
         if resolved {
-            return Err(anyhow!("This request was already answered."));
+            return Ok(ApprovalOutcome::AlreadySettled);
         }
-        let decision = self.native_answer(&approval, decision)?;
-        approval.validate_decision(&decision).map_err(|message| anyhow!(message))?;
         let live =
             self.inner.sessions.lock().await.get(&approval.thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
-        // Release the map before touching other state; restoring the thread
-        // status reads it again.
-        let daemon_owned = {
+        if self.approval_claimed_elsewhere(&live, approval_id).await {
+            return Ok(ApprovalOutcome::AlreadySettled);
+        }
+        let decision = match self.native_answer(&approval, decision).and_then(|decision| {
+            approval.validate_decision(&decision).map_err(|message| anyhow!(message))?;
+            Ok(decision)
+        }) {
+            Ok(decision) => decision,
+            Err(error) => {
+                // Another settler claimed the card while this answer was
+                // being read: it is already settled, not an error.
+                let settled = self.inner.store.approval_get(approval_id)?.is_some_and(|(_, resolved)| resolved)
+                    || self.approval_claimed_elsewhere(&live, approval_id).await;
+                if settled {
+                    return Ok(ApprovalOutcome::AlreadySettled);
+                }
+                return Err(error);
+            }
+        };
+        // A daemon-owned card settles in the daemon: claim the recorded
+        // decision and hand it to the waiting tool under the same lock the
+        // daemon's own settlers claim through, so exactly one decision is
+        // ever recorded or delivered.
+        let daemon_settled = {
             let approvals = live.daemon_approvals.lock().await;
             match approvals.get(&approval_id) {
-                Some(entry) if entry.decision.borrow().is_some() => return Err(anyhow!("approval already resolved")),
+                Some(entry) if entry.decision.borrow().is_some() => return Ok(ApprovalOutcome::AlreadySettled),
                 Some(entry) => {
+                    if !self.inner.store.approval_resolve(approval_id, &decision)? {
+                        return Ok(ApprovalOutcome::AlreadySettled);
+                    }
                     entry.decision.send_replace(Some(decision.clone()));
                     true
                 }
                 None => false,
             }
         };
-        if daemon_owned {
+        if daemon_settled {
             live.touch();
-            self.inner.store.approval_resolve(approval_id, &decision)?;
             self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
             self.restore_running_after_approval(approval.thread_id, &live).await?;
             self.inbound_retire_if_idle(approval.thread_id).await;
-            return Ok(());
+            return Ok(ApprovalOutcome::Settled);
         }
         // Claim the card first: the flip below reads the active turn, and
         // holding `pending` across that would invert the event pump's lock
-        // order (turn, then pending). A failed delivery puts it back.
-        let request_id = live.pending.lock().await.remove(&approval_id).ok_or_else(|| anyhow!("approval no longer pending"))?;
+        // order (turn, then pending). A failed delivery puts it back. No
+        // pending entry means another settler claimed it first.
+        let Some(request_id) = live.pending.lock().await.remove(&approval_id) else {
+            return Ok(ApprovalOutcome::AlreadySettled);
+        };
         live.touch();
         // Approving the provider's own plan prompt inside the plan turn
         // that asked it leaves Plan before the answer is delivered, so the
@@ -5651,14 +5742,18 @@ impl Orchestrator {
             live.pending.lock().await.insert(approval_id, request_id);
             return Err(error.into());
         }
-        self.inner.store.approval_resolve(approval_id, &decision)?;
-        self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
+        // The recorded decision is claimed exactly once; only the settler
+        // that claims it announces the resolution.
+        let settled = self.inner.store.approval_resolve(approval_id, &decision)?;
+        if settled {
+            self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
+        }
         if let Some(flip) = &plan_flip {
             self.finish_plan_approval_flip(&approval, flip, &live).await?;
         }
         self.restore_running_after_approval(approval.thread_id, &live).await?;
         self.inbound_retire_if_idle(approval.thread_id).await;
-        Ok(())
+        Ok(if settled { ApprovalOutcome::Settled } else { ApprovalOutcome::AlreadySettled })
     }
 
     /// A plan approval in flight: what it changed, so a failed delivery
@@ -5951,11 +6046,16 @@ impl Orchestrator {
         if entry.decision.borrow().is_some() {
             return Ok(false);
         }
+        // Claim the recorded decision exactly once; only the settler that
+        // claims it announces the resolution. The waiting tool is told
+        // either way, so it never hangs on a card another settler closed.
+        let settled = self.inner.store.approval_resolve(card, &decision)?;
         entry.decision.send_replace(Some(decision.clone()));
-        self.inner.store.approval_resolve(card, &decision)?;
-        self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: card, decision, answered_by: None })?;
+        if settled {
+            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: card, decision, answered_by: None })?;
+        }
         self.restore_running_after_approval(thread_id, live).await?;
-        Ok(true)
+        Ok(settled)
     }
 
     /// Spend a card's one-time answer on `operation`. False when another
@@ -5972,6 +6072,50 @@ impl Orchestrator {
         })
     }
 
+    /// Release every request `thread_id` still waits on: the terminal-session
+    /// counterpart of answering one. Each card is denied with `reason`,
+    /// recorded resolved, and announced with `approval_resolved` so watchers
+    /// clear its needs-attention state at once whether or not they follow
+    /// the thread. A live session's waiters are woken with the same denial;
+    /// a card whose session is already gone is released from the store
+    /// alone. Returns how many requests were released. Call only once the
+    /// session is ending (archive, or a stop with no session left): a
+    /// request that is still answerable elsewhere must not be released.
+    async fn release_pending_requests(&self, thread_id: ThreadId, reason: &str) -> Result<usize> {
+        let waiting: Vec<ApprovalRequest> =
+            self.inner.store.approvals_pending(Some(thread_id))?.into_iter().filter(|approval| approval.thread_id == thread_id).collect();
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+        let mut released = 0;
+        for approval in waiting {
+            // Another path may have answered it while this release ran.
+            if self.inner.store.approval_get(approval.id)?.is_none_or(|(_, resolved)| resolved) {
+                continue;
+            }
+            let decision = ApprovalDecision::Deny { reason: Some(reason.into()) };
+            if let Some(live) = &live {
+                if let Some(entry) = live.daemon_approvals.lock().await.remove(&approval.id)
+                    && entry.decision.borrow().is_none()
+                {
+                    entry.decision.send_replace(Some(decision.clone()));
+                }
+                if let Some(provider_id) = live.pending.lock().await.remove(&approval.id) {
+                    let _ = live.session.respond_permission(&provider_id, &decision).await;
+                }
+            }
+            self.inner.store.approval_resolve(approval.id, &decision)?;
+            self.emit(
+                thread_id,
+                Some(approval.turn_id),
+                EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+            )?;
+            released += 1;
+        }
+        Ok(released)
+    }
+
     async fn resolve_finished_requests(&self, thread_id: ThreadId, turn_id: TurnId, live: &LiveSession) -> Result<()> {
         let finished: Vec<(ApprovalId, DaemonApproval)> = {
             let mut approvals = live.daemon_approvals.lock().await;
@@ -5983,9 +6127,11 @@ impl Orchestrator {
                 continue;
             }
             let decision = ApprovalDecision::Deny { reason: Some("turn ended".into()) };
+            let settled = self.inner.store.approval_resolve(id, &decision)?;
             entry.decision.send_replace(Some(decision.clone()));
-            self.inner.store.approval_resolve(id, &decision)?;
-            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            if settled {
+                self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            }
         }
         let mut pending = live.pending.lock().await;
         let ids = pending.keys().copied().collect::<Vec<_>>();
@@ -5998,8 +6144,9 @@ impl Orchestrator {
             if let Some(provider_id) = pending.remove(&id) {
                 let _ = live.session.respond_permission(&provider_id, &decision).await;
             }
-            self.inner.store.approval_resolve(id, &decision)?;
-            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            if self.inner.store.approval_resolve(id, &decision)? {
+                self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: id, decision, answered_by: None })?;
+            }
         }
         Ok(())
     }
@@ -7988,13 +8135,22 @@ impl Orchestrator {
             }
         }
         let Some(ev) = self.subagent_take_event(thread_id, ev)? else { return Ok(()) };
+        // An update to the call that launched a background task is not a new
+        // root response: it must never reopen the settled turn that launched
+        // it. The report that follows starts the response instead.
+        let launching_call_update = match &ev {
+            DriverEvent::ToolStarted(call) if call.parent_id.is_none() => {
+                live.tasks.lock().await.values().any(|task| task.tool_call_id.as_deref() == Some(call.id.as_str()))
+            }
+            _ => false,
+        };
         let starts_response = match &ev {
             DriverEvent::ResponseStarted => true,
             DriverEvent::TextDelta { origin, .. }
             | DriverEvent::ThinkingDelta { origin, .. }
             | DriverEvent::MessageCompleted { origin, .. }
             | DriverEvent::ImageReceived { origin, .. } => origin.is_root(),
-            DriverEvent::ToolStarted(call) => call.parent_id.is_none(),
+            DriverEvent::ToolStarted(call) => call.parent_id.is_none() && !launching_call_update,
             _ => false,
         };
         let mut turn_guard = loop {
@@ -8016,6 +8172,13 @@ impl Orchestrator {
                     {
                         turn.completed = false;
                         turn.response_id = Uuid::now_v7();
+                        // This response's elapsed time counts from the report
+                        // that reopened it, never across the idle wait before
+                        // it. Usage and cost stay cumulative for accounting.
+                        turn.started = std::time::Instant::now();
+                        if let Some(pending) = turn.pending_completion.as_mut() {
+                            pending.duration_ms = 0;
+                        }
                         turn.messages.clear();
                         turn.active_messages.clear();
                         turn.terminal_message_id = None;
@@ -8036,6 +8199,9 @@ impl Orchestrator {
             }
             break guard;
         };
+        if launching_call_update && turn_guard.is_none() {
+            return Ok(());
+        }
         // A handoff turn keeps its text and drops everything a transcript would show.
         let internal = turn_guard.as_ref().is_some_and(|turn| turn.internal.is_some());
         let ev = if internal {
@@ -8357,12 +8523,13 @@ impl Orchestrator {
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
                         tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
                     }
-                    self.inner.store.approval_resolve(approval.id, &decision)?;
-                    self.emit(
-                        thread_id,
-                        Some(turn_id),
-                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
-                    )?;
+                    if self.inner.store.approval_resolve(approval.id, &decision)? {
+                        self.emit(
+                            thread_id,
+                            Some(turn_id),
+                            EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                        )?;
+                    }
                     return Ok(());
                 }
                 if !asks_user(&tool_name) && self.allows_without_asking(&thread)? {
@@ -8440,8 +8607,9 @@ impl Orchestrator {
                     pending.remove(&approval_id);
                     // Keep the true cause (a timeout nobody confirmed is not a decline).
                     let decision = ApprovalDecision::Deny { reason: Some(cause.unwrap_or_else(|| "withdrawn by provider".into())) };
-                    self.inner.store.approval_resolve(approval_id, &decision)?;
-                    self.emit(thread_id, turn_id, EventPayload::ApprovalResolved { approval_id, decision, answered_by: None })?;
+                    if self.inner.store.approval_resolve(approval_id, &decision)? {
+                        self.emit(thread_id, turn_id, EventPayload::ApprovalResolved { approval_id, decision, answered_by: None })?;
+                    }
                     if pending.is_empty()
                         && let Some(mut thread) = self.inner.store.thread_get(thread_id)?
                         && thread.status == ThreadStatus::AwaitingApproval
@@ -8458,35 +8626,12 @@ impl Orchestrator {
             DriverEvent::McpAppFound { .. } => {}
             DriverEvent::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, anchors } => {
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
-                let has_pending_tasks = if turn.provider == ProviderKind::ClaudeCode && stop_reason == StopReason::Completed {
-                    live.tasks.lock().await.values().any(|task| {
-                        task.origin_turn_id == turn.id
-                            && task.kind != RuntimeTaskKind::Monitor
-                            && !(task.kind == RuntimeTaskKind::Process && task.backgrounded)
-                            && task.status.is_active()
-                    })
-                } else {
-                    false
-                };
-                if has_pending_tasks {
-                    // The foreground result closes the current assistant
-                    // ordinal even though it does not yet settle the parent
-                    // turn. Claude's task-triggered continuation is a new
-                    // logical message and becomes the eventual terminal row.
-                    turn.active_messages.remove(&EventOrigin::Root);
-                    if let Some(pending) = turn.pending_completion.as_mut() {
-                        pending.merge(stop_reason, usage, cost_usd, duration_ms, anchors);
-                    } else {
-                        turn.pending_completion = Some(PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors });
-                    }
-                    tracing::debug!(
-                        thread_id = %thread_id,
-                        turn_id = %turn.id,
-                        "holding Claude's provisional result while background tasks finish"
-                    );
-                    return Ok(());
-                }
-
+                // A foreground result settles this response even while a
+                // background subagent it launched is still running, the same
+                // way a finished background command's turn settles. The
+                // subagent's report later reopens the turn as its own
+                // response segment; a report that lands while this turn is
+                // still working simply stays inside it.
                 let had_pending_completion = turn.pending_completion.is_some();
                 let mut completion = turn.pending_completion.take().unwrap_or(PendingTurnCompletion {
                     stop_reason,
@@ -8501,12 +8646,13 @@ impl Orchestrator {
                     completion.duration_ms =
                         if completion.duration_ms == 0 { turn.started.elapsed().as_millis() as u64 } else { completion.duration_ms };
                 } else {
-                    // A resumed Claude turn spans the foreground result, the
-                    // task wait, and the continuation. Present the wall time.
+                    // A resumed segment's duration was reset when the report
+                    // reopened it, so this is that response's own wall time,
+                    // excluding the idle wait before the report.
                     completion.duration_ms = completion.duration_ms.max(turn.started.elapsed().as_millis() as u64);
                 }
                 // Retain cumulative accounting when this settled turn is
-                // reopened by a process/monitor notification later.
+                // reopened by a background task's report later.
                 turn.pending_completion = Some(completion.clone());
                 let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors } = completion;
                 if (anchors.turn_id.is_some() || anchors.previous_end.is_some())
@@ -9674,8 +9820,8 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     use super::{
-        AGENT_UPDATE_FAILED_SUBJECT, AGENT_UPDATE_TIMED_OUT_SUBJECT, ActiveTurn, AgentUpdateRefused, LiveSession, Orchestrator,
-        SessionActivityTime, SteerTracker, generic_runtime_task, generic_runtime_task_for_provider, output_indicates_running,
+        AGENT_UPDATE_FAILED_SUBJECT, AGENT_UPDATE_TIMED_OUT_SUBJECT, ActiveTurn, AgentUpdateRefused, ApprovalOutcome, LiveSession,
+        Orchestrator, SessionActivityTime, SteerTracker, generic_runtime_task, generic_runtime_task_for_provider, output_indicates_running,
     };
     use crate::config::Paths;
     use crate::settings::SettingsStore;
@@ -10408,7 +10554,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_result_waits_for_background_agents_and_scopes_the_continuation() {
+    async fn claude_background_agent_report_opens_its_own_segment() {
         assert_claude_background_continuation(RuntimeTaskKind::Agent).await;
     }
 
@@ -10516,7 +10662,7 @@ mod tests {
             detail: None,
             provider_type: Some("local_agent".into()),
             parent_id: None,
-            tool_call_id: None,
+            tool_call_id: Some("launch-call".into()),
             provider_thread_id: None,
             model: None,
             effort: None,
@@ -10610,19 +10756,38 @@ mod tests {
             )
             .await
             .unwrap();
-        if kind == RuntimeTaskKind::Agent {
-            assert!(live.turn.lock().await.as_ref().is_some_and(|turn| turn.pending_completion.is_some()));
-            assert!(
-                !store
-                    .events_for_thread(thread.id)
-                    .unwrap()
-                    .iter()
-                    .any(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
-            );
-        } else {
-            assert!(live.turn.lock().await.is_none(), "background services and monitors may outlive the foreground request");
-            assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
-        }
+        // Every background kind settles the foreground response; the report
+        // later opens its own segment instead of folding into this one.
+        assert!(live.turn.lock().await.is_none(), "background work may outlive the foreground request");
+        assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        assert_eq!(
+            store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
+                .count(),
+            1
+        );
+        // An update to the launching call arriving before the report must
+        // never mark the settled turn as working again.
+        orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::ToolStarted(ToolCall { id: "launch-call".into(), name: "Agent".into(), input: json!({}), parent_id: None }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        assert!(
+            !store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnResumed | EventPayload::ToolCallStarted { .. })),
+            "a launching-call update neither resumes the turn nor duplicates the call"
+        );
 
         orchestrator
             .handle_driver_event(
@@ -10633,8 +10798,8 @@ mod tests {
             .await
             .unwrap();
         if kind == RuntimeTaskKind::Agent {
-            // A notification can start another wave of work. Each provisional
-            // result must keep the same parent busy without emitting an alert.
+            // A report can start another wave of work. Each wave is its own
+            // segment: it resumes, settles, and leaves the thread idle.
             for wave in 2..=3 {
                 orchestrator.handle_driver_event(thread.id, &live, DriverEvent::ResponseStarted).await.unwrap();
                 let task = DriverRuntimeTask {
@@ -10681,14 +10846,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Running);
-                assert!(
-                    !store
-                        .events_for_thread(thread.id)
-                        .unwrap()
-                        .iter()
-                        .any(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }))
-                );
+                assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
             }
         }
         orchestrator.handle_driver_event(thread.id, &live, DriverEvent::ResponseStarted).await.unwrap();
@@ -10696,7 +10854,7 @@ mod tests {
         assert!(!orchestrator.session_parked(thread.id, &live).await.unwrap());
         let resumed =
             store.events_for_thread(thread.id).unwrap().iter().filter(|event| matches!(event.payload, EventPayload::TurnResumed)).count();
-        assert_eq!(resumed, usize::from(kind != RuntimeTaskKind::Agent));
+        assert_eq!(resumed, if kind == RuntimeTaskKind::Agent { 3 } else { 1 });
         assert!(
             orchestrator.send(thread.id, UserMessage::text("continue?")).await.is_err(),
             "manual input must not replace a running continuation"
@@ -10775,19 +10933,27 @@ mod tests {
         let completed = events
             .iter()
             .filter_map(|event| match &event.payload {
-                EventPayload::TurnCompleted { usage, cost_usd, terminal_message_id, .. } => Some((usage, cost_usd, terminal_message_id)),
+                EventPayload::TurnCompleted { usage, cost_usd, duration_ms, terminal_message_id, .. } => {
+                    Some((usage, cost_usd, terminal_message_id, duration_ms))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(completed.len(), if kind == RuntimeTaskKind::Agent { 1 } else { 2 });
+        let segment_count = if kind == RuntimeTaskKind::Agent { 4 } else { 2 };
+        assert_eq!(completed.len(), segment_count);
         let completed = &completed[completed.len() - 1..];
         assert_eq!(completed[0].0.input_tokens, 4);
         assert_eq!(completed[0].0.output_tokens, 6);
         assert!((completed[0].1.unwrap_or_default() - 0.3).abs() < f64::EPSILON);
         assert_eq!(*completed[0].2, Some(message_ids[2]));
+        assert!(*completed[0].3 < 1_000, "the late segment's duration excludes the idle wait, got {}", completed[0].3);
         assert!(live.turn.lock().await.is_none());
         let projected = koko_store::project_transcript(&events);
-        assert_eq!(projected.iter().filter(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })).count(), 1);
+        assert_eq!(
+            projected.iter().filter(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })).count(),
+            segment_count,
+            "each segment keeps its own summary on reload"
+        );
         assert_eq!(projected.iter().filter(|entry| matches!(entry, TranscriptEntry::User { .. })).count(), 1);
         assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
 
@@ -11095,7 +11261,10 @@ mod tests {
                 .unwrap();
         assert_eq!(retry, ConsentAnswer::Session);
         assert_eq!(live.daemon_approvals.lock().await.len(), 1);
-        assert!(fixture.orchestrator.respond_approval(approval_id, ApprovalDecision::AllowOnce).await.is_err());
+        assert_eq!(
+            fixture.orchestrator.respond_approval(approval_id, ApprovalDecision::AllowOnce).await.unwrap(),
+            ApprovalOutcome::AlreadySettled
+        );
         fixture.orchestrator.resolve_finished_requests(thread.id, turn_id, &live).await.unwrap();
         assert!(live.daemon_approvals.lock().await.is_empty());
     }
@@ -12215,7 +12384,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupt_settles_a_provisional_result_after_tasks_stop() {
+    async fn interrupt_after_a_settled_segment_closes_background_work() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let (live, closes) = fixture.park(&thread, Instant::now()).await;
@@ -12244,32 +12413,28 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(live.turn.lock().await.as_ref().unwrap().pending_completion.is_some());
-        fixture
-            .orchestrator
-            .handle_driver_event(
-                thread.id,
-                &live,
-                DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate::status("tool:task-1", RuntimeTaskStatus::Stopped)),
-            )
-            .await
-            .unwrap();
-        assert!(live.tasks.lock().await.values().all(|task| task.status == RuntimeTaskStatus::Stopped));
-        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Running);
+        // The foreground segment settles with its accounting while the
+        // subagent keeps running in the background.
+        assert!(live.turn.lock().await.is_none());
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         fixture.orchestrator.interrupt_with_grace(thread.id, Duration::from_millis(50)).await.unwrap();
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
         let events = fixture.store.events_for_thread(thread.id).unwrap();
-        assert!(events.iter().any(|event| matches!(&event.payload,
-            EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: Some(cost), .. }
+        let terminal: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. }))
+            .collect();
+        assert_eq!(terminal.len(), 1, "exactly one end for the settled segment");
+        assert!(matches!(&terminal[0].payload,
+            EventPayload::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: Some(cost), .. }
             if usage.input_tokens == 42 && (*cost - 0.2).abs() < 1e-10
-        )));
+        ));
         let count = events.len();
         fixture.orchestrator.handle_driver_event(thread.id, &live, DriverEvent::ResponseStarted).await.unwrap();
         fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
         assert_eq!(fixture.store.events_for_thread(thread.id).unwrap().len(), count, "retired output cannot reopen the turn");
     }
-
     #[tokio::test]
     async fn explicit_runtime_task_resume_reactivates_a_completed_agent() {
         let fixture = Fixture::new();

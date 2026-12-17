@@ -1296,3 +1296,202 @@ async fn shutdown_deletes_every_http_session_without_stacking_silent_servers() {
         assert_eq!(deletes[0].headers.get("mcp-session-id").map(String::as_str), Some("session-abc"));
     }
 }
+
+/// A stdio server whose `hang` tool answers only once a release file appears, from another
+/// thread, so its input keeps being read meanwhile. It records the hanging request's id and
+/// every cancellation it receives.
+const HANGING_SERVER: &str = r#"
+import json, os, sys, threading, time
+lock = threading.Lock()
+def send(msg):
+    with lock:
+        sys.stdout.write(json.dumps(msg) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "notifications/cancelled":
+        with open(os.environ["CANCELLED"], "a") as f:
+            f.write(str(msg["params"]["requestId"]) + "\n")
+        continue
+    if "id" not in msg:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "hang", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "hang", "inputSchema": {"type": "object"}}, {"name": "echo", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call" and msg["params"]["name"] == "hang":
+        with open(os.environ["HANG_ID"], "w") as f:
+            f.write(str(msg["id"]))
+        def late(request_id=msg["id"]):
+            while not os.path.exists(os.environ["RELEASE"]):
+                time.sleep(0.01)
+            send({"jsonrpc": "2.0", "id": request_id, "result": {"content": [{"type": "text", "text": "too late"}]}})
+        threading.Thread(target=late, daemon=True).start()
+        continue
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": "echo"}]}
+    else:
+        result = {}
+    send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+"#;
+
+async fn wait_for_file(path: &Path) -> String {
+    for _ in 0..500 {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && !text.trim().is_empty()
+        {
+            return text.trim().to_owned();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{} never appeared", path.display());
+}
+
+#[tokio::test]
+async fn a_timed_out_stdio_call_cancels_and_frees_its_pending_entry() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let script = dir.path().join("hanging_server.py");
+    std::fs::write(&script, HANGING_SERVER).unwrap();
+    let cancelled = dir.path().join("cancelled");
+    let hang_id = dir.path().join("hang-id");
+    let release = dir.path().join("release");
+    let env = BTreeMap::from([
+        ("CANCELLED".to_owned(), cancelled.to_string_lossy().into_owned()),
+        ("HANG_ID".to_owned(), hang_id.to_string_lossy().into_owned()),
+        ("RELEASE".to_owned(), release.to_string_lossy().into_owned()),
+    ]);
+    let connection = client::Connection::open(
+        client::Endpoint::Stdio { program: python, args: vec![script.to_string_lossy().into_owned()], cwd: None, env },
+        std::time::Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(connection.pending_count(), 0);
+
+    // The caller stops waiting, as the gateway's call timeout does.
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}))).await;
+    assert!(timed_out.is_err(), "the hanging call answered");
+    assert_eq!(connection.pending_count(), 0, "the pending entry outlived the timeout");
+    let wanted = wait_for_file(&hang_id).await;
+    assert_eq!(wait_for_file(&cancelled).await, wanted, "the server was not told which request to cancel");
+
+    // The late answer is discarded quietly and the connection still works.
+    std::fs::write(&release, "").unwrap();
+    let echoed = tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}))).await.unwrap().unwrap();
+    assert_eq!(echoed["content"][0]["text"], "echo");
+    assert_eq!(connection.pending_count(), 0);
+    connection.close().await;
+}
+
+/// One recorded HTTP request: its JSON body and the session header it carried.
+type Recorded = std::sync::Arc<Mutex<Vec<(serde_json::Value, Option<String>)>>>;
+
+/// A Streamable HTTP server on loopback: `hang` holds its answer until released, everything
+/// else answers at once, and `initialize` hands out a session id.
+async fn http_server(release: std::sync::Arc<tokio::sync::Notify>) -> (String, Recorded) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let recorded: Recorded = Default::default();
+    let seen = recorded.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (seen, release) = (seen.clone(), release.clone());
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let (head, body) = loop {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some(split) = text.find("\r\n\r\n") {
+                        let length = text[..split]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if text.len() >= split + 4 + length {
+                            break (text[..split].to_owned(), text[split + 4..split + 4 + length].to_owned());
+                        }
+                    }
+                };
+                let session =
+                    head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("mcp-session-id:").map(|v| v.trim().to_owned()));
+                let message: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                seen.lock().unwrap().push((message.clone(), session));
+                let method = message["method"].as_str().unwrap_or_default();
+                let (status, extra, payload) = match method {
+                    "initialize" => (
+                        "200 OK",
+                        "mcp-session-id: session-1\r\n",
+                        json!({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web", "version": "1"}}})
+                            .to_string(),
+                    ),
+                    "tools/call" if message["params"]["name"] == "hang" => {
+                        release.notified().await;
+                        (
+                            "200 OK",
+                            "",
+                            json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "too late"}]}}).to_string(),
+                        )
+                    }
+                    "tools/call" => (
+                        "200 OK",
+                        "",
+                        json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "echo"}]}}).to_string(),
+                    ),
+                    _ => ("202 Accepted", "", String::new()),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (url, recorded)
+}
+
+#[tokio::test]
+async fn a_timed_out_http_call_posts_a_cancellation_with_the_session() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (url, recorded) = http_server(release.clone()).await;
+    let connection = client::Connection::open(client::Endpoint::Http { url, headers: BTreeMap::new() }, std::time::Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}))).await;
+    assert!(timed_out.is_err(), "the hanging call answered");
+
+    // The cancellation arrives as its own post, naming the hanging request, on the session.
+    let mut cancelled = None;
+    for _ in 0..500 {
+        {
+            let seen = recorded.lock().unwrap();
+            let hang_id = seen.iter().find(|(m, _)| m["params"]["name"] == "hang").map(|(m, _)| m["id"].clone());
+            if let Some(found) = seen.iter().find(|(m, _)| m["method"] == "notifications/cancelled") {
+                assert_eq!(Some(found.0["params"]["requestId"].clone()), hang_id, "the cancellation names another request");
+                assert_eq!(found.1.as_deref(), Some("session-1"), "the cancellation lost the session header");
+                cancelled = Some(());
+            }
+        }
+        if cancelled.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(cancelled.is_some(), "no cancellation was posted");
+
+    // The late answer goes nowhere and the connection still works; the call was not retried.
+    release.notify_waiters();
+    let echoed = tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}))).await.unwrap().unwrap();
+    assert_eq!(echoed["content"][0]["text"], "echo");
+    let hangs = recorded.lock().unwrap().iter().filter(|(m, _)| m["params"]["name"] == "hang").count();
+    assert_eq!(hangs, 1, "the timed-out call was sent again");
+}

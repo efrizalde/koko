@@ -152,6 +152,8 @@ let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 const changedThreads = new Set<string>();
 let activityTimer: ReturnType<typeof setTimeout> | undefined;
 let refreshPromise: Promise<void> | null = null;
+/** A refresh asked for during a read: that read may predate the change, so one follow-up runs after it. */
+let refreshAgain = false;
 let providerRefreshPromise: Promise<void> | null = null;
 const snapshots = new ThreadCache<ThreadState>();
 const empty = emptyThreadState();
@@ -1583,10 +1585,18 @@ async function moveComputer(env: Environment, url: string) {
  * Read the computer's lists again. With a machine id (a string: callers also
  * pass promise results here) read that other machine instead.
  */
-export async function refresh(machineId?: unknown) {
+export async function refresh(machineId?: unknown): Promise<void> {
   if (typeof machineId === "string" && hub && machineId !== hub.primaryMachineId) return hub.refreshMachine(machineId);
   if (!subscriptionReady) return;
-  if (refreshPromise) return refreshPromise;
+  if (refreshPromise) {
+    refreshAgain = true;
+    return refreshPromise.then(() => {
+      if (!refreshAgain) return;
+      refreshAgain = false;
+      return refresh();
+    });
+  }
+  refreshAgain = false;
   const epoch = generation;
   // Provider probing can start external processes; never gate the workspace on it.
   if (!providerRefreshPromise) {
@@ -2123,9 +2133,14 @@ export async function mutate<M extends MethodName>(
   method: M,
   params: ParamsOf<M>,
   machineId?: MachineId,
+  // Runs on the host's receipt, before the refresh: a confirmed archive or
+  // restore updates the startup cache at once (#909). A failed or cancelled
+  // write never reaches it.
+  onReceipt?: (result: ResultOf<M>) => void,
 ) {
   const target = machineId ?? hub?.routeFor(params);
   const result = await rpc(method, params, target);
+  onReceipt?.(result);
   // The machine that was written to reads its lists again, not only the computer the phone is at.
   await refresh(target);
   return result;

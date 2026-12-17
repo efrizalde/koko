@@ -81,7 +81,7 @@ import { commandOf, printedText } from '../../../../packages/koko-client/src/sig
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
-export const turnTimestamp = (group: TurnGroup) => group.user?.at ?? group.work[0]?.at ?? group.end?.at ?? ''
+export const turnTimestamp = (group: TurnGroup) => group.startedAt || group.user?.at || group.work[0]?.at || group.end?.at || ''
 
 /** Runtime tasks this turn launched, keyed by the tool call that started them. */
 function tasksOf(work: readonly Block[]): Map<string, RuntimeTask> {
@@ -230,7 +230,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     }
     return { agentBlocks, disclosureBlocks }
   }, [roots, tasksByToolCall, group.answer])
-  const [expanded, setExpanded] = useRowState(`work:${group.turnId}`, false)
+  const [expanded, setExpanded] = useRowState(`work:${group.key}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
   const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)
   useOpenForFind(foldFindInside, expanded, setExpanded)
@@ -286,7 +286,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {running && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-          <WorkingHeader since={group.user?.at ?? group.work[0]?.at ?? ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
+          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
           {roots.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <WorkRows compact blocks={roots} ctx={ctx} tone="bright" liveTextId={group.liveTextId} liveThinkingId={group.liveThinkingId} waiting={endsInRun} />
@@ -317,7 +317,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {foldVisible && (
             <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
               <div
-                testId={`worked-${group.turnId}`}
+                testId={`worked-${group.key}`}
                 role="button"
                 tabIndex={0}
                 aria-expanded={expanded || folding}
@@ -340,7 +340,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
                 </Label>
                 <Chevron open={expanded || folding} color={muted(t, 0.65)} />
               </div>
-              <Collapse instant={settled.disclosureBlocks.length >= 48} open={expanded || folding} testId={`worked-panel-${group.turnId}`}>
+              <Collapse instant={settled.disclosureBlocks.length >= 48} open={expanded || folding} testId={`worked-panel-${group.key}`}>
                 <div style={{ paddingTop: 2, marginLeft: 22 }}>
                   <TreeGroup {...GROUP_TREE} inset={2} gap={2} open={expanded || folding}>
                     <WorkRows compact blocks={settled.disclosureBlocks} ctx={ctx} />
@@ -426,7 +426,7 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   )
 }
 
-export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: { group: TurnGroup; threadId: ThreadId; isLast: boolean }) {
+export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast, lastOfTurn = true }: { group: TurnGroup; threadId: ThreadId; isLast: boolean; lastOfTurn?: boolean }) {
   const t = useTheme()
   const projectId = useApp(s => s.open.thread?.project_id)
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
@@ -436,12 +436,14 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
     if (!group.end) return
     for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && agentItemTool(block.call.name)?.write) void hydrateToolOutput(threadId, block)
   }, [threadId, group.work, group.end])
-  const diff = useTurnDiff(threadId, group.turnId, !!group.end)
+  // The edited-files card and fork act on the whole turn, so they show once,
+  // under its last segment, never repeated under a late report's segment.
+  const diff = useTurnDiff(threadId, group.turnId, !!group.end && lastOfTurn)
   // Regenerate (#252): the last settled turn can be re-asked as-is. A failed
   // turn keeps its own retry (`FailedTurn`); a rewound turn is history.
-  const canRegenerate = isLast && !!group.user && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
+  const canRegenerate = isLast && lastOfTurn && (!!group.user || group.continuation) && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
   // Fork from here (#277): any settled assistant turn still in the conversation.
-  const canFork = !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
+  const canFork = lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
           {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {group.end?.error && (

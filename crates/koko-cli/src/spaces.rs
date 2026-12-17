@@ -141,7 +141,7 @@ pub async fn run(client: &Client, cmd: SpacesCmd, json: bool) -> Result<()> {
                     .projects
                     .into_iter()
                     .find(|p| p.id == project)
-                    .ok_or_else(|| anyhow!("Project not found"))?;
+                    .ok_or_else(|| anyhow!("project id {project} matches no project"))?;
                 SpaceProject {
                     machine_id: owner,
                     project_id: project,

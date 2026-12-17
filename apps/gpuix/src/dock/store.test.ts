@@ -57,6 +57,28 @@ describe('dock layout and thread choices', () => {
     expect(after.tabs).toEqual([...before.tabs, 'file:project:third.ts'])
     expect(after.preview).toBe('file:project:third.ts')
   })
+  test('a kept open adds its own tab beside the preview, and reopening focuses instead of duplicating', async () => {
+    const [kept, refocused, promoted] = await isolated(`
+      const id = 'kept-open'; const states = [];
+      chooseTab(id, 'explorer')
+      openDockFile(id, 'file:project:first.pdf', true)
+      openDockFile(id, 'file:project:second.pdf')
+      states.push(getDock(id))
+      openDockFile(id, 'file:project:second.pdf')
+      states.push(getDock(id))
+      openDockFile(id, 'file:project:first.pdf')
+      states.push(getDock(id))
+      console.log(JSON.stringify(states));
+    `)
+    expect(kept.tabs).toEqual(['explorer', 'file:project:first.pdf', 'file:project:second.pdf'])
+    expect(kept.tab).toBe('file:project:second.pdf')
+    expect(kept.preview).toBe('file:project:first.pdf')
+    expect(refocused.tabs).toEqual(kept.tabs)
+    expect(refocused.preview).toBe('file:project:first.pdf')
+    expect(promoted.tabs).toEqual(kept.tabs)
+    expect(promoted.tab).toBe('file:project:first.pdf')
+    expect(promoted.preview).toBeUndefined()
+  })
   test('late side chat creation respects a tab switch, collapse or explicit close', async () => {
     const [switched, closed, reopened] = await isolated(`
       chooseTab('a', 'side'); chooseTab('a', 'agents')

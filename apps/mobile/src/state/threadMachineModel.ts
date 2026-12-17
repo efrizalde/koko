@@ -182,7 +182,7 @@ export const offersMachineMoves = (model: ThreadMachineModel | null, machineCoun
 /** The sentence under the thread title: "on satyamas" or "on satyamas · offline". Empty with one machine. */
 export function threadMachineLine(machineCount: number, machine: Pick<MachineSummary, "name" | "status" | "phase"> | undefined): string {
   if (machineCount < 2 || !machine) return "";
-  if (machine.phase === "reconnecting") return `on ${machine.name} · reconnecting`;
+  if (machine.phase === "reconnecting" && machine.status !== "paused" && machine.status !== "unpaired") return `on ${machine.name} · reconnecting`;
   return machineReachable(machine.status) || machine.phase === "settling" ? `on ${machine.name}` : `on ${machine.name} · offline`;
 }
 

@@ -94,6 +94,10 @@ pub enum CoordinatorCmd {
 pub async fn history(client: &Client, cmd: HistoryCmd) -> Result<()> {
     let result = match cmd {
         HistoryCmd::Search { project, all_projects, query, include_archived, cursor, limit } => {
+            let project = match project {
+                Some(project) => Some(crate::verified_project_id(client, project).await?),
+                None => None,
+            };
             client
                 .call_raw(
                     ThreadsSearch::NAME,
@@ -132,9 +136,11 @@ fn read_text(path: &str, what: &str) -> Result<String> {
 pub async fn coordinator(client: &Client, cmd: CoordinatorCmd) -> Result<()> {
     let result = match cmd {
         CoordinatorCmd::Get { project } => {
+            let project = crate::verified_project_id(client, project).await?;
             serde_json::to_value(client.call::<CoordinatorGet>(CoordinatorGetParams { project_id: project }).await?)?
         }
         CoordinatorCmd::Open { project, provider: kind, model, effort, mode, message, message_file } => {
+            let project = crate::verified_project_id(client, project).await?;
             let opening_message = match (message, message_file) {
                 (Some(text), _) => Some(text),
                 (None, Some(path)) => Some(read_text(&path, "the opening message")?),
@@ -156,6 +162,7 @@ pub async fn coordinator(client: &Client, cmd: CoordinatorCmd) -> Result<()> {
             serde_json::to_value(opened)?
         }
         CoordinatorCmd::Setup { project } => {
+            let project = crate::verified_project_id(client, project).await?;
             serde_json::to_value(client.call::<CoordinatorSetup>(CoordinatorSetupParams { project_id: project }).await?)?
         }
         CoordinatorCmd::RefreshContext { thread } => {
@@ -167,17 +174,20 @@ pub async fn coordinator(client: &Client, cmd: CoordinatorCmd) -> Result<()> {
                 client.call::<CoordinatorEditHandoff>(CoordinatorEditHandoffParams { thread_id: thread, rotation_id, text }).await?,
             )?
         }
-        CoordinatorCmd::SwitchHarness { project, provider: kind, model, effort, mode } => serde_json::to_value(
-            client
-                .call::<CoordinatorSwitchHarness>(CoordinatorSwitchHarnessParams {
-                    project_id: project,
-                    provider: provider(&kind)?,
-                    model,
-                    effort,
-                    permission_mode: mode,
-                })
-                .await?,
-        )?,
+        CoordinatorCmd::SwitchHarness { project, provider: kind, model, effort, mode } => {
+            let project = crate::verified_project_id(client, project).await?;
+            serde_json::to_value(
+                client
+                    .call::<CoordinatorSwitchHarness>(CoordinatorSwitchHarnessParams {
+                        project_id: project,
+                        provider: provider(&kind)?,
+                        model,
+                        effort,
+                        permission_mode: mode,
+                    })
+                    .await?,
+            )?
+        }
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())

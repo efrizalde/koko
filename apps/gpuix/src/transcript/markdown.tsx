@@ -470,6 +470,22 @@ export const partGap = (before: MarkdownPart, after: MarkdownPart) => Math.max(e
  *  plain text; Markdown prose goes through `textChunks`. */
 const MARKDOWN_FILE = /\.(md|mdx|markdown)$/i
 
+export function codeMoreLabel(text: string, preview: string): string {
+  // A character limit can cut through a single line.
+  if (!preview.endsWith('\n')) return 'Show remaining code'
+  let lines = text.endsWith('\n') ? 0 : 1
+  for (let i = text.indexOf('\n', preview.length); i >= 0; i = text.indexOf('\n', i + 1)) lines++
+  return `Show ${lines} more ${lines === 1 ? 'line' : 'lines'}`
+}
+
+export function CodeMore({ text, preview, onExpand }: { text: string; preview: string; onExpand: () => void }) {
+  const t = useTheme()
+  const label = useMemo(() => codeMoreLabel(text, preview), [text, preview])
+  return <div style={{ display: 'flex', flexDirection: 'column', padding: 4, borderTopWidth: 1, borderColor: ink(t, 0.12), backgroundColor: t.codeSurface, borderBottomLeftRadius: CODE.radius, borderBottomRightRadius: CODE.radius }}>
+    <Button testId="code-more" variant="ghost" size="sm" onClick={onExpand} style={{ alignSelf: 'stretch' }}>{label}</Button>
+  </div>
+}
+
 export function lineChunks(text: string): string[] {
   const chunks: string[] = []
   let start = 0, lines = 0
@@ -886,7 +902,8 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
   const shown = expanded ? chunks : chunks.slice(0, 1)
   return <div testId="diff-fence" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
     <CodeHeader part={part} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
-    {shown.map((chunk, i) => <CodeChunk key={i} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === shown.length - 1} />)}
+    {shown.map((chunk, i) => <CodeChunk key={i} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === chunks.length - 1} />)}
+    {!expanded && chunks.length > 1 && <CodeMore text={text} preview={chunks[0]!} onExpand={() => setExpanded(true)} />}
   </div>
 })
 

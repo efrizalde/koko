@@ -410,6 +410,10 @@ expression: scopes
   - "access:write"
 - - access.tokens.revoke_all
   - "access:write"
+- - access.tokens.restore
+  - "access:write"
+- - access.tokens.delete
+  - "access:write"
 - - access.step_up.request
   - ~
 - - access.step_up.confirm
