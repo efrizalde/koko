@@ -378,6 +378,11 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_thread_target(p).await.map_err(bad)?)
         }
+        ThreadsTargetLapseArmed::NAME => {
+            let p: ThreadTargetLapseParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.lapse_armed_switch(p).await.map_err(bad)?)
+        }
         ThreadsPermissionsApply::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;

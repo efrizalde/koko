@@ -1201,6 +1201,13 @@ pub struct ThreadTargetState {
     /// an account that only follows project or global defaults).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_next_turn: bool,
+    /// Identity of this armed harness switch (#218), present only while the
+    /// stored target is another harness than the thread runs. A client that
+    /// closes the thread without sending lapses exactly this arm
+    /// (`threads.target.lapse_armed`); a newer pick mints a new identity, so
+    /// a late close signal can never cancel a pick made after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed_switch_id: Option<String>,
     /// Only the native session owned by this resolved account/configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
@@ -1231,6 +1238,20 @@ pub struct ThreadTargetState {
 }
 method!(ThreadsTargetGet, "threads.target.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadTargetState);
 method!(ThreadsTargetSet, "threads.target.set", Some(Scope::OrchestrationOperate), ThreadTargetParams, ThreadTargetState);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadTargetLapseParams {
+    pub thread_id: ThreadId,
+    /// The `armed_switch_id` the closing client saw. Anything else (a newer
+    /// pick, a same-harness pending pick, an already-sent switch) is a no-op.
+    pub armed_switch_id: String,
+}
+method!(
+    ThreadsTargetLapseArmed,
+    "threads.target.lapse_armed",
+    Some(Scope::OrchestrationOperate),
+    ThreadTargetLapseParams,
+    ThreadTargetState
+);
 method!(ThreadsPermissionsApply, "threads.permissions.apply", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Thread);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsSwitchContinueParams {

@@ -28,7 +28,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent } from '../state.ts'
+import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type {
   AccountSummary,
@@ -351,6 +351,38 @@ export async function loadTarget(threadId: ThreadId, machineId?: string) {
     // An old daemon has no target API; the thread's own fields stand in.
   }
 }
+
+/**
+ * Closing a thread without sending lapses its armed harness switch (#218),
+ * leaving everything untouched like Cancel. Conditional on the arm's
+ * identity, so a pick made after reopening (or on another client) is never
+ * cancelled by this late signal, and a same-harness pending pick (#496),
+ * which carries no identity, survives closing. No visible control changes:
+ * Cancel stays the one action on the armed row.
+ */
+async function lapseArmedSwitch(threadId: ThreadId, machineId?: string) {
+  let client: ReturnType<typeof rpc>
+  try { client = rpc(threadId, machineId) } catch { return }
+  let armedId = targets.get(threadId)?.state.armed_switch_id ?? undefined
+  if (!armedId) {
+    // The target had not loaded here (armed elsewhere, closed at once):
+    // read it once, but only lapse while the thread is still closed, so a
+    // pick made after reopening is never the one this signal cancels.
+    try {
+      const state = await client.call('threads.target.get', { thread_id: threadId })
+      targets.set(threadId, { threadId, state })
+      armedId = state.armed_switch_id ?? undefined
+    } catch { return }
+    if (!armedId || threadShownInPane(threadId, machineId)) return
+  }
+  try {
+    const state = await client.call('threads.target.lapse_armed', { thread_id: threadId, armed_switch_id: armedId })
+    if (threadClient(threadId, machineId) === client) { targets.set(threadId, { threadId, state }); patch({}) }
+  } catch {
+    // An older daemon has no lapse; the arm stands, as it did before.
+  }
+}
+onThreadClosed((threadId, machineId) => { void lapseArmedSwitch(threadId, machineId) })
 
 const catalogSeq = new Map<string, number>()
 /** `refreshAccountCatalog` in `views/Thread.tsx`. */

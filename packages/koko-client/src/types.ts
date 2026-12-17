@@ -239,6 +239,8 @@ export interface ThreadTargetState {
   target: SessionTarget;
   /** A manually chosen next-turn target is stored and differs from what the thread runs now. Absent on older daemons. */
   pending_next_turn?: boolean;
+  /** Identity of the armed harness switch (#218); closing the thread without sending lapses exactly this arm. Absent when nothing is armed and on older daemons. */
+  armed_switch_id?: string | null;
   native_session_id?: string | null;
   account_override: boolean;
   effective_permission_mode: PermissionMode;
@@ -7020,6 +7022,7 @@ export interface Methods {
   "providers.accounts.catalog": [{ provider: ProviderInstance; project_id?: ProjectId | null; force_refresh?: boolean }, ProviderStatus];
   "threads.target.get": [{ thread_id: ThreadId }, ThreadTargetState];
   "threads.target.set": [{ thread_id: ThreadId; target: SessionTarget; inherit_account?: boolean }, ThreadTargetState];
+  "threads.target.lapse_armed": [{ thread_id: ThreadId; armed_switch_id: string }, ThreadTargetState];
   "threads.permissions.apply": [{ thread_id: ThreadId }, Thread];
   /** Without a `provider` the daemon uses its suggested account (`accounts.shared.v1`). */
   "threads.switch_continue": [{ thread_id: ThreadId; provider?: ProviderInstance | null; message_id: MessageId }, ThreadsSendResult];
