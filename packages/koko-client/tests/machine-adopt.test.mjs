@@ -404,3 +404,33 @@ test("alternateRoutes: the other direct addresses of an app-owned machine that p
   assert.deepEqual((await set.alternateRoutes("mac")).map((route) => route.url), [FRESH, STALE]);
   set.dispose();
 });
+
+test("a stale list snapshot does not undo a confirmed move, and the change gets one follow-up read", async () => {
+  const { world, set, clock } = hangingMachine();
+  await set.ensureAll();
+  let reads = 0;
+  const releases = [];
+  const answers = [
+    // The read that started before the move: the thread is still in its old group.
+    { threads: [thread("t1", "p1", "2026-10-02T00:00:00Z", { title: "old name", status: "idle", pinned: false, last_seq: 5 })] },
+    { threads: [thread("t1", "p2", "2026-10-02T00:01:00Z", { title: "new name", status: "idle", pinned: false, last_seq: 6 })] },
+  ];
+  world.on("b", "threads.list", () => new Promise((resolve) => { const answer = answers[reads++]; releases.push(() => resolve(answer)); }));
+  const pending = set.refresh("b");
+  await clock.flush();
+  // The move and rename are confirmed while the first read is in flight.
+  set.patchThread("b", thread("t1", "p2", "2026-10-02T00:01:00Z", { title: "new name", status: "idle", pinned: false, last_seq: 6 }));
+  // A change notice during the read joins the same follow-up, not a third read.
+  void set.refresh("b");
+  releases[0]();
+  await clock.flush();
+  const midway = set.merged().threads.all.map((row) => row.thread);
+  assert.equal(midway[0].project_id, "p2", "the confirmed move survives the stale snapshot");
+  assert.equal(reads, 2, "one follow-up read runs after the stale one");
+  releases[1]();
+  await pending;
+  const settled = set.merged().threads.all.map((row) => row.thread);
+  assert.deepEqual(settled.map((row) => [row.project_id, row.title]), [["p2", "new name"]]);
+  assert.equal(reads, 2, "no extra refetch loop");
+  set.dispose();
+});

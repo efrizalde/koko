@@ -9,7 +9,7 @@ import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
-import { getPane, getPaneIds, getState, localClient, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
+import { getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { getNav, setNav, type NavState } from './store.ts'
@@ -33,6 +33,11 @@ export function errorText(error: unknown): string {
 }
 
 function replaceThread(thread: Thread) {
+  const listed = getState().threads.find((t) => t.id === thread.id) as StateThread | undefined
+  // Another machine's row lives in the set: patch it there, so a list read of
+  // that machine in flight replays the position instead of putting it back.
+  if (listed?.machineId) machineHub().set.patchThread(listed.machineId, thread)
+  else noteConfirmedThread(thread)
   // Keep what only the listed row knows (its machine, its reply preview); a
   // reset diff layout arrives absent and must clear the remembered choice.
   set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
@@ -142,6 +147,8 @@ export async function archiveThread(threadId: ThreadId) {
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
+  if (listed?.machineId) machineHub().set.removeThread(listed.machineId, threadId)
+  else noteConfirmedArchive(threadId)
   if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1 + archivedChildren)
   if (!listed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
@@ -165,6 +172,7 @@ export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<type
   const thread = await owner.call('threads.unarchive', { thread_id: threadId, ...(restoreUpdatedAt ? { restore_updated_at: restoreUpdatedAt } : {}) })
   markUnarchived(threadId)
   const local = owner === threadClient(null)
+  if (local) noteConfirmedThread(thread)
   if (local && !thread.parent_thread_id) {
     countArchived(thread.project_id, -1)
     if (!getState().threads.some((t) => t.id === threadId && !(t as StateThread).machineId)) set({ threads: [thread, ...getState().threads].sort(byPinnedThenRecent) })
@@ -276,6 +284,7 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
     model,
     message: { parts: [{ type: 'text', text: seed }] },
   })
+  noteConfirmedThread(created)
   set({ threads: [created, ...getState().threads.filter((x) => x.id !== created.id)] })
   setNav({ page: 'home' })
   void selectThread(created.id)
@@ -325,6 +334,7 @@ export async function renameProject(projectId: string, name: string) {
   patch(name)
   try {
     const project = await rpc({ project: projectId }).call('projects.update', { project_id: projectId, name })
+    noteConfirmedProject(project, before)
     set({ projects: getState().projects.map((p) => (p.id === projectId ? project : p)) })
   } catch (error) {
     patch(before.name)
