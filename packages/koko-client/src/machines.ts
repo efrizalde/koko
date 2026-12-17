@@ -480,6 +480,15 @@ interface Slot {
    */
   deauthorized?: boolean;
   lists?: { projects: Project[]; threads: MachineThread[]; activity?: ThreadActivitySummary[] };
+  /**
+   * Archive/restore receipts the host confirmed (#909), by thread id, until a
+   * list read that started after the receipt supersedes them. A snapshot read
+   * before the receipt folds under them instead of resurrecting (or dropping)
+   * the thread; ordering is by `last_seq`, never arrival guesswork.
+   */
+  confirmed?: Map<string, { archived: boolean; floorSeq: number; thread?: Thread; gen: number }>;
+  /** Bumped on every confirmed receipt, so a read can tell whether it started before one. */
+  receiptGen?: number;
   view?: MachineConnection;
   /** The set closes `inner` when it lets go of it. False for a connection the app owns. */
   owned: boolean;
@@ -1052,17 +1061,21 @@ export class MachineSet {
   ingest(
     machineId: MachineId,
     lists: { projects?: readonly Project[]; threads?: readonly Thread[]; activity?: readonly ThreadActivitySummary[] },
+    options: { readGen?: number } = {},
   ): void {
     const slot = this.slots.get(machineId);
     if (!slot) return;
     // Bounded in memory: the newest threads only, however many a machine has.
     const max = this.options.maxThreadsPerMachine ?? 2000;
     const projects = lists.projects ? lists.projects.slice(0, MAX_PROJECTS_PER_MACHINE) : (slot.lists?.projects ?? []);
-    const threads = lists.threads
+    const read = lists.threads
       ? lists.threads.length > max
         ? [...lists.threads].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(0, max)
         : [...lists.threads]
       : (slot.lists?.threads ?? []);
+    // A snapshot read before an archive/restore receipt folds under it (#909):
+    // the confirmed state wins over the stale rows, in the list and the cache.
+    const threads = lists.threads ? this.applyConfirmed(slot, read, options.readGen) : read;
     // The activity belongs to the threads it was read with: replaced with them, kept when only projects change.
     const activity = lists.threads ? lists.activity : slot.lists?.activity;
     slot.lists = { projects, threads, ...(activity ? { activity: [...activity] } : {}) };
@@ -1070,23 +1083,70 @@ export class MachineSet {
     this.touch(slot, "lists");
   }
 
+  /** Record a host-confirmed archive/restore receipt (#909), newest receipt per thread. */
+  private noteConfirmed(slot: Slot, threadId: string, archived: boolean, floorSeq: number, thread?: Thread) {
+    slot.confirmed ??= new Map();
+    slot.receiptGen = (slot.receiptGen ?? 0) + 1;
+    slot.confirmed.delete(threadId);
+    slot.confirmed.set(threadId, { archived, floorSeq, ...(thread ? { thread } : {}), gen: slot.receiptGen });
+    // Receipts normally clear on the next post-receipt read; bound a machine
+    // that stays away so the map cannot grow without limit.
+    while (slot.confirmed.size > 512) slot.confirmed.delete(slot.confirmed.keys().next().value!);
+  }
+
+  /**
+   * Fold confirmed receipts over a thread snapshot (#909). A read that started
+   * after a receipt (`readGen` at or past it) is the truth and clears it. A
+   * row newer than the receipt (`last_seq` past its floor) also supersedes
+   * it: restored or archived again since. Anything older is a stale pre-read
+   * snapshot and the confirmed state stands.
+   */
+  private applyConfirmed(slot: Slot, threads: Thread[], readGen?: number): Thread[] {
+    if (!slot.confirmed?.size) return threads;
+    let next = threads;
+    for (const [threadId, receipt] of [...slot.confirmed]) {
+      if (readGen !== undefined && readGen >= receipt.gen) {
+        slot.confirmed.delete(threadId);
+        continue;
+      }
+      const row = next.find((t) => t.id === threadId);
+      if (receipt.archived) {
+        if (row && row.status !== "archived" && row.last_seq > receipt.floorSeq) slot.confirmed.delete(threadId);
+        else if (row) next = next.filter((t) => t.id !== threadId);
+      } else if (receipt.thread) {
+        if (row && row.status === "archived" && row.last_seq > receipt.floorSeq) slot.confirmed.delete(threadId);
+        else if (!row) next = [receipt.thread, ...next];
+        else if (row.last_seq < receipt.thread.last_seq) next = next.map((t) => (t.id === threadId ? receipt.thread! : t));
+      }
+    }
+    return next;
+  }
+
   /**
    * A live event changed one thread of a machine (`thread_created`, `thread_updated`): replace its row in the
-   * machine's list, or add it, without another `threads.list`. An archived thread leaves the list. Stale events
-   * (an older `last_seq` than the listed row) and machines without lists yet change nothing. Not cached: the
-   * next list read is. Events carry no latest reply preview, so a listed row's preview survives a replacement
-   * that has none; an incoming preview always wins.
+   * machine's list, or add it, without another `threads.list`. An archived thread leaves the list and the
+   * startup cache at once (#909), and a restore past a confirmed archive puts it back in both; other updates
+   * are not cached, the next list read is. Stale events (an older `last_seq` than the listed row, or than a
+   * confirmed archive) and machines without lists yet change nothing. Events carry no latest reply preview,
+   * so a listed row's preview survives a replacement that has none; an incoming preview always wins.
    */
   patchThread(machineId: MachineId, thread: Thread): boolean {
     const slot = this.slots.get(machineId);
-    if (!slot?.lists) return false;
+    if (!slot) return false;
+    // A record thread only audits tool calls another machine made on that machine: list reads hide it,
+    // and a live event must never surface it either.
+    if (thread.inbound) return this.removeThread(machineId, thread.id, { confirm: false });
+    if (thread.status === "archived") return this.removeThread(machineId, thread.id, { seq: thread.last_seq });
+    const receipt = slot.confirmed?.get(thread.id);
+    if (receipt?.archived && thread.last_seq <= receipt.floorSeq) return false;
+    if (!slot.lists) {
+      // No lists yet, but a restore past a confirmed archive still lands in the cache (#909).
+      if (receipt?.archived) return this.confirmRestore(machineId, thread);
+      return false;
+    }
     const threads = slot.lists.threads;
     const index = threads.findIndex((t) => t.id === thread.id);
     if (index >= 0 && threads[index]!.last_seq > thread.last_seq) return false;
-    // A record thread only audits tool calls another machine made on that machine: list reads hide it,
-    // and a live event must never surface it either.
-    if (thread.inbound) return this.removeThread(machineId, thread.id);
-    if (thread.status === "archived") return this.removeThread(machineId, thread.id);
     const listed = index >= 0 ? threads[index]! : undefined;
     const row =
       listed && thread.latest_reply_preview == null && listed.latest_reply_preview != null
@@ -1094,15 +1154,68 @@ export class MachineSet {
         : thread;
     const next = index >= 0 ? threads.map((t, at) => (at === index ? row : t)) : [row, ...threads];
     slot.lists = { ...slot.lists, threads: next };
+    // Back from a confirmed archive (or an archived listed row): a restore
+    // receipt, so the startup cache holds it again before any list read.
+    if (receipt?.archived || listed?.status === "archived") {
+      this.noteConfirmed(slot, thread.id, false, row.last_seq, row);
+      this.cache.upsertThread(machineId, row, this.clock.now());
+    }
     this.touch(slot, "lists");
     return true;
   }
 
-  /** `thread_archived` on a machine: the thread leaves its list. */
-  removeThread(machineId: MachineId, threadId: string): boolean {
+  /**
+   * `thread_archived` on a machine: the thread leaves its list and the startup
+   * cache immediately (#909), confirmed so a stale snapshot cannot put it
+   * back. Returns whether anything changed; a repeat changes nothing.
+   */
+  removeThread(machineId: MachineId, threadId: string, options: { seq?: number; confirm?: boolean } = {}): boolean {
     const slot = this.slots.get(machineId);
-    if (!slot?.lists || !slot.lists.threads.some((t) => t.id === threadId)) return false;
-    slot.lists = { ...slot.lists, threads: slot.lists.threads.filter((t) => t.id !== threadId) };
+    if (!slot) return false;
+    const listed = slot.lists?.threads.find((t) => t.id === threadId);
+    const cached = this.cache.get(machineId)?.threads.find((t) => t.id === threadId);
+    const held = slot.confirmed?.get(threadId);
+    if (!listed && !cached && (options.confirm === false || held?.archived)) return false;
+    if (options.confirm !== false) {
+      const floorSeq = Math.max(options.seq ?? 0, listed?.last_seq ?? 0, cached?.last_seq ?? 0, held?.archived ? held.floorSeq : 0);
+      this.noteConfirmed(slot, threadId, true, floorSeq);
+    }
+    if (listed && slot.lists) slot.lists = { ...slot.lists, threads: slot.lists.threads.filter((t) => t.id !== threadId) };
+    const cacheChanged = this.cache.removeThread(machineId, threadId, this.clock.now());
+    if (listed || cacheChanged) this.touch(slot, "lists");
+    return !!(listed || cacheChanged || options.confirm !== false);
+  }
+
+  /**
+   * A local archive the host just confirmed (#909), children archived with it
+   * included: the startup cache drops them now, before the refresh that
+   * follows the write, so a force-close in between cannot resurrect them.
+   * Only call on the receipt; a failed or cancelled archive confirms nothing.
+   */
+  confirmArchive(machineId: MachineId, threadIds: readonly string[]): boolean {
+    let changed = false;
+    for (const threadId of threadIds) changed = this.removeThread(machineId, threadId) || changed;
+    return changed;
+  }
+
+  /**
+   * A local restore the host just confirmed (#909): the thread returns to the
+   * list and the startup cache now, the mirror of `confirmArchive`. Only call
+   * on the receipt; a failed or cancelled restore confirms nothing.
+   */
+  confirmRestore(machineId: MachineId, thread: Thread): boolean {
+    const slot = this.slots.get(machineId);
+    if (!slot || thread.status === "archived") return false;
+    this.noteConfirmed(slot, thread.id, false, thread.last_seq, thread);
+    if (slot.lists) {
+      const threads = slot.lists.threads;
+      const index = threads.findIndex((t) => t.id === thread.id);
+      slot.lists = {
+        ...slot.lists,
+        threads: index >= 0 ? threads.map((t, at) => (at === index ? thread : t)) : [thread, ...threads],
+      };
+    }
+    this.cache.upsertThread(machineId, thread, this.clock.now());
     this.touch(slot, "lists");
     return true;
   }
@@ -1141,7 +1254,9 @@ export class MachineSet {
         if (this.disposed || this.slots.get(slot.record.machineId) !== slot || slot.lists || LIVE.has(slot.status)) return;
         const savedAt = Date.parse(snapshot.fetched_at);
         if (!Number.isFinite(savedAt)) continue;
-        const cached = this.cache.put(slot.record.machineId, snapshot, savedAt);
+        // A member's snapshot can predate a confirmed receipt (#909): fold it under the receipt.
+        const folded = { projects: snapshot.projects, threads: this.applyConfirmed(slot, [...snapshot.threads]) };
+        const cached = this.cache.put(slot.record.machineId, folded, savedAt);
         slot.lists = { projects: cached.projects, threads: cached.threads };
         slot.lastSeenAt = savedAt;
         this.touch(slot, "lists");
@@ -1262,6 +1377,8 @@ export class MachineSet {
       let timer: unknown;
       let timedOut = false;
       try {
+        // Receipts confirmed after this read starts outrank its snapshot (#909).
+        const readGen = slot.receiptGen ?? 0;
         const reads = Promise.all([inner.call("projects.list", {}), inner.call("threads.list", {})]);
         reads.catch(() => {});
         const timeout = new Promise<never>((_, reject) => {
@@ -1272,11 +1389,15 @@ export class MachineSet {
         });
         const [projects, threads] = await Promise.race([reads, timeout]);
         if (slot.inner !== inner) return;
-        this.ingest(slot.record.machineId, {
-          projects: projects.projects,
-          threads: threads.threads,
-          activity: threads.activity,
-        });
+        this.ingest(
+          slot.record.machineId,
+          {
+            projects: projects.projects,
+            threads: threads.threads,
+            activity: threads.activity,
+          },
+          { readGen },
+        );
       } catch (error) {
         if (slot.inner === inner && !slot.error) {
           slot.error = { code: "refresh_failed", message: errorMessage("refresh_failed", slot.record.name) };

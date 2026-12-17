@@ -21,7 +21,10 @@ import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type Sno
 export async function archiveThread(threadId: string, updatedAt?: string) {
   // The row leaves the live lists at once; a refused archive puts it back (#711).
   const result = await optimisticThreadWrite(listedThread(threadId), { status: "archived" }, () =>
-    mutate("threads.archive", { thread_id: threadId }),
+    mutate("threads.archive", { thread_id: threadId }, undefined, (receipt) =>
+      // Confirmed: out of the startup cache now (#909), children included.
+      machineHub().confirmArchive(threadId, receipt?.archived_child_thread_ids ?? []),
+    ),
   );
   showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
 }
@@ -41,7 +44,13 @@ export async function unarchiveThread(threadId: string, updatedAt?: string): Pro
   try {
     // The row reads idle at once; a refused unarchive restores it (#711).
     await optimisticThreadWrite(listedThread(threadId), { status: "idle" }, () =>
-      mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) }),
+      mutate(
+        "threads.unarchive",
+        { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) },
+        undefined,
+        // Confirmed: back in the startup cache now (#909).
+        (thread) => machineHub().confirmRestore(thread),
+      ),
     );
     return true;
   } catch (e) {
