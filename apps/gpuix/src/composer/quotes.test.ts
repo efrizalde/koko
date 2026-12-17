@@ -128,7 +128,8 @@ test('an oversized terminal selection is capped and names how much was omitted',
   expect(quote.truncated).toBe(true)
   expect(quote.terminal!.omittedChars).toBe(250)
   expect(serializeQuote(quote)).toContain('Selection truncated: 250 characters omitted.')
-  expect(quote.comment).toContain('corrected command')
+  expect(quote.comment).toContain('```sh')
+  expect(quote.comment).toContain('do not run anything')
   expect(quoteSourceLabel(quote)).toBe('Terminal · truncated')
 })
 test('a blank terminal selection makes no quote; unknown exit stays out', () => {
