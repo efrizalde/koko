@@ -3222,13 +3222,43 @@ fn provider_err(e: anyhow::Error) -> RpcError {
 }
 
 pub(crate) fn hostname() -> String {
+    // Windows applies computer renames on reboot. Avoid spawning hostname.exe on every heartbeat.
+    #[cfg(windows)]
+    {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        cached_hostname(&NAME, read_hostname)
+    }
+    #[cfg(not(windows))]
+    read_hostname().unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(any(windows, test))]
+fn cached_hostname(cache: &std::sync::OnceLock<String>, read: impl FnOnce() -> Option<String>) -> String {
+    if let Some(name) = cache.get() {
+        return name.clone();
+    }
+    match read() {
+        Some(name) => cache.get_or_init(|| name).clone(),
+        None => "unknown".into(),
+    }
+}
+
+#[test]
+fn hostname_retries_failures_and_reuses_success() {
+    let cache = std::sync::OnceLock::new();
+    assert_eq!(cached_hostname(&cache, || None), "unknown");
+    assert_eq!(cached_hostname(&cache, || Some("desktop".into())), "desktop");
+    assert_eq!(cached_hostname(&cache, || panic!("unexpected hostname subprocess")), "desktop");
+}
+
+fn read_hostname() -> Option<String> {
     std::process::Command::new("hostname")
         .no_window()
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
 }
 
 type PendingKinds = std::collections::HashMap<ThreadId, PendingRequestKind>;

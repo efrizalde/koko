@@ -955,7 +955,7 @@ async fn a_scope_revoked_during_a_start_blocks_the_pending_call() {
     let inside = thread(inside_project);
     let echoed = gateway.call(&inside, &session, "c2", "slow__echo", json!({})).await.unwrap();
     assert_eq!(echoed[crate::computer::CONTENT_KEY][0]["text"], "echo");
-    assert_eq!(std::fs::read_to_string(&paths.calls).unwrap(), "echo\n");
+    assert_eq!(std::fs::read_to_string(&paths.calls).unwrap().lines().collect::<Vec<_>>(), ["echo"]);
     gateway.shutdown().await;
 }
 

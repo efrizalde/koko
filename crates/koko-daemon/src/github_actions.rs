@@ -977,6 +977,7 @@ jobs:
         let ci = spec(&jobs, "ci");
         assert_eq!(ci.name, "CI");
         assert_eq!(spec(&jobs, "security").needs, ["changes"]);
+        assert_eq!(spec(&jobs, "mobile").needs, ["changes"]);
         assert_eq!(spec(&jobs, "gpuix-macos").needs, ["changes"]);
         assert_eq!(spec(&jobs, "gpuix-windows").needs, ["changes"]);
         assert_eq!(

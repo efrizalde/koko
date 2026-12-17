@@ -531,13 +531,17 @@ mod tests {
         }
     }
 
+    fn account_path(directory: &str) -> String {
+        if cfg!(windows) { format!("C:{directory}") } else { directory.into() }
+    }
+
     fn settings_with(kind: ProviderKind, accounts: &[(&str, &str, &str)]) -> Settings {
         let mut settings = Settings::default();
         let provider = settings.providers.entry(kind).or_default();
         for (id, name, directory) in accounts {
             provider
                 .accounts
-                .insert((*id).into(), ProviderAccount { name: (*name).into(), directory: (*directory).into(), ..Default::default() });
+                .insert((*id).into(), ProviderAccount { name: (*name).into(), directory: account_path(directory), ..Default::default() });
         }
         settings
     }
@@ -560,7 +564,7 @@ mod tests {
         let command = &plan.commands[0];
         assert_eq!(command.name, "claude-work");
         let Body::Direct { env, .. } = &command.body else { panic!("expected a direct shim") };
-        assert_eq!(env["CLAUDE_CONFIG_DIR"], "/data/accounts/claude/a1");
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], account_path("/data/accounts/claude/a1"));
         // The named account suppresses the terminal login's API key.
         assert_eq!(env["ANTHROPIC_API_KEY"], "");
     }
@@ -606,7 +610,7 @@ mod tests {
             .entry(ProviderKind::Acp)
             .or_default()
             .accounts
-            .insert("a1".into(), ProviderAccount { name: "claude".into(), directory: "/data/acp/a1".into(), ..Default::default() });
+            .insert("a1".into(), ProviderAccount { name: "claude".into(), directory: account_path("/data/acp/a1"), ..Default::default() });
         let reserved = plan(&settings, "/usr/bin");
         assert!(reserved.commands.is_empty());
         assert!(reserved.skipped[0].reason.contains("keeps its meaning"), "{}", reserved.skipped[0].reason);

@@ -27,6 +27,7 @@ import { startPickHub } from './pick/hub.ts'
 import { getAccessibilityDisplay } from './platform/material.ts'
 import { resolveScope, type ThemeVariant } from './platform/translucency.ts'
 import { backingFor, installWindowMaterial, nativeBackground } from './shell/windowMaterial.ts'
+import { recordFirstInstall } from './platform/whatsNew.ts'
 import { startAppUpdateChecks } from './platform/update.ts'
 import { installFrameSource } from './native/frame.ts'
 import { handbackOnFocus, installFocusHandback } from './native/focusHandback.ts'
@@ -116,6 +117,7 @@ if (process.env.KOKO_GPUIX_SMOKE === '1') {
 // A cold local start begins its login-shell PATH lookup now, before the window is created, so it runs during
 // window setup instead of after it; the startup lock and authenticated probes still decide who launches (#530).
 prepareLocalDaemonStartup()
+recordFirstInstall()
 // Restore selection before the socket opens, so its content can hydrate while
 // the workspace modules and native window initialize.
 startSplitView()

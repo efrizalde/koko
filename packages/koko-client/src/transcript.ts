@@ -956,9 +956,22 @@ function noticeBlock(turnId: TurnId, at: string, seq: number, level: NoticeLevel
   const hook = hookWarningOf(data)
   return {
     kind: "notice", id: `notice:${seq}`, turnId, at, seq, level,
-    text: hook ? hookWarningTitle(1) : text,
+    text: hook ? hookWarningTitle(1) : retryNoticeText(text, data),
     ...(data ? { data } : {}), ...(problem ? { problem } : {}), ...(hook ? { hooks: [hook] } : {}),
   }
+}
+
+// Codex can report capacity as a stream disconnect. Never display raw provider details here.
+function retryNoticeText(text: string, data: unknown): string {
+  const match = /^Reconnecting\.\.\. (\d+\/\d+)(?: \(retrying\))?$/.exec(text)
+  if (!match || !data || typeof data !== "object" || !("willRetry" in data) || data.willRetry !== true || !("error" in data)) return text
+  const error = data.error
+  if (!error || typeof error !== "object") return text
+  if ("additionalDetails" in error && typeof error.additionalDetails === "string" && error.additionalDetails.startsWith("Selected model is at capacity.")) {
+    return `Selected model is at capacity. Retrying (${match[1]})`
+  }
+  if ("codexErrorInfo" in error && error.codexErrorInfo === "serverOverloaded") return `Provider is overloaded. Retrying (${match[1]})`
+  return text
 }
 
 /** How far back a hook warning looks for the row of the same call. */
