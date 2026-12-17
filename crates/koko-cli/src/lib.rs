@@ -2320,7 +2320,8 @@ pub async fn run() -> Result<()> {
                 if json { println!("{}", serde_json::to_string_pretty(&p)?) } else { println!("{}  moved to {space_name}", p.name) }
             }
             ProjectsCmd::Remove { id } => {
-                client.call::<ProjectsRemove>(ProjectsRemoveParams { project_id: id.parse()? }).await?;
+                let project_id = verified_project_id(&client, id.parse()?).await?;
+                client.call::<ProjectsRemove>(ProjectsRemoveParams { project_id }).await?;
                 println!("removed");
             }
         },
@@ -2937,7 +2938,13 @@ pub async fn run() -> Result<()> {
         Cmd::Files { cmd: None, project, query } => {
             let project = project.ok_or_else(|| anyhow!("Name a project: koko files <project> [query], or koko files send --help"))?;
             let r = client
-                .call::<FilesSearch>(FilesSearchParams { project_id: project.parse()?, query, limit: 30, thread_id: None, panel: None })
+                .call::<FilesSearch>(FilesSearchParams {
+                    project_id: verified_project_id(&client, project.parse()?).await?,
+                    query,
+                    limit: 30,
+                    thread_id: None,
+                    panel: None,
+                })
                 .await?;
             for f in &r.files {
                 println!("{f}");
@@ -3092,7 +3099,8 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Ls { project, path, thread } => {
             let thread_id = thread.map(|t| t.parse()).transpose()?;
-            let r = client.call::<FilesList>(FilesListParams { project_id: project.parse()?, path, thread_id }).await?;
+            let project_id = verified_project_id(&client, project.parse()?).await?;
+            let r = client.call::<FilesList>(FilesListParams { project_id, path, thread_id }).await?;
             for e in &r.entries {
                 match e.kind {
                     FileEntryKind::Directory => println!("{}/", e.name),
@@ -3137,8 +3145,9 @@ pub async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Write { project, path, from, expected_version } => {
+            let project_id = verified_project_id(&client, project.parse()?).await?;
             let content = read_input(&from)?;
-            let r = client.call::<FilesWrite>(FilesWriteParams { project_id: project.parse()?, path, content, expected_version }).await?;
+            let r = client.call::<FilesWrite>(FilesWriteParams { project_id, path, content, expected_version }).await?;
             println!("{}  {} bytes", r.version, r.size);
         }
         Cmd::ThreadWrite { thread, path, from, expected_version } => {
@@ -3150,7 +3159,12 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Cat { project, path } => {
             let r = client
-                .call::<FilesRead>(FilesReadParams { project_id: project.parse()?, path, max_bytes: 512 * 1024, if_version: None })
+                .call::<FilesRead>(FilesReadParams {
+                    project_id: verified_project_id(&client, project.parse()?).await?,
+                    path,
+                    max_bytes: 512 * 1024,
+                    if_version: None,
+                })
                 .await?;
             if r.binary {
                 eprintln!("binary file, {} bytes", r.size);
@@ -4003,9 +4017,31 @@ async fn task_command(client: &Client, cmd: TaskCmd, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Check an id-shaped project identifier against the daemon's project list.
+///
+/// A well-formed id that matches no project is an error naming the id, so a
+/// stale or mistyped id fails before any thread or mutation starts. The
+/// free-chat workspace is exempt: it is daemon-owned, may not exist yet, and
+/// is deliberately absent from the project list.
+fn known_project_id(projects: &[Project], id: ProjectId) -> Result<ProjectId> {
+    if is_free_chat_project(id) || projects.iter().any(|project| project.id == id) {
+        return Ok(id);
+    }
+    Err(anyhow!("project id {id} matches no project"))
+}
+
+/// Verify an id-only project argument (one that takes no name or path).
+pub(crate) async fn verified_project_id(client: &Client, id: ProjectId) -> Result<ProjectId> {
+    if is_free_chat_project(id) {
+        return Ok(id);
+    }
+    let list = client.call::<ProjectsList>(ProjectsListParams { refresh_git: Some(false) }).await?;
+    known_project_id(&list.projects, id)
+}
+
 async fn resolve_project(client: &Client, key: &str, add_if_missing: bool) -> Result<ProjectId> {
     if let Ok(id) = key.parse::<ProjectId>() {
-        return Ok(id);
+        return verified_project_id(client, id).await;
     }
     let list = client.call::<ProjectsList>(ProjectsListParams::default()).await?;
     if let Some(p) = list.projects.iter().find(|p| p.path == key || p.name == key) {
@@ -4021,4 +4057,32 @@ async fn resolve_project(client: &Client, key: &str, add_if_missing: bool) -> Re
         return Ok(p.id);
     }
     Err(anyhow!("project {key} not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str, path: &str) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::now_v7(),
+            "name": name,
+            "path": path,
+            "is_git": false,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unknown_well_formed_project_id_is_refused_by_name() {
+        let projects = [project("alpha", "/tmp/alpha"), project("beta", "/tmp/beta")];
+        let unknown = uuid::Uuid::now_v7();
+        let error = known_project_id(&projects, unknown).unwrap_err().to_string();
+        assert_eq!(error, format!("project id {unknown} matches no project"));
+        // Existing ids and the daemon-owned free-chat workspace still pass.
+        assert_eq!(known_project_id(&projects, projects[1].id).unwrap(), projects[1].id);
+        assert_eq!(known_project_id(&projects, FREE_CHAT_PROJECT_ID).unwrap(), FREE_CHAT_PROJECT_ID);
+    }
 }
