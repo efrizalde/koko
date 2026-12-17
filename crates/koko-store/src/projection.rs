@@ -1429,6 +1429,8 @@ fn settle_summary(out: &mut Vec<TranscriptEntry>, turn_id: TurnId, summary: Tran
                     | TranscriptEntry::Image { turn_id: id, .. }
                     | TranscriptEntry::Visual { turn_id: id, .. }
                     | TranscriptEntry::BrowserOpen { turn_id: id, .. }
+                    | TranscriptEntry::RuntimeTask { turn_id: id, .. }
+                    | TranscriptEntry::User { turn_id: id, .. }
                     if *id == turn_id
             )
         });
