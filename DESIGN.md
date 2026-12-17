@@ -906,7 +906,11 @@ the same values on both platforms.
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,
-  so another device's viewing never clears it. When waiting or unread
+  so another device's viewing never clears it. Archiving a thread, or its
+  session ending with a request still waiting, releases that waiting claim
+  at once on every watcher; a late event for an archived thread resurrects
+  neither the row nor a claim, while a finished-unseen claim it already
+  had stays until the thread is read. When waiting or unread
   threads sit below the sidebar's fold, one small pill floats over the
   list naming the count (waiting before unread, one mark per thread)
   and scrolls to the first; it tracks rows entering and leaving live
