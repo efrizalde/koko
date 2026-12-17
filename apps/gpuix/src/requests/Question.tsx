@@ -6,10 +6,10 @@
 // "Point for me" kinds, `attach.ts`), which the daemon passes to the agent as paths. Spec: `.koko-artifacts/ade-69-71/qcard/`.
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { problemSentence } from '../problems/sentence.ts'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
-import { useGpuixRequired } from '@gpuix/react'
+import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { array, normalizedResponse, questionResponse, questionsFor, record, string, type QuestionOption } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalRequest, AsyncQuestionRequest, QuestionDeadline, ThreadId, UserInputAttachment } from '../../../../packages/koko-client/src/types.ts'
 import { defaultOption, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -144,11 +144,24 @@ function questionMarkdown(t: Theme, chip: string, kind: QuestionMarkdown) {
   return theme
 }
 
+/** A bounded region that opens at its top whenever the question it belongs to changes. The same node is reused
+ *  across steps, so without this the previous question's scroll offset carries into the next one (and back).
+ *  Keyed only on question identity: re-renders within one question never fight the reader's scrolling. */
+function useScrollTopOnQuestion(questionKey: string) {
+  const renderer = useGpuixRequired()
+  const region = useRef<PublicInstance | null>(null)
+  useLayoutEffect(() => {
+    if (region.current) renderer.scrollTo?.(region.current.id, 0, 0)
+  }, [questionKey, renderer])
+  return region
+}
+
 /** The question's body under the title, bounded: a long body scrolls inside the card. */
-function QuestionBody({ text }: { text: string }) {
+function QuestionBody({ text, questionKey }: { text: string; questionKey: string }) {
   const k = useCardTokens()
+  const region = useScrollTopOnQuestion(questionKey)
   return (
-    <div testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: 34, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
+    <div ref={region} testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: 34, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
       <FencedMarkdown source={text} theme={questionMarkdown(k.t, k.chipBg, 'body')} style={{ color: k.t.textSecondary, userSelect: 'text' }} />
     </div>
   )
@@ -165,8 +178,9 @@ const previewSource = (p: ReturnType<typeof readPreview>, lines: string[]) => p.
 
 /** The focused row's preview. `inline` (B): under the row on the text column, six lines then "Show all N lines" (⌘E). `pane` (A):
  *  beside the rows at their height (4 to 12 lines), scrolling inside, and saying so when the focused row has none. */
-function PreviewWell({ option, own, layout, expanded, onToggle }: { option: QuestionOption | undefined; /** The free answer is focused. */ own: boolean; layout: 'inline' | 'pane'; expanded: boolean; onToggle: () => void }) {
+function PreviewWell({ option, own, layout, expanded, onToggle, questionKey }: { option: QuestionOption | undefined; /** The free answer is focused. */ own: boolean; layout: 'inline' | 'pane'; expanded: boolean; onToggle: () => void; questionKey: string }) {
   const k = useCardTokens()
+  const region = useScrollTopOnQuestion(questionKey)
   const preview = option?.preview ? readPreview(option.preview) : null
   const clamped = layout === 'inline' && !!preview && !expanded && preview.lines.length > PREVIEW_LINES
   useExpandShortcut(layout === 'inline' && !!preview && preview.lines.length > PREVIEW_LINES, onToggle)
@@ -183,7 +197,7 @@ function PreviewWell({ option, own, layout, expanded, onToggle }: { option: Ques
     return (
       <div testId="question-preview" style={{ position: 'relative', display: 'flex', flexGrow: 1.05, flexShrink: 1, flexBasis: 0, minWidth: 0, minHeight: 4 * CODE_LINE + 2 * WELL_PAD, maxHeight: 12 * CODE_LINE + 2 * WELL_PAD, ...shell }}>
         {preview
-          ? <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', overflowY: 'scroll', minWidth: 0, ...pad }}>{body}</div>
+          ? <div ref={region} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', overflowY: 'scroll', minWidth: 0, ...pad }}>{body}</div>
           : (
             <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingLeft: 12, paddingRight: 12 }}>
               <Label color={k.t.textTertiary} size={12} lineHeight={16}>{own ? 'Your own answer has no preview' : 'No preview'}</Label>
@@ -196,7 +210,7 @@ function PreviewWell({ option, own, layout, expanded, onToggle }: { option: Ques
   if (!preview) return null
   return (
     <div testId="question-preview" style={{ position: 'relative', display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 2, marginLeft: 42, marginRight: 8, marginBottom: 6, ...pad, ...shell }}>
-      <div edgeFade={clamped && EDGE_FADE ? { bottom: 26 } : undefined} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(expanded ? { maxHeight: 220, overflowY: 'scroll' } : {}) }}>{body}</div>
+      <div ref={region} edgeFade={clamped && EDGE_FADE ? { bottom: 26 } : undefined} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(expanded ? { maxHeight: 220, overflowY: 'scroll' } : {}) }}>{body}</div>
       {(clamped || (expanded && preview.lines.length > PREVIEW_LINES)) && <ExpandLink testId="question-preview-expand" expanded={expanded} label={`Show all ${preview.lines.length} lines`} onClick={onToggle} />}
       {language}
     </div>
@@ -425,6 +439,8 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     setAttached((current) => ({ ...current, [s.id]: [...(current[s.id] ?? []), { ...item, key: crypto.randomUUID() }].slice(0, MAX_ATTACHMENTS) }))
   }
   const detach = (s: Spec, key: string) => setAttached((current) => ({ ...current, [s.id]: (current[s.id] ?? []).filter((item) => item.key !== key) }))
+  // Step plus id: ids can repeat across a sequence, and going back must also reopen at the top.
+  const questionKey = q ? `${step}:${q.id}` : 'review'
   const split = q ? splitQuestion(q.title, q.header) : { title: '', body: '' }
   const body = q?.multiple ? (split.body ? `${split.body}\n\nSelect all that apply.` : 'Select all that apply.') : split.body
   const previews = !reviewing && !!q?.options.some((option) => option.preview)
@@ -477,7 +493,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     />
   )
   const preview = (layout: 'inline' | 'pane') => q && (
-    <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} />
+    <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} questionKey={questionKey} />
   )
   const list = q && (
     <OptionList label={q.header || split.title} bleed={wide ? 'start' : 'both'} style={wide ? { marginTop: 0, flexGrow: 1, flexShrink: 1, flexBasis: 0 } : undefined}>
@@ -524,7 +540,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
           </div>
         )}
       />
-      {!reviewing && body && <QuestionBody text={body} />}
+      {!reviewing && body && <QuestionBody text={body} questionKey={questionKey} />}
       {reviewing ? (
         <Well>
           {specs.map((s, index) => (

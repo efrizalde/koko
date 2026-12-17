@@ -6,7 +6,7 @@
 // they stay mounted, so typed input survives and nothing is answered,
 // cancelled, or timed out by the sheet itself. Detent geometry and snap rules
 // live in `state/questionSheetModel.ts`.
-import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Keyboard, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -20,6 +20,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { SIZE, withMomentum } from "../components/liquid/motion";
+import { QuestionScrollResetContext } from "../components/beui/ApprovalCard";
 import {
   QUESTION_BAR_HEIGHT,
   questionSheetHeights,
@@ -75,6 +76,11 @@ export function QuestionSheet({
   detentRef.current = detent;
   const heightsRef = useRef(heights);
   heightsRef.current = heights;
+  const scrollRef = useRef<ScrollView>(null);
+  // A step change in the sheet's one card reopens at its top; with several cards the sheet top is
+  // a different card, so no reset is offered and the reader keeps their place.
+  const scrollToTop = useCallback(() => scrollRef.current?.scrollTo({ y: 0, animated: false }), []);
+  const resetScroll = questionIds.length === 1 ? scrollToTop : null;
 
   const settle = (next: QuestionSheetDetent, velocityY = 0) => {
     setDetent(next);
@@ -199,6 +205,7 @@ export function QuestionSheet({
         </View>
       </GestureDetector>
       <ScrollView
+        ref={scrollRef}
         nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
@@ -209,7 +216,7 @@ export function QuestionSheet({
         contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.md, gap: space.md }}
         style={{ flex: 1 }}
       >
-        {children}
+        <QuestionScrollResetContext.Provider value={resetScroll}>{children}</QuestionScrollResetContext.Provider>
       </ScrollView>
     </Animated.View>
   );
