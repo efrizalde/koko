@@ -65,6 +65,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
 import { compareKey, type CompareSelection } from './compare.ts'
+import { effortRange } from './effortStep.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { halo, planets, trails, ULTRA_AURA_REST, ultraSky, ultraSurge, universe, type SkyLayerStyle } from './effortSky.ts'
@@ -1210,13 +1211,15 @@ const ModelFooter = memo(function ModelFooter({
   onEffortChange: (effort: string) => Promise<boolean>
 }) {
   const variant = selectedVariant(current, model)
-  const modelEfforts = variant?.efforts?.length ? variant.efforts : current?.efforts
-  const catalogEfforts = modelEfforts?.length || (model && current) ? modelEfforts ?? [] : fallbackEfforts ?? []
-  const defaultEffort = variant?.default_effort ?? current?.default_effort ?? null
-  const effortValue = effort ?? selectorEffort(current, model) ?? defaultEffort
-  // Refused steps leave the slider; a refused current effort stays as a
-  // dimmed step that cannot be committed again (#337).
-  const { steps: efforts, refused: refusedSteps } = offerableEfforts(catalogEfforts, refusals, [variant?.id, current?.id, model], effortValue)
+  // The range the effort keys step through too (`effortStep.ts`): refused
+  // steps leave the slider; a refused current effort stays as a dimmed
+  // step that cannot be committed again (#337).
+  const range = effortRange({ current, model, effort, fallbackEfforts, refusals })
+  const catalogEfforts = range.catalogEfforts
+  const defaultEffort = range.defaultEffort
+  const effortValue = range.value
+  const efforts = range.steps
+  const refusedSteps = range.refused
   const ultra = ultraParameter(current)
   const ultraSwitch = ultra && parameterSwitch(ultra)
   const parameters = current?.parameters ?? []

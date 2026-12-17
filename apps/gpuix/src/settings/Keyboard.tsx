@@ -14,7 +14,7 @@ import { SearchField } from '../kit/SearchField.tsx'
 import {
   BINDABLE_COMMANDS, BUILTIN_CHORDS, builtinCollision, chordCaps, chordFromEvent, chordOwners,
   commandChord, conflictingCommand, formatChord, isCustomized, moveBinding,
-  parseChord, resetAllBindings, resetCommandBinding, searchCommands,
+  parseChord, resetAllBindings, resetCommandBinding, sameChord, searchCommands,
   setCommandBinding, useKeybindings, validateChord, type Chord,
 } from '../nav/keybindings.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
@@ -99,7 +99,7 @@ export function Keyboard() {
   const commands = owners ? owners.commands.map((owner) => owner.command) : searchCommands(query)
   const needle = query.trim().toLowerCase()
   const builtins = owners
-    ? BUILTIN_CHORDS.filter((builtin) => builtin.chord === formatChord(found!))
+    ? BUILTIN_CHORDS.filter((builtin) => sameChord(parseChord(builtin.chord)!, found!))
     : BUILTIN_CHORDS.filter((builtin) => !needle
       || builtin.label.toLowerCase().includes(needle) || builtin.chord.includes(needle))
   const anyCustom = BINDABLE_COMMANDS.some((command) => isCustomized(command.id))
