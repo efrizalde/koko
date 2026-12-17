@@ -154,6 +154,7 @@ fn main() {
     method::<AccountsRemove>(&mut methods);
     method::<ThreadsTargetGet>(&mut methods);
     method::<ThreadsTargetSet>(&mut methods);
+    method::<ThreadsTargetLapseArmed>(&mut methods);
     method::<ThreadsPermissionsApply>(&mut methods);
     method::<ThreadsSwitchContinue>(&mut methods);
 

@@ -8193,6 +8193,7 @@ registry!(
     AccountsRemove,
     ThreadsTargetGet,
     ThreadsTargetSet,
+    ThreadsTargetLapseArmed,
     ThreadsPermissionsApply,
     ThreadsSwitchContinue,
     HarnessUpdatesList,
