@@ -16,6 +16,7 @@ import {
   addMentionReminder,
   dismissGroupMentions,
   mentionReminderFromEvent,
+  newestMentionAtByGroup,
   settleMentionReminder,
 } from "../../../../packages/koko-client/src/mentionReminders";
 import { IdleCompactionTurns } from "../../../../packages/koko-client/src/compaction";
@@ -92,7 +93,7 @@ export function useListState() {
 
 /** The signals `threadAttention` reads. */
 export function attentionSignals(s: ListState = state): AttentionSignals {
-  return { unread: s.unread, attentionDismissals: s.attentionDismissals, pending: s.pending, now: s.attentionNow };
+  return { unread: s.unread, attentionDismissals: s.attentionDismissals, pending: s.pending, mentions: newestMentionAtByGroup(s.mentionReminders), now: s.attentionNow };
 }
 
 function hydrate() {

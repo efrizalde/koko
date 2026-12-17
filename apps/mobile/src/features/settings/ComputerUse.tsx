@@ -91,8 +91,8 @@ function ComputerUseBody() {
                 <ListRow
                   key={name}
                   title={name}
-                  menu={[{ title: "Remove", icon: "trash", destructive: true, onPress: () => removeApp(name) }]}
-                  swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => removeApp(name) }] }}
+                  menu={[{ title: "Remove", icon: "minus.circle", destructive: true, onPress: () => removeApp(name) }]}
+                  swipe={{ trailing: [{ title: "Remove", icon: "minus.circle", tone: "negative", full: true, onPress: () => removeApp(name) }] }}
                 />
               ))
             )}

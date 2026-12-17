@@ -80,8 +80,8 @@ function FolderList({
     <View style={{ marginTop: space.sm }}>
       <SectionHeader title={`Folders in ${shortPath(browse.path, home)}`} inset first />
       <InsetGroup>
-        {choose && !choose.disabled ? <ListRow title={choose.title} leading="checkmark" onPress={choose.onPress} /> : null}
-        {browse.parent && !atRoot ? <ListRow title="Parent folder" leading="arrow.up" onPress={() => onOpen(browse.parent!)} /> : null}
+        {choose && !choose.disabled ? <ListRow title={choose.title} leading="checkmark.circle" onPress={choose.onPress} /> : null}
+        {browse.parent && !atRoot ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => onOpen(browse.parent!)} /> : null}
         {browse.directories.map((d) => (
           <ListRow key={d.path} title={d.name} leading="folder" chevron onPress={() => onOpen(d.path)} />
         ))}
@@ -191,7 +191,7 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
             autoCapitalize="none"
             placeholder="/Users/you/projects/my-app"
           />
-          <Button size="medium" icon="folder" busy={folders.busy} onPress={() => void directories(path)}>
+          <Button size="medium" icon="folder.badge.gearshape" busy={folders.busy} onPress={() => void directories(path)}>
             Browse this folder
           </Button>
           <Field label="Project name (optional)" value={name} onChangeText={setName} placeholder="Use folder name" />

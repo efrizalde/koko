@@ -228,7 +228,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
       </View>
       {isCoordinatorThread(thread) && thread && (
         <IconButton
-          name="folder"
+          name="book.pages"
           label="Project brief, setup and memory"
           onPress={() =>
             router.push({ pathname: "/project-space", params: { projectId: thread.coordinator_project_id! } })
@@ -275,7 +275,7 @@ function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void
           boxShadow: "0 2px 10px #00000026",
         }}
       >
-        <Icon name="arrow.down" size={16} />
+        <Icon name="arrow.down.to.line" size={16} />
       </Tap>
     </Animated.View>
   );
@@ -700,6 +700,7 @@ function ThreadScreenBody() {
   }, [chat?.adoptedId]);
   const fileContext = useMemo(() => ({ threadId: id, projectId: thread?.project_id }), [id, thread?.project_id]);
   const queued = app.queue.filter((q) => q.thread_id === id);
+  const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
   const agents = useAgents(thread, snapshot.tasks, { active: focused });
   // Held messages read as incoming bubbles at the transcript's end; the Agents capsule
   // badges the count (and reads "Waiting" when it has nothing else to say).
@@ -1271,7 +1272,7 @@ function ThreadScreenBody() {
                     />
                   )}
                   <View style={{ flex: 1 }} />
-                  {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} />}
+                  {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} />}
                 </View>
               )}
             </View>

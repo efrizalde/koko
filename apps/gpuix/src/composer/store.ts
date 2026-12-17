@@ -1,5 +1,6 @@
 import type { GroupChoice } from '../groups/tray.ts'
 import {readAccounts} from '../requests/accounts.ts'
+import { createProviderFollowUp, followProviderRefresh, type ProviderFollowUp } from '../../../../packages/koko-client/src/providerFollowUp.ts'
 import { load, save } from '../shell/persist.ts'
 import { addPending, pendingFor, removePending, updatePending, type PendingSend } from './pending.ts'
 import { asSendFailure, sendFailure } from './failure.ts'
@@ -31,7 +32,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent } from '../state.ts'
+import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type {
   AccountSummary,
@@ -42,6 +43,7 @@ import type {
   ProviderInstance,
   ProviderKind,
   ProviderStatus,
+  QueueHold,
   QueuedMessage,
   Settings,
   Thread,
@@ -108,6 +110,10 @@ export interface ComposerData {
   /** Bumped when every catalog must be read again (Cursor finished updating its SDK). */
   catalogEpoch: number
   queued: Record<ThreadId, QueuedMessage[]>
+  /** Each thread's paused queue, as the daemon last reported it (`queue.list`
+   * holds): the latest turn stopped, failed, or hit a usage limit and the
+   * follow-ups wait for Resume. Absent means not paused. */
+  queuedHolds: Record<ThreadId, QueueHold>
   /** The queued follow-up each thread's composer is editing, if any: a merge
    * touching it would fold under the edit, so merge actions wait for it. */
   queuedEditing: Record<ThreadId, string>
@@ -129,6 +135,7 @@ const initialData: ComposerData = {
   catalogLoading: null,
   catalogEpoch: 0,
   queued: {},
+  queuedHolds: {},
   queuedEditing: {},
   branches: null,
   draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
@@ -267,6 +274,8 @@ export function reloadComposerCatalogs() {
 }
 
 let providerLoad: Promise<ProviderStatus[]> | null = null
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp()
 export function loadProviders(force: boolean, projectId?: ProjectId): Promise<ProviderStatus[]> {
   if (providerLoad && !force) return providerLoad
   patch({ providersLoading: true })
@@ -277,6 +286,7 @@ export function loadProviders(force: boolean, projectId?: ProjectId): Promise<Pr
       if (owner() !== client) return r.providers
       patch({ providers: r.providers })
       if (!projectId) writeProviderCache(providerCacheKey(client), r.providers)
+      followProviderRefresh(providerFollowUp, r.refreshing, () => void loadProviders(false, projectId).catch(() => {}))
       return r.providers
     })
     .finally(() => {
@@ -319,6 +329,7 @@ function writeProviderCache(key: string | null, providers: ProviderStatus[]) {
 /** A machine's agents, accounts and settings, for a composer that starts a chat there or shows a thread it owns. One load per
  *  machine at a time; `force` probes the agent CLIs again. A machine that cannot be reached keeps what it last answered. */
 const remoteLoads = new Map<MachineId, Promise<void>>()
+const remoteFollowUps = new Map<MachineId, ProviderFollowUp>()
 export function loadMachineLists(machineId: MachineId, force = false, projectId?: ProjectId): Promise<void> {
   const running = remoteLoads.get(machineId)
   if (running && !force) return running
@@ -331,7 +342,12 @@ export function loadMachineLists(machineId: MachineId, force = false, projectId?
     owner.call('providers.list', { ...(projectId ? { project_id: projectId } : {}), ...(force ? { force_refresh: true } : {}) }),
     readAccounts(owner),
     owner.call('settings.get', {}),
-  ]).then(([providers, accounts, settings]) => set({ providers: providers.providers, accounts: accounts.accounts, settings, loading: false, loaded: true }))
+  ]).then(([providers, accounts, settings]) => {
+    set({ providers: providers.providers, accounts: accounts.accounts, settings, loading: false, loaded: true })
+    let followUp = remoteFollowUps.get(machineId)
+    if (!followUp) { followUp = createProviderFollowUp(); remoteFollowUps.set(machineId, followUp) }
+    followProviderRefresh(followUp, providers.refreshing, () => void loadMachineLists(machineId, false, projectId))
+  })
     .catch(() => set({ loading: false }))
     .finally(() => { if (remoteLoads.get(machineId) === load) remoteLoads.delete(machineId) })
   remoteLoads.set(machineId, load)
@@ -354,6 +370,38 @@ export async function loadTarget(threadId: ThreadId, machineId?: string) {
     // An old daemon has no target API; the thread's own fields stand in.
   }
 }
+
+/**
+ * Closing a thread without sending lapses its armed harness switch (#218),
+ * leaving everything untouched like Cancel. Conditional on the arm's
+ * identity, so a pick made after reopening (or on another client) is never
+ * cancelled by this late signal, and a same-harness pending pick (#496),
+ * which carries no identity, survives closing. No visible control changes:
+ * Cancel stays the one action on the armed row.
+ */
+async function lapseArmedSwitch(threadId: ThreadId, machineId?: string) {
+  let client: ReturnType<typeof rpc>
+  try { client = rpc(threadId, machineId) } catch { return }
+  let armedId = targets.get(threadId)?.state.armed_switch_id ?? undefined
+  if (!armedId) {
+    // The target had not loaded here (armed elsewhere, closed at once):
+    // read it once, but only lapse while the thread is still closed, so a
+    // pick made after reopening is never the one this signal cancels.
+    try {
+      const state = await client.call('threads.target.get', { thread_id: threadId })
+      targets.set(threadId, { threadId, state })
+      armedId = state.armed_switch_id ?? undefined
+    } catch { return }
+    if (!armedId || threadShownInPane(threadId, machineId)) return
+  }
+  try {
+    const state = await client.call('threads.target.lapse_armed', { thread_id: threadId, armed_switch_id: armedId })
+    if (threadClient(threadId, machineId) === client) { targets.set(threadId, { threadId, state }); patch({}) }
+  } catch {
+    // An older daemon has no lapse; the arm stands, as it did before.
+  }
+}
+onThreadClosed((threadId, machineId) => { void lapseArmedSwitch(threadId, machineId) })
 
 const catalogSeq = new Map<string, number>()
 /** `refreshAccountCatalog` in `views/Thread.tsx`. */
@@ -440,7 +488,11 @@ export async function loadQueue(threadId: ThreadId) {
       const listed = r.messages.filter((m) => m.thread_id === threadId)
         .map((m) => blocked.has(m.id) ? { ...m, blocked_reason: blocked.get(m.id) } : m)
       const local = (d.queued[threadId] ?? []).filter((m) => queueing.has(m.id) && !listed.some((l) => l.id === m.id))
-      return { queued: { ...d.queued, [threadId]: [...listed, ...local] } }
+      const hold = (r.holds ?? []).find((h) => h.thread_id === threadId)
+      const queuedHolds = { ...d.queuedHolds }
+      if (hold) queuedHolds[threadId] = hold
+      else delete queuedHolds[threadId]
+      return { queued: { ...d.queued, [threadId]: [...listed, ...local] }, queuedHolds }
     })
   } catch {
     // Older daemons have no queue.
@@ -830,6 +882,18 @@ export function restoreAnswersToComposer(draftKey: string, lines: string[]): boo
   return ordered.some((key) => answerRestorers.get(key)?.(lines))
 }
 
+/** Resume a paused queue: acknowledge the settled turn that paused it and
+ * let the follow-ups dispatch in order. A stale hold changes nothing on the
+ * daemon; either way the queue re-reads, so the tray shows the truth. */
+export async function resumeQueued(threadId: ThreadId, hold: QueueHold) {
+  const client = rpc(threadId)
+  try {
+    await client.call('queue.resume', { thread_id: threadId, turn_id: hold.turn_id })
+  } finally {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+  }
+}
+
 export async function removeQueued(threadId: ThreadId, id: string) {
   const client = rpc(threadId)
   await client.call('queue.remove', { thread_id: threadId, id })
@@ -895,7 +959,7 @@ export function setQueuedEditing(threadId: ThreadId, id: string | null) {
 // Another client's queue change (or this one's, echoed back) re-reads the
 // queue of any thread whose queue is on screen, so reorders converge live.
 onThreadEvent((threadId, event) => {
-  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
+  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged' && event.kind !== 'turn_completed' && event.kind !== 'turn_failed') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
   void loadQueue(threadId)
 })

@@ -25,6 +25,13 @@ expression: schema_for!(PluginInventory)
       "items": {
         "type": "string"
       }
+    },
+    "occupied": {
+      "description": "Ordinary folders occupying a plugin's landing place (see [`PluginOccupied`]).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PluginOccupied"
+      }
     }
   },
   "required": [
@@ -295,6 +302,33 @@ expression: schema_for!(PluginInventory)
         "extensions",
         "npm_packages",
         "notes"
+      ]
+    },
+    "PluginOccupied": {
+      "description": "An ordinary folder where this plugin would land on a machine: no declaration and no plugin\nmanifest, so it is the user's folder, not a plugin. Reported so the copy sheet can ask before\nreplacing it; the folder is moved aside, never deleted, only when its fingerprint was confirmed.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "id": {
+          "description": "The plugin id whose landing place this folder occupies.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The folder on that machine.",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "SHA-256 over the folder's entries (paths, kinds, sizes, times, link targets), bounded.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "id",
+        "path",
+        "fingerprint"
       ]
     }
   }

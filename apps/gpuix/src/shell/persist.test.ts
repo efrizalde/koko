@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { preservedStateFileName, prunePreservedStateFiles, readStateFile, stateFileNoticeText, writeAllowed } from './persist.ts'
+import { preservedStateFileName, prunePreservedStateFiles, readStateFile, serializeStateFile, stateFileNoticeText, writeAllowed } from './persist.ts'
 
 const scratchStateFile = () => path.join(mkdtempSync(path.join(tmpdir(), 'koko-persist-')), 'gpuix-ui.json')
 
@@ -81,4 +81,29 @@ test('preservation keeps only the newest copies', () => {
     'gpuix-ui.json.corrupt-2026-12-04T00-00-00',
     'gpuix-ui.json.corrupt-2026-12-05T00-00-00',
   ])
+})
+
+test('the flush body matches stringifying the whole store', () => {
+  const store = {
+    'koko.composer.drafts': [['t1', { text: 'hi', attachments: [{ path: 'data:image/png;base64,AQID' }] }]],
+    'koko.sidebar.width': 280,
+    'koko.gone': undefined,
+  }
+  expect(serializeStateFile(store, new Map())).toBe(JSON.stringify(store))
+})
+
+test('the flush body reuses each key\'s cached serialization instead of stringifying it again', () => {
+  const drafts: [string, { text: string; attachments: { path: string }[] }][] = [['t1', { text: 'hi', attachments: [{ path: 'data:image/png;base64,AQID' }] }]]
+  const cache = new Map([['koko.composer.drafts', JSON.stringify(drafts)]])
+  // Mutating the saved value in place must not change the body: the cached
+  // form is what `save` stringified, and re-stringifying the drafts (inline
+  // attachment bytes and all) on every flush is the work being removed.
+  drafts[0]![1].text = 'changed without saving'
+  const body = serializeStateFile({ 'koko.composer.drafts': drafts, 'koko.sidebar.width': 280 }, cache)
+  expect(JSON.parse(body)).toEqual({
+    'koko.composer.drafts': [['t1', { text: 'hi', attachments: [{ path: 'data:image/png;base64,AQID' }] }]],
+    'koko.sidebar.width': 280,
+  })
+  // A key read back from the file at startup is cached after its first flush.
+  expect(cache.get('koko.sidebar.width')).toBe('280')
 })

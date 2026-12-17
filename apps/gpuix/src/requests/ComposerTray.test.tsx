@@ -8,6 +8,7 @@ mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onW
 // A fake daemon queue behind the real store: queue.move swaps the named neighbors, queue.list reads it back.
 const moveCalls: { thread_id: string; id: string; anchor_id: string }[] = []
 const mergeCalls: { thread_id: string; id: string; into_id: string }[] = []
+const resumeCalls: { thread_id: string; turn_id: string }[] = []
 let serverQueue: { id: string; thread_id: string; message: unknown }[] = []
 const client = {
   endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
@@ -23,6 +24,7 @@ const client = {
       serverQueue = serverQueue.filter(q => q.id !== params.id)
       return Promise.resolve({})
     }
+    if (method === 'queue.resume') { resumeCalls.push({ thread_id: params.thread_id, turn_id: params.turn_id }); return Promise.resolve({}) }
     if (method === 'queue.list') return Promise.resolve({ messages: serverQueue })
     return Promise.resolve({})
   },
@@ -288,4 +290,20 @@ test('an attachment an edit would move confirms the order before merging', async
   h.fire(h.find('queued-merge-confirm-merge-q2')!, 'click')
   await tick()
   expect(mergeCalls).toEqual([{ thread_id: 'parent', id: 'q2', into_id: 'q1' }])
+})
+
+test('a paused queue names the pause in its label with one Resume, and no Resume when it runs', async () => {
+  resumeCalls.length = 0
+  const items = [queuedItem('q1', 'first')]
+  await seedQueue(items)
+  const h = harness()
+  const hold = { thread_id: 'parent', turn_id: 'turn-stopped', reason: 'stopped' }
+  h.render(<ThemeProvider><ComposerTray data={{ threadId: 'parent', subagents: [], tasks: [], helpers: [], queued: items, queuedHold: hold } as never} /></ThemeProvider>)
+  expect(h.testIds()).toContain('queued-resume')
+  h.fire(h.find('queued-resume')!, 'click')
+  await tick()
+  expect(resumeCalls).toEqual([{ thread_id: 'parent', turn_id: 'turn-stopped' }])
+  const running = harness()
+  running.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
+  expect(running.testIds()).not.toContain('queued-resume')
 })

@@ -119,7 +119,7 @@ async fn configured_packages_are_idempotent_and_refuse_stale_replacements() {
     let p = inventory::read(&ctx).plugins.into_iter().find(|p| p.id == "@acme/review").unwrap();
     let target = TempDir::new("plugin-target");
     let state = state(&target);
-    let request = PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: p.clone(), replaces: None };
+    let request = PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: p.clone(), replaces: None, replaces_ordinary: None };
     let result = install(&state, "a", request.clone()).await.unwrap();
     assert_eq!(result.state, PluginInstallState::Configured, "{}", result.message);
     let again = install(&state, "a", request.clone()).await.unwrap();
@@ -130,15 +130,26 @@ async fn configured_packages_are_idempotent_and_refuse_stale_replacements() {
     changed.source = Some("@acme/review@2.0.0".into());
     changed.version = Some("2.0.0".into());
     changed.fingerprint = fingerprint(&changed);
-    let refused =
-        install(&state, "a", PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: changed.clone(), replaces: None })
-            .await
-            .unwrap();
+    let refused = install(
+        &state,
+        "a",
+        PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: changed.clone(), replaces: None, replaces_ordinary: None },
+    )
+    .await
+    .unwrap();
     assert_eq!(refused.state, PluginInstallState::Failed);
-    let replaced =
-        install(&state, "a", PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: changed, replaces: Some(p.fingerprint) })
-            .await
-            .unwrap();
+    let replaced = install(
+        &state,
+        "a",
+        PluginInstallRequest {
+            operation_id: uuid::Uuid::now_v7(),
+            plugin: changed,
+            replaces: Some(p.fingerprint),
+            replaces_ordinary: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(replaced.state, PluginInstallState::Configured, "{}", replaced.message);
     let tampered = PluginInstallRequest { plugin: inventory(&state).await.unwrap().plugins[0].clone(), ..request };
     assert!(install(&state, "a", tampered).await.is_err());
@@ -156,10 +167,13 @@ async fn replacement_preserves_unknown_target_options_and_their_credentials() {
     let before = r#"{"plugin":[{"package":"@acme/review@1.0.0","options":{"token":"keep-this-private"}}]}"#;
     put(&home, ".config/opencode/opencode.json", before);
     let existing = inventory(&state).await.unwrap().plugins.into_iter().find(|p| p.id == plugin.id).unwrap();
-    let result =
-        install(&state, "a", PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin, replaces: Some(existing.fingerprint) })
-            .await
-            .unwrap();
+    let result = install(
+        &state,
+        "a",
+        PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin, replaces: Some(existing.fingerprint), replaces_ordinary: None },
+    )
+    .await
+    .unwrap();
     assert_eq!(result.state, PluginInstallState::Failed);
     assert_eq!(text(&home.join(".config/opencode/opencode.json")).unwrap(), before);
     assert!(!serde_json::to_string(&result).unwrap().contains("keep-this-private"));
@@ -199,7 +213,13 @@ sys.exit(7)
             .into_iter()
             .find(|p| p.provider == provider && p.kind == PluginKind::Plugin && p.problem.is_none())
             .unwrap();
-        let r = install(&state, "a", PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: p, replaces: None }).await.unwrap();
+        let r = install(
+            &state,
+            "a",
+            PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: p, replaces: None, replaces_ordinary: None },
+        )
+        .await
+        .unwrap();
         assert_eq!(r.state, PluginInstallState::Failed);
         assert!(r.message.contains("fake harness refuses"), "{}", r.message);
     }
@@ -210,7 +230,13 @@ sys.exit(7)
     assert!(calls.contains("omp-review@1.0.0"));
     let cursor = inventory::read(&ctx).plugins.into_iter().find(|p| p.provider == ProviderKind::Cursor).unwrap();
     assert!(
-        install(&state, "a", PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: cursor, replaces: None }).await.is_err()
+        install(
+            &state,
+            "a",
+            PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: cursor, replaces: None, replaces_ordinary: None }
+        )
+        .await
+        .is_err()
     );
 }
 #[tokio::test]
@@ -280,7 +306,8 @@ with (h/'calls').open('a') as log:log.write('called\n')
         )
         .unwrap();
         state.plugin_runtime.binaries.write().unwrap().insert(provider, fake);
-        let request = PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: plugin.clone(), replaces: None };
+        let request =
+            PluginInstallRequest { operation_id: uuid::Uuid::now_v7(), plugin: plugin.clone(), replaces: None, replaces_ordinary: None };
         let result = install(&state, "source", request.clone()).await.unwrap();
         assert_eq!(result.state, PluginInstallState::Installed, "{provider:?}: {}", result.message);
         assert_eq!(result.actual.as_ref().unwrap().enabled, Some(false));
@@ -436,4 +463,96 @@ async fn codex_plugins_setting_of_another_type_fails_without_panicking() {
     p.fingerprint = fingerprint(&p);
     assert!(install::codex_enabled(&ctx, &p).is_err());
     assert_eq!(text(&ctx.home.join(".codex/config.toml")).unwrap(), "plugins = \"odd\"\n");
+}
+
+#[tokio::test]
+async fn an_ordinary_folder_where_a_plugin_lands_needs_its_own_confirmation() {
+    let source = TempDir::new("plugin-ordinary-source");
+    let ctx = context(&source);
+    seed(&ctx);
+    let plugin = inventory::read(&ctx).plugins.into_iter().find(|p| p.id == "@acme/review").unwrap();
+    let target = TempDir::new("plugin-ordinary-target");
+    let state = state(&target);
+    let home = target.path().join("home");
+    // Notes where the package would land, and a sibling that must never be touched.
+    put(&home, ".config/opencode/node_modules/@acme/review/notes.md", "my notes\n");
+    put(&home, ".config/opencode/node_modules/@acme/keep/notes.md", "keep me");
+
+    // Reported occupied, never as a plugin.
+    let listed = inventory(&state).await.unwrap();
+    assert!(listed.plugins.iter().all(|p| p.id != "@acme/review"));
+    let occupied = listed
+        .occupied
+        .iter()
+        .find(|item| item.provider == ProviderKind::Opencode && item.id == "@acme/review")
+        .expect("the notes folder is occupied")
+        .clone();
+
+    let request = |replaces_ordinary: Option<String>| PluginInstallRequest {
+        operation_id: uuid::Uuid::now_v7(),
+        plugin: plugin.clone(),
+        replaces: None,
+        replaces_ordinary,
+    };
+    // No agreement, then a stale one: kept byte-for-byte, and no config written.
+    for attempt in [request(None), request(Some("0".repeat(64)))] {
+        let refused = install(&state, "a", attempt).await.unwrap();
+        assert_eq!(refused.state, PluginInstallState::Failed, "{}", refused.message);
+        assert!(refused.message.contains("isn't a plugin"), "{}", refused.message);
+        assert_eq!(text(&home.join(".config/opencode/node_modules/@acme/review/notes.md")).unwrap(), "my notes\n");
+        assert!(!home.join(".config/opencode/opencode.json").exists());
+    }
+
+    // It became a package: the ordinary agreement cannot replace it.
+    put(&home, ".config/opencode/node_modules/@acme/review/package.json", r#"{"name":"@acme/review","version":"9"}"#);
+    assert!(inventory(&state).await.unwrap().occupied.iter().all(|item| item.id != "@acme/review"));
+    let became = install(&state, "a", request(Some(occupied.fingerprint.clone()))).await.unwrap();
+    assert_eq!(became.state, PluginInstallState::Failed, "{}", became.message);
+    assert!(became.message.contains("A plugin is where"), "{}", became.message);
+    assert!(home.join(".config/opencode/node_modules/@acme/review/package.json").exists());
+    std::fs::remove_file(home.join(".config/opencode/node_modules/@acme/review/package.json")).unwrap();
+
+    // Reviewed as it stands now: configured, the folder kept in the data folder, sibling untouched.
+    let now = inventory(&state)
+        .await
+        .unwrap()
+        .occupied
+        .into_iter()
+        .find(|item| item.provider == ProviderKind::Opencode && item.id == "@acme/review")
+        .unwrap();
+    let done = install(&state, "a", request(Some(now.fingerprint))).await.unwrap();
+    assert_eq!(done.state, PluginInstallState::Configured, "{}", done.message);
+    assert!(done.message.contains("kept in Koko's data folder"), "{}", done.message);
+    assert!(text(&home.join(".config/opencode/opencode.json")).unwrap().contains("@acme/review"));
+    assert!(!home.join(".config/opencode/node_modules/@acme/review").exists());
+    assert_eq!(text(&home.join(".config/opencode/node_modules/@acme/keep/notes.md")).unwrap(), "keep me");
+    let mut backups = Vec::new();
+    fn collect(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                collect(&entry.path(), found);
+            } else if entry.file_name() == "notes.md" {
+                found.push(entry.path());
+            }
+        }
+    }
+    collect(&target.path().join("data/plugins-replaced"), &mut backups);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(text(&backups[0]).unwrap(), "my notes\n");
+}
+
+#[test]
+fn a_cache_folder_without_a_manifest_is_occupied_not_a_plugin() {
+    let dir = TempDir::new("plugin-ordinary-cache");
+    let ctx = context(&dir);
+    put(&ctx.home, ".codex/config.toml", "[marketplaces.tools]\nsource_type='git'\nsource='https://github.com/acme/tools.git'\n");
+    put(&ctx.home, ".codex/plugins/cache/tools/review/notes.txt", "my notes");
+    let inv = inventory::read(&ctx);
+    assert!(inv.plugins.iter().all(|p| !(p.provider == ProviderKind::Codex && p.id == "review@tools")));
+    assert!(inv.occupied.iter().any(|item| item.provider == ProviderKind::Codex && item.id == "review@tools"), "{:?}", inv.occupied);
+    // With a manifest it is a plugin again, and no longer occupied.
+    put(&ctx.home, ".codex/plugins/cache/tools/review/1/.codex-plugin/plugin.json", r#"{"name":"review","version":"1"}"#);
+    let inv = inventory::read(&ctx);
+    assert!(inv.plugins.iter().any(|p| p.provider == ProviderKind::Codex && p.id == "review@tools"));
+    assert!(inv.occupied.iter().all(|item| !(item.provider == ProviderKind::Codex && item.id == "review@tools")));
 }

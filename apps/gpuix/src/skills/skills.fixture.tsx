@@ -33,7 +33,7 @@ const VIEW: SkillsNetworkView = {
     { name: 'expo-dev-client', description: 'Builds and distributes Expo development clients locally or through TestFlight.', versions: [H(3)], differs: false,
       machines: [{ machine_id: 'macbook', copies: [copy('agents', H(3)), copy('claude', H(3), { linked_to: 'agents', is_link: true })] }] },
     { name: 'grilling', description: 'Stress-tests a plan by asking hard questions until it holds.', versions: [H(4), H(5)], differs: true,
-      machines: [{ machine_id: 'macbook', copies: [copy('claude', H(4))] }, { machine_id: 'os-kdi', copies: [copy('claude', H(5))] }, { machine_id: 'satyamas', copies: [copy('claude', H(4))] }] },
+      machines: [{ machine_id: 'macbook', copies: [copy('claude', H(4))] }, { machine_id: 'os-kdi', copies: [copy('claude', H(5))] }, { machine_id: 'satyamas', copies: [], occupied: [{ name: 'grilling', home: 'claude', path: '/home/satyamas/.claude/skills/grilling', fingerprint: H(9) }] }] },
     { name: 'research', description: 'Runs a multi-step web research task and writes up the findings with sources.', versions: [H(6)], differs: false,
       machines: [{ machine_id: 'macbook', copies: [copy('agents', H(6))] }, { machine_id: 'os-kdi', copies: [copy('agents', H(6))] }, { machine_id: 'satyamas', copies: [copy('agents', H(6))] }] },
     { name: 'tdd', description: 'Writes the failing test first, then the smallest change that passes it.', versions: [H(7), H(8)], differs: true,
@@ -71,7 +71,7 @@ writeFileSync(path.join(process.env.KOKO_DATA_DIR, 'daemon.port'), String(server
 writeFileSync(path.join(process.env.KOKO_DATA_DIR, 'daemon.token'), 'fixture', { mode: 0o600 })
 connect()
 
-const MODES = ['page', 'sheet-missing', 'sheet-replace', 'sheet-result']
+const MODES = ['page', 'sheet-missing', 'sheet-replace', 'sheet-folder', 'sheet-result']
 const entryOf = (name: string) => VIEW.skills.find((skill) => skill.name === name)!
 
 function Fixture() {

@@ -132,3 +132,21 @@ test('wheel zoom: scrolling one way zooms in, the other out, in bounded steps', 
   expect(wheelFactor(-10000, true)).toBe(0.5)
   expect(wheelFactor(1, false)).toBeGreaterThan(wheelFactor(1, true))
 })
+
+test('a fit range reads 100% at fit and clamps to 50–300% of fit', () => {
+  const image = { width: 2400, height: 1600 }
+  const lim = limits(image, viewport, 2, undefined, 24, { min: 0.5, max: 3 })
+  const fit = fitView(image, viewport, lim)
+  expect(percent(fit, lim)).toBe(100)
+  expect(lim.min).toBeCloseTo(lim.fit * 0.5)
+  expect(lim.max).toBeCloseTo(lim.fit * 3)
+  expect(percent({ z: lim.max, x: 0, y: 0 }, lim)).toBe(300)
+  expect(percent({ z: lim.min, x: 0, y: 0 }, lim)).toBe(50)
+  // Steps stop at fit on the way through, and hold at both ends.
+  expect(stepZoom(lim.fit * 0.9, 1, lim)).toBe(lim.fit)
+  expect(stepZoom(lim.min, -1, lim)).toBe(lim.min)
+  expect(stepZoom(lim.max, 1, lim)).toBe(lim.max)
+  // Double click: fit to 200% of fit, anywhere else back to fit.
+  expect(toggleZoom(fit, lim)).toBeCloseTo(lim.fit * 2)
+  expect(toggleZoom({ z: lim.fit * 1.5, x: 0, y: 0 }, lim)).toBe(lim.fit)
+})

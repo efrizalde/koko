@@ -41,7 +41,7 @@ function harness() {
       if (timer.at <= now && pending.delete(handle)) { timer.fn(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }
     }
   }
-  const open = (key: string) => buffers.set(key, { text: 'edit', base: 'base', dirty: true, saving: false, conflict: null, error: null })
+  const open = (key: string) => buffers.set(key, { text: 'edit', base: 'base', dirty: true, saving: false, conflict: null, gone: false, error: null })
   /** A save just failed with `error` while the machine was in its current liveness. */
   const fail = (key: string, error: Error) => { buffers.get(key)!.error = error; retry.stateChanged(key) }
   const setLive = (next: boolean) => { live = next; retry.connectionChanged() }
@@ -194,5 +194,38 @@ describe('reconnect save retry', () => {
     h.setLive(true); h.setLive(true)
     await h.tick(750)
     expect(h.saves).toEqual(['a'])
+  })
+})
+
+describe('deleted file drops its held save', () => {
+  test('going gone before reconnect drops the pending retry; its return does not resurrect it', async () => {
+    const h = harness()
+    h.open('a'); h.fail('a', offline())
+    expect(h.retry.pending('a')).toBe(true)
+    h.buffers.get('a')!.gone = true
+    h.retry.stateChanged('a')
+    expect(h.retry.pending('a')).toBe(false)
+    h.setLive(true)
+    await h.tick(10_000)
+    expect(h.saves).toEqual([])
+    // The file returns as a conflict for Overwrite / Reload, never a silent held write.
+    const buffer = h.buffers.get('a')!
+    buffer.gone = false; buffer.conflict = { content: 'theirs', version: 'v2' }
+    h.retry.stateChanged('a')
+    await h.tick(10_000)
+    expect(h.saves).toEqual([])
+    expect(h.retry.pending('a')).toBe(false)
+  })
+
+  test('going gone while the settle timer runs cancels the fire', async () => {
+    const h = harness()
+    h.setLive(true)
+    h.open('a'); h.fail('a', offline())
+    expect(h.retry.scheduled('a')).toBe(true)
+    h.buffers.get('a')!.gone = true
+    h.retry.stateChanged('a')
+    expect(h.retry.scheduled('a')).toBe(false)
+    await h.tick(10_000)
+    expect(h.saves).toEqual([])
   })
 })

@@ -148,13 +148,13 @@ Install and sign in to the chosen CLI on the daemon computer. `koko providers` s
 }
 ```
 
-A profile is chosen before a conversation starts. A daemon that frees a warm provider process still restores a saved session with the bound profile. Select the registered project when listing or resuming from the CLI so discovery reads the correct profile. New names use the harness’s lowercase naming syntax.
+A profile is chosen before a conversation starts. A daemon that frees a warm provider process still restores a saved session with the bound profile. Select the registered project when listing or resuming from the CLI so discovery reads the correct profile. New names use the harness’s lowercase naming syntax. The [Pi integration contract](crates/koko-drivers/src/pi/README.md) records the maintainer rules behind these controls.
 
 <a id="antigravity"></a>
 
 ### Set up Antigravity
 
-Install and authenticate Google’s `agy` CLI on the machine running Koko. Version 1.5.0 or later can provide ACP and approval requests. The fallback transport works only with Full access. Confirm the detected version and permission selection before starting a new thread.
+Install and authenticate Google’s `agy` CLI on the machine running Koko. Version 1.5.0 or later can provide ACP and approval requests. The fallback transport works only with Full access. Confirm the detected version and permission selection before starting a new thread. The [Antigravity parity bar](crates/koko-drivers/src/antigravity/README.md) records what each transport must preserve.
 
 <a id="working-with-other-threads"></a>
 

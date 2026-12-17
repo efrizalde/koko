@@ -162,7 +162,7 @@ export function NoteView({
         >
           <Button
             size="medium"
-            icon="arrow.uturn.backward"
+            icon="arrow.uturn.left.circle"
             onPress={() =>
               attempt(async () => {
                 await restoreNote(s.note!.id);

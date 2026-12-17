@@ -1,7 +1,7 @@
 // Base primitives. Rules and examples: apps/mobile/docs/design-system.md.
 import { Busy } from "./Busy";
 import { SymbolView } from "expo-symbols";
-import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PropsWithChildren, type ReactNode } from "react";
 import {
   Platform,
   Pressable,
@@ -17,7 +17,7 @@ import {
   type TextProps,
   type ViewStyle,
 } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import Animated, { Easing, Keyframe, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CSS_EASE_OUT, DURATION } from "../components/liquid/motion";
 import {
@@ -98,6 +98,7 @@ export function T({
 }
 export type { IconName } from "./icons";
 import { androidIcons, type IconName } from "./icons";
+import { iconPressTransform } from "./iconMotion";
 /** Bar and button icons: 22 pt on iOS (SF `.body`), 24 dp on Android. Rows use 20. */
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
 export function Icon({
@@ -136,6 +137,7 @@ export function Tap({
   children,
   onPress,
   onPressIn,
+  onPressOut,
   onLongPress,
   label,
   hint,
@@ -150,6 +152,7 @@ export function Tap({
   onPress?: (event: GestureResponderEvent) => void;
   /** The finger landed, before the press ends: a thread row starts warming here. */
   onPressIn?: () => void;
+  onPressOut?: () => void;
   onLongPress?: (event: GestureResponderEvent) => void;
   label: string;
   hint?: string;
@@ -187,7 +190,10 @@ export function Tap({
         setPressed(true);
         onPressIn?.();
       }}
-      onPressOut={() => setPressed(false)}
+      onPressOut={() => {
+        setPressed(false);
+        onPressOut?.();
+      }}
       // Trackpad/pointer feedback on iPad; touch devices never fire these.
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
@@ -242,7 +248,19 @@ export function Tap({
   );
 }
 
-/** A 44 pt icon-only button. `filled` is the composer's send disc. */
+// A glyph swap (pin to pin.fill, play to pause) settles in from 0.8; the
+// first mount and Reduce Motion draw it plain. Same curve as CheckRow's fill.
+const glyphIn = new Keyframe({
+  0: { opacity: 0, transform: [{ scale: 0.8 }] },
+  100: { opacity: 1, transform: [{ scale: 1 }], easing: Easing.bezier(0.23, 1, 0.32, 1) },
+}).duration(DURATION.state);
+
+/**
+ * A 44 pt icon-only button. `filled` is the composer's send disc. Press
+ * motion is the Tap scale plus the glyph's own lean/turn (iconMotion.ts);
+ * a name change settles the new glyph in. Both stop under Reduce Motion,
+ * and neither loops: motion answers the finger or the state, then rests.
+ */
 export function IconButton({
   name,
   label,
@@ -261,10 +279,19 @@ export function IconButton({
   size?: number;
 }) {
   const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  const [pressed, setPressed] = useState(false);
+  const seen = useRef(name);
+  const swapped = seen.current !== name;
+  useEffect(() => {
+    seen.current = name;
+  }, [name]);
   return (
     <Tap
       label={label}
       onPress={onPress}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
       disabled={disabled}
       style={{
         width: 44,
@@ -274,11 +301,22 @@ export function IconButton({
         backgroundColor: filled ? colors.ink : undefined,
       }}
     >
-      <Icon
-        name={name}
-        size={size}
-        color={filled ? colors.inverse : (color ?? colors.ink)}
-      />
+      <Animated.View
+        key={name}
+        entering={swapped && !reduced ? glyphIn : undefined}
+        style={{
+          transform: iconPressTransform(name, pressed && !disabled, reduced),
+          transitionProperty: "transform",
+          transitionDuration: DURATION.press,
+          transitionTimingFunction: CSS_EASE_OUT,
+        }}
+      >
+        <Icon
+          name={name}
+          size={size}
+          color={filled ? colors.inverse : (color ?? colors.ink)}
+        />
+      </Animated.View>
     </Tap>
   );
 }
@@ -575,7 +613,7 @@ export function Page({
  * free height. `inline`: an empty group; one quiet footnote line.
  */
 export function Empty({
-  icon = "sparkle",
+  icon = "tray",
   title,
   detail,
   action,

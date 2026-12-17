@@ -15,10 +15,12 @@ export interface DiffSettings {
   palette: 'default' | 'colorblind'
   hideWhitespace: boolean
   defaultOpen: boolean
+  /** Pick out the changed words inside a paired removed/added line (#302). */
+  wordDiff: boolean
 }
 
 const PREF = 'diff.settings'
-const DEFAULTS: DiffSettings = { layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true }
+const DEFAULTS: DiffSettings = { layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false }
 
 export function normalizeDiffSettings(value: unknown): DiffSettings {
   const raw = (typeof value === 'object' && value !== null ? value : {}) as Partial<DiffSettings>
@@ -27,6 +29,7 @@ export function normalizeDiffSettings(value: unknown): DiffSettings {
     palette: raw.palette === 'colorblind' ? 'colorblind' : 'default',
     hideWhitespace: raw.hideWhitespace === true,
     defaultOpen: raw.defaultOpen !== false,
+    wordDiff: raw.wordDiff === true,
   }
 }
 

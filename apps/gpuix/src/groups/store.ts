@@ -104,7 +104,15 @@ let progress: Record<ThreadId, ThreadsWorkspaceProgress> = {}
 const progressListeners = new Set<() => void>()
 
 export function applyWorkspaceProgress(next: ThreadsWorkspaceProgress) {
-  progress = { ...progress, [next.thread_id]: next }
+  // The terminal update clears the thread, so a finished, failed, or
+  // cancelled preparation never leaves stale progress for the next chat.
+  if (next.finished) {
+    if (!(next.thread_id in progress)) return
+    const { [next.thread_id]: _cleared, ...rest } = progress
+    progress = rest
+  } else {
+    progress = { ...progress, [next.thread_id]: next }
+  }
   for (const listener of progressListeners) listener()
 }
 
@@ -112,11 +120,19 @@ export function applyWorkspaceProgress(next: ThreadsWorkspaceProgress) {
 export function followWorkspaceProgress(): () => void {
   const client = localClient()
   if (!client) return () => {}
-  return client.onNotification(THREADS_WORKSPACE_PROGRESS_NOTIFICATION, (params) => {
+  const stop = client.onNotification(THREADS_WORKSPACE_PROGRESS_NOTIFICATION, (params) => {
     if (localClient() !== client) return
     const value = params as ThreadsWorkspaceProgress | null
     if (value && typeof value.thread_id === 'string' && typeof value.total === 'number') applyWorkspaceProgress(value)
   })
+  return () => {
+    stop()
+    // A disconnected surface stops receiving updates and keeps none: what
+    // it missed while away must not resurface as current progress.
+    if (Object.keys(progress).length === 0) return
+    progress = {}
+    for (const listener of progressListeners) listener()
+  }
 }
 
 export function useWorkspaceProgress(threadId: ThreadId | null | undefined): ThreadsWorkspaceProgress | undefined {

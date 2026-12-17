@@ -8,6 +8,8 @@
 //   `EXTREME` times its own) fits its width (or height) instead and scrolls along the long axis, opening at its start.
 // - 100% is actual pixels at the device scale: one image pixel per device pixel (`1 / scaleFactor` points).
 // - The range runs from fit (or 100% when that is smaller) to 800%. Zoom keeps the point under the pointer still.
+// - A vector picture (a rendered diagram) instead reads 100% at fit, where its natural size is arbitrary, and
+//   ranges over a multiple of fit (`FitRange`, 50–300% for diagrams): fit always stays reachable.
 // - An axis smaller than the viewport is centred; a larger one is clamped to its edges.
 
 export interface Size { width: number; height: number }
@@ -24,6 +26,8 @@ export const MAX_ACTUAL = 8
 export const STEP = 1.25
 
 export type FitAxis = 'contain' | 'width' | 'height'
+/** A zoom range as multiples of fit (0.5–3 is 50–300% of the fitted size); the percentage reads against fit. */
+export interface FitRange { min: number; max: number }
 export interface Limits {
   /** Points per image pixel at fit. */
   fit: number
@@ -36,12 +40,15 @@ export interface Limits {
   /** Where a short axis is centred, in viewport coordinates (the viewport's centre unless the opener sits the image elsewhere). */
   home: Point
   pad: number
+  /** What 100% means: actual pixels, or fit when a `FitRange` was given. */
+  basis: number
+  range?: FitRange
 }
 
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high)
 
 /** `pad`: room kept clear around the fitted picture (the image tab's margin); a zoomed picture still reaches the edges. */
-export function limits(image: Size, viewport: Size, scaleFactor = 1, home: Point = { x: viewport.width / 2, y: viewport.height / 2 }, pad = 0): Limits {
+export function limits(image: Size, viewport: Size, scaleFactor = 1, home: Point = { x: viewport.width / 2, y: viewport.height / 2 }, pad = 0, range?: FitRange): Limits {
   const actual = 1 / Math.max(scaleFactor, 1)
   const room = { width: Math.max(1, viewport.width - 2 * pad), height: Math.max(1, viewport.height - 2 * pad) }
   const viewAspect = room.width / room.height, aspect = image.width / image.height
@@ -51,7 +58,9 @@ export function limits(image: Size, viewport: Size, scaleFactor = 1, home: Point
   else if (aspect > viewAspect * EXTREME) { axis = 'height'; fit = room.height / image.height }
   // Never upscaled beyond one point per pixel (what the preview always did).
   fit = Math.min(fit, 1)
-  return { fit, axis, actual, min: Math.min(fit, actual), max: Math.max(fit, actual * MAX_ACTUAL), home, pad }
+  return range
+    ? { fit, axis, actual, min: fit * range.min, max: fit * range.max, home, pad, basis: fit, range }
+    : { fit, axis, actual, min: Math.min(fit, actual), max: Math.max(fit, actual * MAX_ACTUAL), home, pad, basis: actual }
 }
 
 /** An offset on one axis: centred on `home` when the image is smaller than the viewport, otherwise kept inside its edges. */
@@ -86,13 +95,13 @@ export function panBy(view: View, dx: number, dy: number, image: Size, viewport:
 const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(a, b) * 0.005
 export const isFit = (view: View, lim: Limits) => near(view.z, lim.fit)
 export const isActual = (view: View, lim: Limits) => near(view.z, lim.actual)
-/** The percentage the HUD shows: 100 is actual pixels. */
-export const percent = (view: View, lim: Limits) => Math.round((view.z / lim.actual) * 100)
+/** The percentage the HUD shows: 100 is actual pixels, or fit for a `FitRange` picture. */
+export const percent = (view: View, lim: Limits) => Math.round((view.z / lim.basis) * 100)
 
 /** The zoom one step in `direction` (+1 in, -1 out). It lands exactly on fit and on 100% when a step would cross them. */
 export function stepZoom(z: number, direction: 1 | -1, lim: Limits): number {
   const next = clamp(direction > 0 ? z * STEP : z / STEP, lim.min, lim.max)
-  for (const stop of [lim.fit, lim.actual]) {
+  for (const stop of lim.range ? [lim.fit] : [lim.fit, lim.actual]) {
     if (near(z, stop)) continue
     if (direction > 0 ? z < stop && next > stop : z > stop && next < stop) return clamp(stop, lim.min, lim.max)
   }
@@ -101,6 +110,8 @@ export function stepZoom(z: number, direction: 1 | -1, lim: Limits): number {
 
 /** Double click and the HUD toggle: fit ↔ 100%. From 100% back to fit; from anywhere else to 100%. */
 export function toggleZoom(view: View, lim: Limits): number {
+  // A fit-based picture has no meaningful actual size: double click goes fit ↔ 200% of fit.
+  if (lim.range) return isFit(view, lim) ? clamp(lim.fit * 2, lim.min, lim.max) : lim.fit
   return isActual(view, lim) ? lim.fit : lim.actual
 }
 
