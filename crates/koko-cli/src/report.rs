@@ -75,10 +75,10 @@ fn crash_text(record: &CrashRecord) -> String {
         lines.push(format!("At {}", record.at));
     }
     lines.push(record.message.clone());
-    if let Some(stack) = &record.stack {
-        if stack != &record.message {
-            lines.push(stack.clone());
-        }
+    if let Some(stack) = &record.stack
+        && stack != &record.message
+    {
+        lines.push(stack.clone());
     }
     lines.join("\n")
 }
@@ -318,8 +318,8 @@ fn redact_url(word: &str) -> String {
 /// so `Bearer <value>` loses its value.
 fn redact_word(word: &str, previous: Option<&str>, names: &Names) -> String {
     // Keep surrounding punctuation (brackets, quotes, commas) in place.
-    let lead_len = word.len() - word.trim_start_matches(|c: char| matches!(c, '(' | '[' | '{' | '"' | '\'' | '`' | '<')).len();
-    let trail_len = word.len() - word.trim_end_matches(|c: char| matches!(c, ')' | ']' | '}' | '"' | '\'' | '`' | ',' | ';' | '>')).len();
+    let lead_len = word.len() - word.trim_start_matches(['(', '[', '{', '"', '\'', '`', '<']).len();
+    let trail_len = word.len() - word.trim_end_matches([')', ']', '}', '"', '\'', '`', ',', ';', '>']).len();
     if lead_len + trail_len >= word.len() {
         return word.to_string();
     }
@@ -341,10 +341,12 @@ fn redact_word(word: &str, previous: Option<&str>, names: &Names) -> String {
     }
     // `key=value` and `key: value` (the value here, when it is one word).
     for separator in ['=', ':'] {
-        if let Some((key, value)) = core.split_once(separator) {
-            if !value.is_empty() && secret_key(key) && !key.contains('/') {
-                return wrap(&format!("{key}{separator}{SECRET}"));
-            }
+        if let Some((key, value)) = core.split_once(separator)
+            && !value.is_empty()
+            && secret_key(key)
+            && !key.contains('/')
+        {
+            return wrap(&format!("{key}{separator}{SECRET}"));
         }
     }
     if looks_like_email(core) {
@@ -373,7 +375,7 @@ fn redact_word(word: &str, previous: Option<&str>, names: &Names) -> String {
 /// `text` with local paths, names, e-mail addresses, credentials, pairing
 /// links, and network addresses replaced, mirroring `redactForReport` in
 /// `packages/koko-client/src/report.ts`. Safe to call twice.
-pub fn redact(text: &str, names: &Names) -> String {
+fn redact(text: &str, names: &Names) -> String {
     let mut out = text.to_string();
     // The home folder first, whole, in both separator spellings.
     let mut homes: Vec<&String> = names.homes.iter().collect();
@@ -416,7 +418,7 @@ pub fn redact(text: &str, names: &Names) -> String {
     let mut result = String::with_capacity(out.len());
     let mut previous: Option<String> = None;
     let mut word = String::new();
-    let mut flush = |word: &mut String, result: &mut String, previous: &mut Option<String>| {
+    let flush = |word: &mut String, result: &mut String, previous: &mut Option<String>| {
         if !word.is_empty() {
             result.push_str(&redact_word(word, previous.as_deref(), names));
             *previous = Some(std::mem::take(word));
