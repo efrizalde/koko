@@ -317,7 +317,6 @@ pub struct ProviderCatalogAnswer {
 /// first paint never waits on the slowest CLI. A settings change is a
 /// different key and never reads a seed taken under other settings; settings
 /// that cannot affect providers leave the key alone and start no probe.
-
 pub struct ProviderCatalogCache {
     entries: Mutex<HashMap<String, CachedProviderCatalog>>,
     refresh: Mutex<()>,

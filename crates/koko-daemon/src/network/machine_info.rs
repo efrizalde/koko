@@ -208,8 +208,8 @@ pub async fn provider_statuses(
         return crate::state::ProviderCatalogAnswer { providers: Vec::new(), checked_at: None, refreshing: false };
     };
     let state = state.clone();
-    state
-        .provider_catalogs
+    let catalogs = state.provider_catalogs.clone();
+    catalogs
         .get_or_refresh_seeded(cache_key, force_refresh, move || async move {
             let probes = ProviderKind::ALL.into_iter().map(|kind| {
                 let driver = state.drivers.get(kind);
