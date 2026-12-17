@@ -187,3 +187,15 @@ test("a mark-all-as-read sweep takes awake unread threads in scope only", () => 
   expect(markAllReadTargets(threads, { unread: { snoozed: true }, now })).toEqual([]);
   expect(markAllReadTargets(threads, { now })).toEqual([]);
 });
+
+test("a recovered or rerunning thread does not count as failed from an older failure", () => {
+  const signals: AttentionSignals = { now: FAILED_AT, unread: { a: true } };
+  // Recovered and completed: the unread mark reads as done-unseen, never failed.
+  expect(attentionKind(thread({ id: "a", status: "idle" }), signals)).toBe("done");
+  expect(attentionItems([thread({ id: "a", status: "idle" })], signals).map((i) => i.kind)).toEqual(["done"]);
+  // Rerunning: no failed claim while it works, unread mark or not.
+  expect(attentionKind(thread({ id: "a", status: "running" }), signals)).toBeNull();
+  expect(threadAttention(thread({ id: "a", status: "running" }), signals).kind).toBeNull();
+  // A current unresolved failure still claims failed attention.
+  expect(attentionKind(failed("a"), signals)).toBe("failed");
+});

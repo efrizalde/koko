@@ -54,10 +54,20 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         .optional()?
         .map(|json| serde_json::from_str::<ScheduleRun>(&json).map_err(other))
         .transpose()?;
-    // Failed runs since a person last opened it (#106): all of them until it was opened once.
+    // Failed runs since a person last opened it (#106), counting only failures no later run has
+    // superseded: a run that started, succeeded, skipped, or is still starting after a failure means
+    // the schedule recovered (or is rerunning), so the older failure no longer counts as a current
+    // error. A failure with no such later run is unresolved and still counts, seen or not.
     let seen_at: Option<String> = r.get(12)?;
     let unseen_failed_runs: u32 = c.query_row(
-        "SELECT COUNT(*) FROM schedule_runs WHERE schedule_id = ?1 AND outcome = 'failed' AND (?2 IS NULL OR started_at > ?2)",
+        "SELECT COUNT(*) FROM schedule_runs f
+         WHERE f.schedule_id = ?1 AND f.outcome = 'failed' AND (?2 IS NULL OR f.started_at > ?2)
+           AND NOT EXISTS (
+             SELECT 1 FROM schedule_runs s
+             WHERE s.schedule_id = f.schedule_id AND s.id != f.id
+               AND s.outcome IN ('starting', 'started', 'succeeded', 'skipped')
+               AND (s.started_at > f.started_at OR (s.started_at = f.started_at AND s.id > f.id))
+           )",
         params![id.to_string(), seen_at],
         |r| r.get(0),
     )?;
@@ -791,5 +801,98 @@ mod tests {
         store.schedule_proposal_declined(thread_id, due).unwrap();
         store.schedule_proposal_declined(thread_id, due).unwrap();
         assert!(store.schedule_proposals_declined(thread_id).unwrap());
+    }
+
+    #[test]
+    fn a_later_run_supersedes_unseen_schedule_failures() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-superseded', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let base = at("2026-12-01T02:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Run the checks".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "02:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::Skip,
+            enabled: true,
+            next_run_at: Some(base),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: base,
+            updated_at: base,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let record = |minute: i64, outcome: ScheduleRunOutcome| {
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: None,
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Scheduled,
+                started_at: base + chrono::Duration::minutes(minute),
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: ScheduleRunOutcome::Starting,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: None,
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+            assert!(store.schedule_claim(&run, &claim).unwrap());
+            store.schedule_run_update(&ScheduleRun { outcome, ended_at: Some(run.started_at), ..run }).unwrap();
+        };
+        let unseen = || store.schedule_get(schedule.id).unwrap().unwrap().unseen_failed_runs;
+        // Unresolved failures count, however many pile up unseen.
+        record(0, ScheduleRunOutcome::Failed);
+        record(1, ScheduleRunOutcome::Failed);
+        assert_eq!(unseen(), 2);
+        // A later successful run supersedes both: the schedule recovered.
+        record(2, ScheduleRunOutcome::Succeeded);
+        assert_eq!(unseen(), 0);
+        // A new failure after that recovery is current again, and counts alone.
+        record(3, ScheduleRunOutcome::Failed);
+        assert_eq!(unseen(), 1);
+        // A later run that started (its turn completed) supersedes it too.
+        record(4, ScheduleRunOutcome::Started);
+        assert_eq!(unseen(), 0);
+        // Seen timing is unchanged: a failure after the mark counts until superseded or seen.
+        assert!(store.schedule_mark_seen(schedule.id, base + chrono::Duration::minutes(5)).unwrap());
+        record(6, ScheduleRunOutcome::Failed);
+        assert_eq!(unseen(), 1);
+        record(7, ScheduleRunOutcome::Skipped);
+        assert_eq!(unseen(), 0);
     }
 }

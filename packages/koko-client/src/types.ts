@@ -3308,7 +3308,8 @@ export interface Schedule extends ScheduleDraft {
   /** Set when an agent proposed it (#106). It runs only while a person approved its current content; an agent's
    * revision or an edit of what it runs or when changes that content, so it waits for approval again. */
   proposal?: ScheduleProposal | null;
-  /** Failed runs since a person last opened it (#106); `schedules.mark_seen` clears the count. Absent: none. */
+  /** Unresolved failed runs since a person last opened it (#106); a later started, succeeded, skipped,
+   * or still-starting run supersedes older failures. `schedules.mark_seen` clears the count. Absent: none. */
   unseen_failed_runs?: number;
 }
 
