@@ -56,13 +56,13 @@ import { SvgBlock } from './SvgBlock.tsx'
 import { useMathEnabled } from './mathSetting.ts'
 import { DocumentMarkdown } from '../native/markdownDocument.tsx'
 import { ThreadImage, ThreadImagePreview } from './ThreadImage.tsx'
-import { collapseVideoTagLines, extractHtmlVideo, HTML_VIDEO_TAG, localImageLink, VIDEO_LINK_LINE, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { collapseVideoTagLines, extractHtmlVideo, HTML_VIDEO_TAG, imageSource, localImageLink, VIDEO_LINK_LINE, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.ts'
 import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 
-/** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption).
+/** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
  *  fence (a reply cut off mid-block) is partial and must not be treated as a complete command. */
 export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string; isVideo?: boolean; poster?: string; link?: string }
@@ -72,8 +72,7 @@ const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*
 // One own-line image token: inline `![alt](dest)`, full/collapsed reference `![alt][label]` / `![alt][]`, or shortcut `![label]`.
 const IMAGE_TOKEN = new RegExp(`${IMAGE.source}|!\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]|!\\[([^\\]\\n]*)\\]`, 'g')
 const IMAGE_LINE = new RegExp(`^ {0,3}(?:(?:${IMAGE_TOKEN.source})[ \\t]*)+$`)
-/** Whether any line can be a standalone image or video link: the line splitters' entry conditions. */
-const MAY_BE_OWN_LINE = /^ {0,3}!\[/m
+/** Whether any line can be a standalone video link: the line splitter's entry condition when no image syntax is present. */
 const MAY_BE_LINK_LINE = /^ {0,3}\[/m
 /** Tables and inline math run per prose piece on every streaming tick; unchanged settled pieces reuse the result. */
 const repairTablesMemo = createBoundedMemo(repairTables, { limit: 256, maxWeight: 2_000_000, weigh: (key) => String(key).length })
@@ -264,23 +263,113 @@ export function withReferenceDefinitions(piece: string, definitions: string): st
 }
 export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string; link?: string }
 const VIDEO_EXT_HINT = /\.(?:mp4|webm|mov|m4v)\b/i
-/** Split images (and HTML/standalone videos) that stand on their own lines out of Markdown text (outside fences), so they render as images: native
- *  Markdown paints them as links. Inline images inside a sentence stay where they are. Reference-style images
+/** The line with its inline code spans blanked (same length, so match positions hold): an image written inside
+ *  backticks is an example, not an image. An unmatched backtick run blanks to the end of the line, since the span
+ *  may close on a later line of the paragraph. */
+function maskCodeSpans(line: string): string {
+  if (!line.includes('`')) return line
+  const chars = line.split('')
+  let open = -1, openLength = 0
+  for (let i = 0; i < line.length;) {
+    if (line[i] === '\\') { i += 2; continue }
+    if (line[i] !== '`') { i++; continue }
+    let j = i
+    while (line[j] === '`') j++
+    if (open < 0) { open = i; openLength = j - i }
+    else if (j - i === openLength) { for (let k = open; k < j; k++) chars[k] = ' '; open = -1 }
+    i = j
+  }
+  if (open >= 0) for (let k = open; k < chars.length; k++) chars[k] = ' '
+  return chars.join('')
+}
+
+const TABLE_DELIMITER_LINE = /^ {0,3}\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+const STRUCTURAL_LINE = /^ {0,3}(?:>|#{1,6}(?:[ \t]|$)|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/
+
+/**
+ * The images embedded in one paragraph line, as text/image segments in reading order, or null when the line holds
+ * none that may split. Native Markdown has no inline image element, so an embedded image takes its own block
+ * between the prose before and after it (#26); contexts where that split would break the structure around it keep
+ * the native rendering instead: lists, quotes, headings, tables, HTML, indented code, a code span opened on an
+ * earlier line, a link wrapping the image (a badge), emphasis spanning it, and sources the image loader refuses
+ * (an unsafe scheme) or reads as a video. An unresolved reference image stays literal, as Markdown renders it.
+ */
+function inlineImages(line: string, nextLine: string, definitions: Map<string, ReferenceDefinition>, guard: { spanOpen: number; afterBlank: boolean; inTable: boolean }): TextSegment[] | null {
+  if (guard.spanOpen || guard.inTable || !line.includes('![')) return null
+  if (guard.afterBlank && /^(?: {4}|\t)/.test(line)) return null
+  if (STRUCTURAL_LINE.test(line) || /^ {0,3}<\/?[a-zA-Z!]/.test(line) || /^ {0,3}\[(?:\\.|[^\[\]\\])+\]:/.test(line)) return null
+  if (line.trimStart().startsWith('|')) return null
+  if (line.includes('|') && TABLE_DELIMITER_LINE.test(nextLine)) return null // a table header row
+  if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(nextLine)) return null // a setext heading
+  const masked = maskCodeSpans(line)
+  const accepted: { start: number; end: number; alt: string; source: string }[] = []
+  for (const m of masked.matchAll(IMAGE_TOKEN)) {
+    const start = m.index!, before = masked.slice(0, start)
+    // Escaped, or wrapped in a link (`[![alt](img)](url)`): the link is the point, so it stays whole.
+    if (/(?:^|[^\\])(?:\\\\)*\\$/.test(before) || before.endsWith('[')) continue
+    // Inside link text, or inside emphasis that spans the image: splitting would strand the markers.
+    let depth = 0
+    for (const c of before) { if (c === '[') depth++; else if (c === ']' && depth) depth-- }
+    if (depth) continue
+    if (['**', '__', '~~'].some(marker => before.split(marker).length % 2 === 0)) continue
+    let alt: string, source: string
+    if (m[1] !== undefined) { alt = m[1].trim(); source = (m[2] ?? m[3])! }
+    else {
+      alt = (m[4] ?? m[6])!
+      const label = m[4] !== undefined && m[5]!.trim() ? m[5]! : alt
+      const definition = definitions.get(normalizeReferenceLabel(label))
+      if (!definition) continue
+      alt = alt.trim(); source = definition.destination
+    }
+    // Only sources the existing loader shows split out; anything else (a refused scheme, a video embed, whose
+    // inline form keeps today's rendering) stays in the prose exactly as written.
+    if (!imageSource(source) || videoReference(source)) continue
+    accepted.push({ start, end: start + m[0].length, alt, source })
+  }
+  if (!accepted.length) return null
+  const segments: TextSegment[] = []
+  let last = 0
+  for (const image of accepted) {
+    if (image.start > last) segments.push({ kind: 'text', text: line.slice(last, image.start) })
+    segments.push({ kind: 'image', alt: image.alt, source: image.source })
+    last = image.end
+  }
+  if (last < line.length) segments.push({ kind: 'text', text: line.slice(last) })
+  // A sentence ending on its image (`Result ![shot](a.png).`) keeps its punctuation with the sentence, not as a
+  // lone prose block under the picture.
+  const tail = segments[segments.length - 1]!
+  if (tail.kind === 'text' && /^[\s.,;:!?\u2026)\]]+$/.test(tail.text)) {
+    const prior = [...segments].reverse().find(segment => segment.kind === 'text' && segment !== tail)
+    if (prior?.kind === 'text') { prior.text = prior.text.trimEnd() + tail.text.trim(); segments.pop() }
+  }
+  return segments
+}
+
+/** Split images (and HTML/standalone videos) out of Markdown text (outside fences), so they render as images:
+ *  native Markdown paints them as links. An image on its own line splits as before; one embedded in a paragraph
+ *  sentence splits between the prose around it (`inlineImages`, #26). Reference-style images
  *  (`![alt][label]`, `![alt][]`, `![label]`) resolve through the document's definitions (`definitions`, collected
  *  from `text` itself when not given); one whose label has no definition stays literal text, as Markdown renders it. */
 export function splitImages(text: string, definitions?: Map<string, ReferenceDefinition>): TextSegment[] {
   if (!text.includes('![') && !/<video\b/i.test(text) && !VIDEO_EXT_HINT.test(text)) return [{ kind: 'text', text }]
-  // Inline images and media mentions in prose never split: only a line that starts an image or a video link can.
-  if (!/<video\b/i.test(text) && !MAY_BE_OWN_LINE.test(text) && !(VIDEO_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
+  if (!text.includes('![') && !/<video\b/i.test(text) && !(VIDEO_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
   const defs = definitions ?? collectReferenceDefinitions(text)
   const out: TextSegment[] = []
-  let lines: string[] = [], fence = ''
+  let lines: string[] = [], fence = '', spanOpen = 0, afterBlank = true, inTable = false
   const flush = () => { const joined = lines.join('\n'); if (joined.trim()) out.push({ kind: 'text', text: joined }); lines = [] }
-  for (const rawLine of collapseVideoTagLines(text).split('\n')) {
+  const rawLines = collapseVideoTagLines(text).split('\n')
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i]!
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const nextLine = (rawLines[i + 1] ?? '').replace(/\r$/, '')
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-    if (fence) { if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''; lines.push(line); continue }
-    if (marker) { fence = marker[1]!; lines.push(line); continue }
+    if (fence) { if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''; lines.push(line); afterBlank = false; continue }
+    if (marker) { fence = marker[1]!; spanOpen = 0; lines.push(line); afterBlank = false; continue }
+    if (!line.trim()) { lines.push(line); spanOpen = 0; afterBlank = true; inTable = false; continue }
+    const guard = { spanOpen, afterBlank, inTable }
+    spanOpen = scanCodeSpans(line, spanOpen)
+    afterBlank = false
+    inTable = line.includes('|') && TABLE_DELIMITER_LINE.test(line) ? true : inTable && line.includes('|')
     const linkVideo = VIDEO_LINK_LINE.exec(line)
     if (linkVideo) {
       const dest = (linkVideo[2] ?? linkVideo[3] ?? '').trim()
@@ -313,9 +402,13 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
       }
     }
     const images = ownLineImages(line, defs)
-    if (!images) { lines.push(line); continue }
-    flush()
-    out.push(...images)
+    if (images) { flush(); out.push(...images); continue }
+    const inline = inlineImages(line, nextLine, defs, guard)
+    if (!inline) { lines.push(line); continue }
+    for (const segment of inline) {
+      if (segment.kind === 'text') lines.push(segment.text)
+      else { flush(); out.push(segment) }
+    }
   }
   flush()
   return out.length ? out : [{ kind: 'text', text }]
@@ -1207,7 +1300,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
     const linked = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
     return linkifyBareUrls(linked)
   }, [wikiResolve, showLinkedVideos, stream, fileOf])
-  // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
+  // Text pieces, the images split out of them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
     segment.kind === 'image' ? [segment] : splitAlerts(segment.text).flatMap((part): Piece[] =>
       part.kind === 'alert' ? [{ kind: 'alert', alert: part.alert, body: transform(part.body) }] : textChunks(part.text).map(chunk => ({ kind: 'text', text: transform(chunk) })))), [text, definitions, transform])

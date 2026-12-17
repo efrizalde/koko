@@ -581,7 +581,12 @@ they will send before anything merges.
 clamps inside its bubble under a fade into the bubble fill, with a quiet
 Show more / Show less in the bubble; the budget is measured from rendered
 height, short messages are untouched, and the full text stays reachable
-(copy, find, screen readers) without expanding first. A subagent prompt
+(copy, find, screen readers) without expanding first. A Markdown image
+embedded in a paragraph sentence renders as the same image block as one
+on its own line, in reading order between the prose around it, with no
+extra caption or control; where splitting would break the surrounding
+structure (a list, table, quote, heading, link or code example), the
+native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
