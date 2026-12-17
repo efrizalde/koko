@@ -589,7 +589,12 @@ structure (a list, table, quote, heading, link or code example), the
 native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
-rows. Request cards (approvals, questions) stack over the composer and
+rows. While a reply streams, completed blocks keep their rich layout and
+only the unfinished trailing line waits as plain prose in the same type,
+with no badge or extra chrome naming it; it swaps in once when the line
+completes, code inside an unclosed fence stays live, and a reply that stops
+mid-block renders that block in its final form, never hidden. Request cards
+(approvals, questions) stack over the composer and
 are keyboard-answerable on desktop. A remembered-approval row (session or
 always) appears only when approving can actually be remembered; a one-time
 approval, such as a Plan turn's read, shows only Allow once and Decline, so
