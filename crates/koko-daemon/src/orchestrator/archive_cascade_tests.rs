@@ -71,7 +71,7 @@ async fn archiving_a_parent_archives_finished_children_and_restore_returns_exact
 }
 
 #[tokio::test]
-async fn pinned_running_waiting_and_other_project_children_stay_active() {
+async fn pinned_snoozed_running_waiting_and_other_project_children_stay_active() {
     let fixture = Fixture::new();
     let o = &fixture.orchestrator;
     let parent = fixture.thread(ThreadStatus::Idle);
@@ -81,6 +81,16 @@ async fn pinned_running_waiting_and_other_project_children_stay_active() {
     pinned.pinned = true;
     fixture.store.thread_upsert(&pinned).unwrap();
     let pinned_grandchild = cascade_child(&fixture, pinned.id, DelegationStatus::Completed);
+
+    // Snoozed children stay, subtree included, timed or indefinite; a snooze
+    // whose deadline already passed does not hold its child back.
+    let snoozed = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    fixture.store.thread_set_snooze(snoozed.id, Some(chrono::Utc::now() + chrono::Duration::hours(2)), false).unwrap();
+    let snoozed_grandchild = cascade_child(&fixture, snoozed.id, DelegationStatus::Completed);
+    let snoozed_forever = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    fixture.store.thread_set_snooze(snoozed_forever.id, None, true).unwrap();
+    let snooze_expired = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    fixture.store.thread_set_snooze(snooze_expired.id, Some(chrono::Utc::now() - chrono::Duration::hours(1)), false).unwrap();
 
     let running = cascade_child(&fixture, parent.id, DelegationStatus::Running);
     let mut awaiting = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
@@ -136,11 +146,20 @@ async fn pinned_running_waiting_and_other_project_children_stay_active() {
 
     let finished = cascade_child(&fixture, parent.id, DelegationStatus::Cancelled);
 
+    // The preview a confirmation counts from names the same set.
+    let preview = o.archive_preview(parent.id).unwrap();
+    assert_eq!(preview.len(), 2, "the finished child and the expired-snooze child");
+    assert!(preview.contains(&finished.id) && preview.contains(&snooze_expired.id));
+
     let archived = o.archive_thread(parent.id).await.unwrap();
-    assert_eq!(archived, vec![finished.id], "only the finished child goes");
+    assert_eq!(archived.len(), 2, "only the finished children go");
+    assert!(archived.contains(&finished.id) && archived.contains(&snooze_expired.id));
     for (id, why) in [
         (pinned.id, "pinned"),
         (pinned_grandchild.id, "a pinned child's subtree"),
+        (snoozed.id, "snoozed"),
+        (snoozed_grandchild.id, "a snoozed child's subtree"),
+        (snoozed_forever.id, "snoozed indefinitely"),
         (running.id, "running or never started"),
         (awaiting.id, "awaiting approval"),
         (other_project.id, "another project"),
