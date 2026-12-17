@@ -32,6 +32,7 @@ import { showToast } from "../ui/Toast";
 import type { MenuItem } from "../ui/menuModel";
 import { ProviderMark } from "../ui/ProviderMark";
 import { useLayout } from "../state/layout";
+import { rememberArmedSwitch } from "../state/armedSwitch";
 import { radius, space, useTheme } from "../ui/theme";
 import type { ThreadState } from "../state/transcript";
 import {
@@ -359,11 +360,11 @@ export function ComposerOptions({
     await act(async () => {
       if (coordinator) await switchCoordinator({ provider: { kind: next.kind, instance: inst }, permission_mode: permission });
       else {
-        await rpc("threads.target.set", {
+        rememberArmedSwitch(thread.id, await rpc("threads.target.set", {
           thread_id: thread.id,
           target: { provider: { kind: next.kind, instance: inst }, ...(next.kind === kind ? { model, effort } : {}) },
           inherit_account: false,
-        });
+        }));
         await Promise.all([refresh(), loadThread(thread.id)]);
       }
       showToast(next.kind === kind ? (ran && inst === "default" ? "Using the CLI account" : `Using the ${accountLabel(inst)} account`) : coordinator ? `Switched to ${next.display_name}` : `Switch to ${next.display_name} on send`);
@@ -456,11 +457,11 @@ export function ComposerOptions({
           permission_mode: permission,
         });
       else {
-        await rpc("threads.target.set", {
+        rememberArmedSwitch(thread.id, await rpc("threads.target.set", {
           thread_id: thread.id,
           target: { provider: { kind: target.kind, instance: inst }, model: chosenModel, effort: chosenEffort },
           inherit_account: false,
-        });
+        }));
         await Promise.all([refresh(), loadThread(thread.id)]);
       }
       showToast(`Switch to ${target.display_name} on send`);
