@@ -75,6 +75,7 @@ import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export interface RowContext {
   threadId: ThreadId
@@ -760,8 +761,8 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
             <Icon source={glyph} size={14} color={muted(t)} />
             <Label size={12} weight={600} color={fg(t, 0.9)} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
             <Button size="sm" variant="ghost" onClick={() => setRaw(!raw)}>{raw ? 'Back to preview' : 'View raw'}</Button>
-            <IconButton size="sm" icon={T.copy} label="Copy output" onClick={() => copyText(out)} />
-            <IconButton size="sm" icon={T.expand} label="Expand output" onClick={() => setAll(true)} />
+            <IconButton size="sm" icon={T.copyOutput} motion="copyOutput" label="Copy output" onClick={() => copyText(out)} />
+            <IconButton size="sm" icon={A.expandOutput} motion="expandOutput" label="Expand output" onClick={() => setAll(true)} />
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
             <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />

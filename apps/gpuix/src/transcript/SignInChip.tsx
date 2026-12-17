@@ -43,7 +43,7 @@ export function SignInChip({ callId, threadId, recipe }: { callId: string; threa
   }
   const chip = (
     <div paintTransform={enter} style={{ display: 'flex', flexShrink: 0 }}>
-      <PickerChip size="sm" selected={!done} chevron={false} icon={serviceMark(recipe.cli)} disabled={busy || done} onClick={() => void ask()} testId={`sign-in-chip-${callId}`} label={done ? `Asked ${Agent} to sign in to ${recipe.service}` : `Sign in to ${recipe.service}`}>
+      <PickerChip size="sm" selected={!done} chevron={false} icon={serviceMark(recipe.cli)} motion="signIn" disabled={busy || done} onClick={() => void ask()} testId={`sign-in-chip-${callId}`} label={done ? `Asked ${Agent} to sign in to ${recipe.service}` : `Sign in to ${recipe.service}`}>
         {done ? `Asked ${Agent} to sign in` : `Sign in to ${recipe.service}`}
       </PickerChip>
     </div>

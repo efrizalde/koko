@@ -22,6 +22,7 @@ import { Switch } from '../kit/Switch.tsx'
 import { openSystemSettings, systemSettingsFailure } from './external.ts'
 import { DRIVER_NAME, INSTALL_CHECKS, checkTitle, OWN_ROW_CHECKS, PANE_ACCESSIBILITY, PANE_SCREEN, activeDriver, computerOs, driverHint, driverSetting, noteKey, offeredDrivers, readyHint, safetyNote, thisComputer } from './computerModel.ts'
 import { latestSettings, refreshSettings, updateSettings, useSettings } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Mirrors the daemon's per-app limit (`computer/notes.rs`). */
 const APP_NOTE_MAX_CHARS = 1500
@@ -202,7 +203,7 @@ function AppNotes() {
       </div>
       : <Row key={noteKey(note)} title={note.app} description={<Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>{note.text.split('\n').slice(0, 4).join('\n')}</Label>}>
         <Button testId={`computer-note-edit-${noteKey(note)}`} disabled={busy} onClick={() => setEditing({ bundleId: noteKey(note), text: note.text })}>Edit</Button>
-        <IconButton testId={`computer-note-delete-${noteKey(note)}`} icon={N.x} label={`Delete the notes on ${note.app}`} size="sm" disabled={busy} onClick={() => void save(note, '')} />
+        <IconButton testId={`computer-note-delete-${noteKey(note)}`} icon={A.deleteComputerNote} motion="deleteComputerNote" label={`Delete the notes on ${note.app}`} size="sm" disabled={busy} onClick={() => void save(note, '')} />
       </Row>)}
   </Section>
 }

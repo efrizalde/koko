@@ -12,9 +12,12 @@ import { insertQuoteIntoComposer } from '../composer/store.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { toast } from '../shell/toasts.tsx'
+import { CommentAdd01Icon } from '@hugeicons/core-free-icons'
+import { glyph } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
-import { G } from '../composer/glyphs.ts'
+const COMMENT_ADD = glyph(CommentAdd01Icon)
 import { Label, useTheme } from '../ui.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export interface FileLineSelection {
   path: string
@@ -58,8 +61,8 @@ export function FileQuoteBar({ selection, threadId, onClose }: {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: commenting ? 300 : undefined }}>
         <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 2 }}>
           <Label color={t.textTertiary} size={11.5} lineHeight={16} truncate style={{ paddingLeft: 6, paddingRight: 4, maxWidth: 220 }}>{label}</Label>
-          <Button variant="ghost" size="sm" testId="file-quote" icon={T.quote} label="Quote" onClick={() => quote('')}>Quote</Button>
-          <Button variant="ghost" size="sm" testId="file-quote-comment" icon={G.pencil} label="Comment" onClick={() => setCommenting(!commenting)}>Comment</Button>
+          <Button variant="ghost" size="sm" testId="file-quote" icon={A.quoteFile} motion="quoteFile" label="Quote" onClick={() => quote('')}>Quote</Button>
+          <Button variant="ghost" size="sm" testId="file-quote-comment" icon={COMMENT_ADD} motion="commentFile" label="Comment" onClick={() => setCommenting(!commenting)}>Comment</Button>
         </div>
         {commenting && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 6, paddingRight: 6, paddingBottom: 4 }}>

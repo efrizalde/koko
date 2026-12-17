@@ -41,6 +41,7 @@ import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { openQuietly, osLabels, revealQuietly } from '../platform/os.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const UNDO_MS = 8000
 
@@ -313,7 +314,7 @@ function MemberRow({ member, state, primary, first, folder, local, atMinimum, on
         </div>
       ) : null}
       <div style={{ display: 'flex', opacity: hover || menuOpen ? 1 : 0 }}>
-        <Menu open={menuOpen} onOpenChange={setMenuOpen} priority={7} align="end" width={224} testId={`repositories-menu-${member.path}`} trigger={() => <IconButton tabIndex={-1} size="sm" icon={N.ellipsis} label={`Actions for ${member.name}`} active={menuOpen} />}>
+        <Menu open={menuOpen} onOpenChange={setMenuOpen} priority={7} align="end" width={224} testId={`repositories-menu-${member.path}`} trigger={() => <IconButton tabIndex={-1} size="sm" icon={A.memberActions} label={`Actions for ${member.name}`} active={menuOpen} />}>
           {local && <MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} disabled={missing} onSelect={onReveal} />}
           <MenuItem id="own" icon={N.plus} label={GROUP_COPY.addAsOwnProject} disabled={missing} onSelect={onOwnProject} />
           <MenuSeparator />

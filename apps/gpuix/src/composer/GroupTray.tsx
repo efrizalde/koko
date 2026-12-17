@@ -32,6 +32,7 @@ import { muted, PickerItem, PickerLabel, PickerMenu } from './Menu.tsx'
 import { useMachineTarget } from './machineTarget.ts'
 import { groupPathsKey } from './groupPaths.ts'
 import { patchDraft, useComposer } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The draft's group choice for this project (a fresh one when the draft holds another project's). */
 export function useGroupChoice(projectId: string, machineId?: string) {
@@ -84,14 +85,14 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
       trigger={(open) => (
         // A repository missing on disk turns the count to the warning colour; its row in the menu says where it went.
         missing.length && extra ? (
-          <PickerChip bare icon={G.branch} open={open} truncate maxWidth={256} label={`${label} ${extra}`}>
+          <PickerChip bare icon={A.branchPicker} motion="branchPicker" open={open} truncate maxWidth={256} label={`${label} ${extra}`}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{label}</Label>
               <Label color={t.warning} size={13} lineHeight={18} weight={500}>{extra}</Label>
             </div>
           </PickerChip>
         ) : (
-          <PickerChip bare icon={G.branch} open={open} truncate maxWidth={256} secondary={extra}>{label}</PickerChip>
+          <PickerChip bare icon={A.branchPicker} motion="branchPicker" open={open} truncate maxWidth={256} secondary={extra}>{label}</PickerChip>
         )
       )}
     >
@@ -104,6 +105,7 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
             id={`repo:${member.path}`}
             testId={`tray-branch-repo-${member.path}`}
             icon={N.repo}
+            motion="repoPicker"
             label={member.name}
             hint={i === 0 ? GROUP_COPY.primary.toLowerCase() : undefined}
             width={232}
@@ -115,7 +117,7 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
         )
       })}
       {missing.map((member) => (
-        <MenuItem key={member.path} id={`missing:${member.path}`} icon={N.alert} label={member.name} description={memberMissingLabel(folder)} disabled onSelect={() => {}} />
+        <MenuItem key={member.path} id={`missing:${member.path}`} icon={N.alert} motion="memberAlert" label={member.name} description={memberMissingLabel(folder)} disabled onSelect={() => {}} />
       ))}
       <MenuSeparator />
       <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 4 }}>
@@ -179,7 +181,7 @@ export function ReposChip({ project, still = false, machineId, choiceProjectId =
       align="start"
       sideOffset={8}
       width={300}
-      trigger={(open) => <PickerChip bare icon={N.repo} open={open} truncate maxWidth={200}>{reposChipLabel(included.map((m) => m.name), available.length)}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={N.repo} motion="repoPicker" open={open} truncate maxWidth={200}>{reposChipLabel(included.map((m) => m.name), available.length)}</PickerChip>}
     >
       <PickerLabel>{GROUP_COPY.reposMenuTitle}</PickerLabel>
       {available.map((member) => {

@@ -31,6 +31,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { PROJECT_SCRIPTS_FILE, readProjectScripts, scriptIssue, type ProjectScript } from './projectScripts.ts'
 import { closeEnvironmentPanel } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
 
@@ -112,8 +113,8 @@ function ProjectScripts(props: Props & { storage: string }) {
       }>
         <MenuItem id="prefer" label="Make preferred" disabled={script === preferred} testId={`environment-script-prefer-${script.id}`}
           onSelect={() => commit([script, ...scripts.filter((s) => s !== script)])} />
-        <MenuItem id="edit" icon={N.pencil} label="Edit script…" testId={`environment-script-edit-${script.id}`} onSelect={() => setDialog({ kind: 'edit', script })} />
-        <MenuItem id="delete" icon={N.trash} label="Delete script…" destructive testId={`environment-script-delete-${script.id}`} onSelect={() => setDialog({ kind: 'delete', script })} />
+        <MenuItem id="edit" icon={A.editScript} label="Edit script…" testId={`environment-script-edit-${script.id}`} onSelect={() => setDialog({ kind: 'edit', script })} />
+        <MenuItem id="delete" icon={A.deleteScript} label="Delete script…" destructive testId={`environment-script-delete-${script.id}`} onSelect={() => setDialog({ kind: 'delete', script })} />
       </ToolRow>)}
       <DetailRow icon={N.plus} label="Add project script…" testId="environment-scripts-add" disabled={reading} onClick={() => add()} />
       <DetailRow icon={N.download} label={`Import from ${PROJECT_SCRIPTS_FILE}…`} testId="environment-scripts-import"
@@ -263,9 +264,9 @@ export function AutomationDetails(props: Props & { showEmpty: boolean }) {
     goPage('schedules')
   }
   return <DetailSection id="automations" title="Automations" scope={scope} summary={matching.length ? String(matching.length) : undefined} defaultOpen={false} actions={<>
-    <Tip label="Manage schedules" side="left" size={24}><IconButton size="sm" label="Manage schedules" testId="environment-automations-manage" icon={N.schedules}
+    <Tip label="Manage schedules" side="left" size={24}><IconButton size="sm" label="Manage schedules" testId="environment-automations-manage" icon={A.manageSchedule}
       onClick={() => { openSchedule(null); closeEnvironmentPanel(); goPage('schedules') }} /></Tip>
-    <Tip label={canCreate ? 'New automation' : 'Requires an active project thread'} side="left" size={24}><IconButton size="sm" label="New automation" testId="environment-automations-add" icon={N.plus} onClick={create} disabled={!canCreate} /></Tip>
+    <Tip label={canCreate ? 'New automation' : 'Requires an active project thread'} side="left" size={24}><IconButton size="sm" label="New automation" testId="environment-automations-add" icon={A.newAutomation} onClick={create} disabled={!canCreate} /></Tip>
   </>}>
     {matching.map((schedule) => <Automation key={listKey(schedule.holder, schedule.id)} schedule={schedule} />)}
     {failure ? <DetailRow icon={N.refresh} label="Retry loading schedules" detail={problemLine(failure.error, { action: failure.action })}
@@ -299,7 +300,7 @@ function Automation({ schedule }: { schedule: ListedSchedule }) {
     <DetailRow label={schedule.name} tooltip={schedule.name} detail={detail} icon={N.clock} spinning={busy || running}
       onClick={edit} testId={`environment-automation-${key}`} />
   }>
-    <MenuItem id="edit" icon={N.pencil} label="Manage schedule" onSelect={edit} />
+    <MenuItem id="edit" icon={A.manageSchedule} label="Manage schedule" onSelect={edit} />
     <MenuItem id="run" label="Run now" disabled={disabled || running} testId={`environment-automation-run-${key}`} onSelect={() => void act(true)} />
     <MenuItem id="toggle" label={enabled ? 'Pause' : 'Resume'} disabled={disabled} testId={`environment-automation-toggle-${key}`} onSelect={() => void act(false)} />
   </ToolRow>

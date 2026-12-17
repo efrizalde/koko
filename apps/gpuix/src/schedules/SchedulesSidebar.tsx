@@ -18,6 +18,7 @@ import { dismissSuggestion, hideSuggestions, machinesNow, newSchedule, openSched
 import { suggestedTemplates, templatePrefill } from './templates.ts'
 import { Button } from '../kit/Button.tsx'
 import { scheduleRepoState, type ScheduleRepoState } from '../../../../packages/koko-client/src/types.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** A shared schedule's line (#300) while it can't run here: what it waits on, instead of when it runs. */
 const REPO_LINE: Partial<Record<ScheduleRepoState, { text: string; tone: 'danger' | 'muted' }>> = {
@@ -51,7 +52,7 @@ export function SchedulesSidebar() {
           Schedules
         </Label>
         <Tip label="New schedule" side="bottom">
-          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="schedule-new" icon={N.newThread} label="New schedule" glyph={16} onClick={() => newSchedule()} /></div>
+          <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="schedule-new" icon={A.newSchedule} label="New schedule" glyph={16} onClick={() => newSchedule()} /></div>
         </Tip>
       </div>
       {repoProblems.map((unreadable) => (
@@ -176,7 +177,7 @@ function Suggested() {
               <div style={{ display: 'flex', flexShrink: 0 }}>
                 <IconButton
                   testId={`schedules-suggested-dismiss-${template.id}`}
-                  icon={N.x}
+                  icon={A.dismissTemplate}
                   label={`Dismiss ${template.name}`}
                   glyph={14}
                   onClick={() => dismissSuggestion(template.id)}
