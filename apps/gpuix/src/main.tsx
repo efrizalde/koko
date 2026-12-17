@@ -144,6 +144,8 @@ const launchBacking = backingFor(launchMaterial, resolveScope(launchMaterial, ge
 startupMark('render-start')
 // Before `render`, so a throw from a timer or promise degrades to a toast instead of GPUIX's full-window error screen.
 installRuntimeSafetyNet()
+// The real window receives `onSelectionChange`, so treat initial window selection as empty until native reports one.
+noteWindowSelectionChange(false)
 render(
   <ThemeProvider>
     <Fonts>

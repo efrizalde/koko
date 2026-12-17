@@ -15,7 +15,7 @@ import { pendingFor, removePending, settledPending, subscribePending, withPendin
 // for the parts the transcript owns: approvals, saved tool output, turn diffs,
 // earlier history pages, and per-row disclosure state that must survive a row
 // being unmounted by the virtual list.
-import { useContext, useMemo, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useEffect, useState, useSyncExternalStore } from 'react'
 import { TranscriptRowStateScope } from './rowStateScope.ts'
 import { prependThreadHistory, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { EARLIER_HISTORY_PAGE, historyPageShowedNothing, historyTop } from '../../../../packages/koko-client/src/historyPaging.ts'
@@ -54,38 +54,49 @@ export function setRowStateDefault(value: ((key: string) => unknown) | null) {
   rowDefault = value
 }
 
+/** Read saved disclosure state for a row without requiring the row to mount. */
+export function readRowState<T>(paneId: string, scope: Map<string, unknown> | null, name: string, initial: T): T {
+  const key = `${paneId}:${name}`
+  if (scope?.has(key)) return scope.get(key) as T
+  if (rowState.has(key)) return rowState.get(key) as T
+  return (rowDefault?.(key) as T | undefined) ?? initial
+}
+
+/** Persist disclosure state across virtual-list unmounts and remounts. */
+export function writeRowState<T>(paneId: string, scope: Map<string, unknown> | null, name: string, next: T): void {
+  const key = `${paneId}:${name}`
+  scope?.set(key, next)
+  rowState.delete(key)
+  rowState.set(key, next)
+  if (rowState.size > 2000) rowState.delete(rowState.keys().next().value!)
+}
+
 /** Read saved disclosures without mounting each row, for initial height estimates. */
 export function useSavedDisclosure() {
   const pane = usePaneId()
   const scope = useContext(TranscriptRowStateScope)
-  return (name: string) => {
-    const key = pane + ':' + name
-    return !!(scope?.has(key) ? scope.get(key) : rowState.has(key) ? rowState.get(key) : rowDefault?.(key))
-  }
+  return (name: string) => !!readRowState(pane, scope, name, false)
 }
 
 /** Disclosure state keyed by row identity: a row scrolled out of the virtual
  *  list and back keeps whether it was open. */
 export function useRowState<T>(key: string, initial: T): [T, (value: T) => void] {
-  key = `${usePaneId()}:${key}`
+  const pane = usePaneId()
   const scope = useContext(TranscriptRowStateScope)
-  const [value, setValue] = useState<T>(() => (scope?.has(key) ? scope.get(key) as T : rowState.has(key) ? rowState.get(key) as T : (rowDefault?.(key) as T | undefined) ?? initial))
-  return [
-    value,
-    (next: T) => {
-      scope?.set(key, next)
-      rowState.delete(key)
-      rowState.set(key, next)
-      if (rowState.size > 2000) rowState.delete(rowState.keys().next().value!)
-      setValue(next)
-    },
-  ]
+  const [value, setValue] = useState<T>(() => readRowState(pane, scope, key, initial))
+  const set = useCallback((next: T) => {
+    writeRowState(pane, scope, key, next)
+    setValue(next)
+  }, [pane, scope, key])
+  return [value, set]
 }
 
 /** Forget row state when another thread opens, so ids never leak across threads. */
 export function resetRowState() {
   rowState.clear()
   patches.clear()
+  diffs.clear()
+  threadDiffVersions.clear()
 }
 
 // ---- tiny external stores ----
@@ -183,13 +194,38 @@ export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock): Promise
 // ---- turn diffs (`loadDiff`, `loadFileDiff`) ----
 
 const diffs = new Map<string, Diff | null>()
+const threadDiffVersions = new Map<string, number>()
 const diffCell = createCell(0)
 const diffLoads = new Set<string>()
 const diffReads = new DeferredReads(4)
 
-export function useTurnDiff(threadId: ThreadId, turnId: TurnId, enabled: boolean): Diff | undefined {
-  useSyncExternalStore(diffCell.subscribe, diffCell.get)
+function bumpThreadDiffVersion(threadId: ThreadId) {
+  threadDiffVersions.set(threadId, (threadDiffVersions.get(threadId) ?? 0) + 1)
+}
+
+/** Seed a loaded turn diff in tests without issuing an RPC. */
+export function setLoadedTurnDiffForTest(threadId: ThreadId, turnId: TurnId, diff: Diff | null) {
   const key = `${threadId}:${turnId}`
+  if (diff === null) diffs.delete(key)
+  else diffs.set(key, diff)
+  bumpThreadDiffVersion(threadId)
+  diffCell.set(diffCell.get() + 1)
+}
+
+/** Read an already-fetched turn diff synchronously without triggering an RPC. */
+export function loadedTurnDiff(threadId: ThreadId | null | undefined, turnId: TurnId): Diff | undefined {
+  if (!threadId) return undefined
+  return diffs.get(`${threadId}:${turnId}`) ?? undefined
+}
+
+/** Re-render only when a fetched diff resolves or resets for `threadId`. */
+export function useThreadDiffVersion(threadId: ThreadId | null | undefined): number {
+  return useSyncExternalStore(diffCell.subscribe, () => (threadId ? (threadDiffVersions.get(threadId) ?? 0) : 0))
+}
+
+export function useTurnDiff(threadId: ThreadId, turnId: TurnId, enabled: boolean): Diff | undefined {
+  const key = `${threadId}:${turnId}`
+  const diff = useSyncExternalStore(diffCell.subscribe, () => diffs.get(key))
   const client = liveClient(threadId)
   if (enabled && client && !diffs.has(key) && !diffLoads.has(key)) {
     diffLoads.add(key)
@@ -200,15 +236,15 @@ export function useTurnDiff(threadId: ThreadId, turnId: TurnId, enabled: boolean
     // startup burst and exhaust the daemon's request lane. Newest queued rows
     // go first; closed sessions never issue their queued reads.
     void diffReads.run(() => valid() ? client.call('threads.diff', { thread_id: threadId, turn_id: turnId, include_patch: false }) : Promise.resolve(null))
-      .then(d => { if (valid()) diffs.set(key, d) })
-      .catch(() => { if (valid()) diffs.set(key, null) }) // no git, no diff
+      .then(d => { if (valid()) { diffs.set(key, d); bumpThreadDiffVersion(threadId) } })
+      .catch(() => { if (valid()) { diffs.set(key, null); bumpThreadDiffVersion(threadId) } }) // no git, no diff
       .finally(() => {
         if (owner !== activeEnvironment()) return
         diffLoads.delete(key)
         diffCell.set(diffCell.get() + 1)
       })
   }
-  return diffs.get(key) ?? undefined
+  return diff ?? undefined
 }
 
 export function loadFileDiff(threadId: ThreadId, path: string, turnId: TurnId): Promise<Diff> {
@@ -248,6 +284,7 @@ export async function revertTo(threadId: ThreadId, turnId: TurnId, restoreFiles 
   if (owner !== activeEnvironment()) return result
   for (const key of [...diffs.keys()]) if (key.startsWith(`${threadId}:`)) diffs.delete(key)
   for (const key of [...patches.keys()]) if (key.startsWith(`${threadId}:`)) patches.delete(key)
+  bumpThreadDiffVersion(threadId)
   diffCell.set(diffCell.get() + 1)
   if (getPane(paneId)?.generation === generation) void reloadPaneThread(paneId, threadId)
   return result
