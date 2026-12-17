@@ -384,6 +384,62 @@ pub fn connection_owned_by(pid: u32, peer: std::net::SocketAddr) -> bool {
     if pid == 0 || !peer.ip().is_loopback() {
         return false;
     }
+    platform_connection_owned_by(pid, peer)
+}
+
+#[cfg(windows)]
+fn platform_connection_owned_by(pid: u32, peer: std::net::SocketAddr) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+
+    let family = if peer.is_ipv4() { AF_INET } else { AF_INET6 };
+    let mut table = Vec::<u32>::new();
+    let mut bytes = 0;
+    // Query the required size, then allow for growth between snapshots.
+    for _ in 0..3 {
+        let buffer = if table.is_empty() { std::ptr::null_mut() } else { table.as_mut_ptr().cast() };
+        // SAFETY: bytes is zero on the size query, then at most the allocated buffer length.
+        let status = unsafe { GetExtendedTcpTable(buffer, &mut bytes, 0, family.into(), TCP_TABLE_OWNER_PID_CONNECTIONS, 0) };
+        if status == ERROR_INSUFFICIENT_BUFFER {
+            table.resize((bytes as usize).div_ceil(4), 0);
+            continue;
+        }
+        if status != NO_ERROR || table.is_empty() {
+            return false;
+        }
+        let count = table[0] as usize;
+        let port = peer.port().to_be();
+        // SAFETY: the row types contain only integers and byte arrays, with DWORD
+        // alignment. Only inspect the rows after the count, bounded by the allocation.
+        return match peer.ip() {
+            std::net::IpAddr::V4(ip) => {
+                let (_, rows, _) = unsafe { table[1..].align_to::<MIB_TCPROW_OWNER_PID>() };
+                rows.iter().take(count).any(|row| {
+                    row.dwOwningPid == pid
+                        && row.dwState == MIB_TCP_STATE_ESTAB as u32
+                        && row.dwLocalPort as u16 == port
+                        && row.dwLocalAddr.to_ne_bytes() == ip.octets()
+                })
+            }
+            std::net::IpAddr::V6(ip) => {
+                let (_, rows, _) = unsafe { table[1..].align_to::<MIB_TCP6ROW_OWNER_PID>() };
+                rows.iter().take(count).any(|row| {
+                    row.dwOwningPid == pid
+                        && row.dwState == MIB_TCP_STATE_ESTAB as u32
+                        && row.dwLocalPort as u16 == port
+                        && row.ucLocalAddr == ip.octets()
+                })
+            }
+        };
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn platform_connection_owned_by(pid: u32, peer: std::net::SocketAddr) -> bool {
     #[cfg(target_os = "linux")]
     if let Some(owned) = linux_connection_owned_by(pid, peer) {
         return owned;
@@ -402,6 +458,7 @@ pub fn connection_owned_by(pid: u32, peer: std::net::SocketAddr) -> bool {
     String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with(&local))
 }
 
+#[cfg(not(windows))]
 fn lsof_host(ip: std::net::IpAddr) -> String {
     match ip {
         std::net::IpAddr::V4(ip) => ip.to_string(),
@@ -409,6 +466,7 @@ fn lsof_host(ip: std::net::IpAddr) -> String {
     }
 }
 
+#[cfg(not(windows))]
 fn lsof_addr(addr: std::net::SocketAddr) -> String {
     format!("{}:{}", lsof_host(addr.ip()), addr.port())
 }
@@ -533,6 +591,20 @@ mod tests {
             "/opt/homebrew/bin/node",
         ] {
             assert!(!is_trusted_asker(Path::new(bad)), "{bad}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tcp_owner_matches_the_live_loopback_client() {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = std::net::TcpListener::bind(address).unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (_server, peer) = listener.accept().unwrap();
+            assert_eq!(client.local_addr().unwrap(), peer);
+            assert!(connection_owned_by(std::process::id(), peer));
+            assert!(!connection_owned_by(u32::MAX, peer));
+            assert!(!connection_owned_by(0, peer));
         }
     }
 
