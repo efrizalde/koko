@@ -123,6 +123,9 @@ pub mod features {
     /// `projects.roots.preview` and `projects.roots.apply`: a project can hold additional folders
     /// anywhere on this machine (`Project.roots`, #997). Clients hide the Folders editor without it.
     pub const PROJECT_ROOTS_V1: &str = "projects.roots.v1";
+    /// `files.list`, `files.search`, `files.read`, `files.write` and `terminals.create` take `root_id`,
+    /// and `threads.files.read` opens files in a thread's additional folders (#997).
+    pub const PROJECT_ROOTS_FILES_V1: &str = "projects.roots.files.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].

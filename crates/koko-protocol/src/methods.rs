@@ -3279,6 +3279,10 @@ pub struct TerminalsCreateParams {
     /// Explicit working directory; overrides the thread's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Start in one of the thread's additional folders (#997); needs `thread_id`, and wins over `cwd`.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default = "default_cols")]
     pub cols: u16,
     #[serde(default = "default_rows")]
@@ -6222,6 +6226,11 @@ pub struct FilesSearchParams {
     /// Daemons listing [`crate::network::features::FILES_THREAD_ROOT_V1`] read it; older ones search the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// One of the project's additional folders (#997): paths are relative to it instead of the main
+    /// folder. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Opaque id of the composer panel searching. A newer search from the
     /// same connection and panel cancels the previous in-flight one, which
     /// then answers with an empty result; other panels stay independent.
@@ -6281,6 +6290,11 @@ pub struct FilesListParams {
     /// Daemons listing [`crate::network::features::FILES_THREAD_ROOT_V1`] read it; older ones list the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// One of the project's additional folders (#997): paths are relative to it instead of the main
+    /// folder. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesListResult {
@@ -6300,6 +6314,11 @@ pub struct FilesReadParams {
     /// result is `unchanged` with no content (a cheap "changed on disk" check).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// One of the project's additional folders (#997): paths are relative to it instead of the main
+    /// folder. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 fn default_files_read_max() -> u64 {
     512 * 1024
@@ -6339,6 +6358,11 @@ pub struct FilesWriteParams {
     /// write fails with a conflict instead of overwriting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// One of the project's additional folders (#997): the path is relative to it instead of the main
+    /// folder, and a read-only folder refuses the write. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesWriteResult {

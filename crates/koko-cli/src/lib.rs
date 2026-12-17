@@ -2945,6 +2945,7 @@ pub async fn run() -> Result<()> {
                     limit: 30,
                     thread_id: None,
                     panel: None,
+                    root_id: None,
                 })
                 .await?;
             for f in &r.files {
@@ -3101,7 +3102,7 @@ pub async fn run() -> Result<()> {
         Cmd::Ls { project, path, thread } => {
             let thread_id = thread.map(|t| t.parse()).transpose()?;
             let project_id = verified_project_id(&client, project.parse()?).await?;
-            let r = client.call::<FilesList>(FilesListParams { project_id, path, thread_id }).await?;
+            let r = client.call::<FilesList>(FilesListParams { project_id, path, thread_id, root_id: None }).await?;
             for e in &r.entries {
                 match e.kind {
                     FileEntryKind::Directory => println!("{}/", e.name),
@@ -3148,7 +3149,7 @@ pub async fn run() -> Result<()> {
         Cmd::Write { project, path, from, expected_version } => {
             let project_id = verified_project_id(&client, project.parse()?).await?;
             let content = read_input(&from)?;
-            let r = client.call::<FilesWrite>(FilesWriteParams { project_id, path, content, expected_version }).await?;
+            let r = client.call::<FilesWrite>(FilesWriteParams { project_id, path, content, expected_version, root_id: None }).await?;
             println!("{}  {} bytes", r.version, r.size);
         }
         Cmd::ThreadWrite { thread, path, from, expected_version } => {
@@ -3165,6 +3166,7 @@ pub async fn run() -> Result<()> {
                     path,
                     max_bytes: 512 * 1024,
                     if_version: None,
+                    root_id: None,
                 })
                 .await?;
             if r.binary {

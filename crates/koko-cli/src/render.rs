@@ -696,6 +696,7 @@ pub async fn terminal(client: &Client, cmd: crate::TerminalCommand, json: bool) 
                     cols: 120,
                     rows: 32,
                     command: None,
+                    root_id: None,
                 })
                 .await?;
             println!("{}", info.id);
@@ -722,6 +723,7 @@ pub async fn terminal(client: &Client, cmd: crate::TerminalCommand, json: bool) 
                     cols: 120,
                     rows: 32,
                     command: None,
+                    root_id: None,
                 })
                 .await?;
             client.call::<TerminalsSubscribe>(TerminalsSubscribeParams { terminal_id: info.id, replay: true }).await?;

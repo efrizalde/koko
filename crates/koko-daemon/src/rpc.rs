@@ -95,6 +95,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features
                 },
@@ -1541,21 +1542,29 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         TerminalsCreate::NAME => {
             let p: TerminalsCreateParams = parse(params)?;
-            let cwd = match (p.cwd, p.thread_id) {
-                (Some(c), Some(t)) => {
-                    // An explicit folder is checked too: naming a thread must not widen where a
-                    // restricted caller may start a shell beyond that thread's own folder and the
-                    // projects it may use.
+            let cwd = match (p.root_id, p.cwd, p.thread_id) {
+                // One of the thread's own folders: never one it was not given.
+                (Some(root_id), _, Some(t)) => {
                     let thread = require_thread_project(state, &ctx.principal, t)?;
-                    require_terminal_cwd(state, &ctx.principal, Some(&thread.cwd), &c)?;
-                    c
+                    root_folder(state, &ctx.principal, thread.project_id, Some(t), root_id)?.0.to_string_lossy().into_owned()
                 }
-                (Some(c), None) => {
-                    require_terminal_cwd(state, &ctx.principal, None, &c)?;
-                    c
-                }
-                (None, Some(t)) => require_thread_project(state, &ctx.principal, t)?.cwd,
-                (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
+                (Some(_), _, None) => return Err(RpcError::invalid_params("root_id needs thread_id")),
+                (None, cwd, thread_id) => match (cwd, thread_id) {
+                    (Some(c), Some(t)) => {
+                        // An explicit folder is checked too: naming a thread must not widen where a
+                        // restricted caller may start a shell beyond that thread's own folder and the
+                        // projects it may use.
+                        let thread = require_thread_project(state, &ctx.principal, t)?;
+                        require_terminal_cwd(state, &ctx.principal, Some(&thread.cwd), &c)?;
+                        c
+                    }
+                    (Some(c), None) => {
+                        require_terminal_cwd(state, &ctx.principal, None, &c)?;
+                        c
+                    }
+                    (None, Some(t)) => require_thread_project(state, &ctx.principal, t)?.cwd,
+                    (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
+                },
             };
             require_terminal_folder(&cwd)?;
             // A new terminal is new work: refused retryably during a drain (#305).
@@ -1977,7 +1986,10 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         FilesSearch::NAME => {
             let p: FilesSearchParams = parse(params)?;
-            let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
             // A panel's new query cancels its previous in-flight search; the
             // superseded search answers empty and its client has moved on.
             let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
@@ -1997,25 +2009,44 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;
-            let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
             let entries = state.dir_listings.list(&root, &p.path).await.map_err(bad)?;
             ok(FilesListResult { entries })
         }
         FilesRead::NAME => {
             let p: FilesReadParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::read_file(std::path::Path::new(&project.path), &p.path, p.max_bytes, p.if_version.as_deref())
-                .await
-                .map_err(bad)?)
+            let base = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, None, root_id)?.0,
+                None => {
+                    let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+                    std::path::PathBuf::from(project.path)
+                }
+            };
+            ok(crate::files::read_file(&base, &p.path, p.max_bytes, p.if_version.as_deref()).await.map_err(bad)?)
         }
         FilesWrite::NAME => {
             let p: FilesWriteParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::write_file(std::path::Path::new(&project.path), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            let base = match p.root_id {
+                Some(root_id) => {
+                    let (base, writable) = root_folder(state, &ctx.principal, p.project_id, None, root_id)?;
+                    if !writable {
+                        return Err(RpcError::forbidden(
+                            "This folder is read-only in this project. Change its access in Folders to edit it.",
+                        ));
+                    }
+                    base
+                }
+                None => {
+                    let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+                    std::path::PathBuf::from(project.path)
+                }
+            };
+            ok(crate::files::write_file(&base, &p.path, p.content, p.expected_version.as_deref()).await.map_err(write_error)?)
         }
         _ => {
             *slot = Some(params);
@@ -2025,6 +2056,44 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
 }
 
 /// Where `files.list` / `files.search` look: the project root, or the workspace of one of its threads.
+/// The additional folder `root_id` names (#997), and whether it may be written. Without a thread it is the project's
+/// folder at the project's access; with one it must be a folder that thread was given, at the thread's narrower access.
+/// A token limited to some projects never reaches folders outside them.
+fn root_folder(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    project_id: ProjectId,
+    thread_id: Option<ThreadId>,
+    root_id: ProjectRootId,
+) -> Result<(std::path::PathBuf, bool), RpcError> {
+    require_project(principal, project_id)?;
+    if principal.allowed_projects.is_some() {
+        return Err(RpcError::forbidden("project access restricted"));
+    }
+    let project = state.store.project_get(project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+    let (path, access) = match thread_id {
+        Some(id) => {
+            let thread = require_thread_project(state, principal, id)?;
+            if thread.project_id != project.id {
+                return Err(RpcError::invalid_params("the thread is not in this project"));
+            }
+            let root = crate::orchestrator::thread_roots::effective(&thread, &project)
+                .into_iter()
+                .find(|root| root.root_id == root_id)
+                .ok_or_else(|| RpcError::not_found("folder"))?;
+            (root.effective_path, root.access)
+        }
+        None => {
+            let root = project.roots.iter().find(|root| root.id == root_id).ok_or_else(|| RpcError::not_found("folder"))?;
+            (root.path.clone(), root.access)
+        }
+    };
+    if !std::path::Path::new(&path).is_dir() {
+        return Err(RpcError::not_found("folder"));
+    }
+    Ok((std::path::PathBuf::from(path), access == RootAccess::ReadWrite))
+}
+
 fn files_root(
     state: &AppState,
     principal: &crate::auth::Principal,
@@ -2046,7 +2115,14 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ThreadFileRead::NAME => {
             let p: ThreadFileReadParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            let outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
+            let mut outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
+            // A link into one of the thread's own folders opens like the agent's working files, read-only (#997).
+            if ctx.principal.allowed_projects.is_none()
+                && let Some(project) = state.store.project_get(thread.project_id).map_err(internal)?
+            {
+                let roots = crate::orchestrator::thread_roots::effective(&thread, &project);
+                outside = outside.with_folders(roots.iter().filter_map(|root| std::fs::canonicalize(&root.effective_path).ok()));
+            }
             ok(crate::files::read_thread_file(
                 &state.file_indexes,
                 std::path::Path::new(&thread.cwd),

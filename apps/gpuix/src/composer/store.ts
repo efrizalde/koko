@@ -53,6 +53,7 @@ import type {
 import type { DraftReferences } from './Completion.tsx'
 import type { CompareSelection } from './compare.ts'
 import type { Quote } from './quotes.ts'
+import type { RootsChoice } from '../../../../packages/koko-client/src/projectRoots.ts'
 import type { FavoriteModel } from '../../../../packages/koko-client/src/models.ts'
 import { gpuixCacheDir } from '../platform/os.ts'
 
@@ -67,6 +68,8 @@ export interface DraftChoices {
   baseBranch: string | null
   /** Group projects: the members and per-member branches of the new chat (`groups/tray.ts`), for one project. */
   group?: GroupChoice | null
+  /** The project folders the new chat gets (`projectRoots.ts`), for one project; absent is every folder (#997). */
+  roots?: RootsChoice | null
   /** Source member path → target member path, keyed by logical project, source project id and target machine. */
   groupPaths?: Record<string, Record<string, string>>
   /** The machine a new chat starts on, by logical project (`composer/machineTarget.ts`): the pick, and the last machine used.

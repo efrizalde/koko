@@ -61,6 +61,13 @@ impl OutsideAccess {
         Self { folders: valid_grants_by(allowed_folders, |folder| policy.file_grantable(folder)), files }
     }
 
+    /// Also open files in `folders` (canonical): a thread's own additional folders (#997). The credential and env
+    /// refusals still apply inside them.
+    pub fn with_folders(mut self, folders: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.folders.extend(folders);
+        self
+    }
+
     /// Whether `file` (canonical) opens read-only. Credentials and env files stay closed in an allowed folder too.
     pub fn allows(&self, file: &Path) -> bool {
         let allowed = self.files.iter().any(|once| once == file) || self.folders.iter().any(|folder| file.starts_with(folder));
@@ -260,6 +267,16 @@ mod tests {
     fn access(policy: &GrantPolicy, folders: &[&Path], once: &[&Path]) -> OutsideAccess {
         let folders: Vec<String> = folders.iter().map(|folder| folder.to_string_lossy().into_owned()).collect();
         OutsideAccess::new(&folders, once.iter().map(|file| file.to_path_buf()).collect(), policy)
+    }
+
+    #[test]
+    fn a_threads_own_folders_open_but_credentials_inside_them_stay_closed() {
+        let folder = PathBuf::from("/work/specs");
+        let access = OutsideAccess::none().with_folders([folder.clone()]);
+        assert!(access.allows(&folder.join("checkout.md")));
+        assert!(!access.allows(&folder.join(".env")));
+        assert!(!access.allows(Path::new("/work/other/readme.md")));
+        assert!(!OutsideAccess::none().allows(&folder.join("checkout.md")));
     }
 
     #[test]

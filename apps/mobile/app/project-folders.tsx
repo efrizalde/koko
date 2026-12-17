@@ -1,0 +1,210 @@
+import { Stack, router, useLocalSearchParams } from "expo-router";
+import { useEffect, useRef, useState } from "react";
+import { View } from "react-native";
+import { RpcCallError } from "../../../packages/koko-client/src/client";
+import {
+  ACCESS_HINT,
+  PLAIN_FOLDER_NOTE,
+  accessLabel,
+  addCandidates,
+  aliasProblem,
+  applyParams,
+  draftChanged,
+  draftFromProject,
+  draftPaths,
+  moveRoot,
+  removeRoot,
+  saveBlocker,
+  setRootAccess,
+  withIssues,
+  type RootsDraft,
+} from "../../../packages/koko-client/src/projectRoots";
+import { PROJECT_ROOTS_MAX, codes, type ProjectsBrowseResult, type RootIssue } from "../../../packages/koko-client/src/types";
+import { homeOf, shortPath } from "../src/state/projectList";
+import { currentClient, errorText, machineHub, refresh, rpc } from "../src/state/runtime";
+import { useLists } from "../src/state/useLists";
+import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
+import type { MenuItem } from "../src/ui/menuModel";
+import { Button, Empty, ErrorBanner, Page, T } from "../src/ui/primitives";
+import { space } from "../src/ui/theme";
+
+// A project's additional folders on the phone (#997): the same one-batch draft as the desktop's Folders dialog
+// (`projectRoots.ts`). Folders are picked from the host's own folder browser, previewed by the daemon, reviewed
+// (access, order, removal) and saved once with the revision the draft started from. Back discards the draft.
+export default function ProjectFolders() {
+  const { projectId } = useLocalSearchParams<{ projectId: string }>();
+  const lists = useLists(null);
+  const project = lists.projects.find((p) => p.id === projectId);
+  if (!project)
+    return (
+      <Page>
+        <Stack.Screen options={{ title: "Folders" }} />
+        <T tone="secondary">This project is no longer on your computer.</T>
+      </Page>
+    );
+  return <FoldersEditor key={project.id} project={project} />;
+}
+
+/** The host's case rule for comparing paths: Windows and macOS fold case. */
+const foldCaseOf = (path: string) => /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("/Users/");
+
+function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof useLists>["projects"][number]> }) {
+  const target = machineHub().routeFor({ project_id: project.id });
+  const hostId = target ?? "here";
+  const home = homeOf(currentClient()?.info?.data_dir);
+  const foldCase = foldCaseOf(project.path);
+  const [draft, setDraft] = useState<RootsDraft>(() => draftFromProject(project, hostId));
+  const [busy, setBusy] = useState<"adding" | "saving" | null>(null);
+  const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
+  const [browse, setBrowse] = useState<ProjectsBrowseResult | null>(null);
+  const generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+    },
+    [],
+  );
+
+  const open = async (path?: string) => {
+    const ticket = ++generation.current;
+    setError("");
+    try {
+      const result = await rpc("projects.browse", path ? { path } : {}, target);
+      if (ticket === generation.current) setBrowse(result);
+    } catch (e) {
+      if (ticket === generation.current) setError(errorText(e, "open that folder"));
+    }
+  };
+
+  const add = async (path: string) => {
+    const ticket = ++generation.current;
+    setBusy("adding");
+    setError("");
+    try {
+      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [path], draft: draftPaths(draft) });
+      if (ticket !== generation.current) return;
+      setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, foldCase));
+      setBrowse(null);
+    } catch (e) {
+      if (ticket === generation.current) setError(errorText(e, "check that folder"));
+    } finally {
+      if (ticket === generation.current) setBusy(null);
+    }
+  };
+
+  const save = async () => {
+    if (busy || saveBlocker(draft) || !draftChanged(draft)) return;
+    const ticket = ++generation.current;
+    setBusy("saving");
+    setError("");
+    setStale(false);
+    try {
+      await rpc("projects.roots.apply", applyParams(draft));
+      if (ticket !== generation.current) return;
+      void refresh();
+      router.back();
+    } catch (e) {
+      if (ticket !== generation.current) return;
+      if (e instanceof RpcCallError && e.code === codes.CONFLICT) setStale(true);
+      else {
+        const issues = e instanceof RpcCallError ? ((e.data as { problems?: RootIssue[] } | null)?.problems ?? null) : null;
+        if (issues?.length) setDraft((current) => withIssues(current, issues));
+        setError(errorText(e, "save the folders"));
+      }
+    } finally {
+      if (ticket === generation.current) setBusy(null);
+    }
+  };
+
+  const blocker = saveBlocker(draft);
+  const full = draft.rows.length >= PROJECT_ROOTS_MAX;
+
+  return (
+    <Page grouped>
+      <Stack.Screen options={{ title: "Folders" }} />
+      {stale ? (
+        <ErrorBanner
+          error="The project’s folders changed on another device. Reload them, then make your changes again."
+          onRetry={() => {
+            setDraft(draftFromProject(project, hostId));
+            setStale(false);
+          }}
+        />
+      ) : null}
+      <ErrorBanner error={error || undefined} />
+
+      <SectionHeader title="Main folder" inset first />
+      <InsetGroup>
+        <ListRow title={project.name} subtitle={shortPath(project.path, home)} subtitleLines={1} leading="folder" meta="Read & write" />
+      </InsetGroup>
+      <SectionFooter inset>{"Every chat works here. It is the project’s identity and can’t be removed here."}</SectionFooter>
+
+      <SectionHeader title="Additional folders" inset count={draft.rows.length} />
+      <InsetGroup>
+        {draft.rows.length ? (
+          draft.rows.map((row, index) => {
+            const alias = aliasProblem(draft, row.key);
+            const note = row.problem?.message ?? alias ?? (row.missing ? "Not found on disk." : row.isGit ? null : PLAIN_FOLDER_NOTE);
+            const menu: MenuItem[] = [
+              { title: accessLabel("read_write"), subtitle: ACCESS_HINT.read_write, checked: row.access === "read_write", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_write")) },
+              { title: accessLabel("read_only"), subtitle: ACCESS_HINT.read_only, checked: row.access === "read_only", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_only")) },
+              { title: "Move up", icon: "arrow.up", disabled: index === 0, onPress: () => setDraft((d) => moveRoot(d, row.key, -1)), inline: true },
+              { title: "Move down", icon: "arrow.down", disabled: index === draft.rows.length - 1, onPress: () => setDraft((d) => moveRoot(d, row.key, 1)) },
+              { title: "Remove from project", icon: "minus.circle", destructive: true, onPress: () => setDraft((d) => removeRoot(d, row.key)), inline: true },
+            ];
+            return (
+              <ListRow
+                key={row.key}
+                title={row.alias}
+                subtitle={[shortPath(row.path, home), row.branch, note].filter(Boolean).join(" · ")}
+                subtitleLines={2}
+                leading={row.isGit ? "arrow.triangle.branch" : "folder"}
+                meta={accessLabel(row.access)}
+                destructive={!!row.problem}
+                menu={menu}
+                menuTitle={row.alias}
+              />
+            );
+          })
+        ) : (
+          <Empty variant="inline" title="No additional folders." detail="Add repositories or reference folders from anywhere on this computer." />
+        )}
+      </InsetGroup>
+      <SectionFooter inset>
+        {"Folders stay where they are; nothing is moved or copied. A chat keeps the folders it starts with."}
+      </SectionFooter>
+
+      {browse ? (
+        <>
+          <SectionHeader title={`Choose a folder in ${shortPath(browse.path, home)}`} inset />
+          <InsetGroup>
+            <ListRow title="Add this folder" leading="plus" disabled={busy !== null || full} onPress={() => void add(browse.path)} />
+            {browse.parent ? <ListRow title="Parent folder" leading="arrow.up" onPress={() => void open(browse.parent!)} /> : null}
+            {browse.directories.map((d) => (
+              <ListRow key={d.path} title={d.name} leading="folder" chevron onPress={() => void open(d.path)} />
+            ))}
+            {!browse.directories.length ? <Empty variant="inline" title="No subfolders here." /> : null}
+          </InsetGroup>
+          {browse.has_more ? <SectionFooter inset>{"Some folders aren’t listed. Open a folder to see inside it."}</SectionFooter> : null}
+        </>
+      ) : null}
+
+      <View style={{ gap: space.md, marginTop: space.lg }}>
+        {!browse ? (
+          <Button role="tinted" icon="plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
+            {full ? `${PROJECT_ROOTS_MAX} folders is the most a project can have` : "Add folder…"}
+          </Button>
+        ) : (
+          <Button role="plain" onPress={() => setBrowse(null)}>
+            Done browsing
+          </Button>
+        )}
+        <Button busy={busy === "saving"} disabled={!draftChanged(draft) || !!blocker || busy !== null} onPress={() => void save()}>
+          Save
+        </Button>
+        {blocker && draftChanged(draft) ? <T tone="secondary">{blocker}</T> : null}
+      </View>
+    </Page>
+  );
+}

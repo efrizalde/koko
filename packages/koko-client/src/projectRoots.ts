@@ -8,9 +8,13 @@
 // switch to another computer can never send one machine's folders to another.
 import type {
   Project,
+  ProjectId,
   ProjectRoot,
   ProjectRootId,
   ProjectsRootsApplyParams,
+  ProviderKind,
+  ThreadRootChoice,
+  ThreadsCreateParams,
   RootAccess,
   RootCandidate,
   RootIssue,
@@ -206,3 +210,108 @@ export const ACCESS_HINT: Record<RootAccess, string> = {
 };
 /** Shown next to plain folders: local edits there have no Git rollback. */
 export const PLAIN_FOLDER_NOTE = "Not a Git repository: edits here can’t be rolled back from Koko.";
+
+// ── A new chat's folders (#997, phase 3) ──────────────────────────────────────────────────────────────────
+// The composer starts every chat with all of the project's reachable folders at the project's access, the
+// daemon's default. A person may leave folders out or narrow one to read-only; the choice is kept per project
+// and becomes `threads.create` `roots` only when it differs from the default, so an older client or an
+// untouched draft never sends the field.
+
+/** Harnesses that can be handed additional folders (mirrors `koko_drivers::supports_additional_dirs`). */
+export const ROOTS_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex"];
+export const harnessTakesRoots = (kind: ProviderKind | null | undefined): boolean => !!kind && ROOTS_HARNESSES.includes(kind);
+
+/** One folder's state in a new chat: left out, or included at an access no wider than the project's. */
+export type RootPick = "off" | RootAccess;
+
+export interface RootsChoice {
+  projectId: ProjectId;
+  /** Root id → pick; a root not named here takes its default (included at project access). */
+  picks: Record<ProjectRootId, RootPick>;
+}
+
+/** The choice when it belongs to this project, else a fresh one. */
+export function rootsChoiceFor(choice: RootsChoice | null | undefined, projectId: ProjectId): RootsChoice {
+  return choice?.projectId === projectId ? choice : { projectId, picks: {} };
+}
+
+/** Folders a new chat can be given: saved and found on disk. */
+export const reachableRoots = (project: Pick<Project, "roots"> | null | undefined): ProjectRoot[] =>
+  projectRoots(project).filter((root) => root.status === "ok");
+
+const projectAccess = (root: ProjectRoot): RootAccess => root.access ?? "read_only";
+const narrower = (a: RootAccess, b: RootAccess): RootAccess => (a === "read_write" && b === "read_write" ? "read_write" : "read_only");
+
+/** What this folder gets in the new chat. A stored pick can only narrow: a project now read-only wins. */
+export function rootPick(root: ProjectRoot, choice: RootsChoice): RootPick {
+  const pick = choice.picks[root.id];
+  if (pick === "off") return "off";
+  return pick ? narrower(projectAccess(root), pick) : projectAccess(root);
+}
+
+/** The next pick for a folder: include it, narrow it, or leave it out. Widening past the project is impossible. */
+export function setRootPick(choice: RootsChoice, root: ProjectRoot, pick: RootPick): RootsChoice {
+  const next = pick === "off" ? "off" : narrower(projectAccess(root), pick);
+  const picks = { ...choice.picks };
+  if (next === projectAccess(root)) delete picks[root.id];
+  else picks[root.id] = next;
+  return { ...choice, picks };
+}
+
+export interface ChatRoot {
+  root: ProjectRoot;
+  access: RootAccess;
+  /** Why the chat won't get this folder as picked, when it won't. */
+  note: string | null;
+}
+
+/**
+ * The folders the chat will start with, as the daemon will settle them: a harness that can't take folders gets
+ * none, a worktree chat reads them without editing their shared checkouts, and Full access leaves out read-only ones.
+ */
+export function chatRoots(
+  project: Pick<Project, "roots">,
+  choice: RootsChoice,
+  { kind, fullAccess, worktree }: { kind: ProviderKind | null | undefined; fullAccess: boolean; worktree: boolean },
+): ChatRoot[] {
+  const included = reachableRoots(project).flatMap((root) => {
+    const pick = rootPick(root, choice);
+    return pick === "off" ? [] : [{ root, access: worktree ? ("read_only" as const) : pick, note: null as string | null }];
+  });
+  // An unknown harness (the default not yet resolved) is left to the daemon, which applies the same rule.
+  if (kind && !harnessTakesRoots(kind)) return included.map((entry) => ({ ...entry, note: ROOTS_COPY.harness }));
+  if (fullAccess) return included.map((entry) => (entry.access === "read_only" ? { ...entry, note: ROOTS_COPY.fullAccess } : entry));
+  return included.map((entry) => (worktree && projectAccess(entry.root) === "read_write" && rootPick(entry.root, choice) === "read_write" ? { ...entry, note: ROOTS_COPY.worktree } : entry));
+}
+
+/** True when the person changed nothing: the chat takes the daemon's default and `roots` is not sent. */
+export const rootsChoiceIsDefault = (project: Pick<Project, "roots">, choice: RootsChoice): boolean =>
+  reachableRoots(project).every((root) => !(root.id in choice.picks));
+
+/** The `threads.create` field: absent for the default, else the explicit list (empty for only the main folder). */
+export function rootsCreateParams(project: Pick<Project, "roots">, choice: RootsChoice): Pick<ThreadsCreateParams, "roots"> {
+  if (rootsChoiceIsDefault(project, choice)) return {};
+  const roots: ThreadRootChoice[] = reachableRoots(project).flatMap((root) => {
+    const pick = rootPick(root, choice);
+    return pick === "off" ? [] : [{ root_id: root.id, access: pick }];
+  });
+  return { roots };
+}
+
+/** The composer chip: "Main only", "Main + api", "Main + 3 folders". */
+export function foldersChipLabel(roots: readonly Pick<ChatRoot, "root" | "note">[]): string {
+  const given = roots.filter((entry) => entry.note !== ROOTS_COPY.harness && entry.note !== ROOTS_COPY.fullAccess);
+  if (!given.length) return "Main only";
+  if (given.length === 1) return `Main + ${given[0].root.alias}`;
+  return `Main + ${given.length} folders`;
+}
+
+export const ROOTS_COPY = {
+  menuTitle: "Folders in this chat",
+  main: "Main folder",
+  mainHint: "Always included",
+  harness: "This harness can’t use additional folders. Use Claude Code or Codex.",
+  fullAccess: "Left out: Full access can’t keep a read-only folder read-only.",
+  worktree: "Read-only in a worktree chat, so the shared checkout stays untouched.",
+  footer: "A chat keeps the folders it starts with. Later project changes can only take access away.",
+} as const;

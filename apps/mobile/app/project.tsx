@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { Linking, ScrollView, useWindowDimensions, View } from "react-native";
 import { createCoordinatorStarter } from "../../../packages/koko-client/src/coordinator";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
+import { scopeSummary, supportsProjectRoots } from "../../../packages/koko-client/src/projectRoots";
+import { FREE_CHAT_PROJECT_ID } from "../../../packages/koko-client/src/types";
 import { GroupRepositories } from "../src/features/GroupRepositories";
 import { projectMenuItems } from "../src/features/projectActions";
 import { setDraft, useDraft } from "../src/state/draft";
@@ -211,6 +213,15 @@ export default function ProjectPage() {
           chevron
           onPress={() => router.push({ pathname: "/workspace", params: { projectId: project.id, tab: "Files" } })}
         />
+        {supportsProjectRoots(currentClient()?.info?.features) && project.id !== FREE_CHAT_PROJECT_ID ? (
+          <ListRow
+            title="Folders"
+            leading="folder.badge.plus"
+            value={scopeSummary(project)}
+            chevron
+            onPress={() => router.push({ pathname: "/project-folders", params: { projectId: project.id } })}
+          />
+        ) : null}
       </InsetGroup>
 
       {spaces.supported && spaces.spaces.length ? (
