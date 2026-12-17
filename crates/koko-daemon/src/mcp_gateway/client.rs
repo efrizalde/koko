@@ -1,6 +1,7 @@
 //! The gateway's MCP client: one connection to one configured server, over stdio or Streamable
 //! HTTP. Only what the gateway needs: initialize, list tools, call a tool. Requests a server sends
-//! back (roots, sampling, elicitation) are declined; notifications are ignored.
+//! back (roots, sampling, elicitation) are declined; a tool-list-changed notification is counted
+//! so the gateway can re-list that server's tools.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -90,6 +91,9 @@ impl std::fmt::Debug for Endpoint {
 pub(crate) struct Connection {
     transport: Transport,
     next_id: AtomicU64,
+    /// How many tool-list-changed notifications the server has sent. The gateway compares it with
+    /// the generation its cached list was read at and re-lists once when it moves.
+    tools_changed: Arc<AtomicU64>,
 }
 
 enum Transport {
@@ -100,11 +104,14 @@ enum Transport {
 impl Connection {
     /// Start or reach the server and finish the handshake.
     pub(crate) async fn open(endpoint: Endpoint, timeout: Duration) -> Result<Self> {
+        let tools_changed = Arc::new(AtomicU64::new(0));
         let transport = match endpoint {
-            Endpoint::Stdio { program, args, cwd, env } => Transport::Stdio(Stdio::spawn(&program, &args, cwd.as_deref(), &env)?),
-            Endpoint::Http { url, headers } => Transport::Http(Http::new(url, headers)?),
+            Endpoint::Stdio { program, args, cwd, env } => {
+                Transport::Stdio(Stdio::spawn(&program, &args, cwd.as_deref(), &env, tools_changed.clone())?)
+            }
+            Endpoint::Http { url, headers } => Transport::Http(Http::new(url, headers, tools_changed.clone())?),
         };
-        let connection = Self { transport, next_id: AtomicU64::new(1) };
+        let connection = Self { transport, next_id: AtomicU64::new(1), tools_changed };
         let handshake = async {
             let params = json!({
                 "protocolVersion": PROTOCOL_VERSION,
@@ -131,6 +138,11 @@ impl Connection {
             Transport::Stdio(stdio) => !stdio.closed.load(Ordering::Relaxed),
             Transport::Http(_) => true,
         }
+    }
+
+    /// The tool-list-changed generation now; a cached list read at an older one is stale.
+    pub(crate) fn tools_changed_generation(&self) -> u64 {
+        self.tools_changed.load(Ordering::Relaxed)
     }
 
     pub(crate) async fn list_tools(&self) -> Result<Vec<ServerTool>> {
@@ -251,7 +263,13 @@ struct Stdio {
 }
 
 impl Stdio {
-    fn spawn(program: &std::path::Path, args: &[String], cwd: Option<&str>, env: &BTreeMap<String, String>) -> Result<Self> {
+    fn spawn(
+        program: &std::path::Path,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &BTreeMap<String, String>,
+        tools_changed: Arc<AtomicU64>,
+    ) -> Result<Self> {
         let mut command = launch_command(program, args)?.no_window();
         command
             // A server gets the daemon's environment minus provider credentials and account
@@ -292,7 +310,7 @@ impl Stdio {
                         Ok(_) => {}
                     }
                     let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
-                    route(&pending, &reply_tx, message);
+                    route(&pending, &reply_tx, &tools_changed, message);
                 }
                 closed.store(true, Ordering::Relaxed);
                 // Every waiting request learns the server is gone.
@@ -494,7 +512,11 @@ pub(crate) fn batch_command_line(script: &str, args: &[String]) -> Result<String
 }
 
 /// Deliver a reply to its waiting request, or answer a request the server sent.
-fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>, message: Value) {
+fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>, tools_changed: &AtomicU64, message: Value) {
+    if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
+        tools_changed.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     let id = message.get("id").filter(|id| !id.is_null());
     let is_request = message.get("method").is_some();
     match (id, is_request) {
@@ -530,10 +552,11 @@ struct Http {
     headers: reqwest::header::HeaderMap,
     session: Mutex<Option<String>>,
     version: Mutex<Option<String>>,
+    tools_changed: Arc<AtomicU64>,
 }
 
 impl Http {
-    fn new(url: String, headers: BTreeMap<String, String>) -> Result<Self> {
+    fn new(url: String, headers: BTreeMap<String, String>, tools_changed: Arc<AtomicU64>) -> Result<Self> {
         let mut map = reqwest::header::HeaderMap::new();
         for (name, value) in headers {
             // Last line of defence: a case-variant duplicate must never silently replace the
@@ -553,7 +576,7 @@ impl Http {
         }
         let client =
             reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build()?;
-        Ok(Self { client, url, headers: map, session: Mutex::new(None), version: Mutex::new(None) })
+        Ok(Self { client, url, headers: map, session: Mutex::new(None), version: Mutex::new(None), tools_changed })
     }
 
     async fn post(&self, method: &str, message: &Value) -> Result<reqwest::Response> {
@@ -585,6 +608,13 @@ impl Http {
         self.post(method, &message).await.map(drop)
     }
 
+    /// Count a tool-list-changed notification carried in a response, so the gateway re-lists.
+    fn note(&self, message: &Value) {
+        if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
+            self.tools_changed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     async fn request(&self, id: u64, method: &str, message: Value) -> Result<Value> {
         let response = self.post(method, &message).await?;
         let is_stream = response
@@ -599,8 +629,16 @@ impl Http {
             }
             let value: Value = serde_json::from_slice(&bytes).context("the server's answer is not JSON")?;
             let found = match value {
-                Value::Array(batch) => batch.into_iter().find(|item| answers(item, id)),
-                value => Some(value).filter(|value| answers(value, id)),
+                Value::Array(batch) => {
+                    for item in &batch {
+                        self.note(item);
+                    }
+                    batch.into_iter().find(|item| answers(item, id))
+                }
+                value => {
+                    self.note(&value);
+                    Some(value).filter(|value| answers(value, id))
+                }
             };
             return found.ok_or_else(|| anyhow!("The server's answer to {method} didn't match the request."));
         }
@@ -614,14 +652,19 @@ impl Http {
             }
             while let Some(end) = buffer.find("\n\n") {
                 let event: String = buffer.drain(..end + 2).collect();
-                if let Some(value) = event_json(&event).filter(|value| answers(value, id)) {
-                    return Ok(value);
+                if let Some(value) = event_json(&event) {
+                    self.note(&value);
+                    if answers(&value, id) {
+                        return Ok(value);
+                    }
                 }
             }
         }
-        event_json(&buffer)
-            .filter(|value| answers(value, id))
-            .ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
+        let last = event_json(&buffer);
+        if let Some(value) = &last {
+            self.note(value);
+        }
+        last.filter(|value| answers(value, id)).ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
     }
 }
 
