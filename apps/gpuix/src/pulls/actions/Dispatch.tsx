@@ -78,7 +78,7 @@ export function Dispatch({ target, workflows, defaultBranch, ownBranch, initial,
 
   return <div testId="actions-dispatch" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ ...row, gap: 6, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} label="Back to runs" onClick={onClose} />}
+      {showBack && <IconButton icon={N.arrowLeft} motion="backRuns" label="Back to runs" onClick={onClose} />}
       <Label color={t.text} size={14} weight={500} style={{ paddingLeft: showBack ? 0 : 8 }}>{gitlab ? 'Run pipeline' : 'Run workflow'}</Label>
     </div>
     <div style={{ ...column, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>

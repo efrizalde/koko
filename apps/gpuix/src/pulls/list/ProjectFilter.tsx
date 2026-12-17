@@ -32,7 +32,7 @@ export function ProjectFilter({ projects, scope, remembered, onChange, counts, c
   const label = current ? current.name : 'All projects'
   const count = (key: string) => counts.get(key)
   return <Menu testId="pr-project-filter" align="start" width={264} {...(compact ? { rootStyle: { flexShrink: 0 } } : {})} trigger={open => compact
-    ? <IconButton icon={FOLDER} label={`Project: ${label}`} active={open || !!current} />
+    ? <IconButton icon={FOLDER} motion="projectFilter" label={`Project: ${label}`} active={open || !!current} />
     : <PickerChip size="sm" open={open} truncate maxWidth={150} label={`Project: ${label}`}>{label}</PickerChip>}>
     <MenuItem id="all" iconNode={<Lead on={!scope.project} />} label="All projects" onSelect={() => onChange(pickProject(null))} />
     {groups.length > 0 && <>

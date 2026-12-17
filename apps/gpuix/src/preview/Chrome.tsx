@@ -2,7 +2,7 @@
 import { toastProblem } from '../problems/toast.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuix, motion, type PublicInstance } from '@gpuix/react'
-import { Alert02Icon, Cursor01Icon, FlashIcon, LinkSquare02Icon, SmartPhone01Icon, PictureInPictureIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cursor01Icon, FlashIcon, LinkSquare02Icon, ReloadIcon, SmartPhone01Icon, StopIcon, PictureInPictureIcon, ZoomCircleIcon, ZoomInIcon, ZoomOutIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
@@ -36,6 +36,7 @@ import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '
 import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
 import { previewCommand, previewDocumentId } from './Surface.tsx'
 const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon), pickIcon = glyph(Cursor01Icon)
+const reloadIcon = glyph(ReloadIcon), stopIcon = glyph(StopIcon), zoomInIcon = glyph(ZoomInIcon), zoomOutIcon = glyph(ZoomOutIcon), zoomResetIcon = glyph(ZoomCircleIcon)
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId), entry = s.entries[s.index], environment = activeEnvironment()
@@ -91,8 +92,8 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
   const deviceLabel = s.device ? 'Hide device toolbar' : 'Show device toolbar', floatLabel = s.floating ? 'Return to tab' : 'Float over chat'
   return <div testId="preview-chrome" style={{ display: 'flex', alignItems: 'center', height: 36, flexShrink: 0, gap: 4, paddingLeft: 8, paddingRight: 6, position: 'relative', borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
     <div role="group" aria-label="Navigation" style={{ display: 'flex', gap: 2 }}>
-      <Dim on={back}><IconButton testId="preview-back" icon={N.arrowLeft} size="sm" label="Back" onClick={() => back && go(-1)} /></Dim>
-      {!narrow && <Dim on={forward}><IconButton testId="preview-forward" icon={N.arrowRight} size="sm" label="Forward" onClick={() => forward && go(1)} /></Dim>}
+      <Dim on={back}><IconButton testId="preview-back" icon={N.arrowLeft} motion="previewBack" size="sm" label="Back" onClick={() => back && go(-1)} /></Dim>
+      {!narrow && <Dim on={forward}><IconButton testId="preview-forward" icon={N.arrowRight} motion="previewForward" size="sm" label="Forward" onClick={() => forward && go(1)} /></Dim>}
       <Dim on={!!entry}><ReloadButton loading={s.loading} onClick={() => entry && previewCommand(threadId, s.loading ? 'stop' : 'reload')} /></Dim>
     </div>
     <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, minWidth: 0, height: 28, gap: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 8, backgroundColor: editing ? t.v('--color-background-elevated-secondary') : undefined, borderWidth: editing ? 1 : 0, borderColor: t.variant === 'dark' ? 'rgba(115, 115, 115, 0.45)' : 'rgba(163, 163, 163, 0.45)', hover: { backgroundColor: t.buttonSecondary } }}>
@@ -108,13 +109,13 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
         {address?.segments.length ? address.segments.map((part, i) => <Label key={i} color={part.emphasis && !s.navigatedAway ? t.text : t.textSecondary} size={12} truncate style={{ flexShrink: part.emphasis ? 0 : 1, pointerEvents: 'none' }}>{part.text}</Label>) : <Label color={t.textSecondary} size={12} truncate>Enter a URL or file path</Label>}
       </div>}
       {/* Shown while the bar is hovered: `t-reveal` (150 ms in with a 4 px slide, 100 ms out), inert while hidden. */}
-      {entry && !editing && <div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><div style={{ opacity: fileRemote ? 0.4 : 1 }}><IconButton testId="preview-browser" icon={externalIcon} size="sm" glyph={13} label={fileRemote ? `This file is on ${environment.name}` : 'Open in browser'} onClick={() => !fileRemote && void launchPreview(threadId)} /></div></div>}
+      {entry && !editing && <div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><div style={{ opacity: fileRemote ? 0.4 : 1 }}><IconButton testId="preview-browser" icon={externalIcon} motion="previewBrowser" size="sm" glyph={13} label={fileRemote ? `This file is on ${environment.name}` : 'Open in browser'} onClick={() => !fileRemote && void launchPreview(threadId)} /></div></div>}
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} size="md" label={picking ? 'Stop picking' : 'Pick an element for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
+      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} motion="pickElement" size="md" label={picking ? 'Stop picking' : 'Pick an element for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
       {entry && embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
-      {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={deviceIcon} size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
-      <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={N.ellipsis} label="More" size="md" />}>
+      {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={deviceIcon} motion="devicePreview" size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} motion="floatPreview" size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
+      <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={N.ellipsis} motion="menuPreview" label="More" size="md" />}>
         {entry && narrow && embedded && <><MenuItem id="device" testId="preview-device" label={deviceLabel} icon={deviceIcon} onSelect={() => setPreview(threadId, { device: !s.device })} /><MenuItem id="float" testId="preview-float" label={floatLabel} icon={floatIcon} disabled={entry.kind === 'external'} onSelect={() => setPreview(threadId, { floating: !s.floating })} /></>}
         {entry && embedded && entry.kind !== 'external' && <RecordMenuItems threadId={threadId} />}
         {/* Page controls (#439): disabled, menu still readable, when no page is open or it lives in the browser. */}
@@ -125,10 +126,10 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
         </MenuSub>
         <div testId="preview-zoom" role="group" aria-label="Zoom" onMouseDown={() => {}} style={{ display: 'flex', alignItems: 'center', gap: 2, minHeight: 26, paddingLeft: 8, paddingRight: 4, opacity: pageControls ? 1 : 0.64 }}>
           <Label color={t.text} style={{ flexGrow: 1 }}>Zoom</Label>
-          <IconButton testId="preview-zoom-out" icon={N.zoomOut} size="sm" label="Zoom out" disabled={!pageControls || zoom <= 25} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, -1))} />
+          <IconButton testId="preview-zoom-out" icon={zoomOutIcon} motion="zoomOut" size="sm" label="Zoom out" disabled={!pageControls || zoom <= 25} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, -1))} />
           <div style={{ display: 'flex', minWidth: 44, justifyContent: 'center' }}><Label color={t.textSecondary} size={12} weight={500}>{zoomLabel(zoom)}</Label></div>
-          <IconButton testId="preview-zoom-in" icon={N.zoomIn} size="sm" label="Zoom in" disabled={!pageControls || zoom >= 500} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, 1))} />
-          <IconButton testId="preview-zoom-reset" icon={N.actualSize} size="sm" label="Reset zoom" disabled={!pageControls || zoom === DEFAULT_ZOOM} onClick={() => setPreviewZoom(threadId, DEFAULT_ZOOM)} />
+          <IconButton testId="preview-zoom-in" icon={zoomInIcon} motion="zoomIn" size="sm" label="Zoom in" disabled={!pageControls || zoom >= 500} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, 1))} />
+          <IconButton testId="preview-zoom-reset" icon={zoomResetIcon} motion="zoomReset" size="sm" label="Reset zoom" disabled={!pageControls || zoom === DEFAULT_ZOOM} onClick={() => setPreviewZoom(threadId, DEFAULT_ZOOM)} />
         </div>
         <MenuSeparator />
         {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={N.refresh} disabled={!entry} onSelect={() => previewCommand(threadId, 'reload', true)} />}
@@ -165,9 +166,9 @@ export function Dim({ on, children }: { on: boolean; children: ReactNode }) {
 export function ReloadButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
   const t = useTheme()
   return (
-    <IconButton testId="preview-reload" label={loading ? 'Stop loading' : 'Reload'} icon={loading ? N.x : N.refresh} size="sm" onClick={onClick}>
+    <IconButton testId="preview-reload" label={loading ? 'Stop loading' : 'Reload'} icon={loading ? stopIcon : reloadIcon} motion={loading ? 'stopLoading' : 'reloadPreview'} size="sm" onClick={onClick}>
       <SwapOnChange kind="icon" active={loading ? 'stop' : 'reload'} style={{ width: 14, height: 14 }}>
-        <Icon source={loading ? N.x : N.refresh} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <Icon source={loading ? stopIcon : reloadIcon} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
     </IconButton>
   )

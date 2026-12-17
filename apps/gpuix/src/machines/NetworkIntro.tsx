@@ -218,7 +218,7 @@ function Requirement({ note }: { note: ReturnType<typeof tailscaleNote> }) {
       <Label color={t.text} size={13} lineHeight={18} weight={500}>{guide.title}</Label>
       <Label color={muted(t, 1)} size={12} lineHeight={17} style={{ width: '100%' }}>{here}</Label>
     </div>
-    {note === 'missing' && <Button size="sm" variant="secondary" iconAfter={ICON.arrowUpRight} testId="network-intro-tailscale" onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
+    {note === 'missing' && <Button size="sm" variant="secondary" iconAfter={ICON.arrowUpRight} motion="getTailscale" testId="network-intro-tailscale" onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
   </div>
 }
 

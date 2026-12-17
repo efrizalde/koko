@@ -54,7 +54,7 @@ export const PrListRow = memo(function PrListRow({ item: { pr, project }, select
       <Label color={t.textTertiary} size={12} lineHeight={16}>{`Updated ${relativeTime(pr.updated_at)}`}</Label>
     </HoverCard>
     {/* A sibling overlay avoids bubbling the menu click into row selection. */}
-    {showActions && <Menu align="end" onOpenChange={setMenuOpen} rootStyle={{ position: 'absolute', right: 18, top: 5 }} testId={`pr-row-menu-${pr.repo ?? 'single'}-${pr.number}`} trigger={() => <IconButton testId={`pr-row-more-${pr.repo ?? 'single'}-${pr.number}`} icon={N.ellipsis} size="sm" label={isGitLabMergeRequest(pr.url) ? "Merge request actions" : "Pull request actions"} />}>
+    {showActions && <Menu align="end" onOpenChange={setMenuOpen} rootStyle={{ position: 'absolute', right: 18, top: 5 }} testId={`pr-row-menu-${pr.repo ?? 'single'}-${pr.number}`} trigger={() => <IconButton testId={`pr-row-more-${pr.repo ?? 'single'}-${pr.number}`} icon={N.ellipsis} motion="menuPrRow" size="sm" label={isGitLabMergeRequest(pr.url) ? "Merge request actions" : "Pull request actions"} />}>
       {openTabItem}
     </Menu>}
     {at && <ContextMenu at={at} onClose={() => setAt(null)} testId={`pr-row-context-${pr.repo ?? 'single'}-${pr.number}`}>

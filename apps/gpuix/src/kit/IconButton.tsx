@@ -45,7 +45,7 @@ export interface IconButtonProps {
   tabIndex?: number
   testId?: string
   /** Bespoke glyph micro-motion on hover/focus/active (`motion/iconMotion.ts`); rest is still. */
-  motion?: IconMotion
+  motion?: IconMotion | false
   style?: StyleDesc
   /** The button's element (a view that asks whether focus is still inside it). */
   ref?: Ref<PublicInstance>
@@ -89,7 +89,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
         ...style,
       }}
     >
-      {children ? <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div> : <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active))} style={{ pointerEvents: 'none' }} />}
+      {children ? <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active), label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div> : <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active), label)} style={{ pointerEvents: 'none' }} />}
     </div>
   )
 }

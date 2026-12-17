@@ -122,7 +122,7 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
         onFailed={id => change(held => held.filter(c => c.id !== id))} />}
       {pr && <div key="end" style={{ height: 32 }} />}
     </virtual-list>}
-    {selectable && selected.length > 0 && <div style={{ ...row, justifyContent: 'center', paddingBottom: 12, paddingTop: 4, flexShrink: 0 }}><Label color={t.text} size={13}>{`${selected.length} selected`}</Label><Button variant="ghost" size="sm" onClick={() => review.updateDraft({ selected: [], findings: {} })}>Clear</Button><Button size="sm" icon="bot" onClick={onSend}>Send to agent</Button></div>}
+    {selectable && selected.length > 0 && <div style={{ ...row, justifyContent: 'center', paddingBottom: 12, paddingTop: 4, flexShrink: 0 }}><Label color={t.text} size={13}>{`${selected.length} selected`}</Label><Button variant="ghost" size="sm" onClick={() => review.updateDraft({ selected: [], findings: {} })}>Clear</Button><Button size="sm" icon="bot" motion="sendAgent" onClick={onSend}>Send to agent</Button></div>}
   </div></GithubImages>
 }
 
@@ -188,7 +188,7 @@ export const TimelineRow = memo(function TimelineRow({ item, requestName = 'pull
         {event && finding && <Body text={event.body!} />}
         {event?.kind === 'review' && inline && event.inline_comments?.map((c, i) => <InlineComment key={i} path={c.path} line={c.line} body={c.body} finding={selectable ? findingFor(event, i) : null} selected={selected} onToggle={onToggle} />)}
         {event?.kind === 'review' && inline && (event.inline_count ?? 0) > (event.inline_comments?.length ?? 0) && <Label color={t.textTertiary} size={12} lineHeight={16} style={{ marginTop: 6 }}>{`and ${(event.inline_count ?? 0) - (event.inline_comments?.length ?? 0)} more inline ${(event.inline_count ?? 0) - (event.inline_comments?.length ?? 0) === 1 ? 'comment' : 'comments'} on GitHub`}</Label>}
-        {event?.kind === 'review' && (event.state ?? '').toUpperCase() === 'CHANGES_REQUESTED' && onAddress && reviewFindings(event).length > 0 && <div style={{ ...row, gap: 6, marginTop: 8 }}><Button testId="pr-address-feedback" size="sm" icon="bot" onClick={() => onAddress(reviewFindings(event))}>Address feedback</Button></div>}
+        {event?.kind === 'review' && (event.state ?? '').toUpperCase() === 'CHANGES_REQUESTED' && onAddress && reviewFindings(event).length > 0 && <div style={{ ...row, gap: 6, marginTop: 8 }}><Button testId="pr-address-feedback" size="sm" icon="bot" motion="addressFeedback" onClick={() => onAddress(reviewFindings(event))}>Address feedback</Button></div>}
       </div>
     </div>
   </div>

@@ -25,7 +25,7 @@ export interface PickerChipProps {
   /** Lead glyph (a kit icon name or an SVG source). */
   icon?: string
   /** Bespoke lead-glyph micro-motion on hover/focus/open (`motion/iconMotion.ts`). */
-  motion?: IconMotion
+  motion?: IconMotion | false
   /** A provider mark (`claude-code`, `codex`, …) as the lead. */
   mark?: string
   /** A 7 px project dot as the lead. */
@@ -99,10 +99,10 @@ export function PickerChip({ children, icon, motion, mark, dot, lead, secondary,
         ...style,
       }}
     >
-      {icon && <Icon source={glyphSource(icon)} size={size === 'sm' ? 13 : 14} color={glyphColor} paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ pointerEvents: 'none' }} />}
-      {mark && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><ProviderMark kind={mark} size={size === 'sm' ? 12 : 14} /></div>}
+      {icon && <Icon source={glyphSource(icon)} size={size === 'sm' ? 13 : 14} color={glyphColor} paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} />}
+      {mark && <div paintTransform={iconMotionTransform(motion || false, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><ProviderMark kind={mark} size={size === 'sm' ? 12 : 14} /></div>}
       {dot && <div style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot, flexShrink: 0, pointerEvents: 'none' }} />}
-      {lead && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{lead}</div>}
+      {lead && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected), label ?? (typeof children === 'string' ? children : undefined))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{lead}</div>}
       {text}
       {secondary && <Label color={disabled ? c.disabled.fg : t.textTertiary} size={g.font} lineHeight={g.line} weight={500} truncate={truncate || !!maxWidth}>{secondary}</Label>}
       {chevron && (

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import path from 'node:path'
-import { PanelRightCloseIcon, TextAlignLeftIcon } from '@hugeicons/core-free-icons'
+import { ListCollapseIcon, ListChevronsDownUpIcon, PanelRightCloseIcon, TextAlignLeftIcon } from '@hugeicons/core-free-icons'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { collectReferenceDefinitions, FencedMarkdown, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages } from '../transcript/markdown.tsx'
 import { ThreadImage } from '../transcript/ThreadImage.tsx'
@@ -21,6 +21,8 @@ import { N } from '../nav/glyphs.ts'
 
 const OUTLINE_ICON = glyph(TextAlignLeftIcon)
 const HIDE_ICON = glyph(PanelRightCloseIcon)
+const COLLAPSE_ICON = glyph(ListCollapseIcon)
+const EXPAND_ICON = glyph(ListChevronsDownUpIcon)
 /** Below this preview width the outline rail would squeeze the document, so it hides until there is room again. */
 const OUTLINE_MIN_WIDTH = 500
 const OUTLINE_WIDTH = 184
@@ -241,14 +243,14 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
       </div>
     </virtual-list>
     {showStrip && <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 28, flexShrink: 0, paddingTop: 6, borderLeftWidth: 0.6, borderColor: t.borderLight }}>
-      <IconButton size="sm" icon={OUTLINE_ICON} label="Show outline" testId="md-outline-show" onClick={() => setOutlinePrefs({ hidden: false })} />
+      <IconButton size="sm" icon={OUTLINE_ICON} motion="showOutline" label="Show outline" testId="md-outline-show" onClick={() => setOutlinePrefs({ hidden: false })} />
     </div>}
     {showRail && <div testId="md-outline" style={{ display: 'flex', flexDirection: 'column', width: OUTLINE_WIDTH, flexShrink: 0, minHeight: 0, borderLeftWidth: 0.6, borderColor: t.borderLight }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0 }}>
         <Label color={t.textTertiary} size={11} weight={600} style={{ flexGrow: 1 }}>Outline</Label>
-        <IconButton size="sm" icon={N.chevronRight} label="Collapse all headings" testId="md-outline-collapse-all" onClick={() => setCollapsed(new Set(collapsibleHeadings(headings)))} />
-        <IconButton size="sm" icon={N.chevronDown} label="Expand all headings" testId="md-outline-expand-all" onClick={() => setCollapsed(new Set())} />
-        <IconButton size="sm" icon={HIDE_ICON} label="Hide outline" testId="md-outline-hide" onClick={() => setOutlinePrefs({ hidden: true })} />
+        <IconButton size="sm" icon={COLLAPSE_ICON} motion="collapseHeadings" label="Collapse all headings" testId="md-outline-collapse-all" onClick={() => setCollapsed(new Set(collapsibleHeadings(headings)))} />
+        <IconButton size="sm" icon={EXPAND_ICON} motion="expandHeadings" label="Expand all headings" testId="md-outline-expand-all" onClick={() => setCollapsed(new Set())} />
+        <IconButton size="sm" icon={HIDE_ICON} motion="hideOutline" label="Hide outline" testId="md-outline-hide" onClick={() => setOutlinePrefs({ hidden: true })} />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 1, paddingLeft: 8, paddingRight: 6, paddingBottom: 8, flexShrink: 0 }}>
         <Label color={t.textTertiary} size={11} style={{ marginRight: 4 }}>Depth</Label>

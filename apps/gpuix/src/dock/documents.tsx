@@ -21,10 +21,10 @@ import { chooseTab, closeTab, dirtyDockBuffer, dockDocument, getDock, moveTab, s
 export function documentLabel(tab: DockTab) {
   const doc = dockDocument(tab)
   switch (doc?.kind) {
-    case 'preview': return { label: 'Browser', icon: DOCK_ICONS.preview }
-    case 'terminal': return { label: 'Terminal', icon: DOCK_ICONS.terminal }
-    case 'file': return { label: doc.path.split('/').pop()!, icon: N.file }
-    case 'diff': return { label: doc.path?.split('/').pop() ?? 'All changes', icon: DOCK_ICONS.changes }
+    case 'preview': return { label: 'Browser', icon: DOCK_ICONS.preview, motion: 'panelBrowser' as const }
+    case 'terminal': return { label: 'Terminal', icon: DOCK_ICONS.terminal, motion: 'panelTerminal' as const }
+    case 'file': return { label: doc.path.split('/').pop()!, icon: N.file, motion: 'panelExplorer' as const }
+    case 'diff': return { label: doc.path?.split('/').pop() ?? 'All changes', icon: DOCK_ICONS.changes, motion: 'panelChanges' as const }
     default: return null
   }
 }

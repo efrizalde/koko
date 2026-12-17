@@ -290,7 +290,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
 /** The tree's expand toggle: a 22 px ghost button whose chevron turns with the children it reveals (`DisclosureChevron`, 220 ms). */
 function TreeToggle({ open, onClick, testId }: { open: boolean; onClick: () => void; testId: string }) {
   const t = useTheme()
-  return <IconButton testId={testId} icon={N.chevronDown} label={open ? 'Collapse agents' : 'Expand agents'} size="sm" onClick={onClick}>
+  return <IconButton testId={testId} icon={N.chevronDown} motion="agentsToggle" label={open ? 'Collapse agents' : 'Expand agents'} size="sm" onClick={onClick}>
     <Chevron open={open} size={14} color={t.iconSecondary} />
   </IconButton>
 }

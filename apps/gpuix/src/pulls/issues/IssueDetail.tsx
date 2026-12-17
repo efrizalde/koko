@@ -168,18 +168,18 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
   </>
   return <div testId="issue-detail" style={{ ...column, flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 8, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} label="Back to issues" testId="issue-back" onClick={onBack} />}
+      {showBack && <IconButton icon={N.arrowLeft} motion="backIssues" label="Back to issues" testId="issue-back" onClick={onBack} />}
       <RepoBadge testId="issue-repo" name={repoName} projectId={project.id} {...(repo ? { repo } : {})} maxWidth={width < 600 ? 104 : 240} />
       <Label color={t.textSecondary} size={12.5} lineHeight={18}>{`#${number}`}</Label>
       {issue && <><Label color={t.textTertiary} size={12.5} lineHeight={18}>·</Label><StatePill word={stateWord(issue)} /></>}
       <div style={{ flexGrow: 1 }} />
       {loading && <SpinIcon testId="issue-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
-      <Menu testId="issue-more" align="end" trigger={() => <IconButton icon={N.ellipsis} label="More actions" testId="issue-more-trigger" />}>
+      <Menu testId="issue-more" align="end" trigger={() => <IconButton icon={N.ellipsis} motion="menuIssue" label="More actions" testId="issue-more-trigger" />}>
         <MenuItem id="refresh" testId="issue-refresh-detail" label="Refresh" disabled={loading} onSelect={refresh} />
         <MenuItem id="copy" testId="issue-copy-link" label="Copy link" disabled={!issue} onSelect={() => issue && copy(issue.url)} />
       </Menu>
-      <IconButton icon={ICONS.external} label="Open on GitHub" testId="issue-open-github" disabled={!issue} onClick={() => issue && openUrl(issue.url)} />
-      <Button variant="primary" icon={ICONS.start} label="Start a thread" testId="issue-start-thread" busy={starting} disabled={!detail || !settings || starting} onClick={start}>{width < 600 ? undefined : 'Start a thread'}</Button>
+      <IconButton icon={ICONS.external} motion="openGithub" label="Open on GitHub" testId="issue-open-github" disabled={!issue} onClick={() => issue && openUrl(issue.url)} />
+      <Button variant="primary" icon={ICONS.start} motion="startThread" label="Start a thread" testId="issue-start-thread" busy={starting} disabled={!detail || !settings || starting} onClick={start}>{width < 600 ? undefined : 'Start a thread'}</Button>
     </div>
     {error && !detail && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this issue" refresh={refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label="Loading issue…" /></div>}

@@ -4,7 +4,10 @@ import type { TaskBatchMode, TaskItem } from '../../../../packages/koko-client/s
 import { CheckMark, muted, PickerItem, PickerLabel, PickerMenu } from '../composer/Menu.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
+import { ListMinusIcon } from '@hugeicons/core-free-icons'
+import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
+const REMOVE_FROM_RUN = glyph(ListMinusIcon)
 import { Label, useTheme } from '../ui.tsx'
 
 /** Rows past this scroll inside the menu. */
@@ -20,7 +23,7 @@ export function TasksChip({ tasks, onRemove }: { tasks: TaskItem[]; onRemove: (i
       align="start"
       sideOffset={8}
       width={320}
-      trigger={(open) => <PickerChip bare icon={N.tasks} open={open}>{`${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={N.tasks} motion="batchTasks" open={open}>{`${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`}</PickerChip>}
     >
       <PickerLabel>Tasks in this run</PickerLabel>
       <div style={{ display: 'flex', flexDirection: 'column', maxHeight: MENU_MAX_HEIGHT, overflowY: 'scroll' }}>
@@ -28,7 +31,7 @@ export function TasksChip({ tasks, onRemove }: { tasks: TaskItem[]; onRemove: (i
           <PickerItem key={task.id} id={task.id} testId={`task-batch-task-${task.id}`} keepOpen onSelect={() => {}} style={{ paddingRight: 2 }}>
             <Label color={muted(t, 0.6)} size={12} style={{ flexShrink: 0, width: 52 }} truncate>{task.key}</Label>
             <Label color={t.text} truncate style={{ flexGrow: 1 }}>{task.title || 'Untitled task'}</Label>
-            <IconButton testId={`task-batch-remove-${task.id}`} size="sm" icon={N.x} glyph={12} label={`Remove ${task.key} from this run`} onClick={() => onRemove(task.id)} />
+            <IconButton testId={`task-batch-remove-${task.id}`} size="sm" icon={REMOVE_FROM_RUN} motion="removeFromRun" glyph={12} label={`Remove ${task.key} from this run`} onClick={() => onRemove(task.id)} />
           </PickerItem>
         ))}
       </div>

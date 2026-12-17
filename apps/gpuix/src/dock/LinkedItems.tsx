@@ -144,7 +144,7 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
       <div style={{ ...row, gap: 8 }}>
         <Segmented testId="dock-links-kind" size="sm" tone="neutral" aria-label="Project items" options={KINDS} value={kind} onChange={value => { update({ ...view, kind: value as LinkedView['kind'] }); setQuery(''); refresh() }} />
         <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{project.name}</Label>
-        <IconButton testId="dock-links-refresh" label={`Refresh ${noun}`} icon={N.refresh} disabled={offset !== null} onClick={refresh} />
+        <IconButton testId="dock-links-refresh" label={`Refresh ${noun}`} icon={N.refresh} motion="refreshLinks" disabled={offset !== null} onClick={refresh} />
       </div>
       <div style={{ ...row, gap: 8 }}>
         <Segmented testId="dock-links-state" size="sm" tone="neutral" aria-label="State" options={STATES} value={state} onChange={value => { update({ ...view, state: value as LinkedView['state'] }); refresh() }} />

@@ -1,5 +1,5 @@
 // Settings-only glyphs, mapped like the desktop's `lib/kit/icons.tsx` (names in the comments).
-import { Alert02Icon, AlertCircleIcon, AppleIcon, BookOpen01Icon, CommandLineIcon, ComputerTerminal01Icon, Copy01Icon, CpuIcon, EyeIcon, GpuIcon, HardDriveIcon, LinkSquare02Icon, PuzzleIcon, RamMemoryIcon, RefreshIcon, SquareArrowDown01Icon, WindowsNewIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, AlertCircleIcon, AppleIcon, BookOpen01Icon, CommandLineIcon, ComputerIcon, ComputerTerminal01Icon, Copy01Icon, CpuIcon, EyeIcon, GpuIcon, HardDriveIcon, LinkSquare02Icon, Plug01Icon, PuzzleIcon, RamMemoryIcon, RefreshIcon, ShieldCheckIcon, SmartPhone01Icon, SquareArrowDown01Icon, UserAdd01Icon, WindowsNewIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 
 /** `VscMcp` (react-icons): the desktop keeps the VS Code MCP mark, which has no Hugeicons equivalent. */
@@ -35,4 +35,14 @@ export const S = {
   storage: glyph(HardDriveIcon),
   /** The Skills tab: a skill is instructions an agent reads. */
   skills: glyph(BookOpen01Icon),
+  /** Integrations (connectors): a plug, distinct from Plugins' puzzle piece. */
+  integrations: glyph(Plug01Icon),
+  /** Computer use: a desktop, distinct from Machines' laptop/server. */
+  computer: glyph(ComputerIcon),
+  /** Paired devices: a phone, distinct from Accounts' people. */
+  devices: glyph(SmartPhone01Icon),
+  /** Add account. */
+  userAdd: glyph(UserAdd01Icon),
+  /** Check Tailscale status. */
+  shieldCheck: glyph(ShieldCheckIcon),
 } as const

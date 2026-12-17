@@ -31,8 +31,8 @@ export function PreviewFindBar({ threadId }: { threadId: string }) {
       <Label color={query && !total ? t.red : t.textSecondary} size={12} truncate>{findCountLabel(query, s.findActive ?? 0, total)}</Label>
     </div>
     <div style={{ flexGrow: 1 }} />
-    <IconButton testId="preview-find-previous" icon={N.arrowUp} size="sm" label="Previous match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, -1)} />
-    <IconButton testId="preview-find-next" icon={N.arrowDown} size="sm" label="Next match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, 1)} />
-    <IconButton testId="preview-find-close" icon={N.x} size="sm" label="Close find" onClick={() => closePreviewFind(threadId)} />
+    <IconButton testId="preview-find-previous" icon={N.arrowUp} motion="findPrev" size="sm" label="Previous match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, -1)} />
+    <IconButton testId="preview-find-next" icon={N.arrowDown} motion="findNext" size="sm" label="Next match" disabled={!total} onClick={() => total && stepPreviewFind(threadId, 1)} />
+    <IconButton testId="preview-find-close" icon={N.x} motion="closeFind" size="sm" label="Close find" onClick={() => closePreviewFind(threadId)} />
   </div>
 }

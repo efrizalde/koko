@@ -6,6 +6,7 @@ import { goPage } from '../nav/history.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { getFocusedPaneId } from '../state.ts'
 import { N } from '../nav/glyphs.ts'
+import { DOCK_ICONS } from './icons.ts'
 import { createTask, chooseFilter, openTask, refreshTasks, useTasks } from '../tasks/store.ts'
 import { StatusGlyph, PriorityGlyph } from '../tasks/Glyphs.tsx'
 import { TaskWindow, type TaskWindowEntry } from '../tasks/TaskWindow.tsx'
@@ -34,7 +35,7 @@ export function TasksPane({ thread }: { thread: Thread }) {
   }
   if (entries.length) entries.push({ key: 'footer', height: 40, render: () => <DockFooter testId="dock-all-tasks" onClick={() => { chooseFilter(project ? `project:${project}` : 'global'); goPage('tasks') }}>{sorted.length > 50 ? `Show all ${sorted.length} in Tasks` : 'Show all in Tasks'}</DockFooter> })
   return <div testId="dock-tasks" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-    <ScopeHeader thread={thread} action={<IconButton icon={N.plus} size="sm" label="New task" testId="dock-new-task" onClick={() => setAdding(true)} />} />
+    <ScopeHeader thread={thread} action={<IconButton icon={DOCK_ICONS.taskAdd} motion="newTask" size="sm" label="New task" testId="dock-new-task" onClick={() => setAdding(true)} />} />
     {own && <><Section label="This thread" /><TaskRow task={own} /><Section label={`${splitTaskBody(own.body).criteria.filter(c => c.checked).length} of ${splitTaskBody(own.body).criteria.length} done`}><Button variant="ghost" size="sm" onClick={() => open(own.id)}>Open task</Button></Section></>}
     {adding && <QuickAdd project={project} done={() => setAdding(false)} />}
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshTasks()} />

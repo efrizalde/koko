@@ -101,8 +101,8 @@ export function Integrations() {
       <Select compact testId="integrations-agent" label="Agent" value={provider} disabled={!!busy} onChange={(value) => { setProvider(value as ProviderKind); setNotice('') }} options={[{ value: 'claude-code', label: 'Claude Code', mark: 'claude-code' }, { value: 'codex', label: 'Codex', mark: 'codex' }]} />
       <Select compact testId="integrations-project" label="Project" value={projectId} disabled={!!busy} onChange={setProjectId} options={projects.length ? projects.map((p) => ({ value: p.id, label: p.name })) : [{ value: '', label: 'Select project' }]} />
       <div style={{ flexGrow: 1 }} />
-      {canSignIn && <Button testId="integrations-add-connector" variant="ghost" icon={S.externalLink} onClick={openConnectors}>Add connector</Button>}
-      <Button testId="integrations-refresh" variant="ghost" icon={S.refresh} disabled={!connected || loading || !!busy} onClick={() => setRefresh((value) => value + 1)}>{loading ? 'Loading…' : 'Refresh'}</Button>
+      {canSignIn && <Button testId="integrations-add-connector" variant="ghost" icon={S.integrations} motion="addConnector" onClick={openConnectors}>Add connector</Button>}
+      <Button testId="integrations-refresh" variant="ghost" icon={S.refresh} motion="refreshIntegrations" disabled={!connected || loading || !!busy} onClick={() => setRefresh((value) => value + 1)}>{loading ? 'Loading…' : 'Refresh'}</Button>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
       <Segmented testId="integrations-kind" aria-label="Integration type" value={category} options={[{ value: 'plugin', label: 'Plugins' }, { value: 'connector', label: 'Connectors' }]} onChange={(value) => { setCategory(value as typeof category); setCount(40) }} />

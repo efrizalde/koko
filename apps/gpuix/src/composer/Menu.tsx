@@ -538,7 +538,7 @@ export function PickerItem({
         ...style,
       }}
     >
-      {icon && <Icon source={icon} size={16} color={t.text} paintTransform={iconMotionTransform(motion, active)} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
+      {icon && <Icon source={icon} size={16} color={t.text} paintTransform={iconMotionTransform(motion, active, id)} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
       {typeof children === 'function' ? children({ active }) : children}
     </div>
   )
