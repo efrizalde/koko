@@ -452,6 +452,16 @@ fn group_project_wire_shape_is_stable() {
     let progress: ThreadsWorkspaceProgress =
         serde_json::from_value(serde_json::json!({ "thread_id": uuid::Uuid::nil(), "done": 1, "total": 3, "current": "web" })).unwrap();
     assert_eq!(progress.current.as_deref(), Some("web"));
+    assert!(!progress.finished && progress.percent.is_none(), "older payloads still read");
+    let progress: ThreadsWorkspaceProgress = serde_json::from_value(serde_json::json!({
+        "thread_id": uuid::Uuid::nil(), "done": 0, "total": 1, "name": "koko",
+        "phase": "checking-out", "percent": 42, "items_done": 123, "items_total": 456,
+        "bytes_done": 789, "finished": true
+    }))
+    .unwrap();
+    assert_eq!(progress.name.as_deref(), Some("koko"));
+    assert_eq!(progress.percent, Some(42));
+    assert!(progress.finished);
     let pr: PrCreateGroupParams = serde_json::from_value(serde_json::json!({ "thread_id": uuid::Uuid::nil() })).unwrap();
     assert!(pr.commit_first && !pr.draft && pr.repos.is_none());
     assert_eq!(PrCreateGroup::NAME, "github.pr.create_group");
@@ -514,8 +524,14 @@ fn skill_homes_name_their_folders_and_readers() {
     }
     assert!(SkillHome::Agents.readers().len() > 1);
     assert_eq!(
-        serde_json::to_value(PushDest::Skill { name: "x".into(), homes: vec![SkillHome::Agents], hash: "h".into(), replaces: vec![] })
-            .unwrap()["kind"],
+        serde_json::to_value(PushDest::Skill {
+            name: "x".into(),
+            homes: vec![SkillHome::Agents],
+            hash: "h".into(),
+            replaces: vec![],
+            replaces_ordinary: vec![]
+        })
+        .unwrap()["kind"],
         "skill"
     );
 }

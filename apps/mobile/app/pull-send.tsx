@@ -74,7 +74,7 @@ export default function PullSendSheet() {
           <ListRow
             title="New conversation"
             subtitle="Default agent, own worktree"
-            leading="plus"
+            leading="square.and.pencil"
             checked={chosen === "new"}
             onPress={() => setChoice("new")}
           />

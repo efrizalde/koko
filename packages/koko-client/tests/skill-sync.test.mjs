@@ -109,3 +109,24 @@ test("an answer without machines (older daemon, no network, stub) lists nothing 
   assert.deepEqual(skillsElsewhere(partial, "win"), []);
   assert.deepEqual(normalizeSkillsView(view), view);
 });
+
+test("an ordinary folder with a skill's name is different, never missing, and Replace names its fingerprint", () => {
+  const occupied = { name: "deploy", home: "codex", path: "/x/codex/deploy", fingerprint: "f1" };
+  const withFolder = {
+    machines,
+    skills: [{ name: "deploy", machines: [{ machine_id: "kdi", copies: [copy("codex", "d1")] }, { machine_id: "win", copies: [], occupied: [occupied] }], versions: ["d1"], differs: false }],
+  };
+  const [row] = skillRows(withFolder);
+  assert.equal(row.status, "different");
+  assert.match(row.statusText, /A folder with this name on satyamas/);
+  assert.deepEqual(machineSummaries(withFolder).find((summary) => summary.machine.id === "win").missing, [], "never bulk-copied over");
+  assert.deepEqual(missingRequests(withFolder, "win"), []);
+  assert.deepEqual(skillsElsewhere(withFolder, "win"), [], "the composer never offers to copy over a folder");
+  const targets = copyTargets(withFolder, withFolder.skills[0], "kdi");
+  const win = targets.find((target) => target.machine.id === "win");
+  assert.deepEqual([win.state, win.detail, win.preselected], ["different", "Has a folder with this name", false]);
+  assert.deepEqual(copyRequest(withFolder.skills[0], machines[1], [win], ["codex"], false), { name: "deploy", from: "kdi", to: [{ machine: "win", homes: ["codex"] }] });
+  assert.deepEqual(copyRequest(withFolder.skills[0], machines[1], [win], ["codex"], true).to[0].replaces_ordinary, [{ home: "codex", fingerprint: "f1" }]);
+  assert.equal(copyRequest(withFolder.skills[0], machines[1], [win], ["agents"], true).to[0].replaces_ordinary, undefined, "a folder outside the chosen homes is not agreed to");
+  assert.equal(copyButtonLabel([win], true), "Replace on satyamas");
+});

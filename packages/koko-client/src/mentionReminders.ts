@@ -123,6 +123,18 @@ export function mentionCountsByGroup(reminders: readonly MentionReminder[]): Rec
   return counts;
 }
 
+/**
+ * When each group thread's newest unsettled mention landed (RFC 3339), keyed by
+ * group id. Thread lists read this to keep a mentioned group out of every fold
+ * (settled, snoozed, older) and to lead with the newest mention first: a
+ * personal mention persists until it is seen or dismissed, never auto-hidden.
+ */
+export function newestMentionAtByGroup(reminders: readonly MentionReminder[]): Record<string, string> {
+  const newest: Record<string, string> = {};
+  for (const r of reminders) if (!newest[r.group_id] || r.at.localeCompare(newest[r.group_id]!) > 0) newest[r.group_id] = r.at;
+  return newest;
+}
+
 /** Validate a persisted reminder list; anything malformed is dropped, never fatal. */
 export function parseMentionReminders(value: unknown): MentionReminder[] {
   if (!Array.isArray(value)) return [];

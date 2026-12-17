@@ -22,9 +22,9 @@ import { haptics } from "../src/ui/haptics";
 
 type Kind = Extract<PrActionKind, "comment" | "approve" | "request_changes">;
 const KINDS: readonly { value: Kind; label: string; detail: string; icon: IconName }[] = [
-  { value: "comment", label: "Comment", detail: "Feedback without a verdict", icon: "text.bubble" },
-  { value: "approve", label: "Approve", detail: "Ready to merge", icon: "checkmark.circle" },
-  { value: "request_changes", label: "Request changes", detail: "Must be addressed before merging", icon: "exclamationmark.circle" },
+  { value: "comment", label: "Comment", detail: "Feedback without a verdict", icon: "bubble.left.and.text.bubble.right" },
+  { value: "approve", label: "Approve", detail: "Ready to merge", icon: "hand.thumbsup" },
+  { value: "request_changes", label: "Request changes", detail: "Must be addressed before merging", icon: "hand.thumbsdown" },
 ];
 const VERB: Record<Kind, string> = { comment: "Post comment", approve: "Approve", request_changes: "Request changes" };
 const DONE: Record<Kind, string> = { comment: "Comment posted", approve: "Pull request approved", request_changes: "Changes requested" };

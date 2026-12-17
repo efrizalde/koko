@@ -12,6 +12,7 @@ export default function QueuedSheet() {
   const { colors } = useTheme();
   const app = useApp();
   const items = app.queue.filter((item) => item.thread_id === threadId);
+  const hold = app.queueHolds.find((h) => h.thread_id === threadId) ?? null;
   // The queue drained (the turn picked them up): nothing left to show.
   useEffect(() => {
     if (!items.length && router.canGoBack()) router.back();
@@ -25,8 +26,8 @@ export default function QueuedSheet() {
         style={{ flex: 1, backgroundColor: colors.grouped }}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space["3xl"] }}
       >
-        <QueuedPrompts items={items} />
-        <SectionFooter inset>These send in order when the current turn ends.</SectionFooter>
+        <QueuedPrompts items={items} hold={hold} />
+        {!hold && <SectionFooter inset>These send in order when the current turn ends.</SectionFooter>}
       </ScrollView>
     </>
   );

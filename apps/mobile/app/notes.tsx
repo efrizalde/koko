@@ -98,7 +98,7 @@ function swipeFor(note: NoteSummary): { leading: SwipeAction[]; trailing: SwipeA
       leading: [
         {
           title: "Restore",
-          icon: "arrow.uturn.backward",
+          icon: "arrow.uturn.left.circle",
           tone: "accent",
           full: true,
           onPress: () => attempt(() => restoreNote(note.id)),
@@ -688,7 +688,7 @@ export default function Notes() {
                   title="Your notes, across every project"
                   detail="Jot down ideas, checklists and reminders. Start a line with - [ ] to make a checklist."
                   action={
-                    <Button icon="plus" onPress={() => newNote(scopeProject)}>
+                    <Button icon="note.text.badge.plus" onPress={() => newNote(scopeProject)}>
                       New note
                     </Button>
                   }

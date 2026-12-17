@@ -474,8 +474,8 @@ pub(crate) fn landed_path(hold: &Path, rel: &str) -> Result<PathBuf, RpcError> {
 }
 
 fn check_dest_shape(dest: &PushDest) -> Result<(), RpcError> {
-    if let PushDest::Skill { name, homes, hash, replaces } = dest {
-        return super::skill_sync::check_dest(name, homes, hash, replaces);
+    if let PushDest::Skill { name, homes, hash, replaces, replaces_ordinary } = dest {
+        return super::skill_sync::check_dest(name, homes, hash, replaces, replaces_ordinary);
     }
     if let PushDest::Project { project, subdir } = dest {
         if project.trim().is_empty() {
@@ -506,9 +506,9 @@ fn downloads_root() -> Option<PathBuf> {
 fn resolve_dest(state: &AppState, dest: &PushDest, from_name: &str, create: bool) -> Result<PathBuf, RpcError> {
     match dest {
         // Skills land through `skill_sync::place`; announcing one checks every home it goes to.
-        PushDest::Skill { name, homes, hash, replaces } => {
+        PushDest::Skill { name, homes, hash, replaces, replaces_ordinary } => {
             let roots = state.skill_homes.resolve();
-            super::skill_sync::preflight(&roots, name, homes, hash, replaces)?;
+            super::skill_sync::preflight(&roots, name, homes, hash, replaces, replaces_ordinary)?;
             Ok(state.paths.root.join(STAGING))
         }
         PushDest::Downloads => {
@@ -787,7 +787,7 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
         }
         bytes += entry.size;
     }
-    if let PushDest::Skill { name, homes, hash, replaces } = &manifest.dest {
+    if let PushDest::Skill { name, homes, hash, replaces, replaces_ordinary } = &manifest.dest {
         let files: Vec<super::skill_sync::PlaceFile> = manifest
             .entries
             .iter()
@@ -800,19 +800,26 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
             })
             .collect();
         let roots = state.skill_homes.resolve();
-        let placed =
-            match super::skill_sync::place(&roots, &files, name, homes, hash, replaces, &state.paths.root.join(super::skill_sync::BACKUPS))
-            {
-                Ok(placed) => placed,
-                Err(error) => {
-                    // A version the user did not agree to replace: nothing to resume, so the staged bytes go.
-                    if error.code == codes::CONFLICT {
-                        let _ = std::fs::remove_dir_all(&dir);
-                        state.network.files.lock().remove(&id);
-                    }
-                    return Err(error);
+        let placed = match super::skill_sync::place(
+            &roots,
+            &files,
+            name,
+            homes,
+            hash,
+            replaces,
+            replaces_ordinary,
+            &state.paths.root.join(super::skill_sync::BACKUPS),
+        ) {
+            Ok(placed) => placed,
+            Err(error) => {
+                // A version the user did not agree to replace: nothing to resume, so the staged bytes go.
+                if error.code == codes::CONFLICT {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    state.network.files.lock().remove(&id);
                 }
-            };
+                return Err(error);
+            }
+        };
         let skill = SkillLanded { name: name.clone(), hash: hash.clone(), placed };
         let dest_path = skill.placed.first().map(|placed| placed.path.clone()).unwrap_or_default();
         let done = Done { dest_path, files: manifest.entries.len() as u32, bytes, skill: Some(skill) };

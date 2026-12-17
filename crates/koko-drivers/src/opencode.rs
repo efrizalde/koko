@@ -436,7 +436,16 @@ impl AgentDriver for OpencodeDriver {
         let http = reqwest::Client::builder().build().map_err(|e| DriverError::Protocol(e.to_string()))?;
         let dir = config.cwd.to_string_lossy().to_string();
         for _ in 0..50 {
-            if http.get(format!("{base}/global/health")).send().await.is_ok_and(|r| r.status().is_success()) {
+            // Each probe is bounded: a server that accepts the connection
+            // and then stalls must not hang the start (and its thread)
+            // forever behind one health check.
+            if http
+                .get(format!("{base}/global/health"))
+                .timeout(std::time::Duration::from_millis(500))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -487,7 +496,14 @@ impl AgentDriver for OpencodeDriver {
         let session_id = match (&config.resume_session_id, config.fork) {
             (Some(id), false) => {
                 // Verify it exists on this server.
-                let r = session.http.get(format!("{base}/session/{id}")).query(&[("directory", &dir)]).send().await.map_err(net)?;
+                let r = session
+                    .http
+                    .get(format!("{base}/session/{id}"))
+                    .query(&[("directory", &dir)])
+                    .timeout(START_CALL_TIMEOUT)
+                    .send()
+                    .await
+                    .map_err(net)?;
                 if !r.status().is_success() {
                     return Err(DriverError::Protocol(format!("opencode session {id} not found in {dir}")));
                 }
@@ -504,6 +520,7 @@ impl AgentDriver for OpencodeDriver {
                     .post(format!("{base}/session/{id}/fork"))
                     .query(&[("directory", &dir)])
                     .json(&body)
+                    .timeout(START_CALL_TIMEOUT)
                     .send()
                     .await
                     .map_err(net)?;
@@ -631,6 +648,10 @@ pub(super) const SILENT_STREAM_TIMEOUT: std::time::Duration = std::time::Duratio
 pub(super) const SUBSCRIBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The first subscription also waits for a cold server to load its project.
 pub(super) const FIRST_SUBSCRIBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// One start-up call (session lookup or fork) while a session starts. A
+/// stalled answer fails the start, which the daemon retries with backoff,
+/// instead of quarantining the thread behind a silent server.
+const START_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// One read or write while settling a turn after a reconnect.
 pub(super) const RECONCILE_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Messages read per request while looking for a turn's prompt, and how many

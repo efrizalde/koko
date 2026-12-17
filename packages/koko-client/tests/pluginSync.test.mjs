@@ -21,3 +21,10 @@ test('contents and queued failures stay visible',()=>{
  assert.equal(contentsText(plugin()),'2 hooks · 1 MCP server · 3 skills');assert.match(jobText({state:'queued',result:null,error:null}),/Queued/);
  assert.equal(jobText({state:'delivered',result:{state:'failed',message:'Harness rejected package'},error:null}),'Harness rejected package');
 });
+test('an ordinary folder where a plugin lands is different, never missing, and Replace names its fingerprint',()=>{
+ const a=machine('a',[plugin()]),b=machine('b');b.inventory.occupied=[{provider:'claude-code',id:'review@tools',path:'/x/review',fingerprint:'f1'}];
+ const view={machines:[a,b]};const [r]=pluginRows(view);
+ assert.deepEqual(r.cells.map(c=>c.state),['same','different']);assert.equal(r.missing,false);assert.equal(r.different,true);
+ assert.deepEqual(pluginCopyRequest(a,plugin(),[b],view,false).to[0],{machine:'b',replaces:null});
+ assert.deepEqual(pluginCopyRequest(a,plugin(),[b],view,true).to[0],{machine:'b',replaces:null,replaces_ordinary:'f1'});
+});

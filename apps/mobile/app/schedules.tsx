@@ -1,15 +1,18 @@
 // Schedules: every machine's schedules, grouped by the machine that keeps them, with a project filter. A tap opens the
 // editor (create, edit, approve, move, delete); a row also offers Pause or Resume, Run now and its last run's thread.
 // Each action goes to the machine that keeps the schedule, which checks the phone's access as it does the desktop's. A
-// machine that is away shows its last known list, and its editor is read-only until it is back.
+// machine that is away shows its last known list, and its editor is read-only until it is back. With none yet, the
+// starter templates (#301) stand in for the empty state: each opens the editor prefilled but unsaved, and the
+// header + stays the one blank start, so no second New button repeats it.
 import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Alert, FlatList, RefreshControl, View } from "react-native";
 import { problemFor, useMachineView } from "../src/state/runtime";
 import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";
-import { groupByMachine, scheduleRow, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
+import { SCHEDULE_TEMPLATES } from "../../../packages/koko-client/src/scheduleTemplates";
+import { groupByMachine, scheduleRow, timingShort, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
 import { HeaderActions } from "../src/ui/ActionMenu";
-import { ListRow, SectionHeader, type SwipeAction } from "../src/ui/List";
+import { InsetGroup, ListRow, SectionFooter, SectionHeader, type SwipeAction } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
 import { Button, Empty, ErrorBanner, Icon } from "../src/ui/primitives";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
@@ -24,6 +27,13 @@ const PHONE_ZONE = (() => {
     return "";
   }
 })();
+
+/** The phone's symbols for the shared starter templates (#301), by template id. */
+const TEMPLATE_ICONS: Record<string, "clock.arrow.circlepath" | "arrow.triangle.pull" | "arrow.clockwise"> = {
+  "nightly-test-self-healing": "clock.arrow.circlepath",
+  "pr-gatekeeper": "arrow.triangle.pull",
+  "dependency-watch": "arrow.clockwise",
+};
 
 type Row =
   | { kind: "header"; key: string; title: string; count: number; offline: boolean; first: boolean }
@@ -65,7 +75,7 @@ function actions(schedule: ListedSchedule, row: ScheduleRowModel): MenuItem[] {
     { title: schedule.unavailable ? "View" : "Edit", icon: "pencil", onPress: () => openEditor(schedule) },
   ];
   if (row.blocked) items.push({ title: "Can’t change it now", subtitle: row.blocked, icon: "exclamationmark.circle", disabled: true });
-  if (row.canRun) items.push({ title: "Run now", icon: "play.circle", onPress: () => runNow(schedule) });
+  if (row.canRun) items.push({ title: "Run now", icon: "play.fill", onPress: () => runNow(schedule) });
   if (row.canPause) items.push({ title: "Pause", icon: "pause.circle", onPress: () => pause(schedule, false) });
   if (row.canResume) items.push({ title: "Resume", icon: "play.circle", onPress: () => pause(schedule, true) });
   const lastThread = schedule.last_run?.thread_id;
@@ -175,7 +185,7 @@ export default function SchedulesScreen() {
       <HeaderActions
         buttons={[
           {
-            icon: "plus",
+            icon: "calendar.badge.plus",
             label: "New schedule",
             onPress: () => router.push("/schedule-edit"),
           },
@@ -225,11 +235,32 @@ export default function SchedulesScreen() {
         ListEmptyComponent={
           !list.loaded ? (
             <Working label="Loading schedules" />
+          ) : list.schedules.length === 0 ? (
+            <View style={{ paddingHorizontal: space.lg }}>
+              <SectionHeader title="Start from an example" first />
+              <InsetGroup>
+                {SCHEDULE_TEMPLATES.map((template) => (
+                  <ListRow
+                    key={template.id}
+                    title={template.name}
+                    subtitle={`${template.blurb} · ${timingShort(template.timing)}`}
+                    subtitleLines={2}
+                    leading={<Icon name={TEMPLATE_ICONS[template.id] ?? "calendar"} size={20} color={colors.secondary} />}
+                    chevron
+                    label={`${template.name}, ${template.blurb}, ${timingShort(template.timing)}`}
+                    onPress={() => router.push({ pathname: "/schedule-edit", params: { template: template.id } })}
+                  />
+                ))}
+              </InsetGroup>
+              <SectionFooter inset>
+                {"An example opens filled in but unsaved; nothing is created until you save it. Tap + for a blank schedule."}
+              </SectionFooter>
+            </View>
           ) : (
             <Empty
               icon="calendar"
               title="No schedules"
-              detail="Make one here or on your computer; what runs when, and on which computer, shows in one list."
+              detail="No schedule in this project yet."
               action={<Button onPress={() => router.push("/schedule-edit")}>New schedule</Button>}
             />
           )

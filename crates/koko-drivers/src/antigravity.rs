@@ -57,7 +57,22 @@ const MIN_VERSION: (u64, u64, u64) = (1, 4, 11);
 const BRIDGE_URL: &str = "KOKO_MCP_URL";
 const BRIDGE_AUTHORIZATION: &str = "KOKO_MCP_AUTHORIZATION";
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-const INSTALL_HINT: &str = "Install Antigravity CLI using the instructions at https://antigravity.google/cli/";
+/// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
+const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+const INSTALL_COMMAND_POWERSHELL: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
+
+/// How to get Antigravity CLI when it is not installed, for this platform.
+fn install_hint() -> String {
+    install_hint_for(cfg!(windows))
+}
+
+fn install_hint_for(windows: bool) -> String {
+    if windows {
+        format!("Install Antigravity CLI in PowerShell with: {INSTALL_COMMAND_POWERSHELL}")
+    } else {
+        format!("Install Antigravity CLI with: {INSTALL_COMMAND_SHELL}")
+    }
+}
 /// The sentence every refused permission mode gets, wherever it is refused.
 pub const FULL_ACCESS_ONLY: &str = "Antigravity only runs in Full access. Choose Full access, or pick another agent.";
 /// Koko cannot narrow Antigravity's tools, so it cannot lead a project.
@@ -332,7 +347,7 @@ impl AntigravityDriver {
         let binary = match resolve(kind, context.binary.as_ref()) {
             Ok(binary) => binary,
             Err(error) => {
-                status.unavailable_reason = Some(format!("{error}. {INSTALL_HINT}"));
+                status.unavailable_reason = Some(format!("{error}. {}", install_hint()));
                 return status;
             }
         };

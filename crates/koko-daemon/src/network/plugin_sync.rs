@@ -110,14 +110,14 @@ pub async fn serve_copy(state: &AppState, params: PluginsCopyParams) -> Result<P
             let t = h.resolve(&target.machine).map_err(RpcError::invalid_params)?;
             (t.id, t.name)
         };
-        if !chosen.iter().any(|(known, _, _): &(String, String, Option<String>)| known == &id) {
-            chosen.push((id, name, target.replaces));
+        if !chosen.iter().any(|(known, _, _, _): &(String, String, Option<String>, Option<String>)| known == &id) {
+            chosen.push((id, name, target.replaces, target.replaces_ordinary));
         }
     }
     let mut targets = Vec::new();
-    for (id, name, replaces) in chosen {
+    for (id, name, replaces, replaces_ordinary) in chosen {
         let mut outcome = PluginCopyOutcome { machine: id.clone(), name, outbox_id: None, result: None, error: None };
-        let request = PluginInstallRequest { operation_id: Uuid::now_v7(), plugin: plugin.clone(), replaces };
+        let request = PluginInstallRequest { operation_id: Uuid::now_v7(), plugin: plugin.clone(), replaces, replaces_ordinary };
         if id == state.environment_id {
             outcome.result = Some(crate::plugins::install(state, &state.environment_id, request).await?);
         } else if hub

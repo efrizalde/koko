@@ -64,6 +64,13 @@ expression: schema_for!(PluginsCopyParams)
             "string",
             "null"
           ]
+        },
+        "replaces_ordinary": {
+          "description": "Only the ordinary folder with this fingerprint may be set aside for the plugin. Rechecked\nimmediately before the installer runs; a folder that became a plugin fails closed instead.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -182,6 +182,7 @@ export function setPane(id: string, patch: Partial<PaneState>) {
   const pane = panes.get(id)
   if (!pane) return
   const next = { ...pane, ...patch }
+  const left = pane.selectedId && (pane.selectedId !== next.selectedId || pane.machineId !== next.machineId) ? pane : undefined
   panes.set(id, next)
   if (patch.open && next.selectedId) {
     const session = sessions.get(paneSessionKey(next))
@@ -189,6 +190,7 @@ export function setPane(id: string, patch: Partial<PaneState>) {
     for (const [otherId, other] of panes) if (otherId !== id && samePaneThread(other, next)) panes.set(otherId, { ...other, open: patch.open })
   }
   mirrorFocus(); emit()
+  noteThreadMaybeClosed(left)
 }
 /** Legacy callers continue addressing the focused pane. */
 export function set(patch: Partial<AppState>) {
@@ -378,6 +380,18 @@ const linger = createLinger({
   },
 })
 const isShown = (key: string) => [...panes.values()].some(p => p.selectedId && paneSessionKey(p) === key)
+/** Whether any pane still shows this thread (the same thread in two panes closes only when the last pane leaves it). */
+export const threadShownInPane = (id: ThreadId, machineId?: MachineId) => isShown(sessionKey(id, machineId))
+const threadClosedListeners = new Set<(id: ThreadId, machineId?: MachineId) => void>()
+/** Observe a thread leaving its last pane without sending (#218): selecting another thread, going home, or closing its pane. */
+export function onThreadClosed(listener: (id: ThreadId, machineId?: MachineId) => void): () => void {
+  threadClosedListeners.add(listener)
+  return () => { threadClosedListeners.delete(listener) }
+}
+function noteThreadMaybeClosed(before: Pick<PaneState, 'selectedId' | 'machineId'> | undefined) {
+  if (!before?.selectedId || threadShownInPane(before.selectedId, before.machineId)) return
+  for (const listener of threadClosedListeners) listener(before.selectedId, before.machineId)
+}
 function releaseUnused() {
   const hidden: string[] = []
   for (const [key, session] of [...sessions]) if (!isShown(key)) {
@@ -457,9 +471,11 @@ export function prefetchVisible(threads: readonly StateThread[]) {
 }
 export function closePaneState(id: string) {
   if (panes.size <= 1 || !panes.has(id)) return
+  const left = panes.get(id)
   panes.delete(id); releaseUnused()
   if (focusedPaneId === id) focusedPaneId = panes.keys().next().value!
   mirrorFocus(); emit()
+  noteThreadMaybeClosed(left)
 }
 /** Identity token for asynchronous paging/tool hydration across close/reopen. */
 export const getThreadSession = (id: string) => sessionOf(id)

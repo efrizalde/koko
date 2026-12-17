@@ -188,11 +188,60 @@ const ONE_SHOT_FEATURES_OFF: [&str; 5] =
 const ONE_SHOT_CONFIG_KEYS: [&str; 6] =
     ["features.apps", "features.connectors", "features.plugins", "features.hooks", "features.codex_hooks", "model_reasoning_effort"];
 
-/// Keys each binary has refused, remembered for the daemon's lifetime so later
-/// one-shots do not pay the failed attempt again.
-fn refused_one_shot_keys() -> &'static std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>> {
-    static REFUSED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>>> = std::sync::OnceLock::new();
+/// Keys each CLI version has refused, remembered for the daemon's lifetime
+/// so later one-shots do not pay the failed attempt again. Keyed by binary
+/// and version (#297): an upgrade that reads the key again is offered it
+/// again, and a downgrade back to a refusing version still skips it. A
+/// binary whose version cannot be read keys under `None`.
+type RefusedKeys = std::collections::HashSet<(PathBuf, Option<String>, String)>;
+
+fn refused_one_shot_keys() -> &'static std::sync::Mutex<RefusedKeys> {
+    static REFUSED: std::sync::OnceLock<std::sync::Mutex<RefusedKeys>> = std::sync::OnceLock::new();
     REFUSED.get_or_init(Default::default)
+}
+
+fn refused_keys_for(bin: &std::path::Path, version: Option<&str>) -> std::collections::HashSet<String> {
+    refused_one_shot_keys()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .filter(|(path, refused_version, _)| path == bin && refused_version.as_deref() == version)
+        .map(|(_, _, key)| key.clone())
+        .collect()
+}
+
+fn remember_refused_key(bin: &std::path::Path, version: Option<&str>, key: &str) {
+    refused_one_shot_keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert((
+        bin.to_path_buf(),
+        version.map(str::to_string),
+        key.to_string(),
+    ));
+}
+
+/// The CLI version a one-shot runs, cached per binary identity (path,
+/// modification time and length) for ten minutes, like the Claude driver's
+/// version cache: an in-place upgrade changes the identity and re-probes.
+async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
+    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, Option<String>)>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let metadata = std::fs::metadata(bin).ok();
+    let (modified, len) = (metadata.as_ref().and_then(|m| m.modified().ok()), metadata.as_ref().map_or(0, |m| m.len()));
+    if let Some(version) = cache.lock().ok().and_then(|cache| {
+        cache
+            .get(bin)
+            .filter(|(known_modified, known_len, checked, _)| {
+                *known_modified == modified && *known_len == len && checked.elapsed() < std::time::Duration::from_secs(600)
+            })
+            .map(|(_, _, _, version)| version.clone())
+    }) {
+        return version;
+    }
+    let version = version_of(bin, &["--version"]).await;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), version.clone()));
+    }
+    version
 }
 
 /// The config key a failed one-shot's stderr says the CLI refused, if any.
@@ -247,11 +296,16 @@ async fn enabled_mcp_servers(
     bin: &std::path::Path,
     cwd: &std::path::Path,
     env: &std::collections::BTreeMap<String, String>,
+    refused: &std::collections::HashSet<String>,
 ) -> Vec<String> {
     let mut cmd = crate::binary::command(bin).no_window();
     cmd.current_dir(cwd).envs(env);
+    // A key this CLI version already refused would fail the listing too,
+    // and a failed listing keeps the user's MCP servers in the one-shot.
     for feature in &ONE_SHOT_FEATURES_OFF[..3] {
-        cmd.args(["-c", feature]);
+        if !refused.contains(feature.split('=').next().unwrap_or(feature)) {
+            cmd.args(["-c", feature]);
+        }
     }
     cmd.args(["mcp", "list", "--json"]);
     let output = match tokio::time::timeout(std::time::Duration::from_secs(10), crate::process_tree::output(&mut cmd)).await {
@@ -699,14 +753,9 @@ impl AgentDriver for CodexDriver {
         let bin = resolve(ProviderKind::Codex, binary)?;
         let dir = tempfile_dir()?;
         let last = dir.join("last.txt");
-        let mcp_servers = enabled_mcp_servers(&bin, cwd, env).await;
-        let mut refused: std::collections::HashSet<String> = refused_one_shot_keys()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .filter(|(path, _)| path == &bin)
-            .map(|(_, key)| key.clone())
-            .collect();
+        let version = one_shot_cli_version(&bin).await;
+        let mut refused = refused_keys_for(&bin, version.as_deref());
+        let mcp_servers = enabled_mcp_servers(&bin, cwd, env, &refused).await;
         let mut effort = Some("low");
         let result = loop {
             let out = tokio::time::timeout(
@@ -733,7 +782,7 @@ impl AgentDriver for CodexDriver {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             // A CLI that validates config keys, or rejects the lightest effort
             // tier: step down once (`low` to `medium`), then drop the refused
-            // key, remember it for this binary, and retry the real request.
+            // key, remember it for this CLI version, and retry the request.
             if effort == Some("low") && stderr.to_ascii_lowercase().contains("model_reasoning_effort") {
                 tracing::warn!("codex one-shot refused low effort; retrying at medium");
                 effort = Some("medium");
@@ -743,7 +792,7 @@ impl AgentDriver for CodexDriver {
                 Some(key) => {
                     tracing::warn!(key, "codex one-shot config key refused; dropping it and retrying");
                     refused.insert(key.to_string());
-                    refused_one_shot_keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert((bin.clone(), key.to_string()));
+                    remember_refused_key(&bin, version.as_deref(), key);
                 }
                 None => {
                     let tail: String = stderr.chars().rev().take(500).collect::<String>().chars().rev().collect();
@@ -4501,6 +4550,7 @@ printf '{"id":2,"result":{"data":[{"model":"slow-but-fine","displayName":"Slow"}
         koko_protocol::process::write_executable(
             &binary,
             r##"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.154.0\n'; exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "mcp" ]; then
     printf '[{"name":"github","enabled":true},{"name":"dotted.name","enabled":true},{"name":"off","enabled":false}]\n'
@@ -4544,6 +4594,7 @@ printf 'A short title\n' > "$last"
         koko_protocol::process::write_executable(
             &binary,
             r##"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.154.0\n'; exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "mcp" ]; then printf '[]\n'; exit 0; fi
   if [ "$arg" = "features.codex_hooks=false" ]; then
@@ -4568,6 +4619,71 @@ printf 'Recovered title\n' > "$last"
         let args = std::fs::read_to_string(root.path().join("args")).unwrap();
         assert!(!args.contains("features.codex_hooks"), "{args}");
         assert!(args.contains("features.hooks=false"), "only the refused key is dropped: {args}");
+    }
+
+    /// Refused-key memory is keyed by CLI version (#297): an upgrade is
+    /// offered the key again, and returning to the refusing version skips
+    /// it without paying a failed attempt.
+    #[tokio::test]
+    async fn one_shot_refused_keys_are_remembered_per_cli_version() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex-fixture");
+        let write_fixture = |version: &str, padding: &str| {
+            std::fs::write(root.path().join("version"), version).unwrap();
+            koko_protocol::process::write_executable(
+                &binary,
+                format!(
+                    r##"#!/bin/sh
+# {padding}
+if [ "$1" = "--version" ]; then printf 'codex-cli %s\n' "$(cat '{root}/version')"; exit 0; fi
+for arg in "$@"; do
+  if [ "$arg" = "mcp" ]; then printf '[]\n'; exit 0; fi
+done
+printf 'attempt\n' >> '{root}/attempts'
+if [ "$(cat '{root}/version')" = "1.0.0" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "features.codex_hooks=false" ]; then
+      printf 'Error loading config: unknown key features.codex_hooks\n' >&2
+      exit 1
+    fi
+  done
+fi
+printf '%s\n' "$@" > '{root}/args'
+cat > /dev/null
+last=""
+take=0
+for arg in "$@"; do
+  if [ "$take" = 1 ]; then last="$arg"; take=0; fi
+  [ "$arg" = "--output-last-message" ] && take=1
+done
+printf 'Versioned title\n' > "$last"
+"##,
+                    root = root.path().display()
+                ),
+            )
+            .unwrap();
+        };
+        let attempts = || std::fs::read_to_string(root.path().join("attempts")).unwrap_or_default().lines().count();
+        let args = || std::fs::read_to_string(root.path().join("args")).unwrap();
+
+        write_fixture("1.0.0", "a");
+        let title = CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert_eq!(title, "Versioned title");
+        assert!(!args().contains("features.codex_hooks"), "refused key dropped: {}", args());
+        assert_eq!(attempts(), 2, "one refusal, one retry");
+
+        // The upgrade reads the key again, so it is offered again. The
+        // longer padding changes the binary identity, as an upgrade would.
+        write_fixture("2.0.0", "a longer padding for the upgraded binary");
+        CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert!(args().contains("features.codex_hooks=false"), "upgrade re-offers the key: {}", args());
+        assert_eq!(attempts(), 3);
+
+        // Back on the refusing version the key is skipped up front.
+        write_fixture("1.0.0", "a");
+        CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert!(!args().contains("features.codex_hooks"), "downgrade still skips it: {}", args());
+        assert_eq!(attempts(), 4, "remembered, so no failed attempt");
     }
 
     /// Item 10: the plan tool is on, and a plan update is a plan tool call.
