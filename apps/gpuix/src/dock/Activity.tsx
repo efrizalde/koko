@@ -159,8 +159,8 @@ const Task = memo(function Task({ task, thread }: { task: RuntimeTask; thread?: 
   }
   return <div testId={`dock-task-${task.id}`} style={{ display: 'flex', flexDirection: 'column', paddingLeft: task.parent_id ? 22 : 8, paddingRight: 8, paddingBottom: 10 }}>
     <RuntimeTaskRow task={task} thread={thread} actions={active ? <>
-      {task.capabilities.background && <Tip label="Move to background"><IconButton size="sm" icon={G.background} glyph={14} label="Move to background" disabled={busy} onClick={() => void run('background')} testId={`dock-task-background-${task.id}`} /></Tip>}
-      {task.capabilities.stop && <Tip label={stopping ? 'Stopping…' : 'Stop'}><IconButton size="sm" icon={G.stop} glyph={12} color={t.red} label={stopping ? 'Stopping…' : 'Stop'} disabled={busy || task.status === 'stopping'} onClick={() => void run('stop')} testId={`dock-task-stop-${task.id}`} /></Tip>}
+      {task.capabilities.background && <Tip label="Move to background"><IconButton size="sm" icon={G.background} motion="backgroundTask" glyph={14} label="Move to background" disabled={busy} onClick={() => void run('background')} testId={`dock-task-background-${task.id}`} /></Tip>}
+      {task.capabilities.stop && <Tip label={stopping ? 'Stopping…' : 'Stop'}><IconButton size="sm" icon={G.stop} motion="stopTask" glyph={12} color={t.red} label={stopping ? 'Stopping…' : 'Stop'} disabled={busy || task.status === 'stopping'} onClick={() => void run('stop')} testId={`dock-task-stop-${task.id}`} /></Tip>}
     </> : undefined} />
     <Label color={t.textSecondary} size={11} truncate style={{ paddingLeft: 22 }}>{task.detail || (task.last_tool_name ? `Using ${task.last_tool_name}` : task.backgrounded ? 'Running in background' : task.status)}</Label>
     <Label color={t.textTertiary} size={10} style={{ paddingLeft: 22, paddingTop: 3 }}>{metrics}</Label>

@@ -26,6 +26,9 @@ export interface PendingSend {
   dismissed?: boolean;
   /** The machine a `waiting` send is for. */
   machineId?: MachineId;
+  /** Held in this app, not in the outbox (its attachments are too large to queue): it goes only while
+   *  the app stays open, and its waiting line says so. */
+  held?: boolean;
   /** The agent a `waiting_update` send waits on. */
   updateAgent?: ProviderKind;
 }
@@ -40,7 +43,7 @@ export interface PendingStore {
   pendingFor(threadId: ThreadId | null | undefined): readonly PendingSend[];
   subscribe(listener: () => void): () => void;
   add(send: PendingSend): void;
-  update(threadId: ThreadId, id: string, patch: Partial<Pick<PendingSend, "state" | "error" | "dismissed" | "machineId" | "updateAgent">>): void;
+  update(threadId: ThreadId, id: string, patch: Partial<Pick<PendingSend, "state" | "error" | "dismissed" | "machineId" | "updateAgent" | "held">>): void;
   remove(threadId: ThreadId, id: string): void;
   /** Forget everything (another daemon environment). */
   clear(): void;
@@ -141,6 +144,13 @@ function pendingBlock(send: PendingSend, turnId: TurnId): Block {
 
 /** What the person reads on a send waiting for a machine: "Waiting for satyamas". */
 export const waitingLabel = (machineName: string): string => `Waiting for ${machineName}`;
+
+/**
+ * What the person reads on a chat held in the app for an away machine: waiting, and plainly not
+ * safely queued. It must never read as the outbox wait above, which survives the app closing.
+ */
+export const heldWaitingLabel = (machineName: string): string =>
+  `Waiting for ${machineName} · keep Koko open to send its attachments`;
 
 /** What the person reads on a send held by its agent's update: "Waiting for Codex update". */
 export const updateWaitingLabel = (agent: ProviderKind): string => `Waiting for ${providerName(agent)} update`;

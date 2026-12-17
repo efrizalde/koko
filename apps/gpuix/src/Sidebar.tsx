@@ -23,6 +23,7 @@ import { orderedMentionReminders } from '../../../packages/koko-client/src/menti
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
+import { iconMotionTransform, type IconMotion } from './motion/iconMotion.ts'
 import { Rise } from './motion/kit.tsx'
 import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
@@ -57,6 +58,7 @@ import { useSpaces } from './spaces/store.ts'
 import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
 import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
+import { A } from './motion/actionGlyphs.ts'
 
 // ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
 function childLayoutSelector() {
@@ -392,6 +394,7 @@ export function Sidebar() {
         <MachineFilter />
         <SidebarIconButton
           icon={N.search}
+          motion="search"
           size="sm"
           glyph={15}
           label="Search"
@@ -406,6 +409,7 @@ export function Sidebar() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 6 }}>
         <PrimaryAction
           icon={N.newThread}
+          motion="newThread"
           label="New chat"
           shortcut={['⌘', 'N']}
           active={freeDraftSelected}
@@ -413,7 +417,7 @@ export function Sidebar() {
           onClick={() => newThread()}
           testId="new-chat"
         />
-        <PrimaryAction icon={N.clock} label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
+        <PrimaryAction icon={N.clock} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
@@ -656,6 +660,7 @@ function NotificationBell() {
       <div style={{ position: 'relative', display: 'flex' }}>
       <SidebarIconButton
         icon={N.bell}
+        motion="bell"
         size="sm"
         glyph={15}
         active={active}
@@ -676,7 +681,8 @@ function NotificationBell() {
               <MenuItem
                 key={reminder.id}
                 id={`mention-${reminder.id}`}
-                icon={N.bell}
+                icon={N.mention}
+                motion="mentionJump"
                 label={reminder.preview}
                 description={thread?.title || 'Group thread'}
                 testId={`mention-reminder-${reminder.id}`}
@@ -688,15 +694,16 @@ function NotificationBell() {
             <MenuItem
               key={`dismiss-${groupId}`}
               id={`mention-dismiss-${groupId}`}
-              icon={N.check}
+              icon={N.dismissMentions}
+              motion="dismissMentions"
               label={`Dismiss mentions in ${threads.find((t) => t.id === groupId)?.title || 'this group'}`}
               keepOpen
               onSelect={() => dismissGroupMentionReminders(groupId)}
             />
           ))}
           <MenuLabel>Notifications</MenuLabel>
-          <MenuItem id="toggle" icon={N.bell} label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
-          <MenuItem id="dismiss" icon={N.check} label="Dismiss all" disabled={items.length === 0} onSelect={dismissAll} />
+          <MenuItem id="toggle" icon={A.notifications} motion="notifications" label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
+          <MenuItem id="dismiss" icon={N.check} motion="dismissAll" label="Dismiss all" disabled={items.length === 0} onSelect={dismissAll} />
         </ContextMenu>
       )}
     </div>
@@ -706,6 +713,7 @@ function NotificationBell() {
 /** New chat / Resume session (`PrimaryAction`): ⌘N appears on hover. */
 function PrimaryAction({
   icon,
+  motion,
   label,
   shortcut,
   active,
@@ -714,6 +722,7 @@ function PrimaryAction({
   testId,
 }: {
   icon: string
+  motion: IconMotion
   label: string
   shortcut?: string[]
   active?: boolean
@@ -757,7 +766,7 @@ function PrimaryAction({
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >
-      <div style={markSlot}>
+      <div style={markSlot} paintTransform={iconMotionTransform(motion, hover || focused || !!active)}>
         <Icon source={icon} size={14} color={active ? t.text : resting(t)} />
       </div>
       <Label color={active ? t.text : resting(t)} truncate style={{ flexGrow: 1 }}>

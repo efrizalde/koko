@@ -16,6 +16,7 @@ import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { svgImage } from './svgImage.ts'
 import { svgLabel, svgNote, svgStatus } from './svgFallback.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The diagram canvas rhythm: padding .5rem 1rem 1rem; the picture is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
@@ -57,8 +58,8 @@ export const SvgBlock = memo(function SvgBlock({ code, source, onSource }: { cod
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{svgLabel(status)}</Label>}
       </div>
-      {image && <IconButton testId="svg-expand" label="Open picture in a tab" icon={T.expand} size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'svg', code, title: 'Picture' })} />}
-      <CopyAction text={code} testId="code-copy" />
+      {image && <IconButton testId="svg-expand" label="Open picture in a tab" icon={A.openPicture} motion="openPicture" size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'svg', code, title: 'Picture' })} />}
+      <CopyAction code text={code} testId="code-copy" />
     </div>
     {showImage
       ? <div testId="svg-canvas" role="img" aria-label="SVG picture" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
@@ -89,6 +90,6 @@ export function SvgTab({ code }: { code: string }) {
         <Label color={muted(t)} style={{ whiteSpace: 'normal' }}>{svgNote(result)}</Label>
         {lineChunks(code).slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="svg" wrap={false} />)}
       </div>}
-    <div style={{ position: 'absolute', top: 12, right: 12 }}><CopyAction text={code} testId="svg-tab-copy" /></div>
+    <div style={{ position: 'absolute', top: 12, right: 12 }}><CopyAction code text={code} testId="svg-tab-copy" /></div>
   </div>
 }

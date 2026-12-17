@@ -22,6 +22,7 @@ import { AccountMarkStack } from '../usage/AccountMark.tsx'
 import { acceptOffer, answerOffer } from './actions.ts'
 import { nextCard, offerCopy, type Offer } from './offers.ts'
 import { useAccountsEverywhere, useOffers, type UnifiedView } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const nameOf = (view: UnifiedView) => (key: string) => view.groups.flatMap((g) => g.accounts).find((a) => a.key === key)?.name ?? view.shared.profiles?.[key]?.name ?? key.slice(key.indexOf(':') + 1)
 
@@ -132,7 +133,7 @@ export function OfferRows({ offers, view }: { offers: readonly Offer[]; view: Un
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {copy.alternative && <Button testId={`offer-row-change-${offer.id}`} size="sm" onClick={() => void acceptOffer(view, offer, 'change')}>{copy.alternative}</Button>}
             <Button testId={`offer-row-accept-${offer.id}`} size="sm" onClick={() => void acceptOffer(view, offer, 'accept')}>{copy.action}</Button>
-            {offer.kind !== 'migration_clash' && <IconButton testId={`offer-row-never-${offer.id}`} size="sm" icon={N.x} label="Don’t suggest this again" onClick={() => void answerOffer(offer, 'never')} />}
+            {offer.kind !== 'migration_clash' && <IconButton testId={`offer-row-never-${offer.id}`} size="sm" icon={A.dontSuggest} label="Don’t suggest this again" onClick={() => void answerOffer(offer, 'never')} />}
           </div>
         </div>
       })}

@@ -27,6 +27,7 @@ import {
 import type { ButtonVariant as ControlVariant } from './Button.tsx'
 import { Button } from './Button.tsx'
 import { IconButton } from './IconButton.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export type SheetSide = 'right' | 'left' | 'top' | 'bottom'
 const DURATION = 0.2
@@ -137,7 +138,7 @@ export function Sheet({
             {children}
             {showCloseButton && (
               <div style={{ position: 'absolute', top: 8, right: 8 }}>
-                <IconButton icon={CLOSE_GLYPH} label="Close" size="lg" testId={testId ? `${testId}-close` : undefined} onClick={() => setOpen(false)} />
+                <IconButton icon={A.closeDialog} label="Close" size="lg" testId={testId ? `${testId}-close` : undefined} onClick={() => setOpen(false)} />
               </div>
             )}
           </div>

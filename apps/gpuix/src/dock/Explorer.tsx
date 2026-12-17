@@ -54,6 +54,7 @@ import { osLabels, revealQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { isOtherCommand, isPrimary, SHORTCUT } from '../platform/keys.ts'
 import { listScrollTop } from '../native/listScroll.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Listing = FileEntry[] | 'loading' | 'error'
 // Reuse the native row geometry/input path used by the PR viewports. Paint,
@@ -530,7 +531,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       {file?.encoding && <div testId="file-encoding" style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{file.encoding}</Label></div>}
       {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : 'Unsaved'}</Label></div>}
       {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}
-      <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} label="File actions" />}>
+      <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} motion="fileActions" label="File actions" />}>
         <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
         <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
         {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
@@ -584,7 +585,7 @@ function SendToMenu({ thread, path, separated = false }: { thread?: { id: string
   const client = threadClientOrNull(thread.id)
   return <>
     {separated && <MenuSeparator />}
-    <MenuSub id="send" label="Send to…" icon={N.arrowRight} testId="file-send-to" width={232}>
+    <MenuSub id="send" label="Send to…" icon={A.sendTo} testId="file-send-to" width={232}>
       {targets.map((target) => <MenuItem key={target.machineId} id={`send-${target.machineId}`} testId={`file-send-${target.machineId}`} label={target.name} detail={target.online ? undefined : 'Offline · sends when it returns'} onSelect={() => { if (client) void sendPath(client, ownProjectId(thread), path, target) }} />)}
     </MenuSub>
   </>

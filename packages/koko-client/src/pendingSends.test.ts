@@ -44,3 +44,38 @@ test("a retried new chat reuses its thread and message ids, and a follow-up is a
   expect(calls).toEqual([["first prompt", "m1"], ["first prompt", "m1"]]);
   expect(chats.get("t1")?.message).toEqual(message);
 });
+
+import { heldWaitingLabel, waitingLabel } from "./pendingSends.ts";
+
+test("a held chat waits in the app, says so, and settles through heldOutcome once", async () => {
+  const chats = createNewChats();
+  const message = { parts: [{ type: "text" as const, text: "with big files" }] };
+  const thread = optimisticThread({ id: "t-held", projectId: "p1", provider: { kind: "codex", instance: "default" }, permissionMode: "supervised", message });
+  const started = await chats.start(
+    { threadId: "t-held", messageId: "m-held", message, worktree: false, thread, machineId: "away", machineName: "satyamas" },
+    async () => ({ queued: { held: true } }),
+  );
+  expect(started.state).toBe("waiting");
+  expect(started.held).toBe(true);
+  expect(started.outboxId).toBeUndefined();
+  // The held line names the machine and the stay-open requirement; the queued line does not.
+  expect(heldWaitingLabel("satyamas")).toContain("Waiting for satyamas");
+  expect(heldWaitingLabel("satyamas")).toContain("keep Koko open");
+  expect(waitingLabel("satyamas")).toBe("Waiting for satyamas");
+  expect(chats.heldOutcome("t-held", { state: "created" })?.state).toBe("created");
+  expect(chats.get("t-held")?.held).toBe(false);
+  // Settled is settled: a late second outcome changes nothing.
+  expect(chats.heldOutcome("t-held", { state: "failed", error: "late" })).toBeUndefined();
+  expect(chats.get("t-held")?.state).toBe("created");
+});
+
+test("a held chat that fails keeps its thread and the failure line for Retry", async () => {
+  const chats = createNewChats();
+  const message = { parts: [{ type: "text" as const, text: "with big files" }] };
+  const thread = optimisticThread({ id: "t-held-fail", projectId: "p1", provider: { kind: "codex", instance: "default" }, permissionMode: "supervised", message });
+  await chats.start({ threadId: "t-held-fail", messageId: "m1", message, worktree: false, thread }, async () => ({ queued: { held: true } }));
+  const failedChat = chats.heldOutcome("t-held-fail", { state: "failed", error: "b.bin is no longer on this machine" });
+  expect(failedChat?.state).toBe("failed");
+  expect(failedChat?.error).toContain("b.bin");
+  expect(failedChat?.thread.status).toBe("failed");
+});

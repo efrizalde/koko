@@ -26,7 +26,7 @@ export function ShareImageAction({ markdown, threadId, plain = false, testId }: 
   useTranscriptRowLease(open)
   return (
     <>
-      <IconButton testId={testId} label="Share as image" icon={T.share} glyph={13.5} size="sm" disabled={!markdown.trim()} onClick={() => setOpen(true)} />
+      <IconButton testId={testId} label="Share as image" icon={T.share} motion="shareImage" glyph={13.5} size="sm" disabled={!markdown.trim()} onClick={() => setOpen(true)} />
       {open && <ShareImageDialog markdown={markdown} threadId={threadId ?? null} plain={plain} onClose={() => setOpen(false)} />}
     </>
   )
@@ -121,9 +121,9 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
             </div>
             {pages.length > 1 && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                <IconButton testId="share-image-prev" label="Previous page" icon={T.chevronLeft} size="sm" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))} />
+                <IconButton testId="share-image-prev" label="Previous page" icon={T.chevronLeft} motion="prevPage" size="sm" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))} />
                 <Label color={muted(t)}>{`${page + 1} of ${pages.length}`}</Label>
-                <IconButton testId="share-image-next" label="Next page" icon={T.chevronRight} size="sm" disabled={page >= pages.length - 1} onClick={() => setPage((p) => Math.min(pages.length - 1, p + 1))} />
+                <IconButton testId="share-image-next" label="Next page" icon={T.chevronRight} motion="nextPage" size="sm" disabled={page >= pages.length - 1} onClick={() => setPage((p) => Math.min(pages.length - 1, p + 1))} />
               </div>
             )}
           </>

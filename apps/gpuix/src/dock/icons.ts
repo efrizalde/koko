@@ -1,4 +1,4 @@
-import { AppWindowMacIcon, CommandLineIcon, Delete02Icon, FolderLibraryIcon, GitCompareIcon, GitCommitIcon, GridViewIcon, MapsIcon, ArrowReloadHorizontalIcon, WorkflowSquare01Icon } from '@hugeicons/core-free-icons'
+import { AppWindowMacIcon, CommandLineIcon, Delete02Icon, FolderLibraryIcon, GitCompareIcon, GitCommitIcon, GridViewIcon, Link01Icon, MapsIcon, MapsRefreshIcon, NoteAddIcon, SlidersHorizontalIcon, TaskAdd01Icon, WorkflowSquare01Icon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 
 // The same marks as desktop lib/kit/icons.tsx.
@@ -12,5 +12,9 @@ export const DOCK_ICONS = {
   preview: glyph(AppWindowMacIcon),
   commit: glyph(GitCommitIcon),
   map: glyph(MapsIcon),
-  refresh: glyph(ArrowReloadHorizontalIcon),
+  refresh: glyph(MapsRefreshIcon),
+  links: glyph(Link01Icon),
+  noteAdd: glyph(NoteAddIcon),
+  taskAdd: glyph(TaskAdd01Icon),
+  display: glyph(SlidersHorizontalIcon),
 }

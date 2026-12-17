@@ -27,7 +27,7 @@ import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } 
 import type { ContentPart, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { removePending, updatePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
-import { updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
+import { heldWaitingLabel, updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
 import { useNewChat } from '../composer/newChats.ts'
 import { PREPARING_WORKTREE } from '../../../../packages/koko-client/src/newChat.ts'
 import { restoreToComposer, retryPending } from '../composer/store.ts'
@@ -62,6 +62,7 @@ import { EditedFilesCard } from './EditedFiles.tsx'
 import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
 import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -166,7 +167,9 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   // A send held by its agent's update: "Waiting for Codex update" until the wait ends.
   const waiting =
     send?.state === 'waiting'
-      ? waitingLabel(chat?.machineName ?? machineName(send.machineId))
+      ? send.held
+        ? heldWaitingLabel(chat?.machineName ?? machineName(send.machineId))
+        : waitingLabel(chat?.machineName ?? machineName(send.machineId))
       : send?.state === 'waiting_update' && send.updateAgent
         ? updateWaitingLabel(send.updateAgent)
         : null
@@ -384,6 +387,7 @@ function RegenerateAction({ threadId }: { threadId: ThreadId }) {
       testId="answer-regenerate"
       label="Regenerate"
       icon={T.rotateCcw}
+      motion="regenerate"
       glyph={13.5}
       size="sm"
       disabled={busy}
@@ -404,7 +408,7 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   const [choosing, setChoosing] = useState(false)
   return (
     <>
-      <IconButton testId="answer-fork" label="Fork from here" icon={T.fork} glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
+      <IconButton testId="answer-fork" label="Fork from here" icon={A.forkHere} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
       {choosing && <ForkFromTurnDialog threadId={threadId} turnId={turnId} onClose={() => setChoosing(false)} />}
     </>
   )
