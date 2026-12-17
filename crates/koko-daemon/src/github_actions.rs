@@ -962,7 +962,10 @@ jobs:
     fn jobs_and_needs_from_kokos_ci() {
         let jobs = parse_jobs(include_str!("../../../.github/workflows/ci.yml"));
         let ids: Vec<_> = jobs.iter().map(|j| j.id.as_str()).collect();
-        assert_eq!(ids, ["changes", "fmt", "clippy", "test", "release", "gpuix", "gpuix-macos", "gpuix-windows", "security", "ci"]);
+        assert_eq!(
+            ids,
+            ["changes", "fmt", "clippy", "test", "release", "gpuix", "mobile", "gpuix-macos", "gpuix-windows", "security", "ci"]
+        );
         assert_eq!(spec(&jobs, "changes").needs, Vec::<String>::new());
         for (id, name) in [("clippy", "clippy (ubuntu-24.04)"), ("test", "test (ubuntu-24.04)")] {
             let job = spec(&jobs, id);
@@ -974,9 +977,13 @@ jobs:
         let ci = spec(&jobs, "ci");
         assert_eq!(ci.name, "CI");
         assert_eq!(spec(&jobs, "security").needs, ["changes"]);
+        assert_eq!(spec(&jobs, "mobile").needs, ["changes"]);
         assert_eq!(spec(&jobs, "gpuix-macos").needs, ["changes"]);
         assert_eq!(spec(&jobs, "gpuix-windows").needs, ["changes"]);
-        assert_eq!(ci.needs, ["changes", "fmt", "clippy", "test", "release", "gpuix", "gpuix-macos", "gpuix-windows", "security"]);
+        assert_eq!(
+            ci.needs,
+            ["changes", "fmt", "clippy", "test", "release", "gpuix", "mobile", "gpuix-macos", "gpuix-windows", "security"]
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@
 // the first block's, so a growing run never remounts. No height reveal: GPUIX has no analytic row heights.
 import { memo, useMemo, useRef, useState } from 'react'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
-import { toolLineCounts, toolTarget, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolLineCounts, toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
@@ -16,6 +16,10 @@ import { menuFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
 import { useGlass } from '../platform/glass.ts'
 import { threadClient, usePaneAccess } from '../state.ts'
+import { G } from '../composer/glyphs.ts'
+import { Tip } from '../nav/overlay.tsx'
+import { openSkillPage, skillNameFromPath, useResolvedSkill } from '../skills/threadSkills.ts'
+import { skillChipTip } from './skillChip.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { isImageFile, resolveWorkspaceFile, underWorkspace } from './fileLinks.ts'
 import { allowOutsideFile } from './outsideFile.ts'
@@ -31,7 +35,7 @@ import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type T
 import { BoundedMarkdown } from './markdown.tsx'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { useTranscriptDensity, visibleMembers } from './density.ts'
-import { basename, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
+import { basename, fileLabel, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
 
 /** The summary line: 13 px at 22 px, 2 px above and below. */
 const LINE = 22
@@ -182,7 +186,9 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const running = !block.complete || active
   const tone = block.isError ? destructive(t, 0.85) : muted(t)
   const toggle = canExpand ? () => setOpen(!open) : undefined
-  const verb = memberVerb(view, target, block.isError)
+  // A harness's skill tool ("Used skill review"): the verb, then the skill as a chip that opens its page.
+  const skill = !target && toolVisualKind(block.call, view.activity) === 'skill' && view.activity.detail ? view.activity.detail : null
+  const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError)
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
@@ -204,6 +210,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
           {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError ? tone : t.text } }}>{verb}</Label>}
         </div>
         {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError} />}
+        {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError} />}
         {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
         {target?.kind === 'query' && (
           <>
@@ -254,6 +261,9 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
     // An image opens in the viewer, wherever it is: the daemon serves it from the workspace, from the folder its harness keeps
     // this session's pasted images in, or when a message names it (`ThreadImagePreview`).
     if (isImageFile(path)) { setImage(true); return }
+    // A skill's SKILL.md opens as the skill's page.
+    const skill = skillNameFromPath(path)
+    if (skill) { openSkillPage(pane.id, { name: skill, path }); return }
     try {
       const cwd = pane.get().open.thread?.cwd
       let relative = underWorkspace(path, cwd) ?? await resolveWorkspaceFile(threadClient(threadId), threadId, path) ?? (path.startsWith('/') ? null : path)
@@ -273,7 +283,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       testId={`file-chip-${path}`}
       role="link"
       tabIndex={0}
-      aria-label={`Open ${basename(path)}`}
+      aria-label={skillNameFromPath(path) ? `Open the ${skillNameFromPath(path)} skill` : `Open ${fileLabel(path)}`}
       onClick={() => void open()}
       onKeyDown={(e) => {
         const k = e.key?.toLowerCase()
@@ -287,10 +297,35 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       <div style={{ display: 'flex', width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: well, flexShrink: 0 }}>
         <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={14} color={color} />
       </div>
-      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{basename(path)}</Label>
+      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
     {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
     </>
+  )
+}
+
+/** A skill a harness's skill tool loaded, in a file chip's ink well: it resolves through the thread's skill index and opens
+ *  the skill's page; one the thread does not list stays a plain chip, and its tooltip says why. */
+function SkillChip({ name, threadId, failed }: { name: string; threadId: ThreadId; failed: boolean }) {
+  const t = useTheme()
+  const pane = usePaneAccess()
+  const target = useMemo(() => ({ name, path: '' }), [name])
+  const { state, context } = useResolvedSkill(threadId, target)
+  const openable = state.kind === 'found'
+  const open = () => { if (state.kind === 'found') openSkillPage(pane.id, state.skill, context?.machineId) }
+  return (
+    <Tip label={skillChipTip(name, state)}>
+      <div testId={`skill-chip-${name}`} role={openable ? 'link' : undefined} tabIndex={0} aria-label={skillChipTip(name, state)}
+        onClick={openable ? open : undefined}
+        onKeyDown={openable ? (e: { key?: string; preventDefault?: () => void }) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); open() }
+        } : undefined}
+        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: openable ? ink(t, 0.1) : ink(t, 0.06) } }}>
+        <Icon source={G.skill} size={13} color={t.v('--color-accent-blue')} />
+        <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{name}</Label>
+      </div>
+    </Tip>
   )
 }
 

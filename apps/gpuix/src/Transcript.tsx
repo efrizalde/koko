@@ -48,7 +48,9 @@ import { createTranscriptNavigation } from './shared/lib/transcriptNavigation.ts
 import { T } from './transcript/glyphs.ts'
 import { alpha, CODE, muted } from './transcript/kit.tsx'
 import { over } from './theme.ts'
-import { AnswerImages, DateSeparator, hasAnswerImages, Turn, TurnFooter, turnTimestamp } from './transcript/Turn.tsx'
+import type { Diff } from '../../../packages/koko-client/src/types.ts'
+import { AnswerImages, DateSeparator, hasAnswerImages, hasTurnFooterPre, Turn, TurnFooter, TurnFooterPre, turnTimestamp } from './transcript/Turn.tsx'
+import { EditedFileRow, EditedFilesHeader, EditedFilesMoreRow, EditedFilesRepoRow, MAX_VISIBLE_CHANGED_FILES, noteEditedFilesScroll, prepareEditedFiles } from './transcript/EditedFiles.tsx'
 import { MessageMenu, QuoteToolbar } from './transcript/QuoteToolbar.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
@@ -57,7 +59,7 @@ import { IdleCompactionRow } from './transcript/IdleCompaction.tsx'
 import { useComposerOverlayHeight } from './composer/height.ts'
 import { GlassEdge } from './kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, frostHoverFill, useGlass } from './platform/glass.ts'
-import { loadEarlier, useEarlierError, usePacedBlocks } from './transcript/store.ts'
+import { loadedTurnDiff, loadEarlier, readRowState, useEarlierError, usePacedBlocks, useThreadDiffVersion, writeRowState } from './transcript/store.ts'
 import { FindBar } from './find/FindBar.tsx'
 import { setFindReadingPosition, useFind } from './find/store.ts'
 import { findWash, useFindMark, useFindTarget, type FindHighlight } from './find/mark.ts'
@@ -137,6 +139,9 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
   const earlierError = useEarlierError()
   const openAtLast = useOpenAtLastMessage()
   const openingGap = useApp((s) => s.open.openingGap ?? null)
+  const diffVersion = useThreadDiffVersion(threadId)
+  const threadMembers = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread.members : undefined))
+  const [filesStateRev, setFilesStateRev] = useState(0)
   const [aligning, setAligning] = useState(false)
   const groupTurns = useMemo(() => createTurnGrouper(), [threadId])
   const turns = useMemo(() => groupTurns(blocks), [blocks, groupTurns])
@@ -298,8 +303,9 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     for (let i = 0; i < slice.length; i++) if (next[slice[i]![0]] !== slice[i]![1]) return false
     return true
   }
-  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; gap: string; rows: RenderRow[]}>(), [threadId])
+  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; lastOfTurn: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; gap: string; diff: Diff | undefined; filesKey: string; rows: RenderRow[]}>(), [threadId])
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
+  const membersKey = threadMembers ? threadMembers.map((m) => `${m.path}:${m.included}:${m.missing ?? false}`).join('|') : ''
   const rows = useMemo(() => {
     const keep = new Set<string>()
     const next = turns.flatMap((turn, i) => {
@@ -307,21 +313,29 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
       const at = turnTimestamp(turn)
       const startsDay = !!at && ((!hasEarlier && i === 0) || (i > 0 && calendarDateKey(at) !== calendarDateKey(turnTimestamp(turns[i - 1]!))))
       const running = turn.running || (i === turns.length - 1 && threadRunning && !turn.end)
-      const date = startsDay ? at : null, isLast = i === turns.length - 1
+      const date = startsDay ? at : null, isLast = i === turns.length - 1, lastOfTurn = turns[i + 1]?.turnId !== turn.turnId
+      const diff = !running && lastOfTurn && turn.end ? loadedTurnDiff(threadId, turn.turnId) : undefined
+      const expanded = diff && diff.files.length > 0
+        ? readRowState(pane.id, rowStateScope, turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`, !turn.discarded)
+        : false
+      const showAll = diff && diff.files.length > MAX_VISIBLE_CHANGED_FILES
+        ? readRowState(pane.id, rowStateScope, `files-all:${turn.turnId}`, false)
+        : false
+      const filesKey = diff && diff.files.length > 0 ? `${expanded ? 1 : 0}:${showAll ? 1 : 0}:${membersKey}` : ''
       keep.add(key)
       const cached = rowCache.get(key)
       const gapKey = openingGap && openingGap.turn_id === turn.turnId ? `${openingGap.after_seq}:${openingGap.before_seq}:${openingGap.skipped_rows}:${loadingEarlier}` : ''
-      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.math === mathOn && cached.gap === gapKey && sameCodeSlice(cached.codeSlice, codeState)) return cached.rows
+      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.lastOfTurn === lastOfTurn && cached.running === running && cached.math === mathOn && cached.gap === gapKey && cached.diff === diff && cached.filesKey === filesKey && sameCodeSlice(cached.codeSlice, codeState)) return cached.rows
       // Koko's compaction of an idle thread is one notice row: no message, work or footer of its own.
       const idle = turn.work.find((block): block is Extract<typeof block, { kind: 'idle_compaction' }> => block.kind === 'idle_compaction')
       if (idle) {
         const rows: RenderRow[] = [{ key, turn, estimate: 34, node: <Row><IdleCompactionRow block={idle} /></Row> }]
-        rowCache.set(key, { turn, date, isLast, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, gap: gapKey, rows })
+        rowCache.set(key, { turn, date, isLast, lastOfTurn, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, gap: gapKey, diff, filesKey, rows })
         return rows
       }
       const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: <TurnItem nodes={turnNodes.current} turn={turn} threadId={threadId!} isLast={i === turns.length - 1} threadRunning={i === turns.length - 1 && threadRunning} dateAt={startsDay ? at : null} /> }]
       let codeSlice: CodeSlice = EMPTY_CODE_SLICE
-      const remember = () => { rowCache.set(key, {turn, date, isLast, running, codeSlice, math:mathOn, gap: gapKey, rows:result}); return result }
+      const remember = () => { rowCache.set(key, {turn, date, isLast, lastOfTurn, running, codeSlice, math:mathOn, gap: gapKey, diff, filesKey, rows:result}); return result }
       // The skipped middle of a turn too long for the opening page (#532): a clear gap
       // between its starting message and the loaded tail, paging in on request.
       if (gapKey && openingGap) result.push({ key: `${key}:gap`, turn, estimate: 44, node: <Row><div testId="opening-gap" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingTop: 8, paddingBottom: 8 }}>
@@ -419,7 +433,120 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           }
         }
       }
-      result.push({ key: `${key}:footer`, turn, estimate: 35, node: <Row><TurnFooter group={turn} threadId={threadId!} isLast={i === turns.length - 1} lastOfTurn={turns[i + 1]?.turnId !== turn.turnId} /></Row> })
+      const toggleFilesExpanded = () => {
+        const stateKey = turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`
+        writeRowState(pane.id, rowStateScope, stateKey, !expanded)
+        setFilesStateRev((n) => n + 1)
+      }
+      const toggleFilesShowAll = () => {
+        writeRowState(pane.id, rowStateScope, `files-all:${turn.turnId}`, !showAll)
+        setFilesStateRev((n) => n + 1)
+      }
+      const virtualizeFiles = !!diff && diff.files.length > MAX_VISIBLE_CHANGED_FILES && expanded && showAll
+      if (virtualizeFiles && diff) {
+        const prepared = prepareEditedFiles(diff, threadMembers)
+        if (hasTurnFooterPre(turn)) {
+          result.push({ key: `${key}:footer:pre`, turn, estimate: 40, node: <Row><TurnFooterPre group={turn} threadId={threadId!} lastOfTurn={lastOfTurn} /></Row> })
+        }
+        result.push({
+          key: `${key}:files:header`,
+          turn,
+          estimate: 56,
+          node: (
+            <Row>
+              <EditedFilesHeader
+                standalone
+                diff={diff}
+                prepared={prepared}
+                threadId={threadId!}
+                turnId={turn.turnId}
+                canUndo={isLast && !turn.discarded && !turn.rewound}
+                discarded={turn.discarded}
+                expanded={expanded}
+                onToggleExpanded={toggleFilesExpanded}
+              />
+            </Row>
+          ),
+        })
+        for (let fi = 0; fi < prepared.files.length; fi++) {
+          const f = prepared.files[fi]!
+          const repo = prepared.repoByFile.get(f)
+          const firstRepo = prepared.firstInRepo.has(f)
+          if (firstRepo && repo) {
+            result.push({
+              key: `${key}:files:repo:${repo.repo.path}`,
+              turn,
+              estimate: 28,
+              node: <Row><EditedFilesRepoRow framed name={repo.repo.name} first={fi === 0} /></Row>,
+            })
+          }
+          result.push({
+            key: `${key}:files:row:${f.path}`,
+            turn,
+            estimate: 44,
+            node: (
+              <Row>
+                <EditedFileRow
+                  framed
+                  file={f}
+                  threadId={threadId!}
+                  turnId={turn.turnId}
+                  first={fi === 0 || firstRepo}
+                  repo={repo?.repo.path}
+                  discarded={turn.discarded}
+                />
+              </Row>
+            ),
+          })
+        }
+        result.push({
+          key: `${key}:files:more`,
+          turn,
+          estimate: 40,
+          node: (
+            <Row>
+              <EditedFilesMoreRow
+                standalone
+                threadId={threadId!}
+                restCount={prepared.files.length - MAX_VISIBLE_CHANGED_FILES}
+                showAll
+                onToggleShowAll={toggleFilesShowAll}
+              />
+            </Row>
+          ),
+        })
+        result.push({
+          key: `${key}:footer`,
+          turn,
+          estimate: 35,
+          node: <Row><TurnFooter hideEditedFiles group={turn} threadId={threadId!} isLast={isLast} lastOfTurn={lastOfTurn} /></Row>,
+        })
+      } else {
+        const footerEstimate = diff && diff.files.length > 0
+          ? (expanded
+            ? 100 + Math.min(diff.files.length, MAX_VISIBLE_CHANGED_FILES) * 45 + (diff.files.length > MAX_VISIBLE_CHANGED_FILES ? 36 : 0)
+            : 92)
+          : 35
+        result.push({
+          key: `${key}:footer`,
+          turn,
+          estimate: footerEstimate,
+          node: (
+            <Row>
+              <TurnFooter
+                group={turn}
+                threadId={threadId!}
+                isLast={isLast}
+                lastOfTurn={lastOfTurn}
+                filesExpanded={diff && diff.files.length > 0 ? expanded : undefined}
+                filesShowAll={diff && diff.files.length > MAX_VISIBLE_CHANGED_FILES ? showAll : undefined}
+                onToggleFilesExpanded={toggleFilesExpanded}
+                onToggleFilesShowAll={toggleFilesShowAll}
+              />
+            </Row>
+          ),
+        })
+      }
       // Context refreshes (Coordinator): each is its own row after the turn it followed, settling in place.
       for (const block of turn.work) if (block.kind === 'rotation') result.push({ key: `${key}:${block.id}`, turn, estimate: 34, node: <Row><RotationRow block={block} threadId={threadId!} /></Row> })
       // Account switches and waits, likewise one row each after the turn.
@@ -439,7 +566,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     })
     for(const key of rowCache.keys()) if(!keep.has(key)) rowCache.delete(key)
     return next
-  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier])
+  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
@@ -664,27 +791,6 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     return stop
   }, [jump, renderer, paneHeight])
 
-  if (!loaded || syncing)
-    return (
-      <div testId="transcript-loading" style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
-        {/* The loader is the delayed sync state (`transcript/warm.ts`): only after 400 ms without anything to draw, then
-            at least 400 ms, so a quick load never flashes it and a cached copy never shows it. */}
-        {syncing && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: REDUCED_MOTION ? 0 : 0.2, ease: 'easeOut' }} style={{ display: 'flex' }}>
-            <MatrixLoader />
-          </motion.div>
-        )}
-      </div>
-    )
-
-  if (turns.length === 0 && !marker)
-    return (
-      <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
-        {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
-        <Label color={muted(t, 0.3)}>{thread?.subagent ? 'Waiting for the first message.' : 'Send a message to start the conversation.'}</Label>
-      </div>
-    )
-
   // `count` is gpui's at-end sentinel: the list's last pixel, not the last item's top.
   const scrollToBottom = useCallback(() => {
     if (!list.current) return
@@ -711,10 +817,32 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
   }, [mountWindow, renderer, setActiveId, showScrollbar])
   turnJumpRef.current = onJumpRail
 
+  if (!loaded || syncing)
+    return (
+      <div testId="transcript-loading" style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
+        {/* The loader is the delayed sync state (`transcript/warm.ts`): only after 400 ms without anything to draw, then
+            at least 400 ms, so a quick load never flashes it and a cached copy never shows it. */}
+        {syncing && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: REDUCED_MOTION ? 0 : 0.2, ease: 'easeOut' }} style={{ display: 'flex' }}>
+            <MatrixLoader />
+          </motion.div>
+        )}
+      </div>
+    )
+
+  if (turns.length === 0 && !marker)
+    return (
+      <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
+        {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
+        <Label color={muted(t, 0.3)}>{thread?.subagent ? 'Waiting for the first message.' : 'Send a message to start the conversation.'}</Label>
+      </div>
+    )
+
   return (
     <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
       onScroll={(event: { deltaY?: number }) => {
         if (event.deltaY) {
+          noteEditedFilesScroll()
           alignUserScrolled.current = true
           showScrollbar()
           find.noteScroll()

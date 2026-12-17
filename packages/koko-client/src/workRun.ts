@@ -16,7 +16,16 @@ export interface RunSummary {
 
 export const basename = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
 
-const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
+/** What a file is called in a row or chip. Every skill's file is `SKILL.md`, which names nothing, so it keeps its folder:
+ *  "pr-review/SKILL.md". Any other file is its basename. */
+export function fileLabel(path: string): string {
+  const name = basename(path)
+  if (name.toLowerCase() !== 'skill.md') return name
+  const parent = path.replace(/[\\/]+$/, '').split(/[\\/]/).slice(-2, -1)[0]
+  return parent ? `${parent}/${name}` : name
+}
+
+const lower = (text: string) =>text.charAt(0).toLowerCase() + text.slice(1)
 const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** A call's action with its target, or null when it names none. Long commands and queries are cut so a summary stays one line. */
@@ -24,7 +33,7 @@ function action(call: ToolCall, complete: boolean, max = Infinity): string | nul
   const activity = toolLine(call, complete)
   const target = toolTarget(call, activity)
   const cut = (text: string) => text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
-  if (target?.kind === 'files') return `${activity.verb} ${basename(target.paths[0]!)}${target.paths.length > 1 ? ` and ${target.paths.length - 1} more` : ''}`
+  if (target?.kind === 'files') return `${activity.verb} ${fileLabel(target.paths[0]!)}${target.paths.length > 1 ? ` and ${target.paths.length - 1} more` : ''}`
   if (target?.kind === 'command') return `${activity.verb} ${cut(target.command)}`
   if (target?.kind === 'query') return `${activity.verb} for ${cut(target.query)}`
   return null

@@ -114,3 +114,19 @@ export function patchCopyVerdict(diff: { patch: string; patch_truncated?: boolea
   if (binary.length) return { ok: false, reason: `Binary files cannot ride in a copied patch (${binary.map((file) => file.path).join(', ')}), so no patch was copied.` }
   return { ok: true, patch: diff.patch.endsWith('\n') ? diff.patch : `${diff.patch}\n` }
 }
+
+// Count context rows too. Only patch body lines contribute to the code width.
+export function diffViewport(patch: string) {
+  let rows = 0, columns = 0
+  for (let start = 0; start < patch.length; rows++) {
+    const newline = patch.indexOf('\n', start)
+    const end = newline < 0 ? patch.length : newline
+    if (' +-'.includes(patch[start]!)) {
+      const line = patch.slice(start + 1, end)
+      const width = line.length + (line.match(/\t/g)?.length ?? 0) * 3 + (line.match(/[\u2e80-\u9fff\uac00-\ud7af\uff01-\uff60]/g)?.length ?? 0)
+      columns = Math.max(columns, width)
+    }
+    start = end + 1
+  }
+  return { bounded: rows > 200, columns }
+}

@@ -1725,7 +1725,7 @@ switch ("$($args[0]) $($args[1])") {
             'bad code'
             exit 1
         }
-        & $env:BROWSER 'https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcb&state=S'
+        & $env:BROWSER '"https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcb&state=S"'
         while (!(Test-Path "$dir/approve")) { Start-Sleep -Milliseconds 50 }
         Copy-Item "$dir/email" "$dir/.signed-in"
         exit 0
@@ -1750,7 +1750,7 @@ exit 2
             FAKE_CODEX,
             r#"
 if ($args[0] -eq 'login') {
-    & $env:BROWSER 'https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fcb'
+    & $env:BROWSER '"https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fcb"'
     Start-Sleep -Seconds 30
 }
 exit 0

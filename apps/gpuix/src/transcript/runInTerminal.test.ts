@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { reusableTerminal, runInFreshTerminal, runInTerminal, runnableCode, type RunDeps, type RunTerminalClient } from './runInTerminal.ts'
+import { insertInTerminal, reusableTerminal, runInFreshTerminal, runInTerminal, runnableCode, type RunDeps, type RunTerminalClient } from './runInTerminal.ts'
 import type { MarkdownPart } from './markdown.tsx'
 import type { Group, Tab } from '../tabs/model.ts'
 
@@ -122,6 +122,35 @@ describe('runInTerminal', () => {
     const { calls, deps } = fakeDeps([])
     const away: RunDeps = { ...deps, client: () => { throw Object.assign(new Error('SatyaMas is offline. Try again when it reconnects.'), { name: 'OfflineError' }) } }
     await expect(runInTerminal('thread-1', 'ls', away)).rejects.toThrow('SatyaMas is offline')
+    expect(calls).toEqual([])
+  })
+})
+
+describe('insertInTerminal', () => {
+  test('reuses an open shell terminal and types the line with no trailing newline, so nothing runs', async () => {
+    const { calls, opened, deps } = fakeDeps([{ id: 't1', alive: true }], [{ leafId: 'a', group: group([termTab('t1')], 'terminal:t1') }])
+    const id = await insertInTerminal('thread-1', 'git status\n', deps)
+    expect(id).toBe('t1')
+    expect(opened).toEqual(['t1'])
+    expect(sentText(calls)).toBe('git status')
+  })
+
+  test('creates a terminal when none is open, waits for its prompt, then inserts without running', async () => {
+    const { calls, deps, prompted } = fakeDeps([])
+    await insertInTerminal('thread-1', 'ls -la', deps)
+    expect(prompted()).toBe(1)
+    expect(sentText(calls)).toBe('ls -la')
+  })
+
+  test('escape and control characters never reach the prompt', async () => {
+    const { calls, deps } = fakeDeps([{ id: 't1', alive: true }], [{ leafId: 'a', group: group([termTab('t1')], 'terminal:t1') }])
+    await insertInTerminal('thread-1', '\x1b[31mecho hi\x07', deps)
+    expect(sentText(calls)).toBe('echo hi')
+  })
+
+  test('a multi-line block is refused before any terminal is touched', async () => {
+    const { calls, deps } = fakeDeps([])
+    await expect(insertInTerminal('thread-1', 'ls\npwd', deps)).rejects.toThrow('single-line')
     expect(calls).toEqual([])
   })
 })

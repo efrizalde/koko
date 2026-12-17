@@ -50,6 +50,8 @@ import { SnoozeMenuItems } from './snoozeMenu.tsx'
 import { relativeTime } from '@/lib/format'
 import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
+import { noteThreadRowPress } from '../nav/openThreadFocus.ts'
+import { registerThreadRename } from './renameThread.ts'
 import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
@@ -329,6 +331,38 @@ function AddProjectButton() {
 
 // ---- section label ("Projects", with filter and add) ----
 
+function ProjectActions({ id, hasCoordinator, open, hover, sticky = false }: {
+  id: string; hasCoordinator: boolean; open: boolean; hover: boolean; sticky?: boolean
+}) {
+  const t = useTheme()
+  return (
+    <div style={TRAILING}>
+      {!hasCoordinator && (
+        <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(id, 'coordinator')} testId={`${sticky ? 'sticky-' : ''}create-coordinator-${id}`} />
+      )}
+      <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(id)} testId={`${sticky ? 'sticky-' : ''}project-new-${id}`} />
+      <div
+        testId={`${sticky ? 'sticky-' : ''}project-toggle-${id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        aria-label={open ? 'Collapse project' : 'Expand project'}
+        onClick={() => toggleProject(id)}
+        onKeyDown={(e) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') {
+            e.preventDefault?.()
+            toggleProject(id)
+          }
+        }}
+        style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+      >
+        <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
+      </div>
+    </div>
+  )
+}
+
 export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn }: {
   text?: string
   sticky: Extract<Row, { kind: 'project' | 'section' }> | null
@@ -442,15 +476,18 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
         </div>
       </div>
       {sticky && (
-        <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
-          role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
-          onClick={() => onReturn(sticky.key)}
-          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-          style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: 10, minWidth: 0, cursor: 'pointer',
-            backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
-          <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Icon source={N.arrowUp} size={14} color={t.textSecondary} />}</div>
-          <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
-          {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+        <div style={{ position: 'relative', flexShrink: 0 }}>
+          <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
+            role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
+            onClick={() => onReturn(sticky.key)}
+            onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
+            style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
+              backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
+            <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Icon source={N.arrowUp} size={14} color={t.textSecondary} />}</div>
+            <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+            {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+          </div>
+          {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
         </div>
       )}
     </div>
@@ -655,30 +692,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           </div>
           {!renaming && collapsedThreads && <CollapsedStatus threads={collapsedThreads} />}
         </div>
-        <div style={TRAILING}>
-          {!hasCoordinator && (
-            <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(project.id, 'coordinator')} testId={`create-coordinator-${project.id}`} />
-          )}
-          <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(project.id)} testId={`project-new-${project.id}`} />
-          <div
-            testId={`project-toggle-${project.id}`}
-            role="button"
-            tabIndex={0}
-            aria-expanded={open}
-            aria-label={open ? 'Collapse project' : 'Expand project'}
-            onClick={() => toggleProject(project.id)}
-            onKeyDown={(e) => {
-              const k = e.key?.toLowerCase()
-              if (k === 'enter' || k === 'space' || e.key === ' ') {
-                e.preventDefault?.()
-                toggleProject(project.id)
-              }
-            }}
-            style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-          >
-            <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
-          </div>
-        </div>
+        <ProjectActions id={project.id} hasCoordinator={hasCoordinator} open={open} hover={hover} />
       </div>
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="project-menu">
@@ -854,6 +868,9 @@ export const ThreadRow = memo(function ThreadRow({
     tags: startTagging,
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
+  // F2 after re-clicking the open thread: focus is in the composer, so the
+  // window shortcut opens this row's rename through the registry (#771).
+  useEffect(() => registerThreadRename(thread.id, () => { if (renaming || tagging) return false; rename.begin(); return true }), [thread.id, renaming, tagging, rename.begin])
   const activity = useNav((s) => s.activity[thread.id])
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
@@ -886,7 +903,7 @@ export const ThreadRow = memo(function ThreadRow({
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
           aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
-          onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
+          onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
           onAuxClick={menu.onAuxClick}
@@ -1210,7 +1227,7 @@ export const ChildRow = memo(function ChildRow({
           testId={`child-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
+          onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
           onAuxClick={menu.onAuxClick}
@@ -1341,7 +1358,7 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
   )
 })
 
-/** The Settled group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
+/** The Older group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)
@@ -1358,7 +1375,7 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, 
           <Chevron open={open} size={12} color={muted(t, 0.65)} />
         </div>
         <Label color={muted(t, 0.58)} truncate>
-          Settled
+          Older
         </Label>
       </div>
     </div>

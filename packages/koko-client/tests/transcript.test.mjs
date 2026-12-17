@@ -1318,3 +1318,16 @@ test("a retried message supersedes its old copy and intervening errors", () => {
     "user:t3",
   ])
 })
+
+test("numbered provider retries distinguish capacity from a dropped link without echoing details", () => {
+  const text = "Reconnecting... 2/5 (retrying)"
+  const notice = (error, willRetry = true) => fold([start, {
+    kind: "provider_notice", level: "warning", text, data: { willRetry, error },
+  }]).blocks.at(-1).text
+  const disconnected = { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } }
+  const capacity = { ...disconnected, additionalDetails: "Selected model is at capacity. Private details" }
+  assert.equal(notice(capacity), "Selected model is at capacity. Retrying (2/5)")
+  assert.equal(notice({ codexErrorInfo: "serverOverloaded" }), "Provider is overloaded. Retrying (2/5)")
+  assert.equal(notice(disconnected), text)
+  assert.equal(notice(capacity, false), text)
+})

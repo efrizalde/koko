@@ -230,7 +230,9 @@ pub struct Schedule {
     /// agent's revision or an edit of what it runs or when changes that content, so it waits for approval again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<ScheduleProposal>,
-    /// Failed runs since a person last opened this schedule (#106). Opening it (`schedules.mark_seen`) clears the count.
+    /// Unresolved failed runs since a person last opened this schedule (#106): a later run that started,
+    /// succeeded, skipped, or is still starting supersedes older failures, so they stop counting.
+    /// Opening it (`schedules.mark_seen`) clears the count.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unseen_failed_runs: u32,
 }

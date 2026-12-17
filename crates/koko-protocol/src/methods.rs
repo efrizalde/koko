@@ -287,10 +287,51 @@ pub struct UnrecognizedEventEntry {
     pub samples: Vec<serde_json::Value>,
 }
 
+/// Health of one live provider session's event pump (#149): operational
+/// evidence about Koko's event path on this machine, explicitly not a
+/// provider-availability signal. A degraded pump means output could not be
+/// saved, not that the provider is down. Counters are forensic and survive
+/// recovery; strings are bounded and content-free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderPumpState {
+    Starting,
+    Healthy,
+    Degraded,
+    Recovering,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderPumpHealth {
+    pub thread_id: ThreadId,
+    /// The thread's title at read time, when it can still be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_title: Option<String>,
+    pub state: ProviderPumpState,
+    pub consecutive_failures: u32,
+    /// Events handled successfully since this session's pump started.
+    pub accepted: u64,
+    /// Events that failed after write retries and were set aside.
+    pub quarantined: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_quarantined_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_quarantined_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UnrecognizedEvents {
     #[serde(default)]
     pub entries: Vec<UnrecognizedEventEntry>,
+    /// Live provider event pumps, worst first. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pumps: Vec<ProviderPumpHealth>,
 }
 
 method!(DiagnosticsUnrecognized, "diagnostics.unrecognized", Some(Scope::OrchestrationRead), Empty, UnrecognizedEvents);
@@ -6146,14 +6187,22 @@ pub struct FilesReadParams {
     /// result is `unchanged` with no content (a cheap "changed on disk" check).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// Manual override: decode as this legacy encoding label (GBK, Shift_JIS,
+    /// CP949, Windows-1252) instead of detecting. Absent detects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 fn default_files_read_max() -> u64 {
     512 * 1024
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesReadResult {
-    /// UTF-8 content (lossy), empty for binary files.
+    /// Decoded text (UTF-8, or a detected legacy encoding), empty for binary files.
     pub content: String,
+    /// The legacy encoding `content` was decoded from, when it was not UTF-8.
+    /// A save sends it back so the file keeps its encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     /// True when the file was cut at `max_bytes`.
     pub truncated: bool,
     /// True when the file does not look like text.
@@ -6185,6 +6234,13 @@ pub struct FilesWriteParams {
     /// write fails with a conflict instead of overwriting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// The legacy encoding the file was read in: the save writes it back in
+    /// that encoding, and fails when a character cannot be represented there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// The user explicitly chose to convert the file to UTF-8 on this save.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub convert_to_utf8: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesWriteResult {
@@ -6206,6 +6262,9 @@ pub struct ThreadFileReadParams {
     /// See `FilesReadParams::if_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// See `FilesReadParams::encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 method!(ThreadFileRead, "threads.files.read", Some(Scope::OrchestrationRead), ThreadFileReadParams, FilesReadResult);
 
@@ -6221,6 +6280,12 @@ pub struct ThreadFileWriteParams {
     /// See `FilesWriteParams::expected_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// See `FilesWriteParams::encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// See `FilesWriteParams::convert_to_utf8`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub convert_to_utf8: bool,
 }
 method!(ThreadFileWrite, "threads.files.write", Some(Scope::OrchestrationOperate), ThreadFileWriteParams, FilesWriteResult);
 
@@ -6336,6 +6401,53 @@ pub struct SkillsListResult {
     pub skills: Vec<SkillInfo>,
 }
 method!(SkillsList, "skills.list", Some(Scope::OrchestrationRead), SkillsListParams, SkillsListResult);
+
+/// Read one skill for its page: the row `skills.list` gives for it, a file of its folder and the folder's files.
+/// Only a skill Koko lists opens: one of `project_id`'s skills for `provider` (other agents' folders included), or,
+/// without a project, one in a user skill folder. Nothing outside the skill's folder is read.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsReadParams {
+    /// The skill's `SKILL.md`, as `skills.list` gives it, or its folder.
+    pub path: String,
+    /// A file of the skill's folder, relative to it. Omitted: `SKILL.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// With `provider`: the project whose skills may be read. Omitted: only the user skill folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
+    /// See `SkillsListParams::instance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default = "default_files_read_max")]
+    pub max_bytes: u64,
+}
+
+/// A file of a skill's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillFileEntry {
+    /// Relative to the skill's folder, with `/` between parts.
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsReadResult {
+    /// The skill as `skills.list` lists it.
+    pub skill: SkillInfo,
+    /// The skill's folder, absolute.
+    pub folder: String,
+    /// The file read, relative to `folder`.
+    pub file: String,
+    pub read: FilesReadResult,
+    /// The folder's files, `SKILL.md` first. Hidden folders and `node_modules` are left out.
+    pub files: Vec<SkillFileEntry>,
+    /// True when the folder holds more files than were listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files_truncated: bool,
+}
+method!(SkillsRead, "skills.read", Some(Scope::OrchestrationRead), SkillsReadParams, SkillsReadResult);
 
 // ---- approvals ----
 
@@ -8287,6 +8399,7 @@ registry!(
     ThreadFileOutside,
     ThreadVideo,
     SkillsList,
+    SkillsRead,
     IntegrationsList,
     HtmlPublish,
     HtmlPreview,

@@ -6,6 +6,7 @@ import {
   connectorApproval,
   connectorApprovalResponse,
   isUserInput,
+  planReadOnce,
   questionResponse,
   questionsFor,
   record,
@@ -654,7 +655,8 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
               </Button>
             </View>
           </View>
-          {(!connector || connector.persist.includes("session")) && (
+          {/* A Plan read approves once only: no remembered row. */}
+          {!planReadOnce(approval) && (!connector || connector.persist.includes("session")) && (
             <Tap
               label={
                 connector

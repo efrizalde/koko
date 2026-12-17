@@ -70,7 +70,7 @@ export function useAutosaveDelayMs(): number {
 }
 
 /** The slice of a buffer the scheduler reads. */
-export interface AutosaveBufferState { dirty: boolean; saving: boolean; conflict: unknown; gone?: boolean; error: Error | null }
+export interface AutosaveBufferState { dirty: boolean; saving: boolean; conflict: unknown; gone?: boolean; error: Error | null; text?: string; convertPrompt?: { text: string } | null }
 
 export interface AutosaverDeps {
   enabled(): boolean
@@ -96,7 +96,8 @@ export function createAutosaver(deps: AutosaverDeps) {
   }
   const eligible = (key: string) => {
     const buffer = deps.buffer(key)
-    return !!buffer && buffer.dirty && !buffer.conflict && !buffer.gone
+    // A convert prompt about exactly this text waits for the user's choice, like a conflict.
+    return !!buffer && buffer.dirty && !buffer.conflict && !buffer.gone && buffer.convertPrompt?.text !== buffer.text
   }
   const arm = (key: string) => {
     cancel(key)

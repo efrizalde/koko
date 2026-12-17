@@ -22,9 +22,9 @@ import { dismissAllAttention } from './nav/manualUnread.ts'
 import { orderedMentionReminders } from '../../../packages/koko-client/src/mentionReminders.ts'
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
-import { DisclosureGroup, diffRows, liveGroups, markDisclosure, withGroups, rowHeight, type Group } from './sidebar/motion.tsx'
+import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
 import { Rise } from './motion/kit.tsx'
-import { ARRIVAL_LEAD, TreeMotion, TreeRise, type TreeMotionState } from './tree/Tree.tsx'
+import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
 import {
   accent,
@@ -190,21 +190,15 @@ export function Sidebar() {
     prefetchVisible(keys.flatMap((key) => { const thread = threadRows.current.get(key); return thread ? [thread] : [] }))
   }, [])
 
-  // Rows a disclosure adds or removes travel as one block for the tween; rows
-  // for threads that just appeared rise in. Adjusted during render (not in an
-  // effect) so the first frame of the change is already the animated one.
+  // Keep virtual row identities stable through disclosures. Only entering rows rise.
   const [seen, setSeen] = useState(rows)
-  const [groups, setGroups] = useState<Group[]>([])
   const [risen, setRisen] = useState<ReadonlySet<string>>(() => new Set())
   if (seen !== rows) {
     setSeen(rows)
-    const change = diffRows(seen, rows)
-    const kept = groups.length ? liveGroups(groups, rows) : groups
-    if (change.groups.length || kept.length !== groups.length) setGroups([...kept, ...change.groups])
+    const arrivals = arrivingRows(seen, rows)
     const stillRisen = [...risen].filter((k) => threadMap.has(k))
-    if (change.risen.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...change.risen]))
+    if (arrivals.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...arrivals]))
   }
-  const finish = useCallback((id: number) => setGroups((gs) => gs.filter((g) => g.id !== id)), [])
   const effectiveSelectedId = onHome ? selectedId : null
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
@@ -218,14 +212,14 @@ export function Sidebar() {
   const [cursorKey, setCursorKey] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, PublicInstance>())
   const cursorKeys = useMemo(() => focusableRowKeys(rows), [rows])
-  const cursorLive = useRef({ rows, cursorKeys, cursorKey, listNode, groups })
-  cursorLive.current = { rows, cursorKeys, cursorKey, listNode, groups }
+  const cursorLive = useRef({ rows, cursorKeys, cursorKey, listNode })
+  cursorLive.current = { rows, cursorKeys, cursorKey, listNode }
   const focusRow = useCallback((key: string): boolean => {
     const el = rowRefs.current.get(key)
     if (el) { renderer?.focusElement?.(el.id); renderer?.scrollIntoView?.(el.id); return true }
     // Not mounted: scroll its entry into the window, then focus once it mounts.
     const live = cursorLive.current
-    const index = withGroups(live.rows, live.groups).findIndex((item) => item.kind === 'group' ? item.rows.some((r) => r.key === key) : item.row.key === key)
+    const index = live.rows.findIndex(row => row.key === key)
     if (index < 0 || !live.listNode) return false
     renderer?.scrollToItem?.(live.listNode.id, index)
     setTimeout(() => { const mounted = rowRefs.current.get(key); if (mounted) renderer?.focusElement?.(mounted.id) }, 90)
@@ -289,29 +283,9 @@ export function Sidebar() {
   const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
   const entryCache = useRef(new Map<string, CachedRowEntry>())
   const entries = useMemo<SidebarWindowEntry[]>(() => {
-    const items = withGroups(rows, groups)
     const keep = new Set<string>()
     let headerKey: string | undefined
-    const next: SidebarWindowEntry[] = items.map((item) => {
-      if (item.kind === 'group') {
-        const key = `group:${item.group.id}`
-        keep.add(key)
-        return {
-          key,
-          headerKey,
-          height: item.group.height,
-          pinned: true,
-          render: () => <DisclosureGroup mode={item.group.mode} height={item.group.height} onDone={() => finish(item.group.id)}>
-            {/* The block drifts and fades; inside it each row's connectors draw and the rows fade in turn (`../tree`). */}
-            {item.rows.map((row, i) => (
-              <TreeMotion.Provider key={row.key} value={groupMotion(item.group, i, item.rows.length)}>
-                <TreeRise>{blockRow(row, ctx)}</TreeRise>
-              </TreeMotion.Provider>
-            ))}
-          </DisclosureGroup>,
-        }
-      }
-      const row = item.row
+    const next: SidebarWindowEntry[] = rows.map((row) => {
       if (row.kind === 'project' || row.kind === 'section') headerKey = row.open ? row.key : undefined
       else if (row.kind === 'recents') headerKey = undefined
       const key = row.key
@@ -386,7 +360,7 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, finish])
+  }, [rows, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
   const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
@@ -480,14 +454,6 @@ export function Sidebar() {
 
 /** A child that just started: its connectors draw once the old last child's elbow has turned into a tee. */
 const ARRIVE: TreeMotionState = { mode: 'enter', index: 0, count: 1, lead: ARRIVAL_LEAD, rise: 0 }
-const groupMotions = new WeakMap<Group, TreeMotionState[]>()
-/** One stable motion per row of an animating disclosure group (the rows fade only; the block already drifts). */
-function groupMotion(group: Group, index: number, count: number): TreeMotionState {
-  let list = groupMotions.get(group)
-  if (!list) groupMotions.set(group, (list = []))
-  return (list[index] ??= { mode: group.mode === 'open' ? 'enter' : 'leave', index, count, rise: 0 })
-}
-
 /** Project rows slide as a block while a project is dragged (`sidebar/reorder.tsx`). */
 type RowContext = {
   selectedId: string | null

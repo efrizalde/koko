@@ -93,6 +93,7 @@ export const SLOW_METHODS: readonly string[] = [
   "network.rejoin",
   "network.merge",
   "skills.list",
+  "skills.read",
   "projects.members.status",
   "threads.fork_to_machine",
   "threads.move_to_machine",
