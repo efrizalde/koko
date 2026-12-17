@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
+import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
@@ -7,6 +7,16 @@ import { renderMermaidSvg } from './mermaidWorker.ts'
 import { releaseMath, renderMath, formulaColor } from './math.ts'
 
 describe('bounded transcript Markdown', () => {
+  test('collapsed code counts hidden lines without counting a final newline twice', () => {
+    const preview = 'SELECT 1;\n'.repeat(32)
+    for (const [tail, expected] of [['COMMIT;', 'Show 1 more line'], ['\nCOMMIT;\n', 'Show 2 more lines']] as const) {
+      const source = preview + tail
+      expect(codeMoreLabel(source, lineChunks(source)[0]!)).toBe(expected)
+    }
+    const long = 'x'.repeat(9000)
+    expect(codeMoreLabel(long, lineChunks(long)[0]!)).toBe('Show remaining code')
+  })
+
   test('expanded code chunks preserve the entire source and bound each native node', () => {
     const source = Array.from({ length: 5000 }, (_, i) => `const value${i} = ${i};`).join('\n')
     const chunks = lineChunks(source)
@@ -146,11 +156,60 @@ describe('bounded transcript Markdown', () => {
       { kind: 'image', alt: 'b', source: 'shots/two words ä.png' },
     ])
   })
-  test('inline images and images inside fences stay in the text', () => {
-    const inline = 'See ![shot](a.png) here.'
-    expect(splitImages(inline)).toEqual([{ kind: 'text', text: inline }])
+  // #26: an image embedded in a sentence renders as an image between the prose around it, in reading order.
+  test('inline images split out of a sentence, preserving order, links and alt text', () => {
+    expect(splitImages('See ![the shot](shots/a.png) here.')).toEqual([
+      { kind: 'text', text: 'See ' },
+      { kind: 'image', alt: 'the shot', source: 'shots/a.png' },
+      { kind: 'text', text: ' here.' },
+    ])
+    // Several in one sentence, beside an ordinary link and a remote source; the sentence keeps its full stop.
+    expect(splitImages('Compare [the docs](https://example.test) with ![before](a.png) and ![after](https://example.test/b.png).')).toEqual([
+      { kind: 'text', text: 'Compare [the docs](https://example.test) with ' },
+      { kind: 'image', alt: 'before', source: 'a.png' },
+      { kind: 'text', text: ' and.' },
+      { kind: 'image', alt: 'after', source: 'https://example.test/b.png' },
+    ])
+    // At either end of a line, and across a wrapped paragraph.
+    expect(splitImages('![shot](a.png) shows it.\nThe result is ![shot](b.png)')).toEqual([
+      { kind: 'image', alt: 'shot', source: 'a.png' },
+      { kind: 'text', text: ' shows it.\nThe result is ' },
+      { kind: 'image', alt: 'shot', source: 'b.png' },
+    ])
+    expect(markdownParts('Done: ![shot](a.png) shipped.').map(p => [p.kind, p.text, p.alt])).toEqual([
+      ['prose', 'Done: ', undefined],
+      ['image', 'a.png', 'shot'],
+      ['prose', ' shipped.', undefined],
+    ])
+    // A source that cannot load still splits, so the existing image card explains it instead of a bare link.
+    expect(splitImages('See ![gone](missing.png) here.')[1]).toEqual({ kind: 'image', alt: 'gone', source: 'missing.png' })
+  })
+  test('inline images in code, links, structure or unsafe sources stay in the text', () => {
+    const stays = [
+      'Use `![shot](a.png)` in Markdown.', // inline code
+      'A span `opens here\n![shot](a.png) and closes` after.', // code span across lines
+      'Escaped \\![shot](a.png) here.',
+      '[![badge](a.png)](https://example.test) status.', // a link wrapping the image
+      'See [the ![shot](a.png) page](https://example.test).', // inside link text
+      '**Bold ![shot](a.png) text** here.', // emphasis spanning the image
+      '- Item with ![shot](a.png) inside.',
+      '> Quoted ![shot](a.png) here.',
+      '# Heading ![shot](a.png)',
+      '| Cell | ![shot](a.png) |\n| --- | --- |',
+      'Header ![shot](a.png) | Cell\n--- | ---',
+      'See ![shot](javascript:alert) here.', // a scheme the loader refuses
+      'See ![demo](out/demo.mp4) here.', // an inline video embed keeps its rendering
+      'See ![missing][nope] here.',
+    ]
+    for (const text of stays) expect(splitImages(text)).toEqual([{ kind: 'text', text }])
     const fenced = '- item\n\n  ```md\n![shot](a.png)\n  ```'
     expect(splitImages(fenced)).toEqual([{ kind: 'text', text: fenced }])
+    // A code example beside a real image: only the real one splits.
+    expect(splitImages('Write `![x](a.png)`, like ![real](b.png) here.')).toEqual([
+      { kind: 'text', text: 'Write `![x](a.png)`, like ' },
+      { kind: 'image', alt: 'real', source: 'b.png' },
+      { kind: 'text', text: ' here.' },
+    ])
   })
 
   // A video uses the image syntax on a line of its own; the row is an image part that `ThreadImage` hands to the video card.
@@ -296,8 +355,13 @@ describe('bounded transcript Markdown', () => {
     // An undefined reference image stays literal text, and one inside a fence is code.
     expect(splitImages('![missing][nope]\n\nText.')).toEqual([{ kind: 'text', text: '![missing][nope]\n\nText.' }])
     expect(splitImages('```md\n![shot][img]\n```\n\n[img]: a.png')).toEqual([{ kind: 'text', text: '```md\n![shot][img]\n```\n\n[img]: a.png' }])
-    // An inline reference image inside a sentence stays in the prose, where the carried definitions resolve it.
-    expect(splitImages('See ![shot][img] here.\n\n[img]: a.png')).toEqual([{ kind: 'text', text: 'See ![shot][img] here.\n\n[img]: a.png' }])
+    // An inline reference image inside a sentence resolves through the definitions and splits like an inline one.
+    expect(splitImages('See ![shot][img] here.\n\n[img]: a.png')).toEqual([
+      { kind: 'text', text: 'See ' },
+      { kind: 'image', alt: 'shot', source: 'a.png' },
+      { kind: 'text', text: ' here.\n\n[img]: a.png' },
+    ])
+    expect(splitImages('See ![shot] here.\n\n[shot]: a.png')[1]).toEqual({ kind: 'image', alt: 'shot', source: 'a.png' })
   })
   test('handles CRLF line endings consistently for definitions, fences, and own-line images', () => {
     const doc = 'Before.\r\n\r\n![Shot](a.png)\r\n\r\n```ts\r\nconst x = 1\r\n```\r\n\r\n[ref]: https://example.com\r\n[clip](out/clip.mp4)\r\n'

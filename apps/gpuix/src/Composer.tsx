@@ -111,9 +111,11 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
+import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { clearNativeSelection, readClipboardText } from './platform/os.ts'
+import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
+import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
@@ -331,7 +333,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
-      onStop={() => void interruptThread(threadId).catch(() => {})}
+      onStop={() => interruptThread(threadId)}
       onSend={(message, delivery) => {
         // A message typed while a visual waits for an answer answers it in words.
         const waiting = pendingVisualAnswer(threadId)
@@ -520,6 +522,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       onAdvance={() => backgroundNote.current}
       onSend={async (message, _delivery, snapshot, advance) => {
         backgroundNote.current = undefined
+        // The draft instance this send owns; late drops below leave a newer draft alone.
+        const sentToken = drafts.token(`${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`)
         if (!provider) return
         // A new chat is made on the machine the user is at, or on the one the machine chip names (`composer/machineTarget.ts`).
         const target = machine.remote && !coordinator && !extras.task ? machine.chosen : undefined
@@ -549,7 +553,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             // machine is accepted locally and starts when that machine returns.
             const result = await create(sent, crypto.randomUUID())
             clearQuotedFrom()
-            drafts.drop(draftKey)
+            drafts.drop(draftKey, false, sentToken)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
               ? `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
@@ -560,7 +564,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           if (!optimistic) {
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
             clearQuotedFrom()
-            drafts.drop(draftKey)
+            drafts.drop(draftKey, false, sentToken)
             if (!id || !live()) return
             extras.onLaunch?.(id, snapshot)
             await refreshLists()
@@ -576,7 +580,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             const result = await create(sent, messageId)
             if (!live()) return
             clearQuotedFrom()
-            drafts.drop(draftKey)
+            drafts.drop(draftKey, false, sentToken)
             extras.onLaunch?.(threadId, snapshot)
             let first = true
             launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, messageId, machine: { id: target.machineId, name: target.name }, create: async (firstMessage, firstId) => {
@@ -587,7 +591,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
           clearQuotedFrom()
-          drafts.drop(draftKey)
+          drafts.drop(draftKey, false, sentToken)
           extras.onLaunch?.(threadId, snapshot)
           launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, create, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}) })
         }
@@ -633,7 +637,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           // The project has its Coordinator already: the message is an ordinary send to it.
           const existing = getState().threads.find(t => t.coordinator_project_id === projectId)
           if (existing) {
-            drafts.drop(`${pane.id}:coordinator:${projectId}`)
+            drafts.drop(`${pane.id}:coordinator:${projectId}`, false, sentToken)
             void selectPaneThread(pane.id, existing.id)
             await sendToThread(existing.id, sent, 'send')
             if (task) extras.onTaskSent?.()
@@ -666,7 +670,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           const groupId = uuidv7()
           const runs = compareSelections.map((selection) => resolveCompareRun(selection, accounts))
           patchDraft({ compare: null, ...(draft.quotedFrom ? { quotedFrom: null } : {}) }, pane.id)
-          drafts.drop(`${pane.id}:project:${projectId}`)
+          drafts.drop(`${pane.id}:project:${projectId}`, false, sentToken)
           runs.forEach((run, index) => {
             const runThreadId = uuidv7()
             const runStatus = providers.find((item) => item.kind === run.provider.kind)
@@ -817,7 +821,8 @@ export interface ComposerViewProps {
   /** `running` only because a send has not been answered yet: Enter still queues behind it, but the button shows that send
    *  in flight, not Stop (there is no turn to stop yet). */
   starting?: boolean
-  onStop?: () => void
+  /** Stops the running turn; a rejection clears the stopping state and shows the problem. */
+  onStop?: () => Promise<void> | void
   /** Sends; resolves with the pending send's id when there is one. `advance` is the send-and-advance chord (#256):
    *  the draft composer starts the thread in the background instead of switching to it. */
   onSend: (message: UserMessage, delivery: 'send' | 'queue' | 'steer', snapshot?: ComposerSnapshot, advance?: boolean) => Promise<string | void>
@@ -938,6 +943,37 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   // A Finder drag over the card (`dragOver` in the desktop composer), eased by `DropHighlight`.
   const [dragOver, setDragOver] = useState(false)
   const [sending, setSending] = useState(false)
+  // The shared stopping state (#735): button, Escape and /stop all enter it
+  // through `requestStop`, repeats send no second interrupt, and it clears
+  // on run end, failure, disconnect, thread change or the timeout.
+  const [stopPending, setStopPending] = useState<StopPending | null>(null)
+  const stopPendingRef = useRef<StopPending | null>(null)
+  const clearStopping = useCallback(() => {
+    stopPendingRef.current = null
+    setStopPending(null)
+  }, [])
+  const stopping = stopPendingActive(stopPending, props.currentThreadId, !!running && !props.starting, Date.now())
+  const requestStop = () => {
+    if (!props.onStop || !props.currentThreadId || props.starting || props.readOnly) return
+    const threadId = props.currentThreadId
+    const next = requestStopPending(stopPendingRef.current, threadId, !!running, Date.now())
+    if (!next.send) return
+    stopPendingRef.current = next.pending
+    setStopPending(next.pending)
+    void Promise.resolve(props.onStop()).catch((e) => {
+      if (stopPendingRef.current?.threadId === threadId) clearStopping()
+      setError(problemLine(e, { action: 'stop the turn' }))
+    })
+  }
+  const requestStopRef = useRef(requestStop)
+  requestStopRef.current = requestStop
+  const stableRequestStop = useCallback(() => requestStopRef.current(), [])
+  useEffect(() => {
+    if (!stopPending) return
+    if (!connected || !running || stopPending.threadId !== props.currentThreadId) { clearStopping(); return }
+    const timer = setTimeout(clearStopping, Math.max(0, stopPending.requestedAt + STOP_PENDING_TIMEOUT_MS - Date.now()))
+    return () => clearTimeout(timer)
+  }, [stopPending, connected, running, props.currentThreadId, clearStopping])
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
@@ -1058,9 +1094,12 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   /** The key is in the file: its run in the text becomes a `$NAME` chip, which is all the agent receives. */
   const secretStored = (stored: StoredSecret) => {
     const current = secretCatchRef.current
-    if (!current) return
+    // Left the form (cancelled, kept as text, switched thread): the late store
+    // must not rewrite whatever draft is here now at the old offsets.
+    if (!current || current.phase !== 'name') return
     const located = findSecret(textNow.current)
-    const match = located && located.value === current.match.value ? located : current.match
+    if (!located || located.value !== current.match.value) { setSecretCatch(null); return }
+    const match = located
     const source = textNow.current
     const token = `$${stored.name}`
     const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
@@ -1116,7 +1155,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const attachmentViews = useMemo(() => new Map(attachments.map((a): [string, AttachmentView] => [a.label, attachmentView(a)])), [attachments])
   const addFilesProxy = useRef<() => void>(() => {})
   const runAddFiles = useCallback(() => addFilesProxy.current(), [])
-  const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles)
+  const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles, stableRequestStop)
   const openDraftSessions = useCallback(() => openSessionScope(props.projectId, props.listsOn?.id), [props.projectId, props.listsOn?.id])
   const commands = useMemo(
     () => props.thread ? threadCommands : [
@@ -1369,7 +1408,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       // composer's own claims (menu, selection, find) already took theirs in
       // the card handler before this window handler saw the press.
       if (e.key !== 'escape' || !running || props.starting || !props.onStop || props.readOnly || kitOverlayOpen() || pickerMenuOpen() || navMenuOpen() || navDialogOpen() || fullscreenLayerOpen() || getNav().paletteOpen || getNav().settingsOpen) return false
-      props.onStop()
+      requestStopRef.current()
       return true
     }
     if (!/^[1-9]$/.test(e.key!)) return true
@@ -1409,6 +1448,23 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   }
   const pasteAttachmentsRef = useRef(pasteAttachments)
   pasteAttachmentsRef.current = pasteAttachments
+  /** The text half of a paste: both clipboard flavors are read, and links the plain text shows come back as
+   * Markdown when the HTML flavor agrees with it (`composer/pasteRich.ts`); otherwise the plain text lands as
+   * it always did. The insert goes through `edit`, so the secret scan, large-paste handling, and thread-link
+   * chips in `onChange` run exactly as for a native paste. */
+  const pasteText = (at: { start: number; end: number }) => {
+    const before = textNow.current
+    pastePending.current = true
+    void readClipboardPaste().then(({ text, html }) => {
+      const insert = restorePastedLinks(text, html) ?? text
+      if (!insert) { pastePending.current = false; return }
+      // Typing while the clipboard was read moves the target: land at the caret as it stands now.
+      const target = textNow.current === before ? at : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
+      if (!edit(target.start, target.end, insert)) pastePending.current = false
+    }, (error) => { pastePending.current = false; setError(problemLine(error, { action: 'paste' })) })
+  }
+  const pasteTextRef = useRef(pasteText)
+  pasteTextRef.current = pasteText
 
   // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
   // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
@@ -1461,13 +1517,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     // through `edit`, so the secret scan and large-paste handling in `onChange` run exactly as for a focused paste.
     focusEditor()
     if (pasteAttachmentsRef.current()) return true
-    pastePending.current = true
-    void readClipboardText().then((text) => {
-      if (!text) { pastePending.current = false; return }
-      const sel = tokenEditor.current?.selection()
-      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
-      if (!edit(at.start, at.end, text)) pastePending.current = false
-    }, () => { pastePending.current = false })
+    const sel = tokenEditor.current?.selection()
+    pasteTextRef.current(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
     return true
   }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
 
@@ -1495,17 +1546,22 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const editing = editingQueuedRef.current
     if (editing && props.currentThreadId) {
       const parts = buildParts()
+      const sentDraft = { text, attachments, quotes }
+      const sentToken = drafts.token(props.draftKey)
       setSending(true)
       setError(null)
       try {
         await updateQueued(props.currentThreadId, { id: editing.id, thread_id: props.currentThreadId, message: { parts } })
         setEditingQueued(null)
-        setText('')
-        textNow.current = ''
-        setAttachments([])
-        setQuotes([])
-        completion.reset()
-        drafts.drop(props.draftKey)
+        // Clear only the draft that was saved: words typed while it saved are a new draft.
+        if (textNow.current === sentDraft.text && attachmentsNow.current.map((a) => a.id).join() === sentDraft.attachments.map((a) => a.id).join() && quotesNow.current.map((q) => q.id).join() === sentDraft.quotes.map((q) => q.id).join()) {
+          setText('')
+          textNow.current = ''
+          setAttachments([])
+          setQuotes([])
+          completion.reset()
+        }
+        drafts.drop(props.draftKey, false, sentToken)
         setFeedback('Queued follow-up updated')
       } catch (e) {
         // It already started or was removed: the edit stays here as a normal draft, never a duplicate send.
@@ -1522,6 +1578,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     // The message leaves the composer on this frame; the send runs behind it. Thread sends show at once as a pending
     // bubble and report a rejection there (`composer/pending.ts`); other callers get the draft back with the error.
     const parts = buildParts(), draft = { text, attachments, quotes }
+    const sentToken = drafts.token(props.draftKey)
     rememberSentDraft(parts, { text, attachments, references: completion.snapshot(), quotes })
     // The new chat keeps the prompt where it is until the thread exists; the thread page then carries it off.
     const hold = !!props.launch
@@ -1541,13 +1598,21 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
-      completion.reset()
+      // Only the sent draft is cleared. A draft typed while the send ran (this
+      // composer, or the same key after switching away and back) stays whole:
+      // its references, attachments and saved copy are not the send's to drop.
+      const untouched = hold
+        ? textNow.current === draft.text && attachmentsNow.current.map((a) => a.id).join() === draft.attachments.map((a) => a.id).join() && quotesNow.current.map((q) => q.id).join() === draft.quotes.map((q) => q.id).join()
+        : !textNow.current && attachmentsNow.current.length === 0 && quotesNow.current.length === 0
+      if (untouched) completion.reset()
       if (hold) {
         // The page has usually switched already; clear what this composer saved so the next new chat starts empty.
-        drafts.drop(props.draftKey, true)
-        setText('')
-        setAttachments([])
-        setQuotes([])
+        drafts.drop(props.draftKey, true, sentToken)
+        if (untouched) {
+          setText('')
+          setAttachments([])
+          setQuotes([])
+        }
       }
       // Send-and-advance (#256): the send is accepted, so move on. A rejected send throws above and stays here.
       // Moving on must never resurrect the sent draft, so its own failure stays out of the send's catch.
@@ -1976,7 +2041,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     accountChange: props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined,
     changeDelivery: (m) => setDeliveryMode(m),
     submit: (override) => void submit(override),
-    stop: () => props.onStop?.(),
+    stop: () => requestStopRef.current(),
   }
 
   const quoteChips = useMemo(() => (
@@ -2033,6 +2098,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       starting: !!props.starting,
       hasStop: !!props.onStop,
       readOnly: !!props.readOnly,
+      stopping,
     })
     if (action === 'none') return
     e.preventDefault()
@@ -2043,7 +2109,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     else if (action === 'close-stash') setStashOpen(false)
     else if (action === 'clear-selection') { closeMessageMenu(); clearQuoteSelection(); clearNativeSelection() }
     else if (action === 'close-find') closeFind(pane.id)
-    else props.onStop?.()
+    else if (action === 'stop') requestStopRef.current()
+    // 'stopping': consumed above, no second interrupt.
   }
 
   return (
@@ -2194,6 +2261,15 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                 // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
                 if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
                   if (pasteAttachments()) { e.preventDefault(); return }
+                  // An ordinary paste reads both clipboard flavors so links come back as Markdown
+                  // (`composer/pasteRich.ts`); with Shift it stays the native plain-text paste, as in the
+                  // rich editor, and an IME composition keeps the native path too.
+                  if (!e.modifiers?.shift && !tokenEditor.current?.selection().composing) {
+                    e.preventDefault()
+                    const sel = tokenEditor.current?.selection()
+                    pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+                    return
+                  }
                   pastePending.current = true
                 }
                 // Native navigation is applied after the key notification.
@@ -2311,6 +2387,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           hasBrowseCatalog={!!props.onBrowseCatalog}
           hasAccountChange={!!props.onAccountChange}
           hasStop={!!props.onStop}
+          stopping={stopping}
           catalogLoading={props.catalogLoading}
           changingModel={changingModel}
           accounts={props.accounts}
@@ -2391,6 +2468,7 @@ const ComposerFooter = memo(function ComposerFooter({
   hasBrowseCatalog,
   hasAccountChange,
   hasStop,
+  stopping,
   catalogLoading,
   changingModel,
   accounts,
@@ -2438,6 +2516,7 @@ const ComposerFooter = memo(function ComposerFooter({
   hasBrowseCatalog: boolean
   hasAccountChange: boolean
   hasStop: boolean
+  stopping: boolean
   catalogLoading: boolean
   changingModel: boolean
   accounts: AccountSummary[]
@@ -2570,7 +2649,7 @@ const ComposerFooter = memo(function ComposerFooter({
             </div>
           </Tip>
         )}
-        <SendButton running={running && !starting} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+        <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
       </div>
     </FooterRow>
   )
@@ -2580,16 +2659,17 @@ const ComposerFooter = memo(function ComposerFooter({
  * One button for send, sending and stop, so the glyph can cross-swap (`IconSwap`: the arrow shrinks and blurs out while the
  * spinner or the stop square grows in). A keyboard send still swaps because it reports state, not navigation, and never delays input.
  */
-export function SendButton({ running, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
+export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
   const glyph = inactive ? c.disabled.fg : c.send.fg
+  const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
-    <Tip label={running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')}>
-      <RoundButton testId={running ? 'stop' : 'send'} disabled={running ? false : !canSend} inactive={inactive} onClick={running ? onStop : onSubmit}>
-        {/* `IconSwap` arrow ↔ spinner while sending, arrow ↔ stop square while the thread runs (`Composer.tsx:1441`); the spinner is the shared-clock loader. */}
-        <SwapOnChange kind="icon" active={running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
-          {running ? <Icon source={G.stop} size={10} color={glyph} /> : sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : <Icon name="send" size={20} color={glyph} />}
+    <Tip label={label}>
+      <RoundButton testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
+        {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
+        <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
+          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stop} size={10} color={glyph} /> : <Icon name="send" size={20} color={glyph} />}
         </SwapOnChange>
       </RoundButton>
     </Tip>
@@ -2608,7 +2688,7 @@ function rgbOf(color: string): [number, number, number] {
  * Direction C Send (`useControls().send`): a 32 px circle (28 in a split pane) in the accent tint with the tinted glyph; an inactive
  * Send drops to the disabled fill and glyph. Stop is the same circle. It still grows to 1.05 on hover and squashes on press.
  */
-function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId }: {
+function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
   disabled?: boolean
   /** Looks switched off (a Send with nothing to send); a sending Send is disabled but keeps its tint. */
@@ -2622,6 +2702,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
   onBlur?: () => void
   onKeyDown?: (event: { key?: string }) => void
   testId: string
+  ariaLabel?: string
 }) {
   const c = useControls()
   const [hover, setHover] = useState(false)
@@ -2631,6 +2712,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
     <div
       testId={testId}
       role="button"
+      aria-label={ariaLabel}
       aria-disabled={disabled}
       onClick={disabled ? undefined : onClick}
       onMouseEnter={() => { setHover(true); onMouseEnter?.() }}

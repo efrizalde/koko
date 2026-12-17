@@ -258,13 +258,21 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
   return { context, route, panelRef }
 }
 
-function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128): StyleDesc {
+/**
+ * A menu panel never outgrows the window: its width caps at the window width less the layer's 8px snap margin on
+ * each side (the tooltip's cap), so at a narrow window the panel shrinks and its rows' labels truncate instead of
+ * the border and submenu chevrons sliding off screen. A panel that already fits keeps its width and minimum.
+ */
+function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128, windowWidth?: number): StyleDesc {
+  const cap = windowWidth ? Math.max(1, windowWidth - 16) : undefined
+  const capped = (value: number) => (cap === undefined ? value : Math.min(value, cap))
   return {
     ...popoverStyle(t),
     display: 'flex',
     flexDirection: 'column',
     padding: 4,
-    ...(width ? { width, minWidth: width } : { minWidth }),
+    ...(cap === undefined ? {} : { maxWidth: cap }),
+    ...(width ? { width: capped(width), minWidth: capped(width) } : { minWidth: capped(minWidth) }),
   }
 }
 
@@ -413,7 +421,7 @@ export function Menu({
           onMouseMove={tree.note}
           onMouseLeave={(e) => tree.left(0, e)}
           onMouseDown={() => { input.byPointer(); pointerNav() }}
-          style={panel ? { ...panelStyle(t, width, minWidth), ...panel } : panelStyle(t, width, minWidth)}
+          style={panel ? { ...panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width), ...panel } : panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={leaving}>
             <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -439,6 +447,7 @@ export function ContextMenu({
   testId?: string
 }) {
   const t = useTheme()
+  const { renderer } = useGpuix()
   // A pointer close (a pick, a press outside) plays the exit and then calls `onClose`; a keyboard close calls it at once.
   const input = useInputKind()
   const [leaving, setLeaving] = useState(false)
@@ -471,7 +480,7 @@ export function ContextMenu({
       onMouseMove={tree.note}
       onMouseLeave={(e) => tree.left(0, e)}
       onMouseDown={() => { input.byPointer(); pointerNav() }}
-      style={panelStyle(t, undefined, width)}
+      style={panelStyle(t, undefined, width, renderer?.getWindowSize?.()?.width)}
     >
       <MenuLeaving.Provider value={leaving}>
         <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -781,7 +790,7 @@ export function MenuSub({
           }}
           onMouseLeave={(e) => parent.tree.left(parent.depth + 1, e)}
           onMouseDown={pointerNav}
-          style={panelStyle(t, width)}
+          style={panelStyle(t, width, 128, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={parentLeaving}>
             <MenuContext.Provider value={menu.context}>

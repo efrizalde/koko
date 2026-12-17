@@ -148,6 +148,10 @@ test("machine sentences", () => {
   assert.equal(machineStatusLine({ status: "reconnecting", phase: "settling" }), "Connecting…", "a resumed grace settles before it reads reconnecting");
   assert.equal(machineStatusLine({ status: "offline", phase: "reconnecting", lastSeenAt: now - 60_000 }, now), "Reconnecting…");
   assert.equal(machineStatusLine({ status: "offline", phase: "final", lastSeenAt: now - 60_000 }, now), "Offline · last seen 1 min ago");
+  // Final states never claim a retry, whatever a stale phase or attempt flag says.
+  assert.equal(machineStatusLine({ status: "paused", phase: "reconnecting", connecting: true }), "Disconnected on this phone");
+  assert.equal(machineStatusLine({ status: "unpaired", phase: "settling", connecting: true, error: "Pair this device with VPS" }), "Pair this device with VPS");
+  assert.equal(machineStatusLine({ status: "reconnecting", phase: "final", lastSeenAt: now - 60_000 }, now), "Offline · last seen 1 min ago");
   assert.equal(machinesSummary(["online", "reconnecting", "offline"]), "3 machines · 1 offline");
   assert.equal(displayConnectionStatus("reconnecting", "settling"), "open", "settling shows nothing new");
   assert.equal(displayConnectionStatus("closed", "reconnecting"), "reconnecting");
@@ -178,4 +182,24 @@ test("remote-only placement updates notify with a stable hub view and unchanged 
     setSpacePlacements(rail, [{project:p,space_id:"work",lamport:2,signer:"mac",op_id:"two"}]);
     assert.equal(getSpacePlacementVersion(), version, "the subsequent identical notification does not undo or invalidate the move");
   } finally { stop(); setSpacePlacements([]); }
+});
+
+test("a sleeping machine with no cached threads does not hold loading while another machine is live", async () => {
+  const clock = manualClock();
+  const world = fakeWorld(clock);
+  const transport = { ...world.transport, probe: () => new Promise(() => {}) };
+  const set = new MachineSet({
+    store: memoryStore([{ machineId: "win", name: "win", routes: [{ kind: "direct_tailnet", url: "https://win.example.com" }], member: true }]),
+    credentials: memoryCredentials({ win: "t" }),
+    deviceId: "d", verifyProof, clock, cache: new MachineCache(), localMachineId: "mac", transport,
+  });
+  await set.load();
+  const host = { machineId: "mac", online: true, info: { machine_id: "mac", environment_id: "mac", features: [] } };
+  const client = new FakeClient(world, host, { url: "ws://mac/ws" }, "t");
+  client.info = host.info; client.status = "open";
+  await set.adoptConnection({ machineId: "mac", name: "MacBook" }, client, { autoRefresh: false, lists: { projects: [], threads: [thread("t-m", "p1", "2026-10-02T00:00:00Z")] } });
+  const done = await Promise.race([set.ensureAll().then(() => "done"), new Promise((resolve) => setTimeout(() => resolve("held"), 500))]);
+  assert.equal(done, "done", "loading leaves the syncing state without the sleeping machine");
+  assert.equal(set.connection("win").connecting, true, "the sleeping machine is still dialed in the background");
+  set.dispose();
 });

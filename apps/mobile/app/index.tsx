@@ -476,10 +476,12 @@ function HomeScreen() {
                       trailing={home?.showGlyph ? <MachineGlyph glyph={home.glyph} /> : undefined}
                       title={thread.title || "Untitled thread"}
                       meta={
-                        bucketWord(threadBucket(thread, signals, isWorking)) ??
-                        (working ? "Working" : relativeTime(restoredSortTime(thread)))
+                        home?.offline
+                          ? relativeTime(restoredSortTime(thread))
+                          : bucketWord(threadBucket(thread, signals, isWorking)) ??
+                            (working ? "Working" : relativeTime(restoredSortTime(thread)))
                       }
-                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
+                      label={`${thread.title || "Untitled thread"}, ${home?.offline ? "Offline" : bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
                       separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
                       onPressIn={() => warmPressedThread(thread.id)}

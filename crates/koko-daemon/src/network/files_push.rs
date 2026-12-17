@@ -435,11 +435,42 @@ pub fn clean_name(name: &str) -> Result<&str, RpcError> {
 }
 
 /// The components of a `/`-separated relative path that cannot climb out of its root.
+///
+/// Backslashes are converted to `/` before any component is checked, on every
+/// platform: on POSIX a backslash is a legal file-name character, so a path
+/// like `..\outside` would otherwise survive normalization here and only
+/// become a parent traversal when a later step (or another machine) treats
+/// the backslash as a separator. A path that still contains a backslash after
+/// that check is refused outright, which also refuses a legitimate POSIX
+/// file name containing a backslash; the error names that tradeoff.
 pub fn clean_relative(path: &str) -> Result<Vec<&str>, RpcError> {
     if path.is_empty() || path.len() > 1024 || path.starts_with('/') {
         return Err(rpc_invalid("A path inside a send must be relative."));
     }
+    if path.contains('\\') {
+        let converted = path.replace('\\', "/");
+        converted.split('/').map(clean_name).collect::<Result<Vec<_>, _>>()?;
+        return Err(rpc_invalid(
+            "A path inside a send cannot contain backslashes: they are treated as path separators on every platform, so a file name containing a backslash cannot be sent this way. Rename the file, or send it in a folder using / separators.",
+        ));
+    }
     path.split('/').map(clean_name).collect()
+}
+
+/// Where a received file lands inside `hold`, resolved from its relative
+/// path alone. This refuses independently of whatever checked the path when
+/// the send was announced: the manifest a landing reads back from disk is
+/// not trusted to have passed that check, and no separator conversion
+/// happens after this point, so a traversal spelled with either separator,
+/// leading or mid-path, cannot climb out of `hold` on any platform.
+pub(crate) fn landed_path(hold: &Path, rel: &str) -> Result<PathBuf, RpcError> {
+    let parts = clean_relative(rel)?;
+    let mut target = hold.to_path_buf();
+    target.extend(parts);
+    if !target.starts_with(hold) {
+        return Err(forbidden("That path leads outside the folder it was sent to."));
+    }
+    Ok(target)
 }
 
 fn check_dest_shape(dest: &PushDest) -> Result<(), RpcError> {
@@ -797,7 +828,7 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
     std::fs::create_dir(&hold).map_err(RpcError::internal)?;
     let landed = (|| -> Result<PathBuf, RpcError> {
         for (index, entry) in manifest.entries.iter().enumerate() {
-            let target = hold.join(entry.path.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let target = landed_path(&hold, &entry.path)?;
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(RpcError::internal)?;
             }
@@ -916,6 +947,36 @@ mod tests {
             assert!(clean_relative(bad).is_err(), "{bad:?}");
         }
         assert_eq!(clean_relative("src/lib/x.rs").unwrap(), ["src", "lib", "x.rs"]);
+    }
+
+    #[test]
+    fn landed_paths_reject_traversal_with_either_separator() {
+        let hold = Path::new("/received/hold");
+        // Leading and mid-path traversal, spelled with either separator.
+        // This runs on a POSIX host too, where a backslash is not a
+        // separator: the conversion happens before the check, so the
+        // backslash forms are refused here rather than becoming a
+        // traversal when separators are converted later.
+        for bad in [
+            "../outside.txt",
+            "..\\outside.txt",
+            "a/../../outside.txt",
+            "a\\..\\..\\outside.txt",
+            "a/../b.txt",
+            "a\\..\\b.txt",
+            "/etc/passwd",
+            "\\\\host\\share\\x.txt",
+        ] {
+            assert!(landed_path(hold, bad).is_err(), "{bad:?}");
+        }
+        // A legitimate nested path still resolves, inside the hold.
+        assert_eq!(landed_path(hold, "notes/deep/report.txt").unwrap(), hold.join("notes").join("deep").join("report.txt"));
+        assert_eq!(landed_path(hold, "report.txt").unwrap(), hold.join("report.txt"));
+        // The tradeoff is named: a POSIX file name containing a backslash
+        // is refused, and the error says why and what to do instead.
+        let error = landed_path(hold, "a\\b.txt").unwrap_err();
+        assert!(error.message.contains("backslashes"), "{}", error.message);
+        assert!(error.message.contains("Rename the file"), "{}", error.message);
     }
 
     #[test]

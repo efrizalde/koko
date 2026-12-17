@@ -41,6 +41,13 @@ expression: schema_for!(PeerPresence)
       },
       "default": []
     },
+    "time_zone": {
+      "description": "This machine's local IANA time zone (#732), so a schedule editor on another device can\nname whose zone a wall-clock time is read in. Absent from an older daemon.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "load": {
       "description": "1-minute load average divided by logical cores.",
       "type": [

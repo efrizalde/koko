@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, clipboardHtmlCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands,
+  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, cfHtmlFragment, clipboardHtmlCommands, clipboardHtmlReadCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands,
   gpuixCacheDir, gpuixConfigDir, homeFor, launchFirst, observeLaunch, openCommands, openManyCommands, osLabels, pathPlan, pickFolderDialog, powershell, revealCommands, runFirst, runFirstSync,
   openTarget, openTargets, savePanelCommands, userDirsDownload, windowCaptureCommand, windowsTarget, withPath, type Cmd, type OsContext,
 } from './os.ts'
@@ -146,6 +146,25 @@ test('CF_HTML offsets are byte offsets around the fragment', () => {
   expect(bytes.subarray(field('StartHTML'), field('StartHTML') + 6).toString()).toBe('<html>')
   expect(bytes.subarray(field('StartFragment'), field('EndFragment')).toString()).toBe('<table><tr><td>ü</td></tr></table>')
   expect(field('EndHTML')).toBe(bytes.length)
+})
+
+test('the HTML flavor reads back per platform, and its fragment comes out of CF_HTML', () => {
+  const [macHtml] = clipboardHtmlReadCommands(mac)
+  expect(macHtml!.command).toBe('osascript')
+  expect(macHtml!.args.at(-1)).toContain('NSPasteboardTypeHTML')
+  const [winHtml] = clipboardHtmlReadCommands(win)
+  expect(winHtml!.command).toBe('powershell.exe')
+  expect(winHtml!.args).toContain('-STA')
+  expect(decode(winHtml!)).toContain('DataFormats]::Html')
+  expect(clipboardHtmlReadCommands(linux).map(c => [c.command, ...c.args])).toEqual([
+    ['xclip', '-selection', 'clipboard', '-t', 'text/html', '-out'],
+    ['wl-paste', '--no-newline', '--type', 'text/html'],
+  ])
+  expect(clipboardHtmlReadCommands(wayland)[0]!.command).toBe('wl-paste')
+  expect(cfHtmlFragment(cfHtml('<p>ü <a href="https://example.com">link</a></p>'))).toBe('<p>ü <a href="https://example.com">link</a></p>')
+  expect(cfHtmlFragment('<html><body><!--StartFragment--><p>x</p><!--EndFragment--></body></html>')).toBe('<p>x</p>')
+  expect(cfHtmlFragment('<p>bare</p>')).toBe('<p>bare</p>')
+  expect(cfHtmlFragment('plain words')).toBeNull()
 })
 
 test('PowerShell scripts travel encoded and carry no caller text', () => {

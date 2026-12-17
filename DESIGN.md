@@ -313,6 +313,13 @@ Key characteristics:
 - **One primary per surface.** Every card, sheet, and screen has at most
   one commit action; quieter actions step down (secondary, ghost, or the
   deliberately muted agent-action style) so the primary stays findable.
+- **One action, one control.** Every visible element earns its place: an
+  action appears once per surface (a clickable row or title needs no extra
+  Open button), and labels, badges, icons, and explanatory text never repeat
+  what a neighbouring element already says. Prefer improving or removing an
+  existing element over adding one; intentional duplication (such as a mobile
+  swipe plus its long-press menu) stays only where it demonstrably aids
+  discoverability, keyboard access, or safety.
 - **Elevation is a step, not a shadow.** Resting surfaces separate by
   small surface-value steps and hairlines. Shadows belong to floating
   layers only (menus, dialogs, sheets, toasts).
@@ -499,9 +506,11 @@ below are normative.
 **Buttons.** Desktop: one `Button` with primary (accent tint, weight
 600), secondary (ink fill), ghost (fills on hover), destructive.
 Heights 24/28/32 by size; `focusVisible` shows a 2px accent ring for
-keyboard focus only. A quieter `AgentAction` style exists so cards with
-several agent actions still keep one primary. Mobile: `prominent` (the
-one solid commit per screen), `tinted` (accent-soft), `plain` (text),
+keyboard focus only, offset 2px on the primary (and on a checked switch)
+so the ring cannot merge into the accent fill it surrounds. A quieter
+`AgentAction` style exists so cards with several agent actions still
+keep one primary. Mobile: `prominent` (the one solid commit per
+screen), `tinted` (accent-soft), `plain` (text),
 `destructive` (red text; red fill only in confirmations). Large 48pt,
 medium 36, small 32 with the touch target grown to 44.
 
@@ -549,8 +558,12 @@ reader's text size, row cards sharing the tallest height so footers
 **Composer.** The composer is a card (desktop radius 19.2, mobile
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
-that becomes Stop while a turn runs. Sent user messages reuse the
-composer surface. Disabled Send always has a stated reason. The queue
+that becomes Stop while a turn runs. Every stop path (the control,
+Escape, a menu, a slash command) enters one pending state in that same
+control: disabled, labelled "Stopping…", repeats ignored, clearing on
+run end, failure, reconnect, or a timeout; no second control or banner
+announces it. Sent user messages reuse the composer
+surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
 hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
@@ -568,11 +581,19 @@ they will send before anything merges.
 clamps inside its bubble under a fade into the bubble fill, with a quiet
 Show more / Show less in the bubble; the budget is measured from rendered
 height, short messages are untouched, and the full text stays reachable
-(copy, find, screen readers) without expanding first. A subagent prompt
+(copy, find, screen readers) without expanding first. A Markdown image
+embedded in a paragraph sentence renders as the same image block as one
+on its own line, in reading order between the prose around it, with no
+extra caption or control; where splitting would break the surrounding
+structure (a list, table, quote, heading, link or code example), the
+native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Typed question answers are kept
+are keyboard-answerable on desktop. A remembered-approval row (session or
+always) appears only when approving can actually be remembered; a one-time
+approval, such as a Plan turn's read, shows only Allow once and Decline, so
+no control promises a grant the daemon will not honor. Typed question answers are kept
 while the question waits; when a question expires, one quiet notice
 above the composer offers the answers back as editable text (Restore
 answers / Dismiss), never sent automatically and never duplicating
@@ -714,6 +735,10 @@ Do:
 
 - Use the accent tint for the one commit action and for selection;
   step everything else down.
+- Give each action one visible control per surface. If a title or row
+  already opens the item, make that link clear instead of adding an
+  Open button. Keep separate controls for distinct outcomes, such as
+  opening a pull request in the browser rather than in Koko.
 - Separate resting surfaces with steps and hairlines; save shadows for
   floating layers.
 - Keep nested radii concentric (inner = outer − padding).
@@ -735,6 +760,9 @@ Don't:
 - Don't toast a page failure, and don't duplicate a failure as both a
   toast and an inline card.
 - Don't make assistant prose into chat bubbles.
+- Don't give one action two visible controls, or repeat the same
+  information across label, badge, tooltip, and icon without a
+  distinct purpose for each copy (see Design Judgment).
 - Don't use tertiary text for information the reader must act on; it is
   for timestamps, counts, and disabled states.
 
@@ -756,11 +784,13 @@ highlight, frost classes, readability floors), not a blur filter.
   window) with per-variant opacity floors; macOS vibrancy, Windows and
   Linux system variants. The Solid look stays byte-identical when glass
   is off.
-- **Keyboard first.** `focusVisible` rings (2px, offset 0) on every
-  interactive control; menus highlight nothing until pointer or key
-  moves; Escape closes the innermost overlay first; sheets and dialogs
-  return focus to their opener. Shortcuts use platform primaries (⌘ on
-  macOS, Ctrl elsewhere) with AltGr-safe chords off macOS.
+- **Keyboard first.** `focusVisible` rings (2px, offset 0; offset 2px
+  where the fill is the accent itself, a checked switch or a primary
+  button) on every interactive control; menus highlight nothing until
+  pointer or key moves; Escape closes the innermost overlay first;
+  sheets and dialogs return focus to their opener. Shortcuts use
+  platform primaries (⌘ on macOS, Ctrl elsewhere) with AltGr-safe
+  chords off macOS.
 - **Density.** Whole-window UI zoom 80–200% scales text, icons,
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
@@ -891,7 +921,11 @@ the same values on both platforms.
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,
-  so another device's viewing never clears it. When waiting or unread
+  so another device's viewing never clears it. Archiving a thread, or its
+  session ending with a request still waiting, releases that waiting claim
+  at once on every watcher; a late event for an archived thread resurrects
+  neither the row nor a claim, while a finished-unseen claim it already
+  had stays until the thread is read. When waiting or unread
   threads sit below the sidebar's fold, one small pill floats over the
   list naming the count (waiting before unread, one mark per thread)
   and scrolls to the first; it tracks rows entering and leaving live
@@ -958,6 +992,55 @@ Open questions (need an owner decision, not a guess):
 - Should the two accent roles unify, and if so, which one wins?
 - Is one shared DESIGN.md (this file) the right shape as the apps
   grow, or should per-platform documents split out later?
+
+## Design Judgment
+
+Design quality is mandatory, not a polish pass after implementation.
+Before a user-facing change, read this document, inspect the existing
+patterns and controls on the surface, name the user's goal there, and
+choose the smallest clearest interaction that serves it. A proposed
+interface is a starting point to judge, never something to implement
+blindly.
+
+- **Redundancy-aware: one action, one visible control.** If a title or
+  row is already clickable, it does not also get an Open button. The
+  same information is not repeated across a label, badge, tooltip, and
+  icon unless each copy serves a distinct purpose. Explanatory text
+  never compensates for an unclear design; fix the design instead.
+  Prefer improving an existing control over adding a new one, and
+  removal over addition. Distinct actions stay visibly separate.
+  Intentional redundancy is allowed only when it is demonstrably
+  better for the user, and the pull request says why.
+- **Every element earns its place.** Hierarchy first: the primary
+  action is understandable at a glance, secondary actions stay quiet.
+  Avoid unnecessary containers, cards, borders, icons, pills, and
+  accents. Account for loading, empty, error, disabled, and completed
+  states, narrow widths, long content, and both themes. Reuse tokens
+  and existing primitives before inventing new ones. Preserve
+  keyboard access, accessibility labels, discoverability, and safety
+  affordances; compactness never trades them away silently.
+- **Autonomy inside the surface.** Small, reversible, in-surface
+  improvements that follow this document do not need separate
+  approval. When a proposal is redundant, ship the better alternative
+  and explain the choice in the pull request instead of implementing
+  the redundant version. No unrelated redesigns, no removing
+  meaningful function, no silent workflow changes; consequential or
+  ambiguous calls escalate to the owner.
+- **Final rendered review.** When rendering is possible, review the
+  actual result before calling a change ready: is anything removable,
+  are there duplicate controls, is the primary action obvious, is it
+  consistent with neighbouring surfaces, and does it still read clean
+  when repeated at scale? Fix what the review finds within scope and
+  re-verify the remaining interactions. A reusable principle learned
+  this way is recorded in this document.
+- **Design Decisions in UI pull requests.** Every UI pull request
+  body carries a short `Design Decisions` section: what was chosen,
+  what was deliberately not added or was removed, any intentional
+  redundancy and its justification, and honest visual verification
+  (what was rendered and checked, and what was not). This sits
+  alongside the `Design confidence` line below.
+
+The goal is maximum usability with the minimum unnecessary interface.
 
 ## UI Workflow
 

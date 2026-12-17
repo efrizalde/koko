@@ -378,6 +378,26 @@ test("a token the machine revoked is replaced by a fresh one through a member", 
   set.dispose();
 });
 
+test("a host that revoked this device with no member to mint through is terminal: key dropped, no background retries", async () => {
+  const { world, set, clock, creds } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { b: "dead" },
+  });
+  world.host(T, "b", { rejectToken: () => true });
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "unpaired");
+  assert.equal(set.connection("b").error.code, "unpaired");
+  assert.equal(creds.tokens.has("b"), false, "the dead key is dropped");
+  const probesBefore = probesTo(world, T).length;
+  const clientsBefore = world.clients.length;
+  await clock.advance(30 * 60_000);
+  await set.networkChanged();
+  await clock.advance(30 * 60_000);
+  assert.equal(probesTo(world, T).length, probesBefore, "background work does not knock again");
+  assert.equal(world.clients.length, clientsBefore, "no route is retried as if unreachable");
+  set.dispose();
+});
+
 test("a refused token that another window already replaced is not discarded, and nothing is minted", async () => {
   const { world, set, creds } = setup({
     records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],
@@ -434,7 +454,7 @@ test("members found through network.status are added, connected and forgotten wh
   world.host(T, "b");
   world.lists("a", [], []);
   world.lists("b", [project("p", "x", "r1")], [thread("t", "p", "2026-10-28T10:00:00Z")]);
-  let members = [card("a"), card("b", { name: "satyamas", os: "windows" })];
+  let members = [card("a", { time_zone: "Asia/Jakarta" }), card("b", { name: "satyamas", os: "windows", time_zone: "Europe/Berlin" })];
   world.on("a", "network.status", () => ({ enabled: true, self_machine: card("a"), members }));
   world.on("a", "network.routes", () => ({ routes: [tailnet(T)] }));
   world.on("a", "network.client_grant", () => ({ token: "tok-b", scopes: [], routes: [tailnet(T)], signing_key: "key-b" }));
@@ -444,6 +464,8 @@ test("members found through network.status are added, connected and forgotten wh
   const b = set.connection("b");
   assert.equal(b.record.name, "satyamas");
   assert.equal(b.record.member, true);
+  assert.equal(b.record.timeZone, "Europe/Berlin", "#732: the keeper's zone arrives with presence, before its lists");
+  assert.equal(set.merged().machines.find((m) => m.machineId === "b").timeZone, "Europe/Berlin");
   assert.equal(b.status, "online");
   assert.ok(cache.get("b"));
   assert.ok(store.records.some((r) => r.machineId === "b"));
@@ -1575,5 +1597,70 @@ test("a stale mint reply does not overwrite a newer grant", async () => {
   assert.equal(creds.tokens.get("b"), "newer");
   assert.equal(world.clients.find((c) => c.machineId === "b").token, "newer");
   assert.equal(set.connection("b").status, "online");
+  set.dispose();
+});
+
+test("a confirmed archive updates the startup cache and stale snapshots cannot resurrect it (#909)", async () => {
+  const { world, set, cache, storage } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b");
+  world.lists("b", [], []);
+  await set.ensureAll();
+  const active = { ...thread("t", "p", "2026-10-28T10:00:00Z"), status: "idle", last_seq: 5 };
+  const child = { ...thread("c", "p", "2026-10-28T10:00:00Z"), status: "idle", last_seq: 3 };
+  set.ingest("b", { threads: [active, child] });
+  await cache.flush();
+  assert.deepEqual(cache.get("b").threads.map((t) => t.id).sort(), ["c", "t"]);
+
+  // The host confirms the archive (child archived with it): cache drops both now.
+  assert.equal(set.confirmArchive("b", ["t", "c"]), true);
+  await cache.flush();
+  assert.deepEqual(cache.get("b").threads, []);
+  assert.ok(!storage.text.includes('"id":"t"'), "the saved startup cache holds no archived thread");
+  assert.deepEqual(set.merged().threads.all, []);
+
+  // A snapshot read before the receipt lands late: folded under it, not resurrected.
+  set.ingest("b", { threads: [active, child] });
+  assert.deepEqual(set.merged().threads.all, [], "stale pre-read snapshot stays archived");
+  assert.deepEqual(cache.get("b").threads, []);
+
+  // A stale live update at the pre-archive seq changes nothing either.
+  assert.equal(set.patchThread("b", { ...active, status: "running", last_seq: 5 }), false);
+  assert.deepEqual(set.merged().threads.all, []);
+
+  // Restore receipt: back in the list and the cache at once.
+  const restored = { ...active, status: "idle", last_seq: 9 };
+  assert.equal(set.confirmRestore("b", restored), true);
+  await cache.flush();
+  assert.deepEqual(cache.get("b").threads.map((t) => t.id), ["t"]);
+  assert.ok(storage.text.includes('"id":"t"'));
+
+  // A stale snapshot missing the restored thread cannot drop it again.
+  set.ingest("b", { threads: [] });
+  assert.deepEqual(set.merged().threads.all.map((t) => t.thread.id), ["t"]);
+  assert.deepEqual(cache.get("b").threads.map((t) => t.id), ["t"]);
+
+  // A read that started after the receipts is the truth and clears them:
+  // archived again elsewhere, the next post-receipt read leaves it out.
+  set.ingest("b", { threads: [] }, { readGen: 99 });
+  assert.deepEqual(set.merged().threads.all, []);
+  set.dispose();
+});
+
+test("thread_archived removes the cached row, and a newer restore event puts it back (#909)", async () => {
+  const { world, set, cache } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b");
+  world.lists("b", [], []);
+  await set.ensureAll();
+  const active = { ...thread("t", "p", "2026-10-28T10:00:00Z"), status: "idle", last_seq: 5 };
+  set.ingest("b", { threads: [active] });
+  await cache.flush();
+  assert.equal(set.removeThread("b", "t", { seq: 8 }), true, "host notification");
+  await cache.flush();
+  assert.deepEqual(cache.get("b").threads, [], "cache updated on notification, not the next read");
+  assert.equal(set.removeThread("b", "t", { seq: 8 }), false, "a repeat changes nothing");
+
+  assert.equal(set.patchThread("b", { ...active, status: "idle", last_seq: 11 }), true, "restore event past the archive");
+  await cache.flush();
+  assert.deepEqual(cache.get("b").threads.map((t) => t.id), ["t"], "restore receipt updates the cache the same way");
   set.dispose();
 });

@@ -1,6 +1,7 @@
 // Find in thread (#297): the pure parts. The daemon (`threads.find`) returns every hit of the query in the thread's whole
 // history, in transcript order; these helpers step through them, say which block and which of its matches a hit is, and
 // whether the block still has to be paged in through the older-history paging.
+import { expandRangesToGraphemes } from '../../../../packages/koko-client/src/searchText.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadFindHit, ThreadFindPart } from '../../../../packages/koko-client/src/types.ts'
 
@@ -102,7 +103,13 @@ const isLead = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x11
 const isVowel = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x1160 && c <= 0x11a7) || (c >= 0xd7b0 && c <= 0xd7c6) }
 const isTail = (ch: string) => { const c = ch.codePointAt(0)!; return (c >= 0x11a8 && c <= 0x11ff) || (c >= 0xd7cb && c <= 0xd7fb) }
 
-/** Non-overlapping match ranges of `query` in `text`, in order, as UTF-16 offsets. */
+/**
+ * Non-overlapping match ranges of `query` in `text`, in order, as UTF-16
+ * offsets. Which matches exist follows the daemon's character-edge rule
+ * above; each range is then widened to whole grapheme clusters, so the
+ * highlight never splits an Indic syllable or a modified emoji.
+ */
+
 export function findRanges(text: string, query: string, caseSensitive: boolean): [number, number][] {
   if (!query || query.includes('\n') || query.includes('\r')) return []
   const needle = decompose(query, caseSensitive).map((part) => part.ch).join('')
@@ -120,7 +127,10 @@ export function findRanges(text: string, query: string, caseSensitive: boolean):
   const ranges: [number, number][] = []
   for (let from = 0;;) {
     const start = haystack.indexOf(needle, from)
-    if (start < 0) return ranges
+    if (start < 0) {
+      return expandRangesToGraphemes(text, ranges.map(([rangeStart, rangeEnd]) => ({ start: rangeStart, end: rangeEnd })))
+        .map((range) => [range.start, range.end] as [number, number])
+    }
     const end = start + needle.length
     const first = indexAt.get(start)
     const past = end === haystack.length ? parts.length : indexAt.get(end)

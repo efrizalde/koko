@@ -422,6 +422,23 @@ export class MachineHub {
   }
 
   /**
+   * A local archive the host confirmed (#909): drop the thread (and children
+   * archived with it) from the startup cache now, before the refresh after
+   * the write, so a force-close in between cannot resurrect it. Call only on
+   * the receipt; a failed or cancelled archive confirms nothing.
+   */
+  confirmArchive(threadId: string, archivedChildIds: readonly string[] = []): void {
+    const owner = this.set.machineOfThread(threadId) ?? this.primary?.machineId ?? this.set.localMachineId;
+    if (owner) this.set.confirmArchive(owner, [threadId, ...archivedChildIds]);
+  }
+
+  /** A local restore the host confirmed (#909): the startup cache holds the thread again now. */
+  confirmRestore(thread: Thread): void {
+    const owner = this.set.machineOfThread(thread.id) ?? this.primary?.machineId ?? this.set.localMachineId;
+    if (owner) this.set.confirmRestore(owner, thread);
+  }
+
+  /**
    * The machine a request is for when its params name a listed thread (or one `locateThread` found), else a listed
    * project. Undefined for one machine, an unlisted id (a new chat) or no id: those go to the machine the user is at.
    */

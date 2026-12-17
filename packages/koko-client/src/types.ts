@@ -3138,6 +3138,7 @@ export interface McpGatewayServerStatus {
   tools?: string[];
   omitted_tools?: string[];
   missing_secrets?: string[];
+  missing_variables?: string[];
   checked_at?: string | null;
 }
 
@@ -3308,7 +3309,8 @@ export interface Schedule extends ScheduleDraft {
   /** Set when an agent proposed it (#106). It runs only while a person approved its current content; an agent's
    * revision or an edit of what it runs or when changes that content, so it waits for approval again. */
   proposal?: ScheduleProposal | null;
-  /** Failed runs since a person last opened it (#106); `schedules.mark_seen` clears the count. Absent: none. */
+  /** Unresolved failed runs since a person last opened it (#106); a later started, succeeded, skipped,
+   * or still-starting run supersedes older failures. `schedules.mark_seen` clears the count. Absent: none. */
   unseen_failed_runs?: number;
 }
 
@@ -5853,6 +5855,8 @@ export interface MachineCard {
   /** Learned by the serving daemon: online less than about 22 hours on most recent days. Absent when false. */
   often_offline?: boolean;
   harnesses?: HarnessSummary[];
+  /** The machine's local IANA time zone, from its presence (#732). Absent on older daemons. */
+  time_zone?: string | null;
   /** Capability name (`delegate`, `files`, ...) to whether the machine this card is served from may use it. */
   allow?: Record<string, boolean>;
   added_by?: MachineId | null;
@@ -6112,6 +6116,8 @@ export interface PeerPresence {
   network_protocol: number;
   features: string[];
   harnesses: HarnessSummary[];
+  /** The machine's local IANA time zone (#732). Absent on older daemons. */
+  time_zone?: string | null;
   load?: number | null;
   battery?: number | null;
   at: DateTime;
@@ -7020,6 +7026,8 @@ export interface Methods {
   "access.tokens.list": [Empty, { tokens: TokenInfo[] }];
   "access.tokens.revoke": [{ token_id: string }, Empty];
   "access.tokens.revoke_all": [{ except_self?: boolean }, { revoked: number }];
+  "access.tokens.restore": [{ token_id: string }, Empty];
+  "access.tokens.delete": [{ token_id: string }, Empty];
   "access.step_up.request": [{ reason?: string }, StepUpRequestResult];
   "access.step_up.confirm": [StepUpConfirmParams, StepUpConfirmResult];
   "projects.add": [ProjectsAddParams, Project];

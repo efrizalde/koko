@@ -1,5 +1,8 @@
 // Koko on GPUIX: the desktop client's look, painted by Zed's GPUI instead of
 // a web view. Run with `pnpm dev` (hot reload) or `pnpm start`.
+// A whitespace-only Windows `TMP` is pointed at a validated custom `TEMP` before anything reads
+// the temp folder (`platform/tempEnv.ts`); every other shape is left exactly as found.
+import './platform/tempEnv.ts'
 // A pending factory reset erases Koko's folders before anything below opens them (`shell/factoryReset.ts`).
 import './shell/factoryReset.ts'
 // Must stay the first import: it picks the native module before @gpuix loads.

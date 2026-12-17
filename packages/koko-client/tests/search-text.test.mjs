@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  expandRangesToGraphemes,
   fallbackGraphemeRanges,
   matchSearchText,
   prepareSearchQuery,
@@ -109,6 +110,34 @@ test("the fallback clusterer keeps marks with their base", () => {
   const graphemes = ranges.map((range) => decomposed.slice(range.start, range.end));
   assert.deepEqual(graphemes.slice(0, 4), ["C", "a", "f", "é"]);
   assert.ok(graphemes.includes("कि"));
+});
+
+test("a highlight never splits an Indic syllable or a modified emoji", () => {
+  // क़ि is one cluster (base + nukta + vowel sign); matching क़ highlights it whole.
+  assert.deepEqual(highlighted("क़िताब", "क़"), ["क़ि"]);
+  assert.deepEqual(rangesOf("क़िताब", "क़"), [{ start: 0, end: 3 }]);
+  // A base emoji query highlights its skin-tone modifier with it.
+  assert.deepEqual(highlighted("ship it 👍🏽 ok", "👍"), ["👍🏽"]);
+  // Flags and zero-width-joiner sequences highlight whole, never half.
+  assert.deepEqual(highlighted("🇮🇳 flag", "🇮"), ["🇮🇳"]);
+  assert.deepEqual(highlighted("👨‍👩‍👧‍👦 family", "👨"), ["👨‍👩‍👧‍👦"]);
+});
+
+test("segments widen unaligned ranges to whole clusters and reassemble the text", () => {
+  const text = "a 👍🏽 क़िताब";
+  // Ranges as a plain substring search would report them: inside both clusters.
+  const segments = searchSegments(text, [
+    { start: 2, end: 4 },
+    { start: 7, end: 9 },
+  ]);
+  assert.deepEqual(
+    segments.filter((segment) => segment.matched).map((segment) => segment.text),
+    ["👍🏽", "क़ि"],
+  );
+  assert.equal(segments.map((segment) => segment.text).join(""), text);
+  // Widening keeps the count and order of ranges; only the edges move.
+  assert.deepEqual(expandRangesToGraphemes(text, [{ start: 4, end: 6 }]), [{ start: 2, end: 6 }]);
+  assert.deepEqual(expandRangesToGraphemes("plain ascii", [{ start: 1, end: 3 }]), [{ start: 1, end: 3 }]);
 });
 
 test("segments reassemble the original text", () => {

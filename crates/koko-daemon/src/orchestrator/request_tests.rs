@@ -341,3 +341,52 @@ async fn a_permission_card_names_the_pane_and_stops_waiting_on_request() {
         call.await.unwrap().unwrap();
     }
 }
+
+#[tokio::test]
+async fn concurrent_answers_settle_exactly_once_and_the_loser_is_told_so() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised).await;
+
+    // A provider permission whose detail carries a credential: the card
+    // every surface reads is redacted, the command shape stays.
+    let mut event = permission_request("race-1", "Bash");
+    if let DriverEvent::PermissionRequest { input, summary, .. } = &mut event {
+        *input = json!({ "command": "API_KEY=race-value-1 make deploy" });
+        *summary = "run: API_KEY=race-value-1 make deploy".into();
+    }
+    fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+    let card = *live.pending.lock().await.keys().next().unwrap();
+    let (shown, _) = fixture.store.approval_get(card).unwrap().unwrap();
+    assert_eq!(shown.input["command"], "API_KEY=[redacted] make deploy");
+    assert_eq!(shown.summary, "run: API_KEY=[redacted] make deploy");
+
+    // Approve and deny at the same time: one settles, the other is told it
+    // was already settled, and the provider hears exactly one decision.
+    let (approve, deny) = tokio::join!(
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::AllowOnce),
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Deny { reason: None }),
+    );
+    let outcomes = [approve.unwrap(), deny.unwrap()];
+    assert_eq!(outcomes.iter().filter(|outcome| **outcome == ApprovalOutcome::Settled).count(), 1, "{outcomes:?}");
+    assert_eq!(outcomes.iter().filter(|outcome| **outcome == ApprovalOutcome::AlreadySettled).count(), 1, "{outcomes:?}");
+    assert_eq!(responses.lock().await.len(), 1, "exactly one decision reaches the provider");
+    assert_eq!(resolved_decisions(&fixture, &thread).len(), 1, "exactly one resolution is announced");
+    assert_eq!(fixture.store.approval_decision(card).unwrap(), Some(responses.lock().await[0].clone()));
+
+    // A daemon question answered twice at once, with two different answers.
+    let args = json!({ "questions": [{ "question": "Which layout?", "header": "Layout", "options": [{ "label": "A" }, { "label": "B" }] }] });
+    let call = start_tool_call(&fixture, &thread, &live, "race-q", "koko_ask_user", args);
+    let card = secret_card(&live).await;
+    let answer = |label: &str| ApprovalDecision::Submit { response: json!({ "answers": { "Which layout?": label } }) };
+    let (first, second) = tokio::join!(
+        fixture.orchestrator.respond_approval(card, answer("A")),
+        fixture.orchestrator.respond_approval(card, answer("B")),
+    );
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert_eq!(outcomes.iter().filter(|outcome| **outcome == ApprovalOutcome::Settled).count(), 1, "{outcomes:?}");
+    assert_eq!(outcomes.iter().filter(|outcome| **outcome == ApprovalOutcome::AlreadySettled).count(), 1, "{outcomes:?}");
+    let result = call.await.unwrap().unwrap();
+    assert_eq!(result["status"], "answered");
+    assert!(matches!(result["answers"]["Which layout?"].as_str(), Some("A" | "B")), "{result}");
+    assert_eq!(resolved_decisions(&fixture, &thread).len(), 2, "one resolution per card, no second effect");
+}

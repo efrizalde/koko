@@ -183,3 +183,84 @@ test("a machine proxy's request follows its connection and is offline without on
   const proxy = new MachineClientProxy("b", () => true);
   assert.throws(() => proxy.request("/assets/x"), OfflineError);
 });
+
+/** A fake attached connection whose sign-in the test drives by hand. */
+function signingIn(status = "reconnecting") {
+  const handlers = new Set();
+  const sent = [];
+  const inner = {
+    status,
+    failure: undefined,
+    onStatus: (fn) => (handlers.add(fn), () => handlers.delete(fn)),
+    onNotification: () => () => {},
+    subscribeEvents: () => ({ unsubscribe() {}, lastSeq: undefined }),
+    fetch: async (path) => (sent.push(path), new Response(path, { status: 200 })),
+    set(next, detail) {
+      inner.status = next;
+      for (const fn of [...handlers]) fn(next, detail);
+    },
+  };
+  return { inner, sent };
+}
+
+test("fetch issued before sign-in completes is held, then released in order", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox");
+  const { inner, sent } = signingIn();
+  proxy.attach(inner);
+  const first = proxy.fetch("/assets/one");
+  const second = proxy.fetch("/assets/two", { method: "POST" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [], "nothing is sent on a half-established session");
+  inner.set("open");
+  assert.deepEqual(sent, ["/assets/one", "/assets/two"], "held requests go out in the order issued");
+  assert.equal(await (await first).text(), "/assets/one");
+  assert.equal(await (await second).text(), "/assets/two");
+});
+
+test("a revoked sign-in fails held fetch exactly once and sends nothing", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox");
+  const { inner, sent } = signingIn("connecting");
+  proxy.attach(inner);
+  let failures = 0;
+  const held = proxy.fetch("/assets/one").catch((error) => (failures++, error));
+  inner.failure = "auth";
+  inner.set("failed", "Access to this computer was revoked. Pair it again");
+  inner.set("closed", "Access to this computer was revoked. Pair it again");
+  const error = await held;
+  assert.equal(failures, 1);
+  assert.ok(error instanceof OfflineError);
+  assert.match(error.message, /revoked/);
+  assert.deepEqual(sent, []);
+  await assert.rejects(proxy.fetch("/assets/two"), OfflineError, "after the failure, fetch fails at once instead of holding");
+});
+
+test("held fetch is bounded by the hold timeout and by the caller's abort", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox", 20);
+  const { inner, sent } = signingIn();
+  proxy.attach(inner);
+  await assert.rejects(proxy.fetch("/assets/slow"), /did not finish connecting/);
+  const caller = new AbortController();
+  const mine = proxy.fetch("/assets/mine", { signal: caller.signal });
+  caller.abort(new Error("cancelled by the page"));
+  await assert.rejects(mine, /cancelled by the page/);
+  inner.set("open");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [], "timed-out and aborted requests are never sent late");
+});
+
+test("fetch held for a machine-set sign-in attempt releases on attach and fails with its reason", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox");
+  proxy.signInAttempt(true);
+  const held = proxy.fetch("/assets/early");
+  const { inner, sent } = signingIn("open");
+  proxy.attach(inner);
+  proxy.signInHandedOff();
+  assert.equal(await (await held).text(), "/assets/early");
+  assert.deepEqual(sent, ["/assets/early"]);
+
+  const revoked = new MachineClientProxy("b", () => false, () => "instabox");
+  revoked.signInAttempt(true);
+  const doomed = revoked.fetch("/assets/early");
+  revoked.signInAttempt(false, "instabox no longer accepts this device. Pair it again.");
+  await assert.rejects(doomed, /no longer accepts this device/);
+});

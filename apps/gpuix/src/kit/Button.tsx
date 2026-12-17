@@ -5,7 +5,7 @@
 // fill), `ghost` the lowest weight (no fill until hover), `destructive` a confirm that removes something. `danger` turns a
 // secondary or ghost label red (the macOS "Don't Save" placement). One primary per surface (spec §1.4).
 //
-// States are native where they can be: `hover`, `active` (pressed) and `focusVisible` (a 2 px accent ring, keyboard focus only)
+// States are native where they can be: `hover`, `active` (pressed) and `focusVisible` (a 2 px accent ring, keyboard focus only; the primary's ring sits 2 px out so it cannot merge into its accent tint, `kit/focusOutline.ts`)
 // paint with no React state. The ghost label also lights on hover, which a native hover cannot do to a child, so a ghost tracks
 // the pointer itself. A disabled button drops to the disabled fill and label, loses its shadow and never reacts: it no longer
 // looks like the primary. `busy` keeps the label, leads it with a 12 px spinner and is disabled.
@@ -18,6 +18,7 @@ import { N } from '../nav/glyphs.ts'
 import { shortcutLabel } from '../platform/keys.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { CONTROL, useControls, type ControlSize } from './controls.ts'
+import { focusVisibleOutline } from './focusOutline.ts'
 import { Spinner } from './Spinner.tsx'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive'
@@ -109,7 +110,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...(off ? {} : {
           hover: { backgroundColor: variant === 'ghost' ? c.ghost.hover : v!.hover },
           active: { backgroundColor: variant === 'ghost' ? c.ghost.press : v!.press },
-          focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 },
+          focusVisible: focusVisibleOutline(c.focus, variant === 'primary'),
         }),
         ...style,
       }}

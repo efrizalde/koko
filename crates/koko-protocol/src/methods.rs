@@ -4607,6 +4607,8 @@ pub struct TokensRevokeAllResult {
     pub revoked: usize,
 }
 method!(TokensRevokeAll, "access.tokens.revoke_all", Some(Scope::AccessWrite), TokensRevokeAllParams, TokensRevokeAllResult);
+method!(TokensRestore, "access.tokens.restore", Some(Scope::AccessWrite), TokensRevokeParams, Empty);
+method!(TokensDelete, "access.tokens.delete", Some(Scope::AccessWrite), TokensRevokeParams, Empty);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StepUpRequestParams {
@@ -8237,6 +8239,8 @@ registry!(
     TokensList,
     TokensRevoke,
     TokensRevokeAll,
+    TokensRestore,
+    TokensDelete,
     AccessStepUpRequest,
     AccessStepUpConfirm,
     GitStatusMethod,

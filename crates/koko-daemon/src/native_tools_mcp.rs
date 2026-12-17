@@ -205,13 +205,25 @@ pub(crate) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
 }
 
+fn peer_addr(extensions: &axum::http::Extensions) -> Option<SocketAddr> {
+    extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|info| info.0)
+}
+
+/// Session capabilities belong to an agent process on this machine: the same
+/// route table is served on the remote-access listener and on non-loopback
+/// binds, so a browser Origin or a non-loopback (or unknown) peer is refused
+/// before the capability is even checked.
+fn is_local_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
+    !headers.contains_key(header::ORIGIN) && peer.is_some_and(|peer| peer.ip().is_loopback())
+}
+
 /// `koko askpass`: one prompt from a command in an agent session. The reply
 /// is `{"answer": ...}` or `{"cancelled": true, "message": ...}`; it is never
 /// cached, logged or kept.
 async fn handle_askpass(State(state): State<AppState>, extensions: axum::http::Extensions, headers: HeaderMap, body: Bytes) -> Response {
     // Loopback only: the Tailscale listener serves the same routes, and a prompt never comes from another machine.
-    let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
-    if headers.contains_key(header::ORIGIN) || !peer.is_some_and(|peer| peer.ip().is_loopback()) {
+    let peer = peer_addr(&extensions);
+    if !is_local_request(&headers, peer) {
         return no_store(StatusCode::FORBIDDEN.into_response());
     }
     let credential =
@@ -256,8 +268,8 @@ async fn handle_askpass(State(state): State<AppState>, extensions: axum::http::E
 /// thread for the user and is never opened here.
 async fn handle_browser(State(state): State<AppState>, extensions: axum::http::Extensions, headers: HeaderMap, body: Bytes) -> Response {
     // Loopback only, like askpass: the Tailscale listener serves the same routes.
-    let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
-    if headers.contains_key(header::ORIGIN) || !peer.is_some_and(|peer| peer.ip().is_loopback()) {
+    let peer = peer_addr(&extensions);
+    if !is_local_request(&headers, peer) {
         return no_store(StatusCode::FORBIDDEN.into_response());
     }
     let credential =
@@ -288,10 +300,15 @@ async fn handle_browser(State(state): State<AppState>, extensions: axum::http::E
     no_store(Json(reply.to_json()).into_response())
 }
 
-fn authorize(gateway: &NativeToolsGateway, headers: &HeaderMap) -> std::result::Result<Arc<NativeToolSession>, StatusCode> {
-    // Native provider clients do not send browser origins. No browser origin
-    // is authorized to use this endpoint, including the desktop WebView.
-    if headers.contains_key(header::ORIGIN) {
+fn authorize(
+    gateway: &NativeToolsGateway,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> std::result::Result<Arc<NativeToolSession>, StatusCode> {
+    // Native provider clients connect over loopback and do not send browser
+    // origins. No browser origin or remote peer is authorized to use this
+    // endpoint, including the desktop WebView, even with a valid capability.
+    if !is_local_request(headers, peer) {
         return Err(StatusCode::FORBIDDEN);
     }
     let credential = headers
@@ -302,9 +319,11 @@ fn authorize(gateway: &NativeToolsGateway, headers: &HeaderMap) -> std::result::
     gateway.authenticate(credential).ok_or(StatusCode::UNAUTHORIZED)
 }
 
-async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let session = match authorize(&state.native_tools, &headers) {
+async fn handle(State(state): State<AppState>, extensions: axum::http::Extensions, headers: HeaderMap, body: Bytes) -> Response {
+    let session = match authorize(&state.native_tools, &headers, peer_addr(&extensions)) {
         Ok(session) => session,
+        // The same quiet refusal the askpass and open-url helpers return.
+        Err(StatusCode::FORBIDDEN) => return no_store(StatusCode::FORBIDDEN.into_response()),
         Err(status) => return no_store((status, "Native tool session is unavailable").into_response()),
     };
     let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("");
@@ -545,6 +564,12 @@ fn bounded_text(text: &str, limit: usize) -> String {
 mod tests {
     use super::*;
 
+    fn extensions_for(peer: &str) -> axum::http::Extensions {
+        let mut extensions = axum::http::Extensions::new();
+        extensions.insert(axum::extract::ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        extensions
+    }
+
     #[test]
     fn bounded_text_never_splits_a_cluster() {
         for cluster in
@@ -579,6 +604,7 @@ mod tests {
             headers.insert(header::AUTHORIZATION, format!("Bearer {}", bridge.authorization.as_deref().unwrap()).parse().unwrap());
             let response = handle(
                 State(state.clone()),
+                extensions_for("127.0.0.1:5000"),
                 headers.clone(),
                 Bytes::from(
                     json!({
@@ -600,6 +626,7 @@ mod tests {
             assert!(!instructions.contains(bridge.authorization.as_deref().unwrap()));
             let response = handle(
                 State(state.clone()),
+                extensions_for("127.0.0.1:5000"),
                 headers,
                 Bytes::from(
                     json!({
@@ -638,7 +665,7 @@ mod tests {
             headers.insert(header::AUTHORIZATION, format!("Bearer {credential}").parse().unwrap());
             headers.insert("mcp-protocol-version", HeaderValue::from_static(CURRENT_VERSION));
             headers.insert("mcp-method", method.parse().unwrap());
-            let response = handle(State(state.clone()), headers, Bytes::from(body.to_string())).await;
+            let response = handle(State(state.clone()), extensions_for("127.0.0.1:5000"), headers, Bytes::from(body.to_string())).await;
             let status = response.status();
             (status, axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES).await.unwrap())
         }
@@ -754,18 +781,55 @@ mod tests {
     }
 
     #[test]
-    fn browser_origins_and_unregistered_tokens_cannot_use_native_capabilities() {
+    fn browser_origins_non_loopback_peers_and_unregistered_tokens_cannot_use_native_capabilities() {
         let gateway = NativeToolsGateway::default();
         gateway.set_endpoint("127.0.0.1:4199".parse().unwrap());
         let bridge = gateway.register(Uuid::new_v4(), Uuid::new_v4(), vec![], NativeToolRestrictions::default()).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, format!("Bearer {}", bridge.authorization.unwrap()).parse().unwrap());
-        assert!(authorize(&gateway, &headers).is_ok());
+        let loopback: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        // Loopback without an Origin header behaves exactly as before.
+        assert!(authorize(&gateway, &headers, Some(loopback)).is_ok());
+        assert!(authorize(&gateway, &headers, Some("[::1]:5000".parse().unwrap())).is_ok());
+        // A browser Origin is refused even with a valid capability.
         headers.insert(header::ORIGIN, HeaderValue::from_static("https://untrusted.example"));
-        assert!(matches!(authorize(&gateway, &headers), Err(StatusCode::FORBIDDEN)));
+        assert!(matches!(authorize(&gateway, &headers, Some(loopback)), Err(StatusCode::FORBIDDEN)));
         headers.remove(header::ORIGIN);
-        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer normal-daemon-token"));
-        assert!(matches!(authorize(&gateway, &headers), Err(StatusCode::UNAUTHORIZED)));
+        // A non-loopback or unknown peer is refused even with a valid capability.
+        assert!(matches!(authorize(&gateway, &headers, Some("100.64.0.7:5000".parse().unwrap())), Err(StatusCode::FORBIDDEN)));
+        assert!(matches!(authorize(&gateway, &headers, None), Err(StatusCode::FORBIDDEN)));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer unregistered-token"));
+        assert!(matches!(authorize(&gateway, &headers, Some(loopback)), Err(StatusCode::UNAUTHORIZED)));
+    }
+
+    #[tokio::test]
+    async fn session_endpoint_refuses_browser_origins_and_non_loopback_peers() {
+        let root = std::env::temp_dir().join(format!("koko-mcp-origin-guard-test-{}", Uuid::new_v4()));
+        let paths = crate::config::Paths::resolve(Some(root.clone())).unwrap();
+        let state = AppState::initialize(&paths).unwrap();
+        state.native_tools.set_endpoint("127.0.0.1:4199".parse().unwrap());
+        let bridge = state.native_tools.register(Uuid::new_v4(), Uuid::new_v4(), vec![], NativeToolRestrictions::default()).unwrap();
+        let credential = bridge.authorization.as_deref().unwrap().to_string();
+        let call = |peer: &str, origin: bool| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            headers.insert(header::AUTHORIZATION, format!("Bearer {credential}").parse().unwrap());
+            if origin {
+                headers.insert(header::ORIGIN, HeaderValue::from_static("https://untrusted.example"));
+            }
+            let body = Bytes::from(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {} }).to_string());
+            handle(State(state.clone()), extensions_for(peer), headers, body)
+        };
+        // Loopback without an Origin header behaves exactly as before.
+        assert_eq!(call("127.0.0.1:5000", false).await.status(), StatusCode::OK);
+        // A browser Origin and a non-loopback peer get the quiet refusal,
+        // even with a valid capability.
+        for response in [call("127.0.0.1:5000", true).await, call("100.64.0.7:5000", false).await] {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert!(axum::body::to_bytes(response.into_body(), 4096).await.unwrap().is_empty());
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

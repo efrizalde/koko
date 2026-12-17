@@ -273,8 +273,9 @@ export function sweepStagedAttachments(): void {
   }
 }
 
-// Backgrounding keeps in-flight native transfers going; a failure that lands
-// while suspended requeues and resumes on return (see the model).
+// Backgrounding never pauses the queue: queued files keep starting through
+// the OS background session, and a failure that lands while suspended
+// requeues that file alone to resume on return (see the model).
 AppState.addEventListener("change", (next) => {
   const backgrounded = next === "background" || next === "inactive";
   for (const queue of queues.values()) queue.setBackgrounded(backgrounded);

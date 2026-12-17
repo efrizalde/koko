@@ -26,7 +26,7 @@ import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
-import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, SuggestionBlock, textChunks } from './transcript/markdown.tsx'
+import { chunkGap, CodeChunk, CodeHeader, CodeMore, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, SuggestionBlock, textChunks } from './transcript/markdown.tsx'
 import { runnableCode } from './transcript/runInTerminal.ts'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
@@ -80,7 +80,7 @@ const OVERLAY_GAP = 64
 const OVERLAY_FALLBACK = 128
 /** Older pages loaded in a row while the reader stays at the top (`loadFromTop`). */
 const TOP_CHAIN = 8
-const turnKey = (group: TurnGroup, index: number) => group.turnId || group.user?.id || `turn-${index}`
+const turnKey = (group: TurnGroup, index: number) => group.key || group.turnId || group.user?.id || `turn-${index}`
 /** An optimistic send (`composer/pending.ts`) renders as turn `pending:<message id>`; the daemon's turn for that message
  * keeps the pending row's key, so the row stays mounted (no remount, jump or replayed entrance) when the real id arrives. */
 function keyTurns(aliases: Map<string, string>) {
@@ -404,7 +404,10 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           for (const [chunkIndex, chunk] of (state.expanded ? chunks : chunks.slice(0, 1)).entries()) {
             const start = locate(chunk, inPart)
             inPart = start + chunk.length
-            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: inPart, partKey, code: true }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk} code><CodeChunk text={chunk} language={part.language} wrap={state.wrap} first={chunkIndex === 0} last={!state.expanded || chunkIndex === chunks.length - 1} /></AnswerPiece> })
+            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: inPart, partKey, code: true }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk} code><CodeChunk text={chunk} language={part.language} wrap={state.wrap} first={chunkIndex === 0} last={chunkIndex === chunks.length - 1} /></AnswerPiece> })
+          }
+          if (!state.expanded && chunks.length > 1) {
+            result.push({ key: `${partKey}:more`, turn, estimate: 33, node: <Row><CodeMore text={part.text} preview={chunks[0]!} onExpand={() => update({ expanded: true })} /></Row> })
           }
         } else {
           for (const [chunkIndex, chunk] of chunks.entries()) {
@@ -416,7 +419,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           }
         }
       }
-      result.push({ key: `${key}:footer`, turn, estimate: 35, node: <Row><TurnFooter group={turn} threadId={threadId!} isLast={i === turns.length - 1} /></Row> })
+      result.push({ key: `${key}:footer`, turn, estimate: 35, node: <Row><TurnFooter group={turn} threadId={threadId!} isLast={i === turns.length - 1} lastOfTurn={turns[i + 1]?.turnId !== turn.turnId} /></Row> })
       // Context refreshes (Coordinator): each is its own row after the turn it followed, settling in place.
       for (const block of turn.work) if (block.kind === 'rotation') result.push({ key: `${key}:${block.id}`, turn, estimate: 34, node: <Row><RotationRow block={block} threadId={threadId!} /></Row> })
       // Account switches and waits, likewise one row each after the turn.

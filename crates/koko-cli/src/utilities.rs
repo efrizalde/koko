@@ -74,7 +74,8 @@ pub async fn run_files(client: &Client, cmd: FilesCmd, json: bool) -> Result<()>
     match cmd {
         FilesCmd::Send { project, path, to, to_project, subdir, wait } => {
             let dest = to_project.map(|project| PushDest::Project { project, subdir });
-            let sent = client.call::<FilesSend>(FilesSendParams { project_id: project.parse()?, path, machine: to, dest }).await?;
+            let project_id = crate::verified_project_id(client, project.parse()?).await?;
+            let sent = client.call::<FilesSend>(FilesSendParams { project_id, path, machine: to, dest }).await?;
             let mut item = sent.item.clone();
             if wait {
                 loop {

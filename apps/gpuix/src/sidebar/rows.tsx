@@ -1,12 +1,14 @@
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
 import { Button } from '../kit/Button.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
+import { useInlineRename } from '../platform/inlineRename.ts'
 import { CONTROL } from '../kit/controls.ts'
 import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { MoveToSpaceMenu } from '../spaces/MoveToSpace.tsx'
@@ -54,7 +56,7 @@ import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
-import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, type StateThread } from '../state.ts'
+import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, useApp, type StateThread } from '../state.ts'
 import { PREFETCH_HOVER_MS } from '../../../../packages/koko-client/src/threadWarmth.ts'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { MachineBadge } from './MachineBadge.tsx'
@@ -329,6 +331,38 @@ function AddProjectButton() {
 
 // ---- section label ("Projects", with filter and add) ----
 
+function ProjectActions({ id, hasCoordinator, open, hover, sticky = false }: {
+  id: string; hasCoordinator: boolean; open: boolean; hover: boolean; sticky?: boolean
+}) {
+  const t = useTheme()
+  return (
+    <div style={TRAILING}>
+      {!hasCoordinator && (
+        <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(id, 'coordinator')} testId={`${sticky ? 'sticky-' : ''}create-coordinator-${id}`} />
+      )}
+      <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(id)} testId={`${sticky ? 'sticky-' : ''}project-new-${id}`} />
+      <div
+        testId={`${sticky ? 'sticky-' : ''}project-toggle-${id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        aria-label={open ? 'Collapse project' : 'Expand project'}
+        onClick={() => toggleProject(id)}
+        onKeyDown={(e) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') {
+            e.preventDefault?.()
+            toggleProject(id)
+          }
+        }}
+        style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+      >
+        <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
+      </div>
+    </div>
+  )
+}
+
 export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn }: {
   text?: string
   sticky: Extract<Row, { kind: 'project' | 'section' }> | null
@@ -338,7 +372,11 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
   const hideEmptyProjects = useNav((s) => s.hideEmptyProjects)
-  const threads = useNav(() => getState().threads)
+  const threads = useApp((s) => s.threads)
+  const unread = useNav((s) => s.unread)
+  // Fixed in the header either way, dimmed when a sweep would clear nothing:
+  // appearing only with unread would shift the controls beside it.
+  const markAllCount = useMemo(() => markAllReadHere(threads, unread).length, [threads, unread])
   const [menuOpen, setMenuOpen] = useState(false)
   useSidebarRowLease(menuOpen)
   const filtering = isFiltering(filter)
@@ -348,7 +386,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
     <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, gap: 4, ...INSET }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(2), gap: iconGap }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(view === 'activity' ? 4 : 3), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
             <div role="button" tabIndex={0} aria-label="Sidebar view" style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 26, cursor: 'pointer', borderRadius: 5, hover: { backgroundColor: accent(t) }, backgroundColor: open ? accent(t) : undefined }}>
@@ -369,8 +407,18 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             </Label>
           </>
         )}
-        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. */}
+        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. Mark all as read holds its slot the same way, dimmed at zero. */}
         <div style={TRAILING}>
+            <SidebarIconButton
+              icon={N.circleCheck}
+              size="sm"
+              glyph={15}
+              label="Mark all as read on this machine"
+              tooltip={markAllCount > 0 ? 'Mark all as read on this machine' : 'No unread threads on this machine'}
+              disabled={markAllCount === 0}
+              onClick={markAllThreadsRead}
+              testId="mark-all-read"
+            />
             <Menu
               open={menuOpen}
               onOpenChange={setMenuOpen}
@@ -428,15 +476,18 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
         </div>
       </div>
       {sticky && (
-        <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
-          role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
-          onClick={() => onReturn(sticky.key)}
-          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-          style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: 10, minWidth: 0, cursor: 'pointer',
-            backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
-          <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Icon source={N.arrowUp} size={14} color={t.textSecondary} />}</div>
-          <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
-          {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+        <div style={{ position: 'relative', flexShrink: 0 }}>
+          <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
+            role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
+            onClick={() => onReturn(sticky.key)}
+            onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
+            style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
+              backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
+            <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Icon source={N.arrowUp} size={14} color={t.textSecondary} />}</div>
+            <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+            {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+          </div>
+          {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
         </div>
       )}
     </div>
@@ -507,7 +558,19 @@ export const ProjectHeader = memo(function ProjectHeader({
   const { renderer } = useGpuix()
   const headerRef = useRef<PublicInstance | null>(null)
   const g = useGlass()
-  const renaming = useRenamingProject(project.id)
+  const renameRequested = useRenamingProject(project.id)
+  // The field stays open with the typed name while saving and after a failure,
+  // so it can be corrected or retried in place; success and Escape close it.
+  const rename = useInlineRename({
+    open: renameRequested,
+    identity: project.id,
+    current: () => project.name,
+    normalize: renamedProject,
+    save: (next) => renameProject(project.id, next),
+    onFailure: (e) => toastProblem(e, { action: 'rename the project', projectId: project.id }),
+    onOpenChange: (open) => { if (!open) stopProjectRename(project.id) },
+  })
+  const renaming = renameRequested || rename.open
   useSidebarRowLease(renaming)
   // A cut-off project name shows in full on hover or keyboard focus; a name that fits shows no
   // tooltip. Measured against a hidden full-width copy when the heading is hovered or focused,
@@ -530,21 +593,8 @@ export const ProjectHeader = memo(function ProjectHeader({
   const group = isGroupProject(project)
   const [fileOver, setFileOver] = useState(false)
   const fill = ink(t, fileOver ? 0.16 : active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
-  const [name, setName] = useState(project.name)
-  // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const finished = useRef(false)
-  useEffect(() => { if (renaming) { finished.current = false; setName(project.name) } }, [renaming])
-  const finishRename = (save: boolean) => {
-    if (finished.current) return
-    finished.current = true
-    stopProjectRename(project.id)
-    const next = save ? renamedProject(name, project.name) : null
-    if (next) {
-      renameProject(project.id, next).catch((e) => toastProblem(e, { action: 'rename the project', projectId: project.id }))
-    }
-  }
   const move = (offset: -1 | 1) => {
     const visible = getState()
       .projects.filter((p) => inCurrentSpace(p.id))
@@ -597,18 +647,20 @@ export const ProjectHeader = memo(function ProjectHeader({
         >
           <div style={markSlot}><ProjectMark project={project} open={open} /></div>
           <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
-            {renaming ? (
+            {rename.open ? (
               <input
                 autoFocus
-                value={name}
+                value={rename.draft}
+                readOnly={rename.saving}
                 aria-label={PROJECT_RENAME_COPY.field}
-                onChange={(e) => setName(e.value ?? '')}
-                onSubmit={() => finishRename(true)}
+                aria-invalid={rename.error ? true : undefined}
+                onChange={(e) => rename.change(e.value ?? '')}
+                onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); finishRename(true) }}
-                onKeyDown={(e) => { if (e.key === 'escape') finishRename(false) }}
+                onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
                 ref={ownerRef} testId={`rename-project-${project.id}`}
-                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : (
               <Tip
@@ -640,30 +692,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           </div>
           {!renaming && collapsedThreads && <CollapsedStatus threads={collapsedThreads} />}
         </div>
-        <div style={TRAILING}>
-          {!hasCoordinator && (
-            <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(project.id, 'coordinator')} testId={`create-coordinator-${project.id}`} />
-          )}
-          <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(project.id)} testId={`project-new-${project.id}`} />
-          <div
-            testId={`project-toggle-${project.id}`}
-            role="button"
-            tabIndex={0}
-            aria-expanded={open}
-            aria-label={open ? 'Collapse project' : 'Expand project'}
-            onClick={() => toggleProject(project.id)}
-            onKeyDown={(e) => {
-              const k = e.key?.toLowerCase()
-              if (k === 'enter' || k === 'space' || e.key === ' ') {
-                e.preventDefault?.()
-                toggleProject(project.id)
-              }
-            }}
-            style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-          >
-            <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
-          </div>
-        </div>
+        <ProjectActions id={project.id} hasCoordinator={hasCoordinator} open={open} hover={hover} />
       </div>
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="project-menu">
@@ -809,7 +838,14 @@ export const ThreadRow = memo(function ThreadRow({
   const menu = useContextMenu()
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const [renaming, setRenaming] = useState(false)
+  // Same keep-open-until-settled rename as the project row above.
+  const rename = useInlineRename({
+    identity: thread.id,
+    current: () => thread.title,
+    save: (next) => updateThread(thread.id, { title: next }),
+    onFailure: (e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }),
+  })
+  const renaming = rename.open
   const [tagging, setTagging] = useState(false)
   const [tagText, setTagText] = useState('')
   useSidebarRowLease(renaming || tagging)
@@ -819,7 +855,6 @@ export const ThreadRow = memo(function ThreadRow({
     const timer = setTimeout(() => prefetchThread(thread.id, (thread as StateThread).machineId), PREFETCH_HOVER_MS)
     return () => clearTimeout(timer)
   }, [hover, thread.id])
-  const [title, setTitle] = useState(thread.title)
   const remote = thread as StateThread
   const machines = useContext(SidebarMachines)
   const machineName = remote.machineId ? machines?.get(remote.machineId) : undefined
@@ -829,13 +864,13 @@ export const ThreadRow = memo(function ThreadRow({
   const startTagging = () => { setTagText(formatThreadTags(thread.tags)); setTagging(true) }
   const rowFocus = useRowFocus(kb, thread.id, {
     active: !renaming && !tagging,
-    rename: () => { setTitle(thread.title); setRenaming(true) },
+    rename: rename.begin,
     tags: startTagging,
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
   // F2 after re-clicking the open thread: focus is in the composer, so the
   // window shortcut opens this row's rename through the registry (#771).
-  useEffect(() => registerThreadRename(thread.id, () => { if (renaming || tagging) return false; setTitle(thread.title); setRenaming(true); return true }), [thread.id, thread.title, renaming, tagging])
+  useEffect(() => registerThreadRename(thread.id, () => { if (renaming || tagging) return false; rename.begin(); return true }), [thread.id, renaming, tagging, rename.begin])
   const activity = useNav((s) => s.activity[thread.id])
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
@@ -859,12 +894,6 @@ export const ThreadRow = memo(function ThreadRow({
     const next = parseThreadTags(tagText)
     if (formatThreadTags(next) !== formatThreadTags(thread.tags))
       void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
-  }
-  const commitRename = () => {
-    setRenaming(false)
-    const next = title.trim()
-    if (next && next !== thread.title) void updateThread(thread.id, { title: next }).catch((e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }))
-    else setTitle(thread.title)
   }
   return (
     <div style={{ position: 'relative', paddingTop: 2, ...INSET }}>
@@ -930,19 +959,16 @@ export const ThreadRow = memo(function ThreadRow({
             ) : renaming ? (
               <input
                 autoFocus
-                value={title}
-                onChange={(e) => setTitle(e.value ?? '')}
-                onSubmit={commitRename}
+                value={rename.draft}
+                readOnly={rename.saving}
+                aria-invalid={rename.error ? true : undefined}
+                onChange={(e) => rename.change(e.value ?? '')}
+                onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); commitRename() }}
-                onKeyDown={(e) => {
-                  if (e.key === 'escape') {
-                    setTitle(thread.title)
-                    setRenaming(false)
-                  }
-                }}
+                onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
                 ref={ownerRef} testId={`rename-${thread.id}`}
-                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : thread.coordinator_project_id ? (
               <>
@@ -1043,10 +1069,7 @@ export const ThreadRow = memo(function ThreadRow({
           unread={unread}
           settleAction={settleAction}
           onClose={menu.close}
-          onRename={() => {
-            setTitle(thread.title)
-            setRenaming(true)
-          }}
+          onRename={rename.begin}
           onTags={startTagging}
         />
       )}
@@ -1335,7 +1358,7 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
   )
 })
 
-/** The Settled group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
+/** The Older group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)
@@ -1352,7 +1375,7 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, 
           <Chevron open={open} size={12} color={muted(t, 0.65)} />
         </div>
         <Label color={muted(t, 0.58)} truncate>
-          Settled
+          Older
         </Label>
       </div>
     </div>

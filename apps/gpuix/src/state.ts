@@ -24,6 +24,7 @@ import { clearStartupIndex, disposeSyncing, forgetWarm, isCapable, learnCapable,
 import { createThreadPrefetch, keepsRunningInBackground, sessionsToDrop } from './transcript/warmPolicy.ts'
 import { createLinger } from '../../../packages/koko-client/src/threadWarmth.ts'
 import { applyThreadList, hasListCursor, moreParams, refreshParams, FIRST_LIST_SETTLED_LIMIT, type ThreadListState } from '../../../packages/koko-client/src/threadListCursor.ts'
+import { replayProjectPositions, replayThreadPositions, threadListChanged } from '../../../packages/koko-client/src/listReplay.ts'
 // App state: one daemon connection, the project and thread lists, and the open
 // thread's transcript. Transport and transcript folding come from the shared
 // `packages/koko-client` sources, the same ones desktop and mobile use.
@@ -504,7 +505,7 @@ export function resetClient() {
   if (previous) clearStartupIndex(previous)
   client = null
   machineHub().releasePrimary()
-  clearTimeout(retryTimer); refreshing = null; refreshAgain = false
+  clearTimeout(retryTimer); refreshing = null; refreshAgain = false; listReadConfirmed = null
   lastActivity = undefined
   previous?.close()
 }
@@ -565,6 +566,36 @@ export async function connect() {
 
 let refreshing: Promise<void> | null = null
 let refreshAgain = false
+/**
+ * Rows confirmed while a list read is in flight (`listReplay.ts`): their
+ * position replays over the read's snapshot instead of being put back, and
+ * the change schedules one follow-up read rather than joining this one.
+ * Callers note a row before putting it in the list, so the change is judged
+ * against the row on screen. Unset when no read is in flight.
+ */
+let listReadConfirmed: { threads: Map<string, Thread>; archived: Set<string>; projects: Map<string, Project> } | null = null
+export function noteConfirmedThread(thread: Thread) {
+  if (!listReadConfirmed || isChildThread(thread) || isInboundThread(thread)) return
+  if (thread.status === 'archived') return noteConfirmedArchive(thread.id)
+  const before = state.threads.find((t) => t.id === thread.id && !t.machineId)
+  if (!threadListChanged(before, thread)) return
+  listReadConfirmed.threads.set(thread.id, thread)
+  listReadConfirmed.archived.delete(thread.id)
+  refreshAgain = true
+}
+export function noteConfirmedArchive(threadId: ThreadId) {
+  if (!listReadConfirmed) return
+  listReadConfirmed.archived.add(threadId)
+  listReadConfirmed.threads.delete(threadId)
+  refreshAgain = true
+}
+export function noteConfirmedProject(project: Project, was?: Project) {
+  if (!listReadConfirmed) return
+  const before = was ?? state.projects.find((p) => p.id === project.id)
+  if (before && before.name === project.name && (before.space_id ?? null) === (project.space_id ?? null)) return
+  listReadConfirmed.projects.set(project.id, project)
+  refreshAgain = true
+}
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 const activityListeners = new Set<(activity: ThreadActivitySummary[]) => void>()
 let lastActivity: { owner: KokoClient; activity: ThreadActivitySummary[] } | undefined
@@ -599,6 +630,7 @@ export function refreshLists(): Promise<void> {
       if (!state.listsLoaded && client?.status === 'open') retryTimer = setTimeout(() => void refreshLists(), 3000)
     } finally {
       if (owner !== client) return
+      listReadConfirmed = null
       refreshing = null
       // A request that arrived while a failing load was in flight (say, from a
       // reconnect) still runs once the connection is open.
@@ -772,6 +804,8 @@ let listOwner: KokoClient | undefined
 async function loadLists() {
   if (!client) return
   const owner = client
+  const confirmed = { threads: new Map<string, Thread>(), archived: new Set<string>(), projects: new Map<string, Project>() }
+  listReadConfirmed = confirmed
   const initial = !state.listsLoaded
   const previous = listOwner === owner ? listState : undefined
   // The first read of a connection is bounded (active and pinned threads plus the newest 25 settled per project);
@@ -797,13 +831,16 @@ async function loadLists() {
   ]).catch(error => { settleStartupIndex(owner, null); throw error })
   if (owner !== client) return
   startupMark('lists-ready', { projects: p.projects.length, threads: t.threads.length })
-  listedThreads = t.threads
-    .filter((th) => !isChildThread(th) && !isInboundThread(th) && th.status !== 'archived')
-    .sort(byPinnedThenNewest)
+  listedThreads = replayThreadPositions(
+    t.threads.filter((th) => !isChildThread(th) && !isInboundThread(th) && th.status !== 'archived'),
+    confirmed.threads.values(),
+    confirmed.archived,
+  ).sort(byPinnedThenNewest)
+  const projects = replayProjectPositions(p.projects, confirmed.projects.values())
   originChildren.replace(t.threads)
   // The set learns this machine's lists first, so a project the user has here is not listed again for another machine's checkout.
-  machineHub().ingestPrimary(owner, p.projects, t.threads, t.activity)
-  const composed = composeLists(p.projects, listedThreads)
+  machineHub().ingestPrimary(owner, projects, replayThreadPositions(t.threads, confirmed.threads.values(), confirmed.archived), t.activity)
+  const composed = composeLists(projects, listedThreads)
   const omitted = listState?.omitted ?? {}
   set({ projects: composed.projects, threads: withNewChats(composed.threads), listsLoaded: true, ...(JSON.stringify(omitted) !== JSON.stringify(state.omitted) ? { omitted } : {}) })
   // At launch the restored threads and the sidebar go first; the rows on screen are fetched ahead once they had their turn.
@@ -813,12 +850,12 @@ async function loadLists() {
     // project on the first sidebar paint's critical path. Notifications may
     // arrive while this runs; a fresh explicit list read remains authoritative.
     void owner.call('projects.list', {}).then(result => {
-      if (owner !== client || !sameProjects(state.projects, p.projects)) return
+      if (owner !== client || !sameProjects(state.projects, projects)) return
       const changed = result.projects.length !== p.projects.length || result.projects.some((project, index) => {
         const before = p.projects[index]!
         return project.id !== before.id || project.updated_at !== before.updated_at || project.is_git !== before.is_git
       })
-      if (changed) { machineHub().ingestPrimary(owner, result.projects, t.threads, t.activity); set({ projects: composeLists(result.projects, state.threads.filter(th => !th.machineId)).projects }) }
+      if (changed) { const fresh = replayProjectPositions(result.projects, confirmed.projects.values()); machineHub().ingestPrimary(owner, fresh, t.threads, t.activity); set({ projects: composeLists(fresh, state.threads.filter(th => !th.machineId)).projects }) }
     }, () => {})
   }
   for (const [paneId, pane] of panes) if (pane.selectedId && !pane.open.loaded && !sessions.has(paneSessionKey(pane))) void selectPaneThread(paneId, pane.selectedId, false, pane.machineId).catch(error => console.error('[pane] Unable to load thread:', error))

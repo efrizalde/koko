@@ -6,6 +6,21 @@ import { toolDiff } from "../src/toolDiff.ts"
 import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
+
+test("transcript command chips show the PowerShell here-string receiver, not the opener or body", () => {
+  for (const [name, input, expected] of [
+    ["Bash", { command: "@'\r\nprint(42)\r\n'@ | python -" }, "python -"],
+    ["exec_command", { cmd: '@"\ninput\n"@|node' }, "node"],
+    ["shell", { actions: [{ type: "unknown", command: "@'\ndata\n'@ | python" }] }, "python"],
+    ["Bash", { command: "@'\nprivate data" }, "PowerShell here-string"],
+    ["Bash", { command: "@'" }, "PowerShell here-string"],
+    ["Bash", { command: "echo first\necho second" }, "echo first"],
+  ]) {
+    const tool = call(name, input)
+    assert.deepEqual(toolTarget(tool), { kind: "command", command: expected })
+    assert.equal(toolLine(tool).detail, expected)
+  }
+})
 const preview = (name, input, output) => toolDiff(toolLine(call(name, input)).kind, input, output)
 
 test("Claude prefers structured hunks, then falls back to Edit, MultiEdit and Write arguments", () => {
