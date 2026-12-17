@@ -51,6 +51,7 @@ expression: names
 - providers.accounts.remove
 - threads.target.get
 - threads.target.set
+- threads.target.lapse_armed
 - threads.permissions.apply
 - threads.switch_continue
 - harness_updates.list
@@ -131,6 +132,7 @@ expression: names
 - queue.remove
 - queue.move
 - queue.merge
+- queue.resume
 - queue.edit_lock
 - queue.edit_unlock
 - threads.pins.set

@@ -39,6 +39,23 @@ export interface FileBuffer {
 }
 
 const buffers = new Map<string, FileBuffer>()
+// Disk versions this buffer has moved past (a save landed, a checkout was adopted, a conflict was
+// settled). A read that started before that move can still land after it — the 2 s poll racing a
+// save is the usual shape — and its version names the old disk, so adopting it would revert the
+// saved text or raise a false conflict against it. Versions carry mtime, size, inode and ctime,
+// so a version the buffer left behind never names the disk again; a later external change always
+// arrives under a new version and is still adopted. Only the recent few matter: a stale read is
+// one already in flight.
+const supersededVersions = new Map<string, string[]>()
+const SUPERSEDED_KEPT = 16
+function noteSuperseded(key: string, version: string | null | undefined) {
+  if (!version) return
+  const kept = supersededVersions.get(key) ?? []
+  if (kept.includes(version)) return
+  kept.push(version)
+  if (kept.length > SUPERSEDED_KEPT) kept.splice(0, kept.length - SUPERSEDED_KEPT)
+  supersededVersions.set(key, kept)
+}
 const listeners = new Set<() => void>()
 let generation = 0
 const emit = () => { generation++; for (const listener of listeners) listener() }
@@ -120,6 +137,11 @@ export function openBuffer(root: FileRoot, path: string, file: FilesReadResult):
 function patch(key: string, next: Partial<FileBuffer>) {
   const buffer = buffers.get(key)
   if (!buffer) return
+  // Moving to a new disk version (or settling a conflict without taking its version, as an
+  // overwrite does) retires the version left behind, so a stale read of it is ignored.
+  if (next.version !== undefined && next.version !== buffer.version) noteSuperseded(key, buffer.version)
+  if (next.conflict === null && buffer.conflict && buffer.conflict.version !== (next.version ?? buffer.version)) noteSuperseded(key, buffer.conflict.version)
+  if (next.conflict && buffer.conflict && next.conflict.version !== buffer.conflict.version) noteSuperseded(key, buffer.conflict.version)
   const dirty = next.dirty ?? buffer.dirty
   Object.assign(buffer, next, { dirty })
   emit()
@@ -144,6 +166,9 @@ export function adoptRead(key: string, file: FilesReadResult): string | null {
   const buffer = buffers.get(key)
   if (!buffer || file.unchanged || file.binary || file.truncated) return null
   const version = file.version ?? null
+  // A read of a version the buffer already moved past started before that move (a poll racing
+  // our own save): it describes the old disk, never a new external change.
+  if (version && version !== buffer.version && supersededVersions.get(key)?.includes(version)) return null
   if (file.content === buffer.base) {
     if (version !== buffer.version || buffer.gone || (file.encoding ?? null) !== buffer.encoding) patch(key, { version, conflict: null, gone: false, encoding: file.encoding ?? null })
     return null

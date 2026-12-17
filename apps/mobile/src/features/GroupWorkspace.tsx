@@ -94,7 +94,7 @@ export function GroupWorkspace({
         <Row
           title="Use a worktree"
           detail="Keep this thread’s changes in a separate checkout."
-          icon="folder"
+          icon="arrow.triangle.branch"
           trailing={
             <Toggle
               accessibilityLabel="Use a worktree"

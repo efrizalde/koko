@@ -64,6 +64,21 @@ export function leaveNotice(buffer: LeaveBufferState, name: string): { title: st
 }
 
 /**
+ * The one primary action of a bulk close (the window-close dialog over several unsaved files):
+ * plain saves stay "Save", a file that changed on disk is only ever written by the distinct
+ * explicit "Overwrite" the dialog names, and a deleted file cannot be saved at all, so a bulk
+ * close holding only deleted files has no primary — Don't save / Cancel decide. One button,
+ * relabelled by what it will actually do, never a second notice stacked beside it.
+ */
+export function bulkSavePrimary(buffers: { conflict: unknown; gone?: boolean }[]): 'Save' | 'Overwrite' | 'Save and overwrite' | null {
+  const saveable = buffers.filter((buffer) => !buffer.gone)
+  if (!saveable.length) return null
+  const overwrites = saveable.filter((buffer) => buffer.conflict).length
+  if (!overwrites) return 'Save'
+  return overwrites === saveable.length ? 'Overwrite' : 'Save and overwrite'
+}
+
+/**
  * The thread-switch guard: called with the thread being left and a `proceed` that re-runs the switch.
  * Returning true means the switch is blocked or deferred (a dialog or a flush owns `proceed` now).
  */

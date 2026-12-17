@@ -2,13 +2,12 @@
 //!
 //! A person's archive (`threads.archive`) takes the thread and every finished
 //! delegated child below it, nested included, in one batch. A child that is
-//! pinned, in another project, still running or starting, waiting on an
-//! approval or a question, waiting for a usage limit to reset, queued, or
-//! never started stays active, and its whole subtree stays with it. Each
+//! pinned, snoozed, in another project, still running or starting, waiting
+//! on an approval or a question, waiting for a usage limit to reset, queued,
+//! or never started stays active, and its whole subtree stays with it. Each
 //! child that goes carries `archived_with` naming the thread the person
 //! archived, so restoring that thread brings back exactly that set: a child
 //! archived on its own, before or after, has no marker and stays archived.
-//! There is no thread snooze in Koko, so no snoozed case exists to keep.
 //!
 //! Cleanup archives (deleting a schedule's sessions, rolling back a run that
 //! never started, retention) are not this: they keep the stop-everything
@@ -106,9 +105,14 @@ impl Orchestrator {
     }
 
     /// Whether a child is not finished, so an archive leaves it (and its
-    /// subtree) active: running or starting, awaiting approval or input,
-    /// waiting on a usage limit, queued, or never started.
+    /// subtree) active: snoozed, running or starting, awaiting approval or
+    /// input, waiting on a usage limit, queued, or never started. A timed
+    /// snooze whose deadline has passed is finished business again, even
+    /// before the wake sweep clears it.
     fn archive_child_stays(&self, child: &Thread) -> Result<bool> {
+        if child.snoozed_indefinitely || child.snoozed_until.is_some_and(|until| until > chrono::Utc::now()) {
+            return Ok(true);
+        }
         if matches!(child.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
             return Ok(true);
         }

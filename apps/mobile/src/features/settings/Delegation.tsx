@@ -101,7 +101,7 @@ function DelegationBody() {
             <ListRow
               key={role}
               title={label}
-              leading={chip.kind !== "coordinator" && chip.provider ? <ProviderMark kind={chip.provider.kind} size={20} /> : "sparkles"}
+              leading={chip.kind !== "coordinator" && chip.provider ? <ProviderMark kind={chip.provider.kind} size={20} /> : "person.2"}
               value={chip.label}
               chevron
               onPress={() => router.push({ pathname: "/settings-role", params: { role } })}

@@ -157,14 +157,15 @@ impl Orchestrator {
             let mut notes = Vec::with_capacity(chunks.len());
             for chunk in &chunks {
                 notes.push(
-                    self.one_shot_title_path(thread, HelperTextFeature::ThreadRecaps, &recap_notes_prompt(chunk), clean_recap_text).await?,
+                    self.one_shot_title_path(thread, HelperTextFeature::ThreadRecaps, &recap_notes_prompt(chunk), None, clean_recap_text)
+                        .await?,
                 );
             }
             chunks = chunk_blocks(&notes, RECAP_CHUNK_CHARS);
         }
         let source = chunks.join("\n\n");
         let text =
-            self.one_shot_title_path(thread, HelperTextFeature::ThreadRecaps, &recap_final_prompt(&source), clean_recap_text).await?;
+            self.one_shot_title_path(thread, HelperTextFeature::ThreadRecaps, &recap_final_prompt(&source), None, clean_recap_text).await?;
         Ok(text.chars().take(RECAP_MAX_CHARS).collect())
     }
 

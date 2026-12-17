@@ -80,7 +80,7 @@ export function SubagentEndRow({ thread }: { thread: Thread }) {
       <Rule />
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flexShrink: 1 }}>
         {phase !== "stopped" && (
-          <Icon name={phase === "failed" ? "exclamationmark.circle" : "checkmark"} size={12} color={phase === "failed" ? colors.negative : colors.muted} />
+          <Icon name={phase === "failed" ? "exclamationmark.circle" : "checkmark.circle.fill"} size={12} color={phase === "failed" ? colors.negative : colors.muted} />
         )}
         <T variant="caption" tone={phase === "failed" ? "negative" : "muted"} numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
           {phase === "done" ? `Result returned to ${name}` : phase === "failed" ? `Failure reported to ${name}` : "Stopped"}

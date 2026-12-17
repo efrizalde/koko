@@ -7,11 +7,12 @@
 // bottom bar, enabled only when dirty. Past runs list outcome, reason and the thread each started.
 import { router, Stack, useFocusEffect, useLocalSearchParams, usePreventRemove } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { onlyFullAccess } from "../../../packages/koko-client/src/permissionModes";
+import { scheduleTemplate, type ScheduleTemplate } from "../../../packages/koko-client/src/scheduleTemplates";
 import { useProviders } from "../src/state/machineProviders";
-import { NETWORK_FEATURES, type PermissionMode, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from "../src/state/protocol";
+import { NETWORK_FEATURES, type PermissionMode, type ScheduleDraft, type ScheduleRun, type ScheduleSessionsOnDelete, type ScheduleTiming } from "../src/state/protocol";
 import { machineHub, problemFor, useApp, useMachineView } from "../src/state/runtime";
 import {
   approveSchedule,
@@ -31,6 +32,7 @@ import {
   type ScheduleMachine,
 } from "../src/state/schedules";
 import {
+  applyTemplate,
   approvalHash,
   choiceOf,
   daysOf,
@@ -61,6 +63,7 @@ import {
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
 import { clockLabel, runHistoryLine, timingLine, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
@@ -82,7 +85,7 @@ const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 const ALL_PERMISSIONS: PermissionMode[] = ["supervised", "accept-edits", "auto", "full-access"];
 
 export default function ScheduleEditScreen() {
-  const { id, holder } = useLocalSearchParams<{ id?: string; holder?: string }>();
+  const { id, holder, template: templateId } = useLocalSearchParams<{ id?: string; holder?: string; template?: string }>();
   const view = useMachineView();
   const list = useScheduleList();
   const machines = useMemo(() => scheduleMachines(), [view]);
@@ -126,10 +129,12 @@ export default function ScheduleEditScreen() {
       </View>
     );
   }
+  const template = schedule ? undefined : scheduleTemplate(templateId);
   return (
     <EditorForm
-      key={schedule ? `${schedule.holder}/${schedule.id}` : "new"}
+      key={schedule ? `${schedule.holder}/${schedule.id}` : `new-${template?.id ?? "blank"}`}
       schedule={schedule ?? null}
+      template={template}
       machines={machines}
       zones={list.zones}
       projects={projects}
@@ -139,11 +144,14 @@ export default function ScheduleEditScreen() {
 
 function EditorForm({
   schedule,
+  template,
   machines,
   zones,
   projects,
 }: {
   schedule: ListedSchedule | null;
+  /** A starter template prefilled unsaved (#301); the baseline stays blank, so it saves as-is. */
+  template?: ScheduleTemplate;
   machines: ScheduleMachine[];
   zones: Record<string, string>;
   projects: EditorProject[];
@@ -174,8 +182,9 @@ function EditorForm({
       timeZone: "",
     });
   };
-  const [draft, setDraft] = useState<ScheduleDraft>(initial);
-  const [baseline, setBaseline] = useState<ScheduleDraft>(() => draft);
+  const [draft, setDraft] = useState<ScheduleDraft>(() => (template ? applyTemplate(initial(), template) : initial()));
+  // The baseline is the blank (or saved) draft, never the template prefill: a template starts dirty.
+  const [baseline, setBaseline] = useState<ScheduleDraft>(initial);
   const [choice, setChoice] = useState<TimingChoice>(() => choiceOf(draft.timing));
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState("");
@@ -446,23 +455,31 @@ function EditorForm({
     }
   };
 
+  // Deleting asks what happens to the sessions this schedule created (#301), keep first as the
+  // default. Only those threads are archived or deleted; a machine holding some that cannot be
+  // reached refuses, the schedule stays, and the error below says so for another choice.
   const confirmDelete = () => {
     if (!schedule) return;
+    const remove = (sessions: ScheduleSessionsOnDelete) =>
+      void act("delete the schedule", "delete", async () => {
+        const result = await deleteSchedule(schedule, sessions);
+        const done =
+          sessions === "archive" && result.archived
+            ? `, ${result.archived} session${result.archived === 1 ? "" : "s"} archived`
+            : sessions === "delete" && result.deleted
+              ? `, ${result.deleted} session${result.deleted === 1 ? "" : "s"} deleted`
+              : "";
+        showToast(`Schedule deleted${done}`);
+        leave();
+      });
     Alert.alert(
       `Delete “${schedule.name}”?`,
-      "It will not run again. Threads its runs started stay, with everything in them.",
+      "It will not run again. Choose what happens to the threads its runs started; only those threads are touched, and deleting them cannot be undone.",
       [
         { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: () =>
-            void act("delete the schedule", "delete", async () => {
-              await deleteSchedule(schedule);
-              showToast("Schedule deleted");
-              leave();
-            }),
-        },
+        { text: "Keep its sessions", onPress: () => remove("keep") },
+        { text: "Archive its sessions", onPress: () => remove("archive") },
+        { text: "Delete its sessions", style: "destructive", onPress: () => remove("delete") },
       ],
     );
   };
@@ -697,7 +714,7 @@ function EditorForm({
             />
             <ListRow
               title="Agent"
-              leading="sparkle"
+              leading="person.2"
               value={agentValue}
               disabled={readOnly}
               valueMenu={
@@ -915,7 +932,7 @@ function EditorForm({
                       run.outcome === "failed" ? (
                         <Icon name="exclamationmark.circle" size={20} color={colors.negative} />
                       ) : run.outcome === "succeeded" || run.outcome === "started" ? (
-                        <Icon name="checkmark.circle" size={20} color={colors.positive} />
+                        <Icon name="checkmark.circle.fill" size={20} color={colors.positive} />
                       ) : (
                         <Icon name="clock" size={20} color={colors.muted} />
                       )

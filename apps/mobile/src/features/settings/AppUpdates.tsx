@@ -71,12 +71,12 @@ export function AppUpdatesSettings() {
       {Updates.isEnabled ? (
         <View style={{ marginTop: space.xl }}>
           {isUpdatePending ? (
-            <Button role="prominent" icon="arrow.clockwise" onPress={restart}>
+            <Button role="prominent" icon="square.and.arrow.down" onPress={restart}>
               Restart to update
             </Button>
           ) : (
             <Button
-              icon="arrow.clockwise"
+              icon="square.and.arrow.down"
               busy={busy || isChecking || isDownloading}
               onPress={() => void check()}
             >

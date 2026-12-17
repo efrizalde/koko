@@ -102,6 +102,10 @@ pub mod features {
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const QUEUE_EDIT_LOCK_V1: &str = "queue.edit_lock.v1";
+    /// `queue.resume` and `queue.list`'s `holds`: queued follow-ups pause
+    /// after a stopped, failed, or usage-limited turn until resumed.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const QUEUE_HOLD_V1: &str = "queue.hold.v1";
     /// `terminals.visibility`: per-connection visibility votes; the daemon
     /// pauses terminal polling only while every open connection is hidden.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

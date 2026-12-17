@@ -20,6 +20,7 @@ import {
   isRemoteImage,
   localImagePath,
   splitImages,
+  streamingTail,
   tableCells,
   tableColumnWidths,
   type MarkdownImage,
@@ -348,7 +349,7 @@ export const Code = memo(function Code({
         </T>
         {runText && threadId ? (
           <IconButton
-            name="terminal"
+            name="play.fill"
             label="Run in terminal"
             disabled={running}
             onPress={run}
@@ -436,7 +437,7 @@ type MarkdownProps = {
   text: string;
   /** A message in a conversation: references read their title and notice deletions. */
   chat?: boolean;
-  /** False while the reply still streams: the last paragraph may still grow, so its table offers no copy yet. */
+  /** False while the reply still streams: its unfinished trailing line is held as plain text (#206) and its table offers no copy yet. */
   settled?: boolean;
 };
 
@@ -497,11 +498,16 @@ function MarkdownBody({
   resolveWiki,
 }: MarkdownProps & { resolveWiki: ((target: string) => string | null) | null }) {
   const mathOn = useMathEnabled();
+  // While the reply streams, its unfinished trailing line waits as plain text
+  // below the rich rendering (#206): completed blocks keep their layout, and
+  // the held line swaps in once when its newline lands. No badge or chrome
+  // marks it; the text itself is the progress.
+  const tail = streamingTail(text, settled);
   // Display formulas split out first (#75), before paragraphs, so a formula
   // spanning blank lines stays one block; off, the text reads exactly as before.
   const segments = useMemo(
-    () => (mathOn && hasMath(text) ? splitMath(text) : [{ kind: "markdown" as const, text }]),
-    [text, mathOn],
+    () => (mathOn && hasMath(tail.rich) ? splitMath(tail.rich) : [{ kind: "markdown" as const, text: tail.rich }]),
+    [tail.rich, mathOn],
   );
   const renderMarkdown = (source: string, keyPrefix: string, settledHere: boolean) => {
     const sections = source.split(/(```[\s\S]*?(?:```|$))/g);
@@ -565,6 +571,11 @@ function MarkdownBody({
           segment.kind === "math"
             ? [<MathBlock key={`math:${i}`} tex={segment.tex} source={segment.source} />]
             : renderMarkdown(segment.text, `md:${i}`, settled || i < segments.length - 1),
+        )}
+        {!!tail.held && (
+          <T key="held" variant="prose" selectable>
+            {tail.held}
+          </T>
         )}
       </View>
     </ChatRefs>

@@ -119,7 +119,7 @@ function SystemBody() {
       {update && update.status !== "unsupported" && (update.status !== "available" || canAdmin) ? (
         <View style={{ marginTop: space.lg }}>
           <Button
-            icon="arrow.clockwise"
+            icon="square.and.arrow.down"
             busy={busy || ["checking", "updating", "restarting"].includes(update.status)}
             onPress={daemonAction}
           >

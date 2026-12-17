@@ -138,7 +138,7 @@ function Cell({ cell }: { cell: SkillMachineCell }) {
   const t = useTheme()
   const c = useControls()
   const has = cell.state === 'same' || cell.state === 'different'
-  const words = cell.pending ? 'A copy is on its way' : CELL_WORDS[cell.state]
+  const words = cell.pending ? 'A copy is on its way' : cell.occupied.length && !cell.copies.length ? 'Has a folder with this name' : CELL_WORDS[cell.state]
   return <Tip label={`${cell.machine.name} · ${words}`}>
     <div aria-label={`${cell.machine.name}: ${words}`} style={{ display: 'flex', position: 'relative', width: 22, height: 22, alignItems: 'center', justifyContent: 'center' }}>
       <div style={{ display: 'flex', opacity: has ? 1 : 0.28 }}><MachineBadge glyph={glyphOfMachine(cell.machine.id)} size={18} /></div>
