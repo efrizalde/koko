@@ -113,7 +113,8 @@ import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
-import { clearNativeSelection, readClipboardText } from './platform/os.ts'
+import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
+import { restorePastedLinks } from './composer/pasteRich.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
@@ -1409,6 +1410,23 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   }
   const pasteAttachmentsRef = useRef(pasteAttachments)
   pasteAttachmentsRef.current = pasteAttachments
+  /** The text half of a paste: both clipboard flavors are read, and links the plain text shows come back as
+   * Markdown when the HTML flavor agrees with it (`composer/pasteRich.ts`); otherwise the plain text lands as
+   * it always did. The insert goes through `edit`, so the secret scan, large-paste handling, and thread-link
+   * chips in `onChange` run exactly as for a native paste. */
+  const pasteText = (at: { start: number; end: number }) => {
+    const before = textNow.current
+    pastePending.current = true
+    void readClipboardPaste().then(({ text, html }) => {
+      const insert = restorePastedLinks(text, html) ?? text
+      if (!insert) { pastePending.current = false; return }
+      // Typing while the clipboard was read moves the target: land at the caret as it stands now.
+      const target = textNow.current === before ? at : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
+      if (!edit(target.start, target.end, insert)) pastePending.current = false
+    }, (error) => { pastePending.current = false; setError(problemLine(error, { action: 'paste' })) })
+  }
+  const pasteTextRef = useRef(pasteText)
+  pasteTextRef.current = pasteText
 
   // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
   // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
@@ -1461,13 +1479,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     // through `edit`, so the secret scan and large-paste handling in `onChange` run exactly as for a focused paste.
     focusEditor()
     if (pasteAttachmentsRef.current()) return true
-    pastePending.current = true
-    void readClipboardText().then((text) => {
-      if (!text) { pastePending.current = false; return }
-      const sel = tokenEditor.current?.selection()
-      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
-      if (!edit(at.start, at.end, text)) pastePending.current = false
-    }, () => { pastePending.current = false })
+    const sel = tokenEditor.current?.selection()
+    pasteTextRef.current(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
     return true
   }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
 
@@ -2194,6 +2207,15 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
                 // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
                 if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
                   if (pasteAttachments()) { e.preventDefault(); return }
+                  // An ordinary paste reads both clipboard flavors so links come back as Markdown
+                  // (`composer/pasteRich.ts`); with Shift it stays the native plain-text paste, as in the
+                  // rich editor, and an IME composition keeps the native path too.
+                  if (!e.modifiers?.shift && !tokenEditor.current?.selection().composing) {
+                    e.preventDefault()
+                    const sel = tokenEditor.current?.selection()
+                    pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+                    return
+                  }
                   pastePending.current = true
                 }
                 // Native navigation is applied after the key notification.

@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import type { Pointer } from 'bun:ffi'
 import { MissingToolError, readClipboardText, setWindowsClipboardForTests, writeClipboardText, writeClipboardTextSync, type OsContext } from './os.ts'
-import { WinClipboardError, readText, windowsClipboard, writeText, type WinClipboardCalls } from './winClipboard.ts'
+import { WinClipboardError, readHtml, readText, windowsClipboard, writeText, type WinClipboardCalls } from './winClipboard.ts'
 
 const win: OsContext = { platform: 'win32', env: { PATH: '' }, home: 'C:\\Users\\ada' }
 const mac: OsContext = { platform: 'darwin', env: { PATH: '' }, home: '/Users/ada' }
@@ -87,6 +87,22 @@ test('read stops at the first NUL and returns empty text when the clipboard hold
   padded.set(fake.blocks.get(handle)!)
   fake.blocks.set(handle, padded)
   expect(readText(fake.calls)).toBe('abc')
+})
+
+test('the HTML flavor reads through its registered format, and absence is null', () => {
+  const fake = fakeClipboard()
+  const payload = 'Version:0.9\r\n<p>ü link</p>\0'
+  fake.blocks.set(8192, new Uint8Array(Buffer.from(payload, 'utf8')))
+  const calls: WinClipboardCalls = {
+    ...fake.calls,
+    registerHtmlFormat: () => 49321,
+    isFormatAvailable: (format) => format === 49321,
+    getData: () => 8192 as Pointer,
+  }
+  expect(readHtml(calls)).toBe('Version:0.9\r\n<p>ü link</p>')
+  expect(fake.isOpen()).toBe(false)
+  expect(readHtml({ ...calls, isFormatAvailable: () => false })).toBeNull()
+  expect(readHtml(fake.calls)).toBeNull()
 })
 
 test('os.ts copies and pastes through the Win32 clipboard on Windows, with no command run', async () => {
