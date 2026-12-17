@@ -9,7 +9,7 @@ import { launchFixture } from './harness.ts'
 
 const out = process.env.QCARD_OUT ?? '/Users/mymac/projects/ade/.koko-artifacts/ade-69-71/qcard-build'
 const themes = (process.env.QCARD_THEMES ?? 'dark,light,glass').split(',')
-const modes = process.argv.slice(2).length ? process.argv.slice(2) : ['arrival', 'a-preview', 'a-markdown', 'a-free', 'b-narrow', 'b-clamp', 'b-markdown', 'free-text', 'free-only', 'attach', 'multi', 'middle', 'deadline']
+const modes = process.argv.slice(2).length ? process.argv.slice(2) : ['arrival', 'a-preview', 'a-markdown', 'a-free', 'b-narrow', 'b-clamp', 'b-markdown', 'free-text', 'free-only', 'attach', 'multi', 'middle', 'long-steps', 'deadline']
 mkdirSync(out, { recursive: true })
 for (const theme of themes) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-qcard-'))
@@ -74,6 +74,23 @@ for (const theme of themes) {
         await card().press('enter'); await settle(); await card().press('down'); await settle()
         const text = await painted()
         assert.ok(text.includes('Density') && text.includes('2 of 3') && text.includes('Back') && text.includes('Next'), 'the middle step: header word, 2 of 3, Back, Next')
+      }
+      if (mode === 'long-steps') {
+        // Scroll the first body well down, answer, and the second question must open at its first line.
+        const bodyOffset = async () => (await app.call('getScrollOffset', { elementId: (await app.getByTestId('question-body').element()).id })).offset as [number, number] | null
+        const at = await app.getByTestId('question-body').center()
+        await app.mouse.wheel(at, 0, -900); await settle(500)
+        const scrolled = await bodyOffset()
+        assert.ok(scrolled && Math.abs(scrolled[1]) > 100, `the first body scrolled (offset ${JSON.stringify(scrolled)})`)
+        await shot('long-steps-scrolled')
+        await card().press('enter'); await settle(500)
+        assert.ok((await painted()).includes('Rollout') && (await painted()).includes('2 of 2'), 'the second question is showing')
+        assert.deepEqual(await bodyOffset(), [0, 0], 'the second question opens at the top of its body')
+        await shot('long-steps-second')
+        // Going back reopens the first question at its top too, not where it was left scrolled.
+        await app.getByTestId('question-back').click(); await settle(500)
+        assert.ok((await painted()).includes('Migration') && (await painted()).includes('1 of 2'), 'back on the first question')
+        assert.deepEqual(await bodyOffset(), [0, 0], 'the first question reopens at the top of its body')
       }
       if (mode === 'deadline') assert.ok((await painted()).includes('Wait for me'), 'Wait for me sits on the hint line')
       await shot(mode)

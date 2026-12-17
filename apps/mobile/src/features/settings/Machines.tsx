@@ -25,6 +25,8 @@ import {
   memberParity,
   networkStatus,
   olderMembers,
+  deleteDeviceTokens,
+  restoreDeviceTokens,
   revokeDeviceTokens,
   setFollowUpdates,
   setNetworkEnabled,
@@ -140,12 +142,29 @@ export function MachinesSettings() {
       { text: MACHINES_COPY.cancelSend, style: "destructive", onPress: () => run(async () => { await cancelOutboxItem(entry.holder, entry.id); await reloadOutbox(); }) },
     ]);
   };
+  const markGroup = (group: DeviceGroup, revoked: boolean) =>
+    setDevices((list) =>
+      list.map((item) =>
+        item === group
+          ? { ...item, revoked, tokens: item.tokens.map((t) => ({ ...t, token: { ...t.token, revoked } })) }
+          : item,
+      ),
+    );
   const revokeGroup = (group: DeviceGroup) =>
     confirm({
       title: `Revoke “${group.label}”?`,
       message: "This device loses access to these machines until it pairs again.",
       confirm: "Revoke access",
-      onConfirm: () => run(async () => { await revokeDeviceTokens(group.tokens); setDevices((list) => list.filter((item) => item !== group)); }),
+      onConfirm: () => run(async () => { await revokeDeviceTokens(group.tokens); markGroup(group, true); }),
+    });
+  const restoreGroup = (group: DeviceGroup) =>
+    run(async () => { await restoreDeviceTokens(group.tokens); markGroup(group, false); });
+  const deleteGroup = (group: DeviceGroup) =>
+    confirm({
+      title: `Delete “${group.label}”?`,
+      message: "This revoked device is removed from the list for good.",
+      confirm: "Delete device",
+      onConfirm: () => run(async () => { await deleteDeviceTokens(group.tokens); setDevices((list) => list.filter((item) => item !== group)); }),
     });
 
   return (
@@ -365,7 +384,7 @@ export function MachinesSettings() {
         <ListRow title="Pair another computer" subtitle="With a pairing code, QR code or access token" leading="qrcode.viewfinder" chevron onPress={() => router.push("/connect")} />
       </Section>
       {gated && devices.length ? (
-        <Section title={MACHINES_COPY.devices} footer="Swipe or touch and hold a device to revoke it on every machine it reaches.">
+        <Section title={MACHINES_COPY.devices} footer="Swipe or touch and hold a device to revoke, restore or delete it on every machine it reaches.">
           {devices.map((group) => (
             <ListRow
               key={group.label}
@@ -373,8 +392,22 @@ export function MachinesSettings() {
               subtitle={deviceSubtitle(group)}
               subtitleLines={2}
               leading="lock.shield"
-              menu={[{ title: "Revoke access", icon: "trash", destructive: true, onPress: () => revokeGroup(group) }]}
-              swipe={{ trailing: [{ title: "Revoke", icon: "trash", tone: "negative", onPress: () => revokeGroup(group) }] }}
+              menu={
+                group.revoked
+                  ? [
+                      { title: "Restore access", icon: "arrow.uturn.backward", onPress: () => restoreGroup(group) },
+                      { title: "Delete device", icon: "trash", destructive: true, onPress: () => deleteGroup(group) },
+                    ]
+                  : [{ title: "Revoke access", icon: "trash", destructive: true, onPress: () => revokeGroup(group) }]
+              }
+              swipe={{
+                trailing: group.revoked
+                  ? [
+                      { title: "Restore", icon: "arrow.uturn.backward", tone: "accent" as const, onPress: () => restoreGroup(group) },
+                      { title: "Delete", icon: "trash", tone: "negative" as const, onPress: () => deleteGroup(group) },
+                    ]
+                  : [{ title: "Revoke", icon: "trash", tone: "negative" as const, onPress: () => revokeGroup(group) }],
+              }}
             />
           ))}
         </Section>

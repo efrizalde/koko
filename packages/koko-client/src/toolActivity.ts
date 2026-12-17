@@ -124,8 +124,18 @@ function asRecord(value: unknown): JsonRecord | null {
   }
 }
 
+function commandLabel(value: string): string | undefined {
+  const first = value.split("\n", 1)[0]?.trim()
+  if (first !== "@'" && first !== '@"') return first || undefined
+  const delimiter = first[1] + "@"
+  const closing = value.split("\n").find((line) => line.startsWith(delimiter))
+  const tail = closing?.slice(2).trimStart()
+  return (tail?.startsWith("|") && tail.slice(1).trim()) || "PowerShell here-string"
+}
+
 function directString(record: JsonRecord, key: string): string | undefined {
   const value = record[key]
+  if (typeof value === "string" && (key === "command" || key === "cmd")) return commandLabel(value)
   if (typeof value === "string")
     return value.split("\n")[0]?.trim() || undefined
   if (Array.isArray(value) && value.every((part) => typeof part === "string"))

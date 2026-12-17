@@ -140,7 +140,9 @@ onThreadEvent((event) => {
     case "turn_completed": {
       if (event.stop_reason !== "completed" || event.quiet || isThreadOpen(event.thread_id)) return;
       const thread = getState().threads.find((t) => t.id === event.thread_id);
-      if (!thread || thread.parent_thread_id || state.automaticUnread[event.thread_id]) return;
+      // A late turn end after archiving changes nothing: no unread dot
+      // brings the thread back into the activity lists.
+      if (!thread || thread.status === "archived" || thread.parent_thread_id || state.automaticUnread[event.thread_id]) return;
       publish({ automaticUnread: { ...state.automaticUnread, [event.thread_id]: true } });
       return;
     }
@@ -148,13 +150,23 @@ onThreadEvent((event) => {
     case "thread_updated":
       if (isChildThread(event.thread)) upsertChild(event.thread);
       return;
-    case "thread_archived":
+    case "thread_archived": {
+      // Its needs-attention state clears at once, before the next activity
+      // re-read; an unread dot it already had stays until it is read.
+      const patch: Partial<ListState> = {};
       if (state.children[event.thread_id]) {
         const children = { ...state.children };
         delete children[event.thread_id];
-        publish({ children });
+        patch.children = children;
       }
+      if (state.pending[event.thread_id]) {
+        const pending = { ...state.pending };
+        delete pending[event.thread_id];
+        patch.pending = pending;
+      }
+      if (Object.keys(patch).length) publish(patch);
       return;
+    }
     case "runtime_task_started":
       if (event.task.kind === "agent") void loadChildren(event.thread_id);
       return;

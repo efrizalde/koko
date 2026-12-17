@@ -2829,6 +2829,40 @@ impl ApprovalRequest {
             _ => decision.clone(),
         }
     }
+
+    /// The request as it may be stored, broadcast or shown on any surface.
+    /// Credential values in the tool input, the summary, the suggestions and
+    /// the questions are replaced by [`REDACTED_SECRET`]; names, structure
+    /// and the rest of a command stay readable, so the person can still see
+    /// what they are approving. Only the live delivery to the waiting tool
+    /// or provider uses the original input, which the daemon never needs
+    /// from this copy: it answers by id.
+    pub fn redacted_detail(&self) -> Self {
+        let mut out = self.clone();
+        out.summary = redact_approval_text(&out.summary);
+        out.input = redact_approval_value(&out.input, false);
+        out.suggestions = out.suggestions.iter().map(|value| redact_approval_value(value, false)).collect();
+        for question in &mut out.questions {
+            question.id = redact_approval_text(&question.id);
+            question.question = redact_approval_text(&question.question);
+            if let Some(header) = &mut question.header {
+                *header = redact_approval_text(header);
+            }
+            for option in &mut question.options {
+                option.label = redact_approval_text(&option.label);
+                if let Some(description) = &mut option.description {
+                    *description = redact_approval_text(description);
+                }
+                if let Some(preview) = &mut option.preview {
+                    *preview = redact_approval_text(preview);
+                }
+                if let Some(value) = &mut option.value {
+                    *value = redact_approval_text(value);
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Words of a field name: camelCase, snake_case, kebab-case, and spaces all split.
@@ -2924,6 +2958,385 @@ fn redact_form_content(schema: &Value, content: &mut serde_json::Map<String, Val
             }
             None if name_signals_secret(key) => *value = Value::String(REDACTED_SECRET.into()),
             None => {}
+        }
+    }
+}
+
+/// Whether a key names a credential value: the secret words above, plus the
+/// header and session names tool input carries (`Authorization`, `Cookie`,
+/// `session_key`, `signing_key`). A bare `key` does not count: `env_key`
+/// holds a variable's name, not its value.
+fn credential_key(name: &str) -> bool {
+    if name_signals_secret(name) {
+        return true;
+    }
+    let words = secret_name_words(name);
+    if words
+        .iter()
+        .any(|word| matches!(word.as_str(), "authorization" | "authentication" | "cookie" | "cookies" | "bearer" | "pwd" | "auth"))
+    {
+        return true;
+    }
+    if ["session", "signing", "encryption", "secret"].iter().any(|first| words.windows(2).any(|pair| pair[0] == *first && pair[1] == "key"))
+    {
+        return true;
+    }
+    let joined = words.concat();
+    matches!(
+        joined.as_str(),
+        "setcookie"
+            | "authtoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "sessionkey"
+            | "signingkey"
+            | "encryptionkey"
+            | "clientsecret"
+            | "secretkey"
+    )
+}
+
+/// An `env`/`environment` object: variable names are kept, every value is
+/// replaced, whatever the variable is called.
+fn env_container(name: &str) -> bool {
+    matches!(secret_name_words(name).concat().as_str(), "env" | "environment" | "envvars" | "environmentvariables")
+}
+
+/// A `SCREAMING_SNAKE` name, the environment-variable shape.
+fn env_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// One tool-input value with credential values replaced. `sensitive` means
+/// the value sits under a credential-named key whose shape is a schema or a
+/// container: descriptive fields (`type`, `title`) stay, while the fields
+/// that carry a value (`default`, `example`, `const`, `enum`, `value`) go.
+fn redact_approval_value(value: &Value, sensitive: bool) -> Value {
+    match value {
+        Value::String(text) => Value::String(if sensitive { REDACTED_SECRET.into() } else { redact_approval_text(text) }),
+        Value::Number(_) | Value::Bool(_) | Value::Null => {
+            if sensitive && !value.is_boolean() && !value.is_null() {
+                Value::String(REDACTED_SECRET.into())
+            } else {
+                value.clone()
+            }
+        }
+        Value::Array(items) => {
+            // An environment tuple: ["NAME", value]. The name stays.
+            if items.len() == 2
+                && let Some(name) = items[0].as_str()
+                && (env_name(name) || credential_key(name))
+            {
+                return Value::Array(vec![items[0].clone(), Value::String(REDACTED_SECRET.into())]);
+            }
+            let mut out = Vec::with_capacity(items.len());
+            let mut redact_next = false;
+            for item in items {
+                if redact_next {
+                    out.push(Value::String(REDACTED_SECRET.into()));
+                    redact_next = false;
+                    continue;
+                }
+                // An argv flag that takes a credential as the next word:
+                // ["--api-key", value]. The flag stays readable.
+                if let Some(flag) = item.as_str()
+                    && flag.starts_with('-')
+                    && credential_key(flag.trim_start_matches('-'))
+                {
+                    redact_next = true;
+                }
+                out.push(redact_approval_value(item, sensitive));
+            }
+            Value::Array(out)
+        }
+        Value::Object(object) => {
+            // A {name|key, value} pair naming a credential or an environment
+            // variable: keep the name, replace the value.
+            let pair_name = ["name", "key"].iter().find_map(|field| object.get(*field).and_then(Value::as_str));
+            let pair_sensitive = pair_name.is_some_and(|name| env_name(name) || credential_key(name));
+            let mut out = serde_json::Map::with_capacity(object.len());
+            for (key, value) in object {
+                let cleaned = if pair_sensitive && key == "value" {
+                    Value::String(REDACTED_SECRET.into())
+                } else if env_container(key) {
+                    match value {
+                        Value::Object(vars) => {
+                            Value::Object(vars.keys().map(|name| (name.clone(), Value::String(REDACTED_SECRET.into()))).collect())
+                        }
+                        other => redact_approval_value(other, sensitive),
+                    }
+                } else if sensitive && matches!(key.as_str(), "default" | "example" | "const" | "enum" | "value") {
+                    redact_approval_value(value, true)
+                } else if credential_key(key) {
+                    match value {
+                        // A schema or container under a credential name keeps
+                        // its shape; only its value-carrying fields go.
+                        Value::Object(_) | Value::Array(_) => redact_approval_value(value, true),
+                        // A flag or a count is not a credential: `secret: true`
+                        // marks a masked prompt, `token_count` is a size.
+                        Value::Bool(_) | Value::Null => value.clone(),
+                        Value::Number(_)
+                            if !matches!(
+                                secret_name_words(key).concat().as_str(),
+                                "password" | "passwd" | "pwd" | "pin" | "passphrase"
+                            ) =>
+                        {
+                            value.clone()
+                        }
+                        _ => Value::String(REDACTED_SECRET.into()),
+                    }
+                } else {
+                    redact_approval_value(value, sensitive && matches!(key.as_str(), "properties" | "items"))
+                };
+                out.insert(key.clone(), cleaned);
+            }
+            Value::Object(out)
+        }
+    }
+}
+
+/// Free text (a command, a summary, a diff, a question) with credential
+/// values replaced and everything else left as written: no truncation, so
+/// what is being approved stays readable.
+fn redact_approval_text(text: &str) -> String {
+    let out = redact_private_keys(text);
+    let out = redact_url_credentials(&out);
+    let out = redact_bearer_values(&out);
+    let out = redact_assignments(&out);
+    redact_known_tokens(&out)
+}
+
+fn redact_private_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(start) = rest.find("-----BEGIN") else {
+            out.push_str(rest);
+            return out;
+        };
+        let Some(header_end) = rest[start..].find("PRIVATE KEY-----") else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(REDACTED_SECRET);
+        let after_header = start + header_end + "PRIVATE KEY-----".len();
+        rest = match rest[after_header..].find("-----END") {
+            Some(end) => match rest[after_header + end..].find("-----") {
+                Some(close) => &rest[after_header + end + close + 5..],
+                None => "",
+            },
+            None => "",
+        };
+    }
+}
+
+/// `scheme://user:password@host` and `scheme://token@host`: the userinfo
+/// goes, the host and path stay. Query values are assignments and are
+/// handled there (`?token=...`).
+fn redact_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(scheme_end) = rest.find("://") else {
+            out.push_str(rest);
+            return out;
+        };
+        let authority_start = scheme_end + 3;
+        let authority = &rest[authority_start..];
+        let authority_len = authority.find(['/', '?', '#', ' ', '\t', '\n', '"', '\'', '<', '>', ')', ']']).unwrap_or(authority.len());
+        let authority = &authority[..authority_len];
+        match authority.rfind('@') {
+            Some(at) if at > 0 => {
+                out.push_str(&rest[..authority_start]);
+                out.push_str(REDACTED_SECRET);
+                rest = &rest[authority_start + at..];
+            }
+            _ => {
+                out.push_str(&rest[..authority_start]);
+                rest = &rest[authority_start..];
+            }
+        }
+    }
+}
+
+/// `Bearer <value>` / `Basic <value>`: the scheme stays, the value goes.
+/// A short plain word after the scheme is prose, not a credential.
+fn redact_bearer_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let found = ["bearer ", "basic "].iter().filter_map(|word| lower.find(word).map(|at| (at, word.len()))).min_by_key(|(at, _)| *at);
+        let Some((at, word_len)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        let value_start = at + word_len;
+        let value = &rest[value_start..];
+        let value_len = value
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '/' | '=' | '-'))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let candidate = &value[..value_len];
+        let credential_shaped = value_len >= 8
+            || (value_len >= 4 && candidate.chars().any(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '+' | '/' | '=')));
+        out.push_str(&rest[..value_start]);
+        if credential_shaped {
+            out.push_str(REDACTED_SECRET);
+            rest = &rest[value_start + value_len..];
+        } else {
+            rest = &rest[value_start..];
+        }
+    }
+}
+
+/// `NAME=value`, `name: value`, `"name": "value"` and `--flag value`
+/// assignments whose name marks a credential. The name and the shape stay;
+/// only the value goes. A `Cookie:` header's whole value goes, pairs and
+/// all, to the end of its line or quote.
+fn redact_assignments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let boundary = index == 0 || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+        // Optional leading dashes (a flag) or a quote (a JSON key).
+        let mut key_start = index;
+        while key_start < bytes.len() && bytes[key_start] == b'-' && key_start - index < 2 {
+            key_start += 1;
+        }
+        let quote = if key_start == index && matches!(bytes[index], b'"' | b'\'') { Some(bytes[index]) } else { None };
+        if quote.is_some() {
+            key_start += 1;
+        }
+        if boundary && key_start < bytes.len() && (bytes[key_start].is_ascii_alphabetic() || bytes[key_start] == b'_') {
+            let mut key_end = key_start;
+            while key_end < bytes.len() && (bytes[key_end].is_ascii_alphanumeric() || matches!(bytes[key_end], b'_' | b'-' | b'.')) {
+                key_end += 1;
+            }
+            let key = &text[key_start..key_end];
+            let mut cursor = key_end;
+            if let Some(quote) = quote
+                && cursor < bytes.len()
+                && bytes[cursor] == quote
+            {
+                cursor += 1;
+            }
+            let mut separator = cursor;
+            while separator < bytes.len() && matches!(bytes[separator], b' ' | b'\t') {
+                separator += 1;
+            }
+            let flagged = key_start > index && quote.is_none();
+            let separated = separator < bytes.len() && (matches!(bytes[separator], b'=' | b':') || (flagged && separator > cursor));
+            if separated && credential_key(key) {
+                let mut value_start = if matches!(bytes[separator], b'=' | b':') { separator + 1 } else { separator };
+                while value_start < bytes.len() && matches!(bytes[value_start], b' ' | b'\t') {
+                    value_start += 1;
+                }
+                // A cookie header carries every pair on the line.
+                if secret_name_words(key).concat() == "cookie" || secret_name_words(key).concat() == "setcookie" {
+                    let mut value_end = value_start;
+                    while value_end < bytes.len() && !matches!(bytes[value_end], b'\n' | b'\r' | b'"' | b'\'') {
+                        value_end += 1;
+                    }
+                    if value_end > value_start {
+                        out.push_str(&text[index..value_start]);
+                        out.push_str(REDACTED_SECRET);
+                        index = value_end;
+                        continue;
+                    }
+                }
+                let value_quote = (value_start < bytes.len() && matches!(bytes[value_start], b'"' | b'\'')).then(|| bytes[value_start]);
+                let value_begin = if value_quote.is_some() { value_start + 1 } else { value_start };
+                // A value already redacted by an earlier pass is one
+                // placeholder, closing bracket and all: redaction is
+                // idempotent, so a stored copy read back never grows one.
+                let mut value_end =
+                    if text[value_begin..].starts_with(REDACTED_SECRET) { value_begin + REDACTED_SECRET.len() } else { value_begin };
+                while value_end < bytes.len() {
+                    let byte = bytes[value_end];
+                    if Some(byte) == value_quote {
+                        break;
+                    }
+                    if value_quote.is_none()
+                        && matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b',' | b';' | b'&' | b'}' | b']' | b')')
+                    {
+                        break;
+                    }
+                    value_end += 1;
+                }
+                // `Bearer`/`Basic` as the value is the bearer pass's shape:
+                // leave the scheme for it rather than eating it here.
+                let value = &text[value_begin..value_end];
+                if value_end > value_begin && !value.eq_ignore_ascii_case("bearer") && !value.eq_ignore_ascii_case("basic") {
+                    out.push_str(&text[index..value_begin]);
+                    out.push_str(REDACTED_SECRET);
+                    index = value_end;
+                    continue;
+                }
+            }
+        }
+        let ch_len = text[index..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&text[index..index + ch_len]);
+        index += ch_len;
+    }
+    out
+}
+
+/// Known credential shapes, wherever they appear, even under a name that
+/// says nothing (`FOO=sk-...`, a pasted token in a question).
+fn redact_known_tokens(text: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "github_pat_",
+        "sk-ant-",
+        "sk-proj-",
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
+        "glpat-",
+        "npm_",
+        "pypi-",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let found = PREFIXES
+            .iter()
+            .filter_map(|prefix| rest.find(prefix).map(|at| (at, prefix.len())))
+            .chain(rest.find("AKIA").map(|at| (at, 4)))
+            .chain(rest.find("AIza").map(|at| (at, 4)))
+            .chain(rest.find("eyJ").map(|at| (at, 3)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, prefix_len)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        let tail = &rest[at + prefix_len..];
+        let tail_len =
+            tail.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).map(char::len_utf8).sum::<usize>();
+        // A JWT or a long prefixed token; short lookalikes are ordinary words.
+        if tail_len >= 12 {
+            out.push_str(&rest[..at]);
+            out.push_str(REDACTED_SECRET);
+            rest = &rest[at + prefix_len + tail_len..];
+        } else {
+            out.push_str(&rest[..at + prefix_len]);
+            rest = &rest[at + prefix_len..];
         }
     }
 }
@@ -5565,6 +5978,88 @@ mod orchestration_tests {
             }),
             ApprovalDecision::Submit { response: serde_json::json!({ "action": "accept", "content": { "name": REDACTED_SECRET } }) }
         );
+    }
+
+    #[test]
+    fn approval_detail_redacts_credential_values_and_keeps_the_shape() {
+        let mut request = card(
+            "Bash",
+            serde_json::json!({
+                "command": format!("API_KEY=live-value-1 curl -H 'Authorization: Bearer {}' -H 'Cookie: session=cookie-value-3' https://user:url-value-4@example.test/deploy?token=query-value-5&region=eu --api-key flag-value-6 && make deploy", ["bearer", "value-2"].join("-")),
+                "env": { "DEPLOY_KEY": "env-value-7", "REGION": "eu" },
+                "headers": { "Authorization": "Bearer header-value-8", "Accept": "application/json" },
+                "api_key": "field-value-9",
+                "nested": [{ "name": "DB_PASSWORD", "value": "pair-value-10" }, ["SIGNING_KEY", "tuple-value-11"]],
+                "argv": ["deploy", "--token", "argv-value-12", "--region", "eu"],
+                "description": "Deploy with the saved password",
+                "secret": true,
+                "token_count": 42
+            }),
+        );
+        request.summary = "run: API_KEY=summary-value-13 make deploy".into();
+        request.suggestions = vec![
+            serde_json::json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "API_KEY=rule-value-14 make:*" }] }),
+        ];
+        let shown = request.redacted_detail();
+        let text = serde_json::to_string(&shown).unwrap();
+        for value in [
+            "live-value-1",
+            "bearer-value-2",
+            "cookie-value-3",
+            "pass-value-4",
+            "query-value-5",
+            "flag-value-6",
+            "env-value-7",
+            "header-value-8",
+            "field-value-9",
+            "pair-value-10",
+            "tuple-value-11",
+            "argv-value-12",
+            "summary-value-13",
+            "rule-value-14",
+        ] {
+            assert!(!text.contains(value), "{value} leaked in {text}");
+        }
+        // The shape stays readable: names, host, flags and ordinary values survive.
+        assert_eq!(
+            shown.input["command"],
+            "API_KEY=[redacted] curl -H 'Authorization: Bearer [redacted]' -H 'Cookie: [redacted]' https://[redacted]@example.test/deploy?token=[redacted]&region=eu --api-key [redacted] && make deploy"
+        );
+        assert_eq!(shown.input["env"], serde_json::json!({ "DEPLOY_KEY": REDACTED_SECRET, "REGION": REDACTED_SECRET }));
+        assert_eq!(shown.input["headers"]["Accept"], "application/json");
+        assert_eq!(shown.input["description"], "Deploy with the saved password");
+        assert_eq!(shown.input["secret"], true, "a masked-prompt flag is not a credential");
+        assert_eq!(shown.input["token_count"], 42);
+        assert_eq!(shown.summary, "run: API_KEY=[redacted] make deploy");
+        // Idempotent: a stored copy read back and shown again is unchanged.
+        assert_eq!(serde_json::to_string(&shown.redacted_detail()).unwrap(), text);
+    }
+
+    #[test]
+    fn approval_detail_keeps_form_schemas_and_daemon_card_names() {
+        // A form schema names its secret fields; the schema itself is not a
+        // credential, but a default value inside it is.
+        let form = card(
+            "mcp_elicitation",
+            serde_json::json!({ "message": "Connect", "requestedSchema": { "type": "object", "required": ["api_key"], "properties": {
+                "api_key": { "type": "string", "title": "API key", "default": "default-value-1" },
+                "name": { "type": "string", "title": "Name" }
+            } } }),
+        );
+        let shown = form.redacted_detail();
+        assert_eq!(shown.input["requestedSchema"]["properties"]["api_key"]["title"], "API key");
+        assert_eq!(shown.input["requestedSchema"]["properties"]["api_key"]["default"], REDACTED_SECRET);
+        assert_eq!(shown.input["requestedSchema"]["required"], serde_json::json!(["api_key"]));
+        // A secret-request card names the variable it will write; that name
+        // is the point of the card and stays.
+        let secret = card(
+            SECRET_REQUEST_TOOL,
+            serde_json::json!({ "label": "Stripe key", "reason": "Billing", "env_key": "STRIPE_KEY", "file": ".env", "replaces": true }),
+        );
+        assert_eq!(secret.redacted_detail().input, secret.input);
+        // Known token shapes go even under a name that says nothing.
+        let pasted = card("Bash", serde_json::json!({ "command": "deploy --with sk-live-abcdefghijklmnop" }));
+        assert_eq!(pasted.redacted_detail().input["command"], "deploy --with [redacted]");
     }
 
     #[test]

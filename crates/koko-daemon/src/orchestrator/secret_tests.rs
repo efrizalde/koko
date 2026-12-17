@@ -107,7 +107,11 @@ async fn a_requested_secret_is_written_to_the_file_and_never_stored() {
 
     // The stored and broadcast answer is redacted.
     assert_eq!(resolved_decisions(&fixture, &thread), vec![ApprovalDecision::Submit { response: json!({ "secret": REDACTED_SECRET }) }]);
-    assert!(fixture.orchestrator.respond_approval(card, ApprovalDecision::Deny { reason: None }).await.is_err(), "answers are final");
+    assert_eq!(
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Deny { reason: None }).await.unwrap(),
+        ApprovalOutcome::AlreadySettled,
+        "answers are final"
+    );
 
     // Nothing the daemon wrote to disk holds the secret but the env file: not the
     // database, its write-ahead log, nor any other file under the data directory.
@@ -152,7 +156,10 @@ async fn declining_cancelling_and_timing_out_write_nothing() {
     let card = secret_card(&live).await;
     fixture.orchestrator.resolve_finished_requests(thread.id, turn_id, &live).await.unwrap();
     assert_eq!(call.await.unwrap().unwrap()["status"], json!("cancelled"));
-    assert!(fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": "late" }) }).await.is_err());
+    assert_eq!(
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": "late" }) }).await.unwrap(),
+        ApprovalOutcome::AlreadySettled
+    );
     assert!(!env.exists());
 
     // Nobody answers in time: the card is closed, and a late answer is refused.
@@ -176,8 +183,8 @@ async fn declining_cancelling_and_timing_out_write_nothing() {
     assert!(resolved);
     assert!(live.daemon_approvals.lock().await.is_empty());
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Running);
-    let error = fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": "late" }) }).await;
-    assert!(error.is_err());
+    let late = fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": "late" }) }).await;
+    assert_eq!(late.unwrap(), ApprovalOutcome::AlreadySettled, "a late answer is told the card already settled");
     assert!(!env.exists());
     assert_eq!(
         resolved_decisions(&fixture, &thread).last(),

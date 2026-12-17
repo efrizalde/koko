@@ -337,8 +337,19 @@ export function chosenAnswers(approval: Pick<ApprovalRequest, "tool_name" | "que
     out = Object.values(record(answers) ?? {}).flatMap((a) => strings(record(a)?.answers))
   } else if (approval.tool_name.startsWith("ui_")) {
     out = strings(response?.value)
+  } else if (Array.isArray(answers)) {
+    out = strings(answers)
   } else {
-    out = strings(Array.isArray(answers) ? answers : Object.values(record(answers) ?? {}))
+    // A single choice's note rides in `annotations` beside its option; keep it
+    // after the option, without the attachment and exact-label lines.
+    const annotations = record(response?.annotations)
+    out = Object.entries(record(answers) ?? {}).flatMap(([title, value]) => {
+      const notes = record(annotations?.[title])?.notes
+      const note = typeof notes === "string"
+        ? notes.split("\n").filter((line) => !line.startsWith("Attached ") && !line.startsWith("Selected options, exactly:")).join("\n").trim()
+        : ""
+      return [...strings(value), ...(note ? [note] : [])]
+    })
   }
   return out.filter((answer) => !answer.startsWith("Attached "))
 }

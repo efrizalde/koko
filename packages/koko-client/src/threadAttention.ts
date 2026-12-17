@@ -163,6 +163,31 @@ export function mergeUnread(
   return unread;
 }
 
+/**
+ * The threads one mark-all-as-read sweep clears: unread, awake, and in the
+ * caller's scope (`inScope`, e.g. this machine's threads on desktop; absent
+ * means every thread listed). Snoozed threads keep their mark so the dot
+ * resurfaces when they wake, and children, subagents, and archived threads
+ * never carry one. The header control's enabled state reads this same list,
+ * so it is dimmed exactly when a sweep would clear nothing.
+ */
+export function markAllReadTargets<T extends Thread>(
+  threads: readonly T[],
+  signals: AttentionSignals,
+  inScope?: (thread: T) => boolean,
+): T[] {
+  const now = signals.now ?? Date.now();
+  return threads.filter(
+    (thread) =>
+      !!signals.unread?.[thread.id] &&
+      !thread.parent_thread_id &&
+      !thread.subagent &&
+      thread.status !== "archived" &&
+      !isSnoozed(thread, now) &&
+      (inScope?.(thread) ?? true),
+  );
+}
+
 /** This device's manual mark on a thread, if it made one. */
 export function ownManualMark<T extends { thread_id: string; device_id: string }>(
   manual: readonly T[] | undefined,

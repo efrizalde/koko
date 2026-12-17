@@ -1045,12 +1045,13 @@ impl Orchestrator {
             if let Some(turn_id) = open_turn {
                 for approval in self.inner.store.approvals_pending(Some(thread.id))? {
                     let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
-                    self.inner.store.approval_resolve(approval.id, &decision)?;
-                    self.emit(
-                        thread.id,
-                        Some(approval.turn_id),
-                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
-                    )?;
+                    if self.inner.store.approval_resolve(approval.id, &decision)? {
+                        self.emit(
+                            thread.id,
+                            Some(approval.turn_id),
+                            EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                        )?;
+                    }
                 }
                 self.emit(
                     thread.id,

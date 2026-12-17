@@ -5,6 +5,7 @@ import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
 import { openTab } from '../tabs/open.ts'
 import { openFind } from '../find/store.ts'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
+import { useInlineRename } from '../platform/inlineRename.ts'
 import { useWindowWidth } from '../shell/layout.ts'
 import { TasksBar } from '../tasks/Header.tsx'
 import { SchedulesBar } from '../schedules/SchedulesPage.tsx'
@@ -382,8 +383,15 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const providers = useNav((s) => s.providers)
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const [renaming, setRenaming] = useState(false)
-  const [title, setTitle] = useState('')
+  // The field stays open with the typed title while saving and after a
+  // failure, so it can be corrected or retried in place.
+  const rename = useInlineRename({
+    identity: thread?.id,
+    current: () => thread?.title ?? '',
+    save: (next) => thread ? updateThread(thread.id, { title: next }) : Promise.resolve(),
+    onFailure: (e) => { if (thread) toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }) },
+  })
+  const renaming = rename.open
   if (!thread) {
     // Home: only the panel toggles (`SurfaceHeader minimal`).
     return inSplit ? <div windowDrag style={{ flexGrow: 1, height: '100%' }} /> : (
@@ -398,11 +406,6 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const others = providers.filter((p) => p.available && p.kind !== thread.provider.kind)
   const compactHandoff = inSplit || narrow
   const box = size === 'md' ? 28 : 24
-  const commitRename = () => {
-    setRenaming(false)
-    const next = title.trim()
-    if (next && next !== thread.title) void updateThread(thread.id, { title: next }).catch((e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }))
-  }
   const strip = group.threadId === thread.id && !thread.subagent
   return (
     <>
@@ -432,20 +435,20 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                 <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
                 <input
                   autoFocus
-                  value={title}
-                  onChange={(e) => setTitle(e.value ?? '')}
-                  onSubmit={commitRename}
+                  value={rename.draft}
+                  readOnly={rename.saving}
+                  aria-invalid={rename.error ? true : undefined}
+                  onChange={(e) => rename.change(e.value ?? '')}
+                  onSubmit={() => void rename.submit()}
                   onFocus={editableFocus.onFocus}
-                  onBlur={() => { editableFocus.onBlur(); commitRename() }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'escape') setRenaming(false)
-                  }}
+                  onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                  onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
                   ref={ownerRef} testId="header-rename"
-                  style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: t.v('--ring'), color: t.text, fontSize: 14 }}
+                  style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
                 />
               </>
             ) : strip ? (
-              <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : () => { setTitle(thread.title); setRenaming(true) }} />
+              <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : rename.begin} />
             ) : (
               <>
                 <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
@@ -529,10 +532,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                 id="rename"
                 icon={N.pencil}
                 label="Rename thread"
-                onSelect={() => {
-                  setTitle(thread.title)
-                  setRenaming(true)
-                }}
+                onSelect={rename.begin}
               />
               <MenuItem
                 id="pin"

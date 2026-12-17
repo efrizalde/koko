@@ -58,9 +58,9 @@ try {
   assert.equal(merge.head_sha, '1234567890abcdef')
   assert.equal(merge.merge_method, 'rebase', 'the merge uses the method picked from the menu')
   assert.ok(fixture.calls.filter(m => m === 'github.pr.detail').length > details, 'the card reads the pull request again after merging')
-  await a.getByTestId('pr-card-open-acme/app#108').click()
+  await a.getByTestId('pr-card-title-acme/app#108').click()
   await a.getByTestId('tab-body-pr:pages-fixture:108').getByTestId('pr-detail').waitFor({ timeoutMs: 5000 })
-  assert.equal(await a.getByTestId('draft').count(), 0, 'Open leaves the conversation in its tab group')
+  assert.equal(await a.getByTestId('draft').count(), 0, 'Clicking the title leaves the conversation in its tab group')
   console.log(`[pr-cards] ok (${mode})`)
 } finally {
   await a.close().catch(() => {})

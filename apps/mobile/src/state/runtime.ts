@@ -2133,9 +2133,14 @@ export async function mutate<M extends MethodName>(
   method: M,
   params: ParamsOf<M>,
   machineId?: MachineId,
+  // Runs on the host's receipt, before the refresh: a confirmed archive or
+  // restore updates the startup cache at once (#909). A failed or cancelled
+  // write never reaches it.
+  onReceipt?: (result: ResultOf<M>) => void,
 ) {
   const target = machineId ?? hub?.routeFor(params);
   const result = await rpc(method, params, target);
+  onReceipt?.(result);
   // The machine that was written to reads its lists again, not only the computer the phone is at.
   await refresh(target);
   return result;

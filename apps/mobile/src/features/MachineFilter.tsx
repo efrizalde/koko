@@ -46,8 +46,10 @@ export function useMachineMenuItems(): MenuItem[] {
             machine.machineId,
             machine.status === "online" || machine.status === "needs-update"
               ? machine.isLocal ? "Online · Paired with this phone" : "Online"
+              : machine.status === "paused" ? "Paused"
+              : machine.status === "unpaired" || machine.phase === "final" ? "Offline"
               : machine.phase === "reconnecting" || machine.status === "reconnecting" ? "Reconnecting…"
-              : machine.status === "relaying" ? "Relaying" : machine.status === "paused" ? "Paused" : "Offline",
+              : machine.status === "relaying" ? "Relaying" : "Offline",
           ),
           checked: chosen === machine.machineId,
           onPress: () => setMachineFilter(machine.machineId),
