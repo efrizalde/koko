@@ -18,7 +18,7 @@ export function SnoozeMenuItems({ thread }: { thread: Thread }) {
       {snoozed && (
         <>
           <MenuLabel>{`Snoozed ${wakeLabel(thread)}`}</MenuLabel>
-          <MenuItem id="wake" testId="thread-menu-wake" icon={N.bell} label="Wake" onSelect={() => void wakeThread(thread).catch(fail('wake the thread'))} />
+          <MenuItem id="wake" testId="thread-menu-wake" icon={N.wake} motion="wake" label="Wake" onSelect={() => void wakeThread(thread).catch(fail('wake the thread'))} />
         </>
       )}
       <MenuLabel>{snoozed ? 'Change time' : 'Snooze'}</MenuLabel>
@@ -28,11 +28,12 @@ export function SnoozeMenuItems({ thread }: { thread: Thread }) {
           id={`snooze-${preset.id}`}
           testId={`thread-menu-snooze-${preset.id}`}
           icon={N.moon}
+          motion="snooze"
           label={preset.label}
           onSelect={() => void snoozeThread(thread, preset.choice(new Date())).catch(fail('snooze the thread'))}
         />
       ))}
-      <MenuItem id="snooze-custom" testId="thread-menu-snooze-custom" icon={N.clock} label="Custom…" shortcut="⌘⇧Z" onSelect={() => showDialog({ kind: 'snooze', threadId: thread.id })} />
+      <MenuItem id="snooze-custom" testId="thread-menu-snooze-custom" icon={N.snoozeCustom} motion="snoozeCustom" label="Custom…" shortcut="⌘⇧Z" onSelect={() => showDialog({ kind: 'snooze', threadId: thread.id })} />
       <MenuSeparator />
     </>
   )

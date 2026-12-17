@@ -37,6 +37,7 @@ import { IssueDetail } from './IssueDetail.tsx'
 import { IssueRow } from './IssueRow.tsx'
 import { appendIssues, assigneeChoices, PAGE, STATES, toggleLabel, type IssueFilterState } from './model.ts'
 import { publishSurfaceReference, stripUrlCredentials } from '../../nav/copySurface.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 const REPO_KEY = 'pulls.issues.repo'
 const TAG = glyph(Tag01Icon)
@@ -168,7 +169,7 @@ export function IssuesPage() {
     {showList && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
       <PullsHeader>
         <RepoPicker testId="issues-repo" choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ISSUES} />
-        <IconButton testId="issues-refresh" icon={N.refresh} label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon testId="issues-refresh-spinner" source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="issues-refresh" icon={A.refreshIssues} motion="refreshIssues" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon testId="issues-refresh-spinner" source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <div testId="issues-toolbar" style={{ ...row, gap: 6 }}>
@@ -176,13 +177,13 @@ export function IssuesPage() {
           <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField ref={searchField} size="sm" label="Search issues" testId="issues-search" value={query} placeholder="Search" onChange={setQuery} width="100%" onKeyDown={e => { if (e.key === 'down' && issues[0]) setFocused(issues[0].number) }} /></div>
         </div>
         <div testId="issues-filters" style={{ ...row, gap: 6 }}>
-          <Menu testId="issues-labels" align="start" width={248} trigger={open => <PickerChip testId="issues-labels-chip" size="sm" square icon={TAG} open={open} truncate maxWidth={150} selected={labels.length > 0} label={`Labels: ${labelWord}`}>{labelWord}</PickerChip>}>
+          <Menu testId="issues-labels" align="start" width={248} trigger={open => <PickerChip testId="issues-labels-chip" size="sm" square icon={A.filterLabels} motion="filterLabels" open={open} truncate maxWidth={150} selected={labels.length > 0} label={`Labels: ${labelWord}`}>{labelWord}</PickerChip>}>
             {labels.length > 0 && <MenuItem id="clear" testId="issues-labels-clear" label="Clear labels" onSelect={() => setLabels([])} />}
             {labels.length > 0 && <MenuSeparator />}
             {[...labelOptions.filter(l => !labels.includes(l.name)), ...labelOptions.filter(l => labels.includes(l.name))].sort((a, b) => a.name.localeCompare(b.name)).map(l => <MenuItem key={l.name} id={l.name} testId={`issues-label-${l.name}`} keepOpen checked={labels.includes(l.name)} iconNode={<div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: labelColor(l.color) ?? t.textSecondary }} />} label={l.name} onSelect={() => setLabels(toggleLabel(labels, l.name))} />)}
             {labelOptions.length === 0 && <MenuLabel>No labels</MenuLabel>}
           </Menu>
-          <Menu testId="issues-assignee" align="start" width={232} trigger={open => <PickerChip testId="issues-assignee-chip" size="sm" square icon={PERSON} open={open} truncate maxWidth={170} selected={!!assignee} label={`Assignee: ${assigneeWord}`}>{assigneeWord}</PickerChip>}>
+          <Menu testId="issues-assignee" align="start" width={232} trigger={open => <PickerChip testId="issues-assignee-chip" size="sm" square icon={PERSON} motion="filterAssignee" open={open} truncate maxWidth={170} selected={!!assignee} label={`Assignee: ${assigneeWord}`}>{assigneeWord}</PickerChip>}>
             <MenuItem id="anyone" testId="issues-assignee-anyone" label="Anyone" checked={!assignee} onSelect={() => setAssignee('')} />
             <MenuItem id="me" testId="issues-assignee-me" label="Assigned to me" checked={assignee === '@me'} onSelect={() => setAssignee('@me')} />
             {people.length > 0 && <MenuSeparator />}

@@ -53,6 +53,7 @@ import { FONT_MONO } from '../theme.ts'
 import { OpenInBrowserButton, VisualStill } from './VisualStill.tsx'
 import { visualMode } from './visualFallback.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** With no embedded web view a visual stays a picture: no live page, no tab, and its controls open in the browser (`visualFallback.ts`). */
 const LIVE = visualMode(webHost.available) === 'live'
@@ -317,7 +318,7 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
   const toolFocus = { onFocus: () => setFocus(true), onBlur: () => setFocus(false) }
   /** Full screen beside the answer bar and its receipt, which replace the caption that has it. */
   const tools = failed || loading ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-    {!inTab && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
+    {!inTab && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
   </div>
   const picturedHere = covered && under && source && !inTab
   return <div testId="visual-card" data-status={failed ? 'error' : picture ? 'ready' : 'loading'} data-mode={live ? 'live' : inTab ? 'tab' : 'rest'}
@@ -359,11 +360,11 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
           <Button size="sm" variant="secondary" testId="visual-show-tab" onClick={openTab}>Show tab</Button>
         </>}
         {!loading && !inTab && <div paintTransform={fade(actionsShown || failed)} style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, pointerEvents: actionsShown || failed ? 'auto' : 'none', ...still(actionsShown || failed) }}>
-          {!failed && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
-          {LIVE && !failed && <Tip label="Open in a tab" shortcut={['⌘', '↵']} side="top" size={24}><IconButton testId="visual-expand" size="sm" icon={OPEN_TAB} label="Open in a tab" onClick={openTab} {...toolFocus} /></Tip>}
-          {!narrow && !failed && <Tip label="Copy image" side="top" size={24}><IconButton testId="visual-copy" size="sm" icon={T.copy} label="Copy image" onClick={copyPicture} {...toolFocus} /></Tip>}
-          {!narrow && <Tip label="Reload" side="top" size={24}><IconButton testId="visual-reload" size="sm" icon={RELOAD} label="Reload" onClick={reload} {...toolFocus} /></Tip>}
-          <Menu testId="visual-more" width={200} align="end" onOpenChange={setMenuOpen} trigger={() => <IconButton size="sm" icon={ICONS.ellipsis} label="More" />}>
+          {!failed && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
+          {LIVE && !failed && <Tip label="Open in a tab" shortcut={['⌘', '↵']} side="top" size={24}><IconButton testId="visual-expand" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={openTab} {...toolFocus} /></Tip>}
+          {!narrow && !failed && <Tip label="Copy image" side="top" size={24}><IconButton testId="visual-copy" size="sm" icon={T.copyImage} motion="copyImage" label="Copy image" onClick={copyPicture} {...toolFocus} /></Tip>}
+          {!narrow && <Tip label="Reload" side="top" size={24}><IconButton testId="visual-reload" size="sm" icon={A.reloadVisual} motion="reloadVisual" label="Reload" onClick={reload} {...toolFocus} /></Tip>}
+          <Menu testId="visual-more" width={200} align="end" onOpenChange={setMenuOpen} trigger={() => <IconButton size="sm" icon={A.visualMore} motion="visualMore" label="More" />}>
             {narrow && !failed && <MenuItem id="copy" label="Copy image" onSelect={copyPicture} />}
             <MenuItem id="save" label="Save image…" disabled={!picture} onSelect={savePicture} />
             <MenuItem id="source" label="Copy HTML source" onSelect={copySource} />
@@ -411,8 +412,8 @@ function ViewerHeader({ id, title, onOpenTab, onClose }: { id: string; title: st
     <Icon source={CHART} size={14} color={t.textTertiary} />
     <Label color={t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{title}</Label>
     <div style={{ flexGrow: 1 }} />
-    {LIVE && <Tip label="Open in a tab" side="bottom" size={24}><IconButton testId="visual-viewer-open-tab" size="sm" icon={OPEN_TAB} label="Open in a tab" onClick={() => { webHost.hide(id); onOpenTab() }} /></Tip>}
-    <Tip label="Close" shortcut={['esc']} side="bottom" size={24}><IconButton testId="visual-viewer-close" size="sm" icon={T.close} label="Close full screen" onClick={closeWithExit} /></Tip>
+    {LIVE && <Tip label="Open in a tab" side="bottom" size={24}><IconButton testId="visual-viewer-open-tab" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={() => { webHost.hide(id); onOpenTab() }} /></Tip>}
+    <Tip label="Close" shortcut={['esc']} side="bottom" size={24}><IconButton testId="visual-viewer-close" size="sm" icon={A.closeVisual} motion="closeVisual" label="Close full screen" onClick={closeWithExit} /></Tip>
   </div>
 }
 
@@ -462,7 +463,7 @@ function LiveVisualTab({ threadId, visualId, owner = 'tab' }: { threadId: string
     {doc.error && <div testId="visual-error" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 }}>
       <Label color={t.text} weight={500} style={{ textAlign: 'center' }}>Couldn’t show this visual</Label>
       <Label color={t.textSecondary} size={13} style={{ textAlign: 'center', lineClamp: 2 }}>{doc.error}</Label>
-      <Button testId="visual-retry" icon={T.rotateCcw} onClick={() => reloadDoc(id)}>Reload</Button>
+      <Button testId="visual-retry" icon={A.reloadVisual} motion="reloadVisual" onClick={() => reloadDoc(id)}>Reload</Button>
     </div>}
   </div>
 }

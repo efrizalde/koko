@@ -21,6 +21,7 @@ import { cachedMarkdownTheme, Chevron, muted, Para } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { useRowState } from './store.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const LABEL = { size: 12, lineHeight: 16 }
 /** The card's section type (the mockup's `.sec-b`): 13px on a 19.5px line. */
@@ -140,7 +141,7 @@ function HandoffCard({ block, threadId, latest, onSave }: { block: RotationBlock
           <Label color={t.text} size={12} lineHeight={16} weight={500}>{missing ? ROTATION_COPY.noHandoff : ROTATION_COPY.handoff}</Label>
           <Para color={muted(t)} size={11.5} lineHeight={16} style={{ marginTop: 2 }}>{rotationMeta(block)}</Para>
         </div>
-        {editable && <Button variant="ghost" size="sm" icon={N.pencil} testId="rotation-edit" disabled={editing} onClick={startEdit}>{ROTATION_COPY.edit}</Button>}
+        {editable && <Button variant="ghost" size="sm" icon={A.rotationEdit} motion="rotationEdit" testId="rotation-edit" disabled={editing} onClick={startEdit}>{ROTATION_COPY.edit}</Button>}
       </div>
       <div key={editing ? 'edit' : 'read'} paintTransform={switched ? fadeTransform() : undefined} style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
         {editing ? (

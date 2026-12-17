@@ -8,6 +8,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { N } from '../nav/glyphs.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { requireThreadClient, useApp } from '../state.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function PinAction({ threadId, messageId, testId }: { threadId: string; messageId: string; testId?: string }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], messageId))
@@ -31,7 +32,8 @@ export function PinAction({ threadId, messageId, testId }: { threadId: string; m
     <IconButton
       testId={testId}
       label={pinned ? 'Unpin message' : 'Pin message'}
-      icon={pinned ? N.pinFilled : N.pin}
+      icon={pinned ? A.pinMessageFilled : A.pinMessage}
+      motion="pinMessage"
       glyph={13.5}
       size="sm"
       active={pinned}

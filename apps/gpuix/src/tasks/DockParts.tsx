@@ -6,6 +6,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { openTask } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `TrayButton`: a small ghost button in the run composer's tray, with a tooltip when it needs one. */
 export function TrayButton({ label, tip, onClick, testId }: { label: string; tip?: string; onClick: () => void; testId?: string }) {
@@ -22,7 +23,7 @@ export function TrayHide({ onClick, testId }: { onClick: () => void; testId?: st
   return (
     <Tip label="Hide (Esc). Your draft stays.">
       <div style={{ display: 'flex', flexShrink: 0 }}>
-        <IconButton testId={testId} icon="chevronDown" label="Hide" glyph={14} onClick={onClick} />
+        <IconButton testId={testId} icon={A.hideTasksDock} motion="hideTasksDock" label="Hide" glyph={14} onClick={onClick} />
       </div>
     </Tip>
   )

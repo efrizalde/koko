@@ -1,0 +1,106 @@
+import { expect, test } from 'bun:test'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ICON_POSES, iconMotionTransform, iconPoseForAction, type IconMotion } from './iconMotion.ts'
+
+test('every action pose is distinct and transform-only', () => {
+  const names = Object.keys(ICON_POSES) as IconMotion[]
+  expect(names.length).toBeGreaterThan(100)
+  const poses = names.map(n => JSON.stringify(ICON_POSES[n], Object.keys(ICON_POSES[n]).sort()))
+  expect(new Set(poses).size).toBe(names.length)
+  for (const pose of Object.values(ICON_POSES)) {
+    for (const key of Object.keys(pose)) expect(['rotate', 'scale', 'translateX', 'translateY']).toContain(key)
+  }
+})
+
+test('rest is identity, lit is the pose, no motion is undefined', () => {
+  expect(iconMotionTransform(undefined, true)).toBeUndefined()
+  const lit = iconMotionTransform('bell', true)
+  const rest = iconMotionTransform('bell', false)
+  if (lit && rest) {
+    expect(lit.animate).toEqual(ICON_POSES.bell)
+    expect(rest.animate).toEqual({ rotate: 0, scale: 1, translateX: 0, translateY: 0 })
+    expect(lit.origin).toEqual([0.5, 0])
+  }
+})
+
+// Every catalog pose is wired to an action somewhere on the desktop, and
+// icon-bearing controls in the swept areas carry a named motion (elsewhere
+// the kit derives the pose from the action label, see below).
+test('every catalog pose is wired to a desktop action', () => {
+  const src = join(import.meta.dir, '..')
+  const files: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.endsWith('.tsx') && !/\.(test|verify|fixture)\./.test(entry.name)) files.push(path)
+    }
+  }
+  walk(src)
+  const text = files.map(f => readFileSync(f, 'utf8')).join('\n')
+
+  for (const name of Object.keys(ICON_POSES)) {
+    expect(text.includes(`'${name}'`) || text.includes(`"${name}"`), `pose ${name} is wired`).toBe(true)
+  }
+  // Icon-bearing JSX controls without a motion prop (brand/provider marks in
+  // iconNode are the one deliberate exception: they are identities, not glyphs).
+  const missing: string[] = []
+  for (const file of files.filter(f => /\/(sidebar|nav|composer|transcript)\//.test(f) || /\/(Sidebar|Composer|Transcript)\.tsx$/.test(f))) {
+    const body = readFileSync(file, 'utf8')
+    for (const match of body.matchAll(/<(IconButton|SidebarIconButton|MenuItem|Button|PickerChip|ChromeIcon|PickerItem)\b/g)) {
+      let i = match.index + match[0].length
+      let depth = 0
+      let quote = ''
+      while (i < body.length) {
+        const c = body[i]!
+        if (quote) { if (c === quote && body[i - 1] !== '\\') quote = '' }
+        else if (c === '"' || c === "'" || c === '`') quote = c
+        else if (c === '{') depth++
+        else if (c === '}') depth--
+        else if (c === '>' && depth === 0) break
+        i++
+      }
+      const attrs = body.slice(match.index, i)
+      if (/\bicon[=:]/.test(attrs) && !attrs.includes('motion') && !attrs.includes('ProviderMark') && !attrs.includes('rest.icon')) {
+        missing.push(`${file.slice(src.length + 1)}: ${attrs.replace(/\s+/g, ' ').slice(0, 100)}`)
+      }
+    }
+  }
+  expect(missing).toEqual([])
+})
+
+// Real IconButton labels across the desktop surfaces: every distinct action
+// must own a distinct automatic pose, and the same action must repeat it.
+const LABELS = [
+  'Add project', 'Filter threads', 'New thread', 'New task', 'New schedule', 'New note',
+  'Wake', 'Archive', 'Dismiss', 'Close', 'Close find', 'Close preview', 'Remove quote',
+  'Delete stashed prompt', 'Edit comment', 'Add comment', 'Copy message', 'Copy source',
+  'Copy image', 'Back', 'Back to Notes', 'Refresh', 'Refresh sessions', 'More actions',
+  'More thread actions', 'Pin thread', 'Search', 'Settings', 'Expand output',
+  'Open diagram in a tab', 'Download', 'Share', 'Send', 'Stop', 'Play', 'Pause',
+  'Approve', 'Lock', 'Show password', 'Hide password', 'Attach file', 'Open terminal',
+  'Zoom in', 'Zoom out', 'Star model', 'Fork from here', 'Undo', 'Redo', 'Snooze',
+]
+
+test('automatic poses are distinct per action, stable per label, transform-only', () => {
+  const poses = LABELS.map(l => JSON.stringify(iconPoseForAction(l).pose))
+  expect(new Set(poses).size).toBe(LABELS.length)
+  expect(iconPoseForAction('Close')).toEqual(iconPoseForAction(' close '))
+  for (const label of LABELS) {
+    const { pose } = iconPoseForAction(label)
+    for (const key of Object.keys(pose)) {
+      expect(['rotate', 'scale', 'translateX', 'translateY']).toContain(key)
+    }
+    expect(Math.abs(pose.translateX ?? 0)).toBeLessThanOrEqual(1.8)
+    expect(Math.abs(pose.translateY ?? 0)).toBeLessThanOrEqual(1.8)
+    expect(pose.scale ?? 1).toBeGreaterThanOrEqual(0.84)
+    expect(pose.scale ?? 1).toBeLessThanOrEqual(1.2)
+  }
+})
+
+test('automatic motion derives from the label when no motion is pinned', () => {
+  const lit = iconMotionTransform(undefined, true, 'Refresh sessions')
+  if (lit) expect(lit.animate).toEqual(iconPoseForAction('Refresh sessions').pose)
+  expect(iconMotionTransform(false, true, 'Close')).toBeUndefined()
+})

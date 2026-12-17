@@ -46,7 +46,7 @@ export function MapPane({ thread }: { thread: Thread }) {
   const canReveal = (repo: ProjectMapRepo | undefined, rel: string) => !!project && canShowFileInExplorer(thread.id, thread.project_id, absolute(project.path, repo, rel))
   const entries = map ? mapEntries(map, reveal, canReveal) : []
   return <div testId="dock-map" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-    <ScopeHeader thread={thread} action={<Tip label={COPY.mapRebuild} side="top" size={24}><IconButton icon={DOCK_ICONS.refresh} size="sm" glyph={14} label={COPY.mapRebuild} testId="dock-map-rebuild" disabled={loading} onClick={() => void load()}>{loading && !map ? <Spinner size={12} /> : undefined}</IconButton></Tip>} />
+    <ScopeHeader thread={thread} action={<Tip label={COPY.mapRebuild} side="top" size={24}><IconButton icon={DOCK_ICONS.refresh} motion="rebuildMap" size="sm" glyph={14} label={COPY.mapRebuild} testId="dock-map-rebuild" disabled={loading} onClick={() => void load()}>{loading && !map ? <Spinner size={12} /> : undefined}</IconButton></Tip>} />
     {map && <AsOf map={map} />}
     <ErrorLine error={error} action="load the map" retry={() => void load()} />
     {!map && !error ? (loading ? <Section label="Loading map…" /> : null)

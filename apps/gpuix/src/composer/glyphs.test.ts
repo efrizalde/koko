@@ -5,10 +5,11 @@ import { T } from '../transcript/glyphs.ts'
 import { G } from './glyphs.ts'
 
 describe('Changes glyph', () => {
-  test('composer and transcript use the plain pencil, not the underlined one', () => {
+  test('composer and transcript share one compare glyph, distinct from the edit pencil', () => {
     const underlined = glyph(Edit02Icon)
-    expect(G.changes).toBe(G.pencil)
-    expect(T.changes).toBe(T.pencil)
+    expect(G.changes).toBe(T.changes)
+    expect(G.changes).not.toBe(G.pencil)
+    expect(T.changes).not.toBe(T.pencil)
     expect(G.changes).not.toBe(underlined)
     expect(T.changes).not.toBe(underlined)
   })
