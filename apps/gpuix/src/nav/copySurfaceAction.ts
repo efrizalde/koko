@@ -12,6 +12,9 @@ import { activeTab } from '../tabs/model.ts'
 import { dockDocument, getDock } from '../dock/store.ts'
 import { browserSession } from '../preview/identity.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
+import { editableHasFocus } from '../platform/editableFocus.ts'
+import { editorHasFocus } from '../dock/editorFocus.ts'
+import { cleanedBoundaryCopy } from '../transcript/selectionCopy.ts'
 import { previewState } from '../preview/store.ts'
 import { currentAddress } from '../preview/address.ts'
 import { prCall } from '../pulls/client.ts'
@@ -87,8 +90,13 @@ async function resolveReference(): Promise<SurfaceReference | null> {
     if (doc) dockRef = doc.kind === 'preview' ? previewReference(threadId, browserSession(threadId, dockTab)) : tabReference(doc, ctx)
   }
 
+  const nativeSelection = nativeSelectedText()
   return decideCopy({
-    selection: nativeSelectedText(),
+    // The same boundary cleaning as the copy chord: a preview selection carries no following
+    // block marker, while an editable, editor, or terminal selection stays exactly as selected.
+    selection: editableHasFocus() || editorHasFocus() || terminalHasFocus()
+      ? nativeSelection
+      : cleanedBoundaryCopy(nativeSelection) ?? nativeSelection,
     terminalSelection: terminalHasFocus() ? publishedTerminalSelection() : null,
     dockFocused: home && getActiveRegion() === 'dock',
     dock: dockRef,
