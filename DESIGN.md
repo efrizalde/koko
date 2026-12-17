@@ -542,7 +542,13 @@ remembers its effort (and speed tier where offered): the row shows the
 stored combination quietly beside the name (`High · Fast`), selecting it
 applies model and effort in one motion, and changing effort afterwards
 never rewrites the favorite until it is re-starred, which the star's
-tooltip names as an update rather than a removal.
+tooltip names as an update rather than a removal. When no effort slider
+applies, the picker keeps one compact status line in the track's place
+instead of a dead control or silence, and it distinguishes the three
+reasons: the connection provided no tier information (never worded as
+unsupported), one fixed tier (named, with its tier indicator), and no
+tiers to choose. The mobile effort row likewise stays and names the
+reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are

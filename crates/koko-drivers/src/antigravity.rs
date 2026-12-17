@@ -438,6 +438,7 @@ pub fn parse_models(text: &str) -> Vec<ProviderModel> {
             description: None,
             provider: None,
             efforts,
+            efforts_reported: true,
             default_effort,
             is_default: models.is_empty(),
             parameters: vec![],

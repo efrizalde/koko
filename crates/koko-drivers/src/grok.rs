@@ -164,6 +164,7 @@ fn parse_models(text: &str) -> Vec<ProviderModel> {
                 description: (!description.is_empty()).then_some(description),
                 provider: Some("xai".into()),
                 efforts: vec![],
+                efforts_reported: false,
                 default_effort: None,
                 is_default: marked_default || id.contains("grok-build"),
                 parameters: vec![],

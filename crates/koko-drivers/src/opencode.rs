@@ -84,6 +84,7 @@ async fn opencode_models(bin: &std::path::Path, api: Option<Api>, context: &Prob
                 description: None,
                 provider: (!provider.is_empty()).then(|| provider.to_string()),
                 efforts: Vec::new(),
+                efforts_reported: false,
                 default_effort: None,
                 is_default: false,
                 parameters: Vec::new(),
@@ -205,6 +206,9 @@ fn merge_efforts(models: &mut [ProviderModel], catalog: &HashMap<String, Catalog
         if !model.efforts.is_empty() {
             continue;
         }
+        // The catalog entry itself is the report: no variants means it
+        // reported no tiers, not that tier information is missing.
+        model.efforts_reported = true;
         let efforts = variant_efforts(variants);
         if !efforts.is_empty() {
             model.efforts = efforts;
@@ -3316,6 +3320,7 @@ mod orchestration_part_tests {
             description: None,
             provider: Some(provider.into()),
             efforts: Vec::new(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),
