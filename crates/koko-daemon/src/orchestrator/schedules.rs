@@ -123,9 +123,9 @@ use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::Orchestrator;
 use super::group_transfer::MatchFor;
 use super::remote_delegation::CallFailure;
+use super::{ApprovalOutcome, Orchestrator};
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
@@ -2526,13 +2526,23 @@ impl Orchestrator {
             blocked.entry(root_turn).or_insert_with(|| permission_block_reason(&approval.tool_name)).clone()
         };
         let decision = ApprovalDecision::Deny { reason: Some(PERMISSION_DENIED_GUIDANCE.into()) };
-        if let Err(error) = self.respond_approval(approval.id, decision).await {
+        match self.respond_approval(approval.id, decision).await {
+            Ok(ApprovalOutcome::Settled) => {}
             // A person answered in the same moment: their answer stands and the run is not blocked.
-            if matches!(self.inner.store.approval_get(approval.id), Ok(Some((_, true)))) && !already_blocked {
-                self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&root_turn);
-                return;
+            Ok(ApprovalOutcome::AlreadySettled) => {
+                if !already_blocked {
+                    self.inner
+                        .schedules
+                        .permission_blocked_turns
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&root_turn);
+                    return;
+                }
             }
-            tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+            Err(error) => {
+                tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+            }
         }
         if already_blocked {
             return; // The first refusal stops the run; this one only had to not wait.

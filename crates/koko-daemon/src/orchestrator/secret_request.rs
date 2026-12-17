@@ -115,9 +115,11 @@ impl Orchestrator {
             return Ok(Some(answer));
         }
         let decision = ApprovalDecision::Deny { reason: Some(TIMED_OUT.into()) };
+        let settled = self.inner.store.approval_resolve(card, &decision)?;
         entry.decision.send_replace(Some(decision.clone()));
-        self.inner.store.approval_resolve(card, &decision)?;
-        self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: card, decision, answered_by: None })?;
+        if settled {
+            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalResolved { approval_id: card, decision, answered_by: None })?;
+        }
         self.restore_running_after_approval(thread_id, live).await?;
         Ok(None)
     }
