@@ -223,7 +223,10 @@ test("#732: the editor is registered, reachable, and saves only from a dirty bot
   assert.match(screen, /disabled=\{!dirty \|\| readOnly \|\| saving\}/);
   assert.match(screen, /usePreventRemove\(dirty/);
   assert.match(screen, /This schedule was deleted/);
-  assert.match(screen, /Threads its runs started stay/);
+  assert.match(screen, /Keep its sessions/);
+  assert.match(screen, /Archive its sessions/);
+  assert.match(screen, /Delete its sessions/);
+  assert.match(state, /sessions: ScheduleSessionsOnDelete = "keep"/, "keep stays the default choice");
   assert.match(screen, /draft\.timing\.kind === "cron" \? 350 : 0/, "cron preview debounces");
   for (const method of ["schedules.create", "schedules.update", "schedules.delete", "schedules.move", "schedules.approve", "schedules.preview", "schedules.get"])
     assert.match(state, new RegExp(method.replace(".", "\\.")), method);
@@ -274,4 +277,29 @@ test("a sent-but-unanswered run-now reads as outcome unknown and refreshes, neve
     assert.match(source, /outcome unknown/, screen);
     assert.match(source, /outcome === "starting"/, `${screen} names an accepted run as starting`);
   }
+});
+
+test("#301: starter templates prefill the mobile editor unsaved and save like any schedule", async () => {
+  const { SCHEDULE_TEMPLATES, scheduleTemplate } = await import("../../../packages/koko-client/src/scheduleTemplates.ts");
+  assert.deepEqual(SCHEDULE_TEMPLATES.map((t) => t.name), ["Nightly test self-healing", "PR gatekeeper", "Dependency watch"]);
+  for (const template of SCHEDULE_TEMPLATES) {
+    assert.equal(scheduleTemplate(template.id), template);
+    assert.match(template.prompt.toLowerCase(), /do not merge/, "templates stay generic and safe");
+    const blank = editor.newDraft({ projectId: "p1", provider: { kind: "claude-code", instance: "default" }, machine: { kind: "any" }, timeZone: "" });
+    const draft = editor.applyTemplate(blank, template);
+    assert.equal(draft.name, template.name);
+    assert.equal(draft.prompt, template.prompt);
+    assert.deepEqual(draft.timing, template.timing);
+    assert.equal(draft.project_id, "p1", "computer, project and agent come from the blank draft");
+    assert.equal(editor.isDirty(draft, blank), true, "prefilled is unsaved: Create works as-is, leaving asks first");
+    assert.equal(editor.validateDraft(draft), null, "a template saves like any schedule");
+  }
+  assert.equal(scheduleTemplate("nope"), undefined, "an unknown template opens blank");
+  assert.equal(scheduleTemplate(undefined), undefined);
+  const list = readFileSync(new URL("../app/schedules.tsx", import.meta.url), "utf8");
+  assert.match(list, /Start from an example/);
+  assert.match(list, /params: \{ template: template\.id \}/, "an example opens the editor, creating nothing");
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  assert.match(screen, /applyTemplate\(initial\(\), template\)/);
+  assert.match(screen, /useState<ScheduleDraft>\(initial\);/, "the baseline is blank, so a template starts dirty and unsaved");
 });

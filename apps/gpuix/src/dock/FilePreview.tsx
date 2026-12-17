@@ -1,6 +1,10 @@
 // Read-only previews for table and SVG files (#48), beside the Markdown preview.
 // A table sorts by its header and pages its rows, so a large dataset stays bounded;
-// the Raw switch in the file header returns to the editor. An SVG draws only the
+// the Raw switch in the file header returns to the editor. Cells select as a
+// rectangle (click, drag, Shift+click, arrows) and Ctrl/Cmd+C copies them as
+// tab-separated text through the native clipboard chain (`writeClipboardText`:
+// addon, in-process Windows, then the platform tool), so no secure-context
+// clipboard API is involved; a failed copy says so inline with a retry. An SVG draws only the
 // sanitized picture (`previewFiles.ts` over the transcript whitelist), at its own
 // size until it outgrows the pane; anything undrawable names why and points at Source.
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -11,18 +15,31 @@ import { N } from '../nav/glyphs.ts'
 import { svgImage } from '../transcript/svgImage.ts'
 import { svgNote } from '../transcript/svgFallback.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { ProblemLine } from '../problems/Line.tsx'
+import { writeClipboardText } from '../platform/os.ts'
 import { DockEmpty } from './parts.tsx'
-import { parseTable, sortTableRows, TABLE_PAGE_ROWS } from './previewFiles.ts'
+import { parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection } from './previewFiles.ts'
 
 const ROW_HEIGHT = 28
 
-export function TablePreview({ source, path }: { source: string; path: string }) {
+export function TablePreview({ source, path, copy = writeClipboardText }: {
+  source: string
+  path: string
+  /** The clipboard write, injectable for tests. */
+  copy?: (text: string) => Promise<void>
+}) {
   const t = useTheme()
+  const renderer = useGpuixRequired()
   const parsed = useMemo(() => parseTable(source, path), [source, path])
   const [sort, setSort] = useState<{ column: number; direction: 'asc' | 'desc' } | null>(null)
   const [page, setPage] = useState(0)
+  const [selection, setSelection] = useState<CellSelection | null>(null)
+  const [failure, setFailure] = useState<{ error: unknown; text: string } | null>(null)
+  const [gridFocused, setGridFocused] = useState(false)
   const [seen, setSeen] = useState(source)
-  if (seen !== source) { setSeen(source); setSort(null); setPage(0) }
+  const grid = useRef<PublicInstance | null>(null)
+  const dragging = useRef(false)
+  if (seen !== source) { setSeen(source); setSort(null); setPage(0); setSelection(null); setFailure(null) }
   const rows = useMemo(
     () => (parsed.ok && sort ? sortTableRows(parsed.table.rows, sort.column, sort.direction) : parsed.ok ? parsed.table.rows : []),
     [parsed, sort],
@@ -42,13 +59,55 @@ export function TablePreview({ source, path }: { source: string; path: string })
       ? { column, direction: old.direction === 'asc' ? 'desc' : 'asc' }
       : { column, direction: 'asc' })
     setPage(0)
+    // Sorting reorders the rows under the selection's indices; an invisible
+    // selection copying different cells than the ones picked would lie.
+    setSelection(null)
+  }
+  const goPage = (next: number) => { setPage(next); setSelection(null) }
+  const bounds = selection ? selectionBounds(selection) : null
+  const runCopy = (text: string) => {
+    setFailure(null)
+    void copy(text).catch((error) => setFailure({ error, text }))
+  }
+  const pickCell = (row: number, column: number, extend: boolean) => {
+    setSelection((old) => extend && old
+      ? { ...old, focusRow: row, focusColumn: column }
+      : { anchorRow: row, anchorColumn: column, focusRow: row, focusColumn: column })
+    if (grid.current) renderer.focusElement?.(grid.current.id)
+  }
+  const onGridKey = (event: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean }; preventDefault?: () => void }) => {
+    const primary = !!(event.modifiers?.cmd || event.modifiers?.ctrl) && !event.modifiers?.alt
+    if (primary && event.key === 'c') {
+      // No cell selection: leave the chord to plain-text copy around the table.
+      if (!selection) return
+      event.preventDefault?.()
+      runCopy(selectedCellsTsv(rows, selection))
+      return
+    }
+    if (event.modifiers?.cmd || event.modifiers?.ctrl || event.modifiers?.alt) return
+    const step = event.key === 'down' ? [1, 0] : event.key === 'up' ? [-1, 0] : event.key === 'right' ? [0, 1] : event.key === 'left' ? [0, -1] : null
+    if (!step || !rows.length) return
+    event.preventDefault?.()
+    const firstShown = current * TABLE_PAGE_ROWS
+    const lastShown = firstShown + shown.length - 1
+    setSelection((old) => {
+      if (!old) return { anchorRow: firstShown, anchorColumn: 0, focusRow: firstShown, focusColumn: 0 }
+      const focusRow = Math.min(lastShown, Math.max(firstShown, old.focusRow + step[0]!))
+      const focusColumn = Math.min(header.length - 1, Math.max(0, old.focusColumn + step[1]!))
+      return event.modifiers?.shift
+        ? { ...old, focusRow, focusColumn }
+        : { anchorRow: focusRow, anchorColumn: focusColumn, focusRow, focusColumn }
+    })
   }
   const notes = [
     columns > header.length ? `Showing ${header.length} of ${columns} columns; the rest are in Raw.` : '',
     droppedRows ? `${droppedRows.toLocaleString()} rows past the preview limit are in Raw.` : '',
+    bounds ? `${(bounds.lastRow - bounds.firstRow + 1).toLocaleString()} × ${bounds.lastColumn - bounds.firstColumn + 1} selected` : '',
   ].filter(Boolean)
   return <div testId="file-table-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-    <div style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'scroll' }}>
+    <div ref={grid} testId="file-table-grid" role="grid" tabIndex={0} aria-label="Table cells. Arrow keys move the selection, Shift extends it, and copy copies the selected cells."
+      onKeyDown={onGridKey} onFocus={() => setGridFocused(true)} onBlur={() => setGridFocused(false)} onMouseUp={() => { dragging.current = false }} onMouseLeave={() => { dragging.current = false }}
+      style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'scroll', ...(gridFocused && !selection ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1.5, color: t.v('--ring'), inset: true }] } : {}) }}>
       <div style={{ display: 'flex', flexDirection: 'column', width: widths.reduce((sum, width) => sum + width, 0) }}>
         <div style={{ display: 'flex', height: 32, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight, backgroundColor: t.codeSurface }}>
           {header.map((name, column) => {
@@ -65,25 +124,41 @@ export function TablePreview({ source, path }: { source: string; path: string })
             </div>
           })}
         </div>
-        {shown.map((cells, row) => <div key={current * TABLE_PAGE_ROWS + row} testId="file-table-row"
-          style={{ display: 'flex', height: ROW_HEIGHT, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight,
-            backgroundColor: row % 2 ? t.codeSurface : 'rgba(0, 0, 0, 0)' }}>
-          {cells.map((cell, column) => <div key={column} style={{ display: 'flex', alignItems: 'center', width: widths[column], flexShrink: 0, paddingLeft: 10, paddingRight: 10,
-            borderRightWidth: column < header.length - 1 ? 0.6 : 0, borderColor: t.borderLight }}>
-            <Label color={t.text} size={12} truncate>{cell}</Label>
-          </div>)}
-        </div>)}
+        {shown.map((cells, shownRow) => {
+          const row = current * TABLE_PAGE_ROWS + shownRow
+          return <div key={row} testId="file-table-row" role="row"
+            style={{ display: 'flex', height: ROW_HEIGHT, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight,
+              backgroundColor: shownRow % 2 ? t.codeSurface : 'rgba(0, 0, 0, 0)' }}>
+            {cells.map((cell, column) => {
+              const selected = !!bounds && row >= bounds.firstRow && row <= bounds.lastRow && column >= bounds.firstColumn && column <= bounds.lastColumn
+              const focused = !!selection && selection.focusRow === row && selection.focusColumn === column
+              return <div key={column} testId={`file-table-cell-${row}-${column}`} role="gridcell" aria-selected={selected || undefined}
+                aria-label={`${header[column]}, row ${row + 1}: ${cell}`}
+                onMouseDown={(event) => { if (event.button === 0 || event.button === undefined) { dragging.current = !event.modifiers?.shift; pickCell(row, column, !!event.modifiers?.shift) } }}
+                onMouseEnter={() => { if (dragging.current) pickCell(row, column, true) }}
+                style={{ display: 'flex', alignItems: 'center', width: widths[column], flexShrink: 0, paddingLeft: 10, paddingRight: 10,
+                  borderRightWidth: column < header.length - 1 ? 0.6 : 0, borderColor: t.borderLight,
+                  ...(selected ? { backgroundColor: t.v('--color-background-accent') } : {}),
+                  ...(focused ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1.5, color: t.link, inset: true }] } : {}) }}>
+                <Label color={t.text} size={12} truncate style={{ pointerEvents: 'none' }}>{cell}</Label>
+              </div>
+            })}
+          </div>
+        })}
         {rows.length === 0 && <div style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>No data rows.</Label></div>}
       </div>
     </div>
+    {failure && <div style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 8, flexShrink: 0 }}>
+      <ProblemLine testId="file-table-copy-problem" error={failure.error} action="copy the selected cells" retry={() => runCopy(failure.text)} />
+    </div>}
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, paddingLeft: 12, paddingRight: 4, flexShrink: 0, borderTopWidth: 0.6, borderColor: t.borderLight }}>
       <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1 }}>
         {[rows.length ? `Rows ${(current * TABLE_PAGE_ROWS + 1).toLocaleString()}–${(current * TABLE_PAGE_ROWS + shown.length).toLocaleString()} of ${rows.length.toLocaleString()}` : '0 rows', ...notes].join(' · ')}
       </Label>
       {pages > 1 && <>
-        <Button size="sm" variant="ghost" testId="file-table-previous" disabled={current === 0} onClick={() => setPage(current - 1)}>Previous</Button>
+        <Button size="sm" variant="ghost" testId="file-table-previous" disabled={current === 0} onClick={() => goPage(current - 1)}>Previous</Button>
         <Label color={t.textTertiary} size={12}>{`${current + 1} of ${pages}`}</Label>
-        <Button size="sm" variant="ghost" testId="file-table-next" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>Next</Button>
+        <Button size="sm" variant="ghost" testId="file-table-next" disabled={current >= pages - 1} onClick={() => goPage(current + 1)}>Next</Button>
       </>}
     </div>
   </div>

@@ -87,7 +87,7 @@ export function PrRow({ pr, repoName, onPress, separator }: { pr: PullRequest; r
         { title: "Open on GitHub", icon: "arrow.up.right", onPress: () => void Linking.openURL(pr.url) },
         {
           title: "Copy link",
-          icon: "link",
+          icon: "doc.on.doc",
           onPress: () => {
             void Clipboard.setStringAsync(pr.url);
             showToast("Link copied");

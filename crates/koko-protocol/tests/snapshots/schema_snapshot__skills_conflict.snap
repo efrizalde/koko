@@ -20,6 +20,17 @@ expression: schema_for!(SkillConflict)
         "string",
         "null"
       ]
+    },
+    "ordinary": {
+      "description": "What is there is an ordinary folder (no `SKILL.md`), not a skill: the copy sheet asks about\nreplacing that folder instead of a version.",
+      "type": "boolean"
+    },
+    "fingerprint": {
+      "description": "The ordinary folder's fingerprint, when `ordinary`.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

@@ -150,7 +150,7 @@ function step(delta: 1 | -1) {
   emit()
 }
 
-/** Which modifier a chord holds on, or null when the binding switches at once. */
+/** Which modifier a chord holds on, or null when the binding switches at once (a bare key, Shift alone, or literal Control on macOS, which has no hold reader). */
 export function holdModifierOf(chord: Chord): HoldModifier | null {
   if (chord.mod) return 'primary'
   if (chord.alt) return 'alt'

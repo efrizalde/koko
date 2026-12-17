@@ -53,7 +53,7 @@ export default function MoveNote() {
         <ListRow
           title="Global"
           subtitle={`On ${activeEnvironment()?.name ?? "your computer"}`}
-          leading="doc.text"
+          leading="network"
           checked={current === null}
           disabled={busy}
           onPress={current === null ? undefined : () => choose(null)}

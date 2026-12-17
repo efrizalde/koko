@@ -358,6 +358,15 @@ export function partToken(part: ContentPart): string | null {
  */
 export function nextAttachmentLabel(mediaType: string, taken: Iterable<string>): string {
   const prefix = mediaType.startsWith("image/") ? "image" : mediaType.startsWith("audio/") ? "audio" : "file"
+  return nextLabel(prefix, taken)
+}
+
+/** The next free inline label for pasted text: `pasted1`, `pasted2`, … */
+export function nextPastedLabel(taken: Iterable<string>): string {
+  return nextLabel("pasted", taken)
+}
+
+function nextLabel(prefix: string, taken: Iterable<string>): string {
   const used = new Set(taken)
   let index = 1
   while (used.has(`${prefix}${index}`)) index++

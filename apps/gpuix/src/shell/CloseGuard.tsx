@@ -12,7 +12,8 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { load, save, flushBeforeClose } from './persist.ts'
 import { closeFocusedTab } from '../dock/store.ts'
 import { closeRequestSource } from '../tabs/closeKey.ts'
-import { dirtyBufferKeys, getBuffer, saveBuffer } from '../dock/fileBuffers.ts'
+import { dirtyBufferKeys, getBuffer, overwriteBuffer, saveBuffer } from '../dock/fileBuffers.ts'
+import { bulkSavePrimary } from '../dock/leaveGuard.ts'
 import { flushAutosaves } from '../dock/autosave.ts'
 
 /** Threads still working or waiting, when the reader wants to be asked about them before the window closes. */
@@ -76,29 +77,44 @@ export function CloseGuard() {
   }
   if (unsaved) {
     const names = unsaved.map((key) => getBuffer(key)?.path.split('/').pop() ?? '').filter(Boolean)
+    // What the primary button will do, decided from the buffers as shown (#296): a file that
+    // changed on disk is written only by the explicit Overwrite the button names, a deleted
+    // file is never saved back, and the rest save plainly. A conflict that lands while the
+    // dialog is open is not in this plan, so its save fails and the dialog re-renders naming
+    // Overwrite instead of overwriting under a button that said Save.
+    const plan = unsaved.map((key) => {
+      const buffer = getBuffer(key)
+      return { key, name: buffer?.path.split('/').pop() ?? '', action: buffer?.gone ? 'gone' as const : buffer?.conflict ? 'overwrite' as const : 'save' as const }
+    })
+    const primary = bulkSavePrimary(plan.map(({ action }) => ({ conflict: action === 'overwrite' ? {} : null, gone: action === 'gone' })))
+    const changed = plan.filter(({ action }) => action === 'overwrite').map(({ name }) => name).filter(Boolean)
+    const deleted = plan.filter(({ action }) => action === 'gone').map(({ name }) => name).filter(Boolean)
     const saveAll = async () => {
       setStopping(true); setError('')
-      const saved = await Promise.all(unsaved.map((key) => saveBuffer(key)))
+      const saved = await Promise.all(plan.map(({ key, action }) => action === 'gone' ? Promise.resolve(false) : action === 'overwrite' ? overwriteBuffer(key) : saveBuffer(key)))
       if (!resolve.current) return
       setStopping(false)
-      if (saved.every(Boolean) && !dirtyBufferKeys().length) afterFiles()
+      const remaining = unsaved.filter((key) => getBuffer(key)?.dirty)
+      if (!remaining.length && !dirtyBufferKeys().length) afterFiles()
       else {
-        const failed = unsaved.filter((key, i) => !saved[i] || getBuffer(key)?.dirty)
-          .map((key) => getBuffer(key)?.path.split('/').pop()).filter(Boolean)
-        setError(`Failed to save ${failed.join(', ') || 'every file'}. Your edits are kept; save again, or close without saving.`)
+        // Settled files leave the dialog; what stays keeps its offer (Overwrite / Reload in
+        // its tab, Don't save here) instead of a Save that could never land.
+        setUnsaved(remaining.length ? remaining : unsaved)
+        const failed = plan.filter(({ key, action }, i) => action !== 'gone' && (!saved[i] || getBuffer(key)?.dirty)).map(({ name }) => name).filter(Boolean)
+        setError(failed.length ? `Failed to save ${failed.join(', ')}. Your edits are kept; save again, or close without saving.` : '')
       }
     }
     return <Dialog testId="close-guard-files" width={448} onClose={() => { if (!stopping) finish(false) }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: 8 }}>
         <Label color={theme.text} size={18} weight={600} lineHeight={22}>{names.length === 1 ? `Save changes to ${names[0]}?` : `Save changes to ${names.length} files?`}</Label>
-        <Label color={theme.textSecondary} size={14} lineHeight={19}>{names.length > 1 ? `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}. ` : ''}Your edits are lost if you close without saving.</Label>
+        <Label color={theme.textSecondary} size={14} lineHeight={19}>{names.length > 1 ? `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}. ` : ''}{changed.length ? `${changed.join(', ')} changed on disk; overwriting replaces ${changed.length === 1 ? 'it' : 'them'} with your edits. ` : ''}{deleted.length ? `${deleted.join(', ')} ${deleted.length === 1 ? 'was' : 'were'} deleted on disk; ${deleted.length === 1 ? 'its' : 'their'} edits cannot be saved. ` : ''}Your edits are lost if you close without saving.</Label>
       </div>
       {error && <div style={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8 }}><Label color={theme.red} size={12}>{error}</Label></div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>
         <Button size="lg" variant="secondary" danger testId="close-guard-files-discard" disabled={stopping} onClick={afterFiles}>Don't save</Button>
         <div style={{ flexGrow: 1 }} />
         <Button size="lg" variant="secondary" testId="close-guard-files-cancel" disabled={stopping} onClick={() => finish(false)}>Cancel</Button>
-        <Button size="lg" variant="primary" testId="close-guard-files-save" disabled={stopping} onClick={() => void saveAll()}>{stopping ? 'Saving…' : 'Save'}</Button>
+        {primary && <Button size="lg" variant="primary" testId="close-guard-files-save" disabled={stopping} onClick={() => void saveAll()}>{stopping ? 'Saving…' : primary}</Button>}
       </div>
     </Dialog>
   }

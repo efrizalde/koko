@@ -126,7 +126,15 @@ impl Server {
         let http = reqwest::Client::builder().build().map_err(|e| StartFailure::plain(DriverError::Protocol(e.to_string())))?;
         let server = Self { child, tree, http, base, password };
         for _ in 0..50 {
-            if server.request(Method::GET, "/api/info").send().await.is_ok_and(|r| r.status().is_success()) {
+            // Each probe is bounded, as in the v1 start: a stalled answer
+            // must not hang the start behind one health check.
+            if server
+                .request(Method::GET, "/api/info")
+                .timeout(std::time::Duration::from_millis(500))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;

@@ -71,7 +71,7 @@ export default function SpacesScreen() {
       }}
     >
       <HeaderActions
-        buttons={[{ icon: "plus", label: SPACE_COPY.newSpaceTooltip, onPress: () => router.push("/space-edit") }]}
+        buttons={[{ icon: "square.stack.3d.up", label: SPACE_COPY.newSpaceTooltip, onPress: () => router.push("/space-edit") }]}
       />
       <ErrorBanner error={error} />
       {s.supported === false ? (
@@ -90,13 +90,13 @@ export default function SpacesScreen() {
                 { title: SPACE_COPY.menuEdit, icon: "pencil", onPress: () => router.push({ pathname: "/space-edit", params: { id: space.id } }) },
                 {
                   title: SPACE_COPY.menuMoveUp,
-                  icon: "arrow.up",
+                  icon: "arrow.up.circle.fill",
                   disabled: index === 0,
                   onPress: () => void moveSpace(space.id, -1).catch((e) => setError(errorText(e, "move the space"))),
                 },
                 {
                   title: SPACE_COPY.menuMoveDown,
-                  icon: "arrow.down",
+                  icon: "arrow.down.circle.fill",
                   disabled: index === s.spaces.length - 1,
                   onPress: () => void moveSpace(space.id, 1).catch((e) => setError(errorText(e, "move the space"))),
                 },

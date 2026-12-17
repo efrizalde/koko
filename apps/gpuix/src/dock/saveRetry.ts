@@ -6,7 +6,9 @@
 // file changed on disk in the meantime into the conflict state instead of overwriting it. The retry waits for
 // the session to settle after reconnecting, and flapping cancels and re-arms the one pending retry per buffer
 // instead of stacking. If the retry itself fails for a connection reason, it waits for the next drop-and-return
-// rather than firing again into a connection that claims to be live. This runs whether autosave is on or off:
+// rather than firing again into a connection that claims to be live. A file deleted from disk drops
+// its held retry outright (#296): saving stays off while it is gone, and its return is a conflict
+// for Overwrite / Reload, never a silent write. This runs whether autosave is on or off:
 // a manual save lost to a dropped connection is the same lost edit.
 //
 // The scheduler core (`createSaveRetry`) takes its clock, save, and liveness as dependencies so the rules are
@@ -32,7 +34,7 @@ export function isConnectionError(error: unknown): boolean {
 }
 
 /** The slice of a buffer the scheduler reads. */
-export interface SaveRetryBufferState { dirty: boolean; saving: boolean; conflict: unknown; error: Error | null }
+export interface SaveRetryBufferState { dirty: boolean; saving: boolean; conflict: unknown; gone?: boolean; error: Error | null }
 
 export interface SaveRetryDeps {
   buffer(key: string): SaveRetryBufferState | undefined
@@ -63,14 +65,14 @@ export function createSaveRetry(deps: SaveRetryDeps) {
 
   async function fire(key: string): Promise<void> {
     const buffer = deps.buffer(key)
-    if (!buffer || !buffer.dirty || buffer.conflict) { drop(key); return }
+    if (!buffer || !buffer.dirty || buffer.conflict || buffer.gone) { drop(key); return } // a deleted file drops its held save (#296)
     if (buffer.saving) { arm(key); return } // a save is in flight; look again after another settle span
     if (!buffer.error) { drop(key); return } // saved since, and any newer text is a fresh edit, not this failure
     pending.delete(key) // the one retry is spent, whatever it finds
     retrying.add(key)
     const saved = await deps.save(key).finally(() => retrying.delete(key))
     const after = deps.buffer(key)
-    if (!after || saved || !after.dirty || after.conflict) return
+    if (!after || saved || !after.dirty || after.conflict || after.gone) return
     if (after.error && isConnectionError(after.error)) {
       // Still unreachable despite claiming live: wait for it to drop and come back, never a retry loop.
       pending.add(key)
@@ -84,7 +86,7 @@ export function createSaveRetry(deps: SaveRetryDeps) {
   function stateChanged(key: string) {
     const buffer = deps.buffer(key)
     if (!buffer) { drop(key); seenErrors.delete(key); return }
-    if (buffer.conflict || !buffer.dirty) { drop(key); if (!buffer.error) seenErrors.delete(key); return }
+    if (buffer.conflict || buffer.gone || !buffer.dirty) { drop(key); if (!buffer.error) seenErrors.delete(key); return }
     if (!buffer.error) { seenErrors.delete(key); return } // a save is running or landed; a pending retry stays owed
     if (seenErrors.get(key) === buffer.error) return // the same failure episode, already decided
     seenErrors.set(key, buffer.error)

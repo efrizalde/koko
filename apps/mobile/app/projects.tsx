@@ -50,7 +50,7 @@ export default function Projects() {
       contentContainerStyle={{ paddingBottom: space["2xl"], maxWidth: CONTENT_MAX_WIDTH, width: "100%", alignSelf: "center", flexGrow: 1 }}
     >
       <HeaderActions
-        buttons={[{ icon: "plus", label: "Add project", disabled: app.status !== "open", onPress: () => router.push("/add-project") }]}
+        buttons={[{ icon: "folder.badge.plus", label: "Add project", disabled: app.status !== "open", onPress: () => router.push("/add-project") }]}
       />
       <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm, gap: space.sm }}>
         {spaces.spaces.length > 1 ? (
@@ -102,7 +102,7 @@ export default function Projects() {
           title={activeSpace && spaces.spaces.length > 1 ? `No projects in ${activeSpace.name}` : SPACE_COPY.emptyTitle}
           detail="Choose a folder on your computer to start working with an agent."
           action={
-            <Button size="medium" icon="plus" disabled={app.status !== "open"} onPress={() => router.push("/add-project")}>
+            <Button size="medium" icon="folder.badge.plus" disabled={app.status !== "open"} onPress={() => router.push("/add-project")}>
               Add project
             </Button>
           }
