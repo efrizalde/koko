@@ -447,8 +447,10 @@ test('Agent default keeps the footer while capabilities load and only offers sup
     h.fire(h.find(id)!, { eventType: 'click' })
   }
   const slide = (key: string) => h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key })
-  expect(h.find('effort-slider')).toBeDefined()
-  slide('right')
+  // No tiers yet: one status line in the track's place, no dead slider.
+  expect(h.find('effort-slider')).toBeUndefined()
+  expect(h.find('effort-status')).toBeDefined()
+  expect(h.text()).toContain('Choose a model to see its available options')
   expect(changes).toEqual([])
   const steps = ['low', 'medium', 'high', 'xhigh', 'max']
   h.render(panel(steps))
@@ -734,4 +736,20 @@ test('shift-click toggles a comparison route without closing or picking; the hin
   expect(h.text()).toContain('2 runs will start, each in its own worktree')
   expect(h.find(`model-compare-check-${models[1]!.id}`)).toBeDefined()
   expect(h.find('model-compare-clear')).toBeDefined()
+})
+
+test('unknown, fixed, and absent effort tiers each get their own status line', () => {
+  const cases: [ProviderModel, string][] = [
+    [{ id: 'p/alias', display_name: 'Alias' }, 'No effort tier info from this connection'],
+    [{ id: 'p/fixed', display_name: 'Fixed', efforts: ['high'], efforts_reported: true, default_effort: 'high' }, 'Fixed at High'],
+    [{ id: 'p/none', display_name: 'None', efforts: [], efforts_reported: true }, 'No effort tiers to choose'],
+  ]
+  for (const [model, line] of cases) {
+    const h = harness()
+    open(h, [model])
+    expect(h.find('effort-slider')).toBeUndefined()
+    expect(h.find('effort-status')).toBeDefined()
+    expect(h.text()).toContain(line)
+    expect(h.text().toLowerCase()).not.toContain('not supported')
+  }
 })

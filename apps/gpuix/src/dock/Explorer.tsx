@@ -87,7 +87,7 @@ function FolderSwitcher({ threadId, roots, folder, onPick }: { threadId: string;
       align="start"
       sideOffset={6}
       width={260}
-      trigger={(open) => <PickerChip bare icon={N.folder} open={open} truncate maxWidth={140} label={`Folder: ${folder?.alias ?? 'Main'}`}>{folder?.alias ?? 'Main'}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={A.foldersPicker} motion="foldersPicker" open={open} truncate maxWidth={140} label={`Folder: ${folder?.alias ?? 'Main'}`}>{folder?.alias ?? 'Main'}</PickerChip>}
     >
       <MenuLabel>Folders in this chat</MenuLabel>
       <MenuItem id="main" label="Main" description="The chat’s working folder" checked={!folder} onSelect={() => onPick(null)} />

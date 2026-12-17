@@ -657,6 +657,7 @@ mod tests {
             description: None,
             provider: Some(provider.into()),
             efforts: Vec::new(),
+            efforts_reported: false,
             default_effort: None,
             is_default: false,
             parameters: Vec::new(),

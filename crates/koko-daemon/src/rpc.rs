@@ -1189,7 +1189,15 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            ok(state.orchestrator.schedule_run_now(p.id).await.map_err(schedule_err)?)
+            // The local desktop (bootstrap token) waits for the launch as before; a caller on
+            // another machine or a paired device is answered on accept (#497), so a slow launch
+            // cannot outlast its link and read as a failure.
+            let run = if crate::auth::is_bootstrap(state, &ctx.principal) {
+                state.orchestrator.schedule_run_now(p.id).await
+            } else {
+                state.orchestrator.schedule_run_now_accepted(p.id).await
+            };
+            ok(run.map_err(schedule_err)?)
         }
         SchedulesPreview::NAME => ok(state.orchestrator.schedule_preview(parse(params)?)),
         SchedulesApprove::NAME => {

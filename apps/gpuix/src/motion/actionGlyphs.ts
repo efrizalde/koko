@@ -202,6 +202,13 @@ import {
   RotateClockwiseIcon,
   Heading01Icon,
   ListXIcon,
+  PencilLineIcon,
+  CursorPointer02Icon,
+  FolderUpIcon,
+  House01Icon,
+  FolderDetailsIcon,
+  FolderManagementIcon,
+  FolderGitIcon,
 } from '@hugeicons/core-free-icons'
 import { filled, glyph } from '../icons.tsx'
 
@@ -317,6 +324,8 @@ export const A = {
   hideUntilTask: glyph(Clock03Icon),
   removeFromThread: glyph(FolderMinusIcon),
   removeQueuedFollowUp: glyph(MinusSignSquareIcon),
+  editQueued: glyph(PencilLineIcon),
+  steerQueued: glyph(CursorPointer02Icon),
   unlinkRepository: glyph(LinkBackwardIcon),
   refreshUsage: glyph(Analytics02Icon),
   refreshGitStatus: glyph(GitCompareArrowsIcon),
@@ -391,6 +400,11 @@ export const A = {
   commandHistory: glyph(Clock04Icon),
   newNote: glyph(NoteAddIcon),
   newTerminal: glyph(CommandLineIcon),
+  parentFolder: glyph(FolderUpIcon),
+  homeFolder: glyph(House01Icon),
+  browseFolders: glyph(FolderDetailsIcon),
+  foldersPicker: glyph(FolderManagementIcon),
+  mainFolder: glyph(FolderGitIcon),
   pinMessageFilled: filled(Pin02Icon),
   pinNoteFilled: filled(PinLocation01Icon),
 } as const

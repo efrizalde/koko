@@ -62,6 +62,11 @@ pub(crate) struct CatalogModel {
     pub description: Option<String>,
     #[serde(default)]
     pub supports_effort: bool,
+    /// Whether the catalog entry carried effort information at all
+    /// (`supportsEffort` or `supportedEffortLevels`), as opposed to an
+    /// older entry that says nothing about tiers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub efforts_reported: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
 }
@@ -80,6 +85,8 @@ pub(crate) fn parse_models(models: &Value) -> Option<Vec<CatalogModel>> {
                 display_name: non_empty(item.get("displayName")).unwrap_or(value).to_string(),
                 description: non_empty(item.get("description")).map(str::to_string),
                 supports_effort: item.get("supportsEffort").and_then(Value::as_bool).unwrap_or(false),
+                efforts_reported: item.get("supportsEffort").and_then(Value::as_bool).is_some()
+                    || item.get("supportedEffortLevels").and_then(Value::as_array).is_some(),
                 efforts: item
                     .get("supportedEffortLevels")
                     .and_then(Value::as_array)
@@ -410,6 +417,7 @@ mod tests {
             display_name: value.into(),
             description: None,
             supports_effort: false,
+            efforts_reported: false,
             efforts: Vec::new(),
         }
     }

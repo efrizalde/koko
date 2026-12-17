@@ -175,6 +175,7 @@ export const androidIcons = {
   "eye": "visibility",
   "flag": "flag",
   "folder.badge.gearshape": "folder_managed",
+  "folder.circle": "folder_copy",
   "gauge.with.dots.needle.33percent": "speed",
   "hand.thumbsdown": "thumb_down",
   "hand.thumbsup": "thumb_up",

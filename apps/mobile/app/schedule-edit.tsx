@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { onlyFullAccess } from "../../../packages/koko-client/src/permissionModes";
 import { scheduleTemplate, type ScheduleTemplate } from "../../../packages/koko-client/src/scheduleTemplates";
 import { useProviders } from "../src/state/machineProviders";
-import { NETWORK_FEATURES, type PermissionMode, type ScheduleDraft, type ScheduleRun, type ScheduleSessionsOnDelete, type ScheduleTiming } from "../src/state/protocol";
+import { isOutcomeUnknown, NETWORK_FEATURES, type PermissionMode, type ScheduleDraft, type ScheduleRun, type ScheduleSessionsOnDelete, type ScheduleTiming } from "../src/state/protocol";
 import { machineHub, problemFor, useApp, useMachineView } from "../src/state/runtime";
 import {
   approveSchedule,
@@ -881,8 +881,14 @@ function EditorForm({
                 disabled={!!busy || dirty}
                 onPress={() =>
                   void act("run the schedule", "run", async () => {
-                    const run = await runScheduleNow(schedule);
-                    showToast(run.outcome === "started" ? `${schedule.name} started` : (run.reason ?? "The run didn't start"));
+                    try {
+                      const run = await runScheduleNow(schedule);
+                      showToast(run.outcome === "starting" ? `${schedule.name} starting` : run.outcome === "started" ? `${schedule.name} started` : (run.reason ?? "The run didn't start"));
+                    } catch (e) {
+                      // Sent and unanswered (#497): outcome unknown, not a plain failure.
+                      if (!isOutcomeUnknown(e)) throw e;
+                      showToast(`${schedule.name}: outcome unknown. It may already be running; check the runs before running it again.`);
+                    }
                     const result = await loadScheduleRuns(schedule).catch(() => null);
                     if (result) setRuns(result.runs);
                   })

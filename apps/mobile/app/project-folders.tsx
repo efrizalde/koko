@@ -149,8 +149,8 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
             const menu: MenuItem[] = [
               { title: accessLabel("read_write"), subtitle: ACCESS_HINT.read_write, checked: row.access === "read_write", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_write")) },
               { title: accessLabel("read_only"), subtitle: ACCESS_HINT.read_only, checked: row.access === "read_only", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_only")) },
-              { title: "Move up", icon: "arrow.up", disabled: index === 0, onPress: () => setDraft((d) => moveRoot(d, row.key, -1)), inline: true },
-              { title: "Move down", icon: "arrow.down", disabled: index === draft.rows.length - 1, onPress: () => setDraft((d) => moveRoot(d, row.key, 1)) },
+              { title: "Move up", icon: "arrow.up.circle.fill", disabled: index === 0, onPress: () => setDraft((d) => moveRoot(d, row.key, -1)), inline: true },
+              { title: "Move down", icon: "arrow.down.circle.fill", disabled: index === draft.rows.length - 1, onPress: () => setDraft((d) => moveRoot(d, row.key, 1)) },
               { title: "Remove from project", icon: "minus.circle", destructive: true, onPress: () => setDraft((d) => removeRoot(d, row.key)), inline: true },
             ];
             return (
@@ -179,8 +179,8 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
         <>
           <SectionHeader title={`Choose a folder in ${shortPath(browse.path, home)}`} inset />
           <InsetGroup>
-            <ListRow title="Add this folder" leading="plus" disabled={busy !== null || full} onPress={() => void add(browse.path)} />
-            {browse.parent ? <ListRow title="Parent folder" leading="arrow.up" onPress={() => void open(browse.parent!)} /> : null}
+            <ListRow title="Add this folder" leading="folder.badge.plus" disabled={busy !== null || full} onPress={() => void add(browse.path)} />
+            {browse.parent ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => void open(browse.parent!)} /> : null}
             {browse.directories.map((d) => (
               <ListRow key={d.path} title={d.name} leading="folder" chevron onPress={() => void open(d.path)} />
             ))}
@@ -192,7 +192,7 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
 
       <View style={{ gap: space.md, marginTop: space.lg }}>
         {!browse ? (
-          <Button role="tinted" icon="plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
+          <Button role="tinted" icon="folder.badge.plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
             {full ? `${PROJECT_ROOTS_MAX} folders is the most a project can have` : "Add folder…"}
           </Button>
         ) : (

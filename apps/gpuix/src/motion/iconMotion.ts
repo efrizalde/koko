@@ -42,6 +42,7 @@ export type IconMotion =
   'closePortForward' | 'dismissNotice' | 'removeRecent' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
   'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' |
   'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' |
+  'keyboardShortcuts' | 'openFullDiff' | 'prevHunk' | 'nextHunk' |
   'addGroup' | 'coordinator' | 'markAllRead' | 'pin' | 'settle' | 'reopen' |
   'projectsView' | 'activityView' | 'tagFilter' | 'rename' | 'repositories' | 'moveUp' |
   'moveDown' | 'provision' | 'removeProject' | 'tags' | 'markUnread' | 'copyReference' |
@@ -61,7 +62,7 @@ export type IconMotion =
   'prevPage' | 'nextPage' | 'openPicture' | 'openTab' | 'reloadVisual' | 'visualMore' |
   'closeVisual' | 'copyOutput' | 'expandOutput' | 'revealFile' | 'openFileExternal' | 'showExplorer' |
   'openDiff' | 'copyTable' | 'scrollBottom' | 'undoEdited' | 'rotationEdit' | 'memberAlert' |
-  'openChangesTab' | 'copyCode' | 'machineFilter' | 'signIn'
+  'openChangesTab' | 'copyCode' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders' | 'foldersPicker' | 'mainFolder'
 
 /** The hover pose per action: transform fields only, never layout or paint. */
 export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
@@ -236,6 +237,10 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   resume: { rotate: -24, scale: 1.07 },
   notifications: { rotate: -14, scale: 1.05 },
   mentionJump: { rotate: 7, scale: 1.06, translateX: 1.5 },
+  keyboardShortcuts: { rotate: -3, scale: 1.07, translateY: -0.5 },
+  openFullDiff: { rotate: 8, scale: 1.13, translateX: 0.5 },
+  prevHunk: { rotate: -7, scale: 1.05, translateY: -1.5 },
+  nextHunk: { rotate: 7, scale: 1.05, translateY: 1.5 },
   dismissMentions: { rotate: 16, scale: 0.96, translateY: 0.5 },
   dismissAll: { rotate: -18, scale: 0.93, translateY: 1 },
   addRepository: { rotate: -5, scale: 1.06, translateY: -1.5 },
@@ -271,6 +276,11 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   snoozeCustom: { rotate: 20, scale: 1.04, translateX: -0.6 },
   wake: { rotate: 17, scale: 1.09, translateY: -1 },
   home: { rotate: 2, scale: 1.07, translateY: -1.4 },
+  parentFolder: { rotate: -3, scale: 1.06, translateY: -1.6 },
+  homeFolder: { rotate: 3, scale: 1.05, translateY: -1.2 },
+  browseFolders: { rotate: -5, scale: 1.07, translateY: -0.8 },
+  foldersPicker: { rotate: 5, scale: 1.06, translateY: -0.9 },
+  mainFolder: { rotate: -4, scale: 1.08, translateY: -0.7 },
   notes: { rotate: -7, scale: 1.08, translateY: -0.6 },
   tasks: { rotate: 5, scale: 1.06, translateX: 0.6 },
   schedules: { rotate: 26, scale: 1.05 },

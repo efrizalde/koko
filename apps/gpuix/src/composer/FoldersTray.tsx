@@ -17,7 +17,7 @@ import {
 import type { Project, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { Checkbox } from '../kit/Checkbox.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { N } from '../nav/glyphs.ts'
+import { A } from '../motion/actionGlyphs.ts'
 import { usePaneId } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { muted, PickerItem, PickerLabel, PickerMenu } from './Menu.tsx'
@@ -51,7 +51,7 @@ export function FoldersChip({ project, useWorktree, kind, fullAccess }: {
       align="start"
       sideOffset={8}
       width={320}
-      trigger={(open) => <PickerChip bare icon={N.folder} open={open} truncate maxWidth={220} label={`Folders: ${label}`}>{label}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={A.foldersPicker} motion="foldersPicker" open={open} truncate maxWidth={220} label={`Folders: ${label}`}>{label}</PickerChip>}
     >
       <PickerLabel>{ROOTS_COPY.menuTitle}</PickerLabel>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}>
