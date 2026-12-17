@@ -8,6 +8,7 @@ import {
   localImagePath,
   matchImageParagraph,
   splitImages,
+  streamingTail,
   tableCells,
   tableColumnWidths,
 } from "../src/ui/markdownModel.ts";
@@ -115,4 +116,58 @@ test("mobile transcript dialects: alerts, repaired tables, wiki links, bare URLs
     "[Release Notes](<koko://note/abc>) and Missing",
   );
   assert.equal(linkifyBareUrls("See https://example.com/path。", { all: true }), "See [https://example.com/path](https://example.com/path)。");
+});
+
+test("a partial table row waits as plain text and cannot resize completed rows (#206)", () => {
+  const head = "Results:\n\n| Name | Value |\n| --- | --- |\n| alpha | 1 |\n";
+  for (const partial of ["| be", "| beta | a-very-long-unbreakable-identifier-still-arriving"]) {
+    const tail = streamingTail(head + partial, false);
+    assert.equal(tail.rich, head);
+    assert.equal(tail.held, partial);
+  }
+  const widths = (rich) =>
+    tableColumnWidths(rich.trim().split("\n").slice(3).filter((line) => !/^\| ---/.test(line)).map(tableCells));
+  assert.deepEqual(widths(streamingTail(head + "| beta | a-very-long-unbreakable-identifier-still-arriving", false).rich), widths(head));
+});
+
+test("a table swaps in once its delimiter and rows complete (#206)", () => {
+  assert.deepEqual(streamingTail("| Name | Value", false), { rich: "", held: "| Name | Value" });
+  assert.deepEqual(streamingTail("Intro\n\n| Name | Value |\n| --- | --", false), {
+    rich: "Intro\n\n",
+    held: "| Name | Value |\n| --- | --",
+  });
+  const complete = "| Name | Value |\n| --- | --- |\n| alpha | 1 |\n";
+  assert.deepEqual(streamingTail(complete, false), { rich: complete, held: "" });
+  assert.deepEqual(streamingTail(complete + "\nNext", false), { rich: complete + "\nNext", held: "" });
+});
+
+test("stopping mid-table renders the partial block in final form, never hidden (#206)", () => {
+  const stopped = "| Name | Value |\n| --- | --- |\n| alpha | par";
+  assert.deepEqual(streamingTail(stopped, true), { rich: stopped, held: "" });
+});
+
+test("a reply ending inside a fence shows its code live and settled (#206)", () => {
+  const open = "Before\n\n```ts\nconst value = par";
+  assert.deepEqual(streamingTail(open, false), { rich: open, held: "" });
+  assert.deepEqual(streamingTail(open, true), { rich: open, held: "" });
+  const mermaid = "```mermaid\ngraph TD\n  A --> par";
+  assert.deepEqual(streamingTail(mermaid, false), { rich: mermaid, held: "" });
+  // Only the opener line waits; once it lands the code block is live.
+  assert.deepEqual(streamingTail("Before\n\n```ts", false), { rich: "Before\n\n", held: "```ts" });
+  const finished = "```ts\nconst value = 1;\n```";
+  assert.deepEqual(streamingTail(finished, false), { rich: finished, held: "" });
+});
+
+test("list, quote and heading lines wait plain; prose and completed lines do not (#206)", () => {
+  assert.deepEqual(streamingTail("- done\n- still typ", false), { rich: "- done\n", held: "- still typ" });
+  assert.deepEqual(streamingTail("- done\n  continuation typ", false), { rich: "- done\n", held: "  continuation typ" });
+  assert.deepEqual(streamingTail("> quoted\n> still typ", false), { rich: "> quoted\n", held: "> still typ" });
+  assert.deepEqual(streamingTail("Intro\n\n## Still typ", false), { rich: "Intro\n\n", held: "## Still typ" });
+  assert.deepEqual(streamingTail("## Done\n", false), { rich: "## Done\n", held: "" });
+  const prose = "A plain sentence still typ";
+  assert.deepEqual(streamingTail(prose, false), { rich: prose, held: "" });
+  assert.deepEqual(streamingTail("- done\n- settled mid-line", true), {
+    rich: "- done\n- settled mid-line",
+    held: "",
+  });
 });
