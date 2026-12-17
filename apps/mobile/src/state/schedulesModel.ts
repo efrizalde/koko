@@ -3,7 +3,7 @@
 // (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
 // rules are tested alone.
 import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
-import type { MachineId, Schedule, ScheduleTiming } from "../../../../packages/koko-client/src/types";
+import type { MachineId, Schedule, SchedulesChangedNotification, ScheduleTiming } from "../../../../packages/koko-client/src/types";
 
 /** A schedule as the phone lists it: the machine that keeps it, and whether that list is the last known copy. */
 export type ListedSchedule = Schedule & { holder: MachineId; unavailable?: boolean };
@@ -115,6 +115,8 @@ export interface ScheduleRowModel {
   canEdit: boolean;
   /** Why the actions can't be taken now, said on the row's menu. */
   blocked?: string;
+  /** Failed runs nobody has opened yet; badged on the row until seen. */
+  unseenFailed: number;
 }
 
 /** What one row says and offers. `keeper` is the name of the machine that keeps it. */
@@ -131,7 +133,7 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
         ? "It was removed from the repository, so it won’t run again."
         : undefined;
   const actionable = !blocked;
-  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, ...(blocked ? { blocked } : {}) };
+  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, unseenFailed: schedule.unseen_failed_runs ?? 0, ...(blocked ? { blocked } : {}) };
   const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
   const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
@@ -139,7 +141,11 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };
     if (retired) return { text: "Removed from the repository", tone: "muted" };
     if (schedule.waiting_reason) return { text: schedule.waiting_reason.startsWith("Waiting for a slot") ? "Waiting for a slot" : `Waiting for ${keeper} to wake`, tone: "muted" };
-    if (schedule.last_run?.outcome === "failed") return { text: schedule.last_run.thread_id ? `Last run failed · ${timing}` : `Last run didn’t start · ${timing}`, tone: "danger" };
+    if (schedule.last_run?.outcome === "failed") {
+      const reason = failedReason(schedule);
+      const what = schedule.last_run.thread_id ? "Last run failed" : "Last run didn’t start";
+      return { text: reason ? `${what}: ${reason}` : `${what} · ${timing}`, tone: "danger" };
+    }
     if (!schedule.enabled) return { text: schedule.paused_reason ? `Paused · its thread moved` : `Paused · ${timing}`, tone: "muted" };
     if (schedule.timing.kind === "once" && !schedule.next_run_at) return { text: "Done", tone: "muted" };
     return { text: timing, tone: "normal" };
@@ -160,4 +166,58 @@ export function groupByMachine<M extends { machineId: MachineId }>(schedules: re
 /** Each machine's last list, merged: an away machine's rows are its saved copy, marked unavailable. */
 export function mergeLists(lists: Readonly<Record<MachineId, { schedules: readonly Schedule[]; offline: boolean }>>): ListedSchedule[] {
   return Object.entries(lists).flatMap(([holder, list]) => list.schedules.map((schedule) => ({ ...schedule, holder, ...(list.offline ? { unavailable: true } : {}) })));
+}
+
+/** Why the last run failed, one bounded line, or "" when the daemon recorded none. */
+export function failedReason(schedule: Pick<Schedule, "last_run">): string {
+  const reason = schedule.last_run?.outcome === "failed" ? (schedule.last_run.reason ?? "").replace(/\s+/g, " ").trim() : "";
+  return reason.length > 120 ? `${reason.slice(0, 119)}…` : reason;
+}
+
+export type ScheduleLists = Readonly<Record<MachineId, { schedules: readonly Schedule[]; offline: boolean }>>;
+
+/**
+ * One keeper's live change applied to its list: a created, edited, paused, or run schedule is
+ * upserted in place, a deleted one leaves. Other machines' lists are untouched, and a change
+ * from a machine that is back clears its last-known mark.
+ */
+export function applyScheduleChange(
+  lists: ScheduleLists,
+  holder: MachineId,
+  change: SchedulesChangedNotification,
+): Record<MachineId, { schedules: Schedule[]; offline: boolean }> {
+  const next: Record<MachineId, { schedules: Schedule[]; offline: boolean }> = {};
+  for (const [id, list] of Object.entries(lists)) next[id] = { schedules: [...list.schedules], offline: list.offline };
+  const list = next[holder] ?? { schedules: [], offline: false };
+  if (change.deleted_id) list.schedules = list.schedules.filter((s) => s.id !== change.deleted_id);
+  if (change.schedule) {
+    list.schedules = [...list.schedules.filter((s) => s.id !== change.schedule!.id), change.schedule];
+    list.offline = false;
+  }
+  next[holder] = list;
+  return next;
+}
+
+/**
+ * Undo an optimistic pause or resume after the keeper refused: only the enabled flag goes back,
+ * and only while the row still shows the optimistic value, so a live change that landed meanwhile
+ * keeps its other fields.
+ */
+export function rollbackEnabled(
+  lists: ScheduleLists,
+  holder: MachineId,
+  id: string,
+  optimistic: boolean,
+  previous: boolean,
+): Record<MachineId, { schedules: Schedule[]; offline: boolean }> {
+  const next: Record<MachineId, { schedules: Schedule[]; offline: boolean }> = {};
+  for (const [machine, list] of Object.entries(lists)) {
+    next[machine] = {
+      offline: list.offline,
+      schedules: list.schedules.map((s) =>
+        machine === holder && s.id === id && s.enabled === optimistic ? { ...s, enabled: previous } : s,
+      ),
+    };
+  }
+  return next;
 }
