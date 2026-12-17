@@ -6,7 +6,7 @@ import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import { SPACES_CHANGED_NOTIFICATION, type Project, type Space, type SpaceColor, type SpaceId, type SpaceLogo } from '../../../../packages/koko-client/src/types.ts'
 import { SPACE_COPY } from '../../../../packages/koko-client/src/spaces.ts'
 import { toast } from '../shell/toasts.tsx'
-import { getClient, getState, refreshLists, set, setForeignSpace } from '../state.ts'
+import { getClient, getState, noteConfirmedProject, refreshLists, set, setForeignSpace } from '../state.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { markSpaceCreated } from './ui.ts'
 import { machineHub } from '../machines/index.ts'
@@ -123,6 +123,7 @@ export async function deleteSpace(spaceId: SpaceId) {
   const remaining = state.spaces.filter((s) => s.id !== spaceId).map((s, position) => ({ ...s, position }))
   adopt(remaining)
   // The projects moved on the daemon; their notification follows, but this window need not wait for it.
+  for (const project of getState().projects) if (project.space_id === spaceId) noteConfirmedProject({ ...project, space_id: result.moved_to }, project)
   set({ projects: getState().projects.map((p) => (p.space_id === spaceId ? { ...p, space_id: result.moved_to } : p)) })
   return result
 }
@@ -177,6 +178,7 @@ export async function moveProjectToSpace(project: Pick<Project, 'id' | 'name'>, 
     toast.error(SPACE_COPY.moveFailure(project.name))
     return false
   }
+  noteConfirmedProject({ ...before, space_id: target.id }, before)
   void refreshLists()
   if (options.undo !== false) {
     const origin = previous && state.spaces.find((s) => s.id === previous)

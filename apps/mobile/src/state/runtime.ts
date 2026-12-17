@@ -152,6 +152,8 @@ let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 const changedThreads = new Set<string>();
 let activityTimer: ReturnType<typeof setTimeout> | undefined;
 let refreshPromise: Promise<void> | null = null;
+/** A refresh asked for during a read: that read may predate the change, so one follow-up runs after it. */
+let refreshAgain = false;
 let providerRefreshPromise: Promise<void> | null = null;
 const snapshots = new ThreadCache<ThreadState>();
 const empty = emptyThreadState();
@@ -1583,10 +1585,18 @@ async function moveComputer(env: Environment, url: string) {
  * Read the computer's lists again. With a machine id (a string: callers also
  * pass promise results here) read that other machine instead.
  */
-export async function refresh(machineId?: unknown) {
+export async function refresh(machineId?: unknown): Promise<void> {
   if (typeof machineId === "string" && hub && machineId !== hub.primaryMachineId) return hub.refreshMachine(machineId);
   if (!subscriptionReady) return;
-  if (refreshPromise) return refreshPromise;
+  if (refreshPromise) {
+    refreshAgain = true;
+    return refreshPromise.then(() => {
+      if (!refreshAgain) return;
+      refreshAgain = false;
+      return refresh();
+    });
+  }
+  refreshAgain = false;
   const epoch = generation;
   // Provider probing can start external processes; never gate the workspace on it.
   if (!providerRefreshPromise) {

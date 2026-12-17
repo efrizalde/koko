@@ -21,6 +21,7 @@ import {
   type MergedThreads,
 } from "./machineMerge.ts";
 import { friendlyMachineName } from "./forkMachine.ts";
+import { replayThreadPositions, threadListChanged } from "./listReplay.ts";
 import { listsStayLive, nextPhaseChange, reconnectPhase, resumedDrop, type ReconnectPhase } from "./reconnectPhase.ts";
 import {
   IDENTITY_MISMATCH_MESSAGE,
@@ -454,6 +455,11 @@ interface Slot {
   attempt?: Promise<void>;
   probing?: boolean;
   refreshing?: Promise<void>;
+  /** A change notice or a confirmed row arrived during the read: read once more after it. */
+  refreshAgain?: boolean;
+  /** Rows confirmed while a read is in flight, replayed over its snapshot (`listReplay.ts`). */
+  confirmedThreads?: Map<string, Thread>;
+  archivedThreads?: Set<string>;
   /** Ids of the routes the last attempt looked at. */
   tried?: Set<string>;
   failures: number;
@@ -1092,6 +1098,11 @@ export class MachineSet {
         : thread;
     const next = index >= 0 ? threads.map((t, at) => (at === index ? row : t)) : [row, ...threads];
     slot.lists = { ...slot.lists, threads: next };
+    if (slot.refreshing && threadListChanged(listed, row)) {
+      (slot.confirmedThreads ??= new Map()).set(row.id, row);
+      slot.archivedThreads?.delete(row.id);
+      slot.refreshAgain = true;
+    }
     this.touch(slot, "lists");
     return true;
   }
@@ -1101,6 +1112,11 @@ export class MachineSet {
     const slot = this.slots.get(machineId);
     if (!slot?.lists || !slot.lists.threads.some((t) => t.id === threadId)) return false;
     slot.lists = { ...slot.lists, threads: slot.lists.threads.filter((t) => t.id !== threadId) };
+    if (slot.refreshing) {
+      (slot.archivedThreads ??= new Set()).add(threadId);
+      slot.confirmedThreads?.delete(threadId);
+      slot.refreshAgain = true;
+    }
     this.touch(slot, "lists");
     return true;
   }
@@ -1251,41 +1267,58 @@ export class MachineSet {
     this.refresh(machineId).catch(() => {});
   }
 
-  /** One read per machine at a time; a second caller waits for the first. */
+  /**
+   * One read per machine at a time. A caller that arrives during a read (a
+   * change notice, say) does not join it: the read may predate the change,
+   * so one follow-up read runs after it, however many callers arrived.
+   * Rows confirmed during a read replay their position over its snapshot.
+   */
   private refreshSlot(slot: Slot): Promise<void> {
-    if (slot.refreshing) return slot.refreshing;
+    if (slot.refreshing) {
+      slot.refreshAgain = true;
+      return slot.refreshing;
+    }
     const inner = slot.inner;
     if (!inner) return Promise.resolve();
     const run = (async () => {
-      let timer: unknown;
-      let timedOut = false;
-      try {
-        const reads = Promise.all([inner.call("projects.list", {}), inner.call("threads.list", {})]);
-        reads.catch(() => {});
-        const timeout = new Promise<never>((_, reject) => {
-          timer = this.clock.setTimeout(() => {
-            timedOut = true;
-            reject(new RefreshTimeoutError(slot.record.machineId, slot.record.name));
-          }, this.options.refreshTimeoutMs ?? 30_000);
-        });
-        const [projects, threads] = await Promise.race([reads, timeout]);
-        if (slot.inner !== inner) return;
-        this.ingest(slot.record.machineId, {
-          projects: projects.projects,
-          threads: threads.threads,
-          activity: threads.activity,
-        });
-      } catch (error) {
-        if (slot.inner === inner && !slot.error) {
-          slot.error = { code: "refresh_failed", message: errorMessage("refresh_failed", slot.record.name) };
-          this.touch(slot, "status");
+      do {
+        slot.refreshAgain = false;
+        slot.confirmedThreads = undefined;
+        slot.archivedThreads = undefined;
+        let timer: unknown;
+        let timedOut = false;
+        try {
+          const reads = Promise.all([inner.call("projects.list", {}), inner.call("threads.list", {})]);
+          reads.catch(() => {});
+          const timeout = new Promise<never>((_, reject) => {
+            timer = this.clock.setTimeout(() => {
+              timedOut = true;
+              reject(new RefreshTimeoutError(slot.record.machineId, slot.record.name));
+            }, this.options.refreshTimeoutMs ?? 30_000);
+          });
+          const [projects, threads] = await Promise.race([reads, timeout]);
+          if (slot.inner !== inner) return;
+          const confirmed: Iterable<Thread> = (slot.confirmedThreads as Map<string, Thread> | undefined)?.values() ?? [];
+          this.ingest(slot.record.machineId, {
+            projects: projects.projects,
+            threads: replayThreadPositions(threads.threads, confirmed, slot.archivedThreads),
+            activity: threads.activity,
+          });
+        } catch (error) {
+          if (slot.inner === inner && !slot.error) {
+            slot.error = { code: "refresh_failed", message: errorMessage("refresh_failed", slot.record.name) };
+            this.touch(slot, "status");
+          }
+          if (timedOut && slot.inner === inner) throw error;
+        } finally {
+          this.clock.clearTimeout(timer);
         }
-        if (timedOut && slot.inner === inner) throw error;
-      } finally {
-        this.clock.clearTimeout(timer);
-      }
+      } while (slot.refreshAgain && slot.inner === inner && !this.disposed);
     })().finally(() => {
       if (slot.refreshing === run) slot.refreshing = undefined;
+      slot.refreshAgain = false;
+      slot.confirmedThreads = undefined;
+      slot.archivedThreads = undefined;
     });
     slot.refreshing = run;
     return run;
