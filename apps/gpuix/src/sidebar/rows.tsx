@@ -1,6 +1,7 @@
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
@@ -52,7 +53,7 @@ import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
-import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, type StateThread } from '../state.ts'
+import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, useApp, type StateThread } from '../state.ts'
 import { PREFETCH_HOVER_MS } from '../../../../packages/koko-client/src/threadWarmth.ts'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { MachineBadge } from './MachineBadge.tsx'
@@ -336,7 +337,11 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
   const hideEmptyProjects = useNav((s) => s.hideEmptyProjects)
-  const threads = useNav(() => getState().threads)
+  const threads = useApp((s) => s.threads)
+  const unread = useNav((s) => s.unread)
+  // Fixed in the header either way, dimmed when a sweep would clear nothing:
+  // appearing only with unread would shift the controls beside it.
+  const markAllCount = useMemo(() => markAllReadHere(threads, unread).length, [threads, unread])
   const [menuOpen, setMenuOpen] = useState(false)
   useSidebarRowLease(menuOpen)
   const filtering = isFiltering(filter)
@@ -346,7 +351,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
     <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, gap: 4, ...INSET }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(2), gap: iconGap }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(view === 'activity' ? 4 : 3), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
             <div role="button" tabIndex={0} aria-label="Sidebar view" style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 26, cursor: 'pointer', borderRadius: 5, hover: { backgroundColor: accent(t) }, backgroundColor: open ? accent(t) : undefined }}>
@@ -367,8 +372,18 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             </Label>
           </>
         )}
-        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. */}
+        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. Mark all as read holds its slot the same way, dimmed at zero. */}
         <div style={TRAILING}>
+            <SidebarIconButton
+              icon={N.circleCheck}
+              size="sm"
+              glyph={15}
+              label="Mark all as read on this machine"
+              tooltip={markAllCount > 0 ? 'Mark all as read on this machine' : 'No unread threads on this machine'}
+              disabled={markAllCount === 0}
+              onClick={markAllThreadsRead}
+              testId="mark-all-read"
+            />
             <Menu
               open={menuOpen}
               onOpenChange={setMenuOpen}
