@@ -62,7 +62,7 @@ export type IconMotion =
   'prevPage' | 'nextPage' | 'openPicture' | 'openTab' | 'reloadVisual' | 'visualMore' |
   'closeVisual' | 'copyOutput' | 'expandOutput' | 'revealFile' | 'openFileExternal' | 'showExplorer' |
   'openDiff' | 'copyTable' | 'scrollBottom' | 'undoEdited' | 'rotationEdit' | 'memberAlert' |
-  'openChangesTab' | 'copyCode' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders'
+  'openChangesTab' | 'copyCode' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders' | 'foldersPicker'
 
 /** The hover pose per action: transform fields only, never layout or paint. */
 export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
@@ -279,6 +279,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   parentFolder: { rotate: -3, scale: 1.06, translateY: -1.6 },
   homeFolder: { rotate: 3, scale: 1.05, translateY: -1.2 },
   browseFolders: { rotate: -5, scale: 1.07, translateY: -0.8 },
+  foldersPicker: { rotate: 5, scale: 1.06, translateY: -0.9 },
   notes: { rotate: -7, scale: 1.08, translateY: -0.6 },
   tasks: { rotate: 5, scale: 1.06, translateX: 0.6 },
   schedules: { rotate: 26, scale: 1.05 },
