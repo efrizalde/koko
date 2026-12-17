@@ -4,7 +4,7 @@
 // action (pause, resume, run now, create, edit, delete, move, approve) goes to the keeping machine, which checks the
 // phone's access as it does the desktop's.
 import { useSyncExternalStore } from "react";
-import type { MachineId, Schedule, ScheduleDraft, SchedulesChangedNotification, ScheduleRun, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
+import type { MachineId, Schedule, ScheduleDraft, SchedulesChangedNotification, ScheduleRun, ScheduleSessionsOnDelete, SchedulesDeleteResult, ScheduleTiming, SchedulesPreviewResult } from "./protocol";
 import { listCache } from "./listCache";
 import { problemModel, type ProblemModel } from "./problems";
 import { activeEnvironment, machineHub, onEnvironmentReset, rpc } from "./runtime";
@@ -286,10 +286,19 @@ export async function moveSchedule(
   return moved;
 }
 
-/** Delete on the keeper. Threads its runs started stay (the daemon's default). */
-export async function deleteSchedule(schedule: ListedSchedule): Promise<void> {
-  await rpc("schedules.delete", { id: schedule.id, sessions: "keep" }, schedule.holder);
+/**
+ * Delete on the keeper, doing `sessions` with the threads its runs started (#301; keep is the
+ * default the dialog offers first). Archive and delete touch only that schedule's sessions, here
+ * and on the machines its runs started on; when one cannot be reached the daemon refuses and the
+ * schedule stays, so the person can choose again. Pause and delete stop a run in progress.
+ */
+export async function deleteSchedule(
+  schedule: ListedSchedule,
+  sessions: ScheduleSessionsOnDelete = "keep",
+): Promise<SchedulesDeleteResult> {
+  const result = await rpc("schedules.delete", { id: schedule.id, sessions }, schedule.holder);
   removeFrom(schedule.holder, schedule.id);
+  return result;
 }
 
 /** Approve exactly the content the hash names; a newer edit is refused by the daemon. */

@@ -1,5 +1,6 @@
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { inOlder } from '../../../../packages/koko-client/src/older.ts'
+import { newestMentionAtByGroup } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import { compareSnoozed, isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { visibleSubagentThreads } from '../../../../packages/koko-client/src/subagents.ts'
 import { nestedThreadRows } from '../../../../packages/koko-client/src/threadRows.ts'
@@ -37,7 +38,8 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
   }
 
   const sections: Record<ActivitySection, Thread[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] }
-  const signals = { unread: nav.unread, pending: nav.pending, attentionDismissals: nav.attentionDismissals, now }
+  const mentions = newestMentionAtByGroup(nav.mentionReminders ?? [])
+  const signals = { unread: nav.unread, pending: nav.pending, attentionDismissals: nav.attentionDismissals, mentions, now }
   const settledOpen = nav.activityCollapsed?.settled === false
   const settledAt = settledOpen ? new Map<string, number>() : null
   for (const thread of input.threads) {
@@ -47,13 +49,15 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     const blocked = status === 'awaiting-approval' || !!nav.pending?.[id] || (status === 'failed' && (busy.has(id) || !!nav.activity[id]))
     // Snoozed threads leave every active section for their own; a blocked one
     // stays active, since it wakes for the request and must never wait silently.
-    if (isSnoozed(thread, input.now) && status !== 'awaiting-approval' && !nav.pending?.[id]) sections.snoozed.push(thread)
+    // A group holding an unseen personal mention wakes the same way (#443): the
+    // mention persists until seen or dismissed, so no fold may bury it.
+    if (isSnoozed(thread, input.now) && status !== 'awaiting-approval' && !nav.pending?.[id] && !mentions[id]) sections.snoozed.push(thread)
     else if (thread.pinned) sections.pinned.push(thread)
     else if (blocked) sections.active.push(thread)
     else if (status === 'running' || nav.activity[id] || busy.has(id)) sections.working.push(thread)
     else {
       const mark = nav.settled?.[settlementKey(thread)]
-      const manual = mark && mark.seq === thread.last_seq && !nav.unread[id] && !nav.attentionFilter
+      const manual = mark && mark.seq === thread.last_seq && !nav.unread[id] && !mentions[id] && !nav.attentionFilter
       if (manual || (!thread.coordinator_project_id && inOlder(thread, signals))) {
         settledAt?.set(id, manual ? mark.at : Date.parse(thread.older_at!))
         sections.settled.push(thread)
@@ -61,6 +65,8 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     }
   }
   if (settledAt) sections.settled.sort((a, b) => settledAt.get(b.id)! - settledAt.get(a.id)!)
+  // Unseen mentions lead Active, newest mention first; the rest keep their order.
+  sections.active.sort((a, b) => (mentions[b.id] ?? '').localeCompare(mentions[a.id] ?? ''))
   const omittedRows: Extract<Row, { kind: 'more' }>[] = []
   let omittedCount = 0
   if (!shown) for (const [projectId, count] of Object.entries(input.omitted ?? {})) {
@@ -85,7 +91,7 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
       const project = projects.get(thread.project_id) ?? null
       const projectName = (thread as { ownProjectName?: string }).ownProjectName
       const kids = descendants.get(thread.id)
-      const canSettle = section !== 'snoozed' && thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busy.has(thread.id)
+      const canSettle = section !== 'snoozed' && !mentions[thread.id] && thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busy.has(thread.id)
       const settle = section === 'settled' ? 'reopen' : canSettle ? 'settle' : undefined
       if (!kids) {
         rows.push({ kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false, activityProject: project, ...(projectName ? { activityProjectName: projectName } : {}), settle })

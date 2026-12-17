@@ -98,8 +98,10 @@
 //! refused at once, and the run is stopped and recorded failed with the block as its reason, surfaced to
 //! clients as an attention notification even when the schedule is otherwise quiet. Two blocked runs in a
 //! row pause the schedule with the reason on it (`paused_reason`); a successful run or a manual resume
-//! clears the count. Pausing never deletes the schedule or its history. Run now is attended and waits as
-//! an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
+//! clears the count. The run result carrying its reason, the count, and the pause commit in one
+//! transaction, so a restart between counting and recording cannot lose the notice or the pause, and a
+//! stale writer cannot overwrite a committed result. Pausing never deletes the schedule or its
+//! history. Run now is attended and waits as an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
 //! `schedules.permission_block.v1`, and its block comes home in the reported failure.
 //!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
@@ -118,7 +120,7 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use koko_protocol::methods::{self, Empty, Method, PeerSchedulesAdopt, PeerSchedulesStart};
 use koko_protocol::*;
-use koko_store::ScheduleClaim;
+use koko_store::{ScheduleClaim, ScheduleRunBlockEffect};
 use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -339,29 +341,11 @@ impl Orchestrator {
         self.inner.schedules.kick.notify_one();
     }
 
-    /// Blocked runs in a row for this schedule (#460), kept across restarts in `meta`.
-    fn permission_blocks(&self, id: ScheduleId) -> u32 {
-        self.inner
-            .store
-            .meta_get(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"))
-            .ok()
-            .flatten()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// One more blocked run in a row (#460); returns the new count.
-    fn record_permission_block(&self, id: ScheduleId) -> u32 {
-        let count = self.permission_blocks(id).saturating_add(1);
-        if let Err(error) = self.inner.store.meta_set(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"), &count.to_string()) {
-            tracing::warn!(schedule = %id, %error, "could not record a schedule's permission block");
-        }
-        count
-    }
-
-    /// A successful run or a manual resume clears the blocked-run count (#460).
-    pub(super) fn clear_permission_blocks(&self, id: ScheduleId) {
-        let _ = self.inner.store.meta_delete_prefix(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"));
+    /// The `meta` key of a schedule's blocked runs in a row (#460), kept across restarts. The
+    /// count itself is only written inside the store transaction that finishes a run (or the one
+    /// that saves a manual resume), never on its own.
+    pub(super) fn permission_blocks_key(id: ScheduleId) -> String {
+        format!("{PERMISSION_BLOCKS_PREFIX}{id}")
     }
 
     fn validate_draft(&self, draft: &mut ScheduleDraft) -> Result<jiff::tz::TimeZone> {
@@ -902,12 +886,15 @@ impl Orchestrator {
             schedule.paused_reason = None;
             schedule.moved_thread = None;
         }
-        if !self.inner.store.schedule_save(&schedule)? {
+        // A manual resume starts the permission-block count over (#460), in the same transaction
+        // as the save, so a restart cannot leave the old count behind.
+        let saved = if resumed {
+            self.inner.store.schedule_save_and_clear_meta(&schedule, &Self::permission_blocks_key(schedule.id))?
+        } else {
+            self.inner.store.schedule_save(&schedule)?
+        };
+        if !saved {
             return Err(ScheduleError::NotFound.into());
-        }
-        if resumed {
-            // A manual resume starts the permission-block count over (#460).
-            self.clear_permission_blocks(schedule.id);
         }
         self.publish_schedule(schedule.id);
         self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
@@ -1710,7 +1697,17 @@ impl Orchestrator {
             run = merged;
             outcome = run.outcome;
         }
-        if let Err(error) = self.inner.store.schedule_run_update(&run) {
+        // A successful run clears the permission-block count (#460) in the same transaction as
+        // its result; every other launch outcome is a plain guarded run write.
+        let recorded = if outcome == ScheduleRunOutcome::Succeeded {
+            self.inner
+                .store
+                .schedule_run_finish(&run, ScheduleRunBlockEffect::Clear { key: &Self::permission_blocks_key(schedule.id) })
+                .map(|finish| finish.written)
+        } else {
+            self.inner.store.schedule_run_update(&run)
+        };
+        if let Err(error) = recorded {
             tracing::warn!(schedule = %schedule.id, %error, "could not record a schedule run");
         }
         if let Some(ended) = run.ended_at {
@@ -1725,8 +1722,6 @@ impl Orchestrator {
         self.publish_schedule(schedule.id);
         // A completed script run spends a one-time schedule, as a completed turn does.
         if outcome == ScheduleRunOutcome::Succeeded {
-            // A successful run clears the permission-block count (#460).
-            self.clear_permission_blocks(schedule.id);
             self.schedule_spend_once(&run);
         }
         run
@@ -2869,20 +2864,33 @@ impl Orchestrator {
             run.reason = Some(reason);
         }
         let ended = run.ended_at.expect("set above");
-        store.schedule_run_update(&run)?;
         // Permission blocks (#460): a success clears the count; a block counts toward pausing the
         // schedule and is surfaced at once, even when the schedule is otherwise quiet. A manual run is
-        // attended, so it never counts as a block (its failure cannot carry the block reason).
+        // attended, so it never counts as a block (its failure cannot carry the block reason). The
+        // result, the count, and the pause commit in one transaction, guarded by the run still
+        // being unfinished: a repeated or late report writes nothing and counts nothing.
+        let blocks_key = Self::permission_blocks_key(run.schedule_id);
+        let blocked = failed && run.trigger != ScheduleRunTrigger::Manual && run.reason.as_deref().is_some_and(is_permission_block_reason);
+        let effect = if !failed {
+            ScheduleRunBlockEffect::Clear { key: &blocks_key }
+        } else if blocked {
+            ScheduleRunBlockEffect::Count {
+                key: &blocks_key,
+                pause_after: PERMISSION_BLOCK_PAUSE_AFTER,
+                paused_reason: PERMISSION_PAUSED_REASON,
+                now: ended,
+            }
+        } else {
+            ScheduleRunBlockEffect::Keep
+        };
+        let finish = store.schedule_run_finish(&run, effect)?;
+        if !finish.written {
+            return Ok(());
+        }
         let mut attention = None;
-        if !failed {
-            self.clear_permission_blocks(run.schedule_id);
-        } else if run.trigger != ScheduleRunTrigger::Manual
-            && let Some(reason) = &run.reason
-            && is_permission_block_reason(reason)
-        {
-            let blocks = self.record_permission_block(run.schedule_id);
-            attention = Some(reason.clone());
-            if blocks >= PERMISSION_BLOCK_PAUSE_AFTER && store.schedule_pause(run.schedule_id, PERMISSION_PAUSED_REASON, Utc::now())? {
+        if blocked {
+            attention = run.reason.clone();
+            if finish.paused {
                 tracing::info!(schedule = %run.schedule_id, "paused after repeated unattended permission blocks");
                 attention = Some(PERMISSION_PAUSED_REASON.to_string());
             }

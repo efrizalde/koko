@@ -48,7 +48,7 @@ pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
 pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
 pub use roots::RootsApplyRefused;
-pub use schedules::ScheduleClaim;
+pub use schedules::{ScheduleClaim, ScheduleRunBlockEffect, ScheduleRunFinish};
 pub use secrets::{SecretMeta, SecretRow};
 pub use spaces::SpaceError;
 pub use storage::{

@@ -40,7 +40,11 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
   // A new source proposes its own targets and folders.
   useEffect(() => { setPicked(null); setHomes(null) }, [source?.id])
   const selected = targets.filter((target) => chosen.has(target.machine.id))
-  const replacing = selected.filter((target) => target.state === 'different')
+  // Replacing is only what the chosen folders would overwrite: a different version, or an
+  // ordinary folder with this name in a chosen folder. The same warning covers both.
+  const replacing = selected.filter((target) => target.replaces.length > 0 || target.occupied.some((item) => folders.includes(item.home)))
+  const replacingFolder = replacing.filter((target) => target.occupied.some((item) => folders.includes(item.home)))
+  const sourceOccupied = (entry.machines.find((on) => on.machine_id === source?.id)?.occupied ?? []).filter((item) => folders.includes(item.home) && !origin.includes(item.home))
   const extra = folders.filter((home) => !origin.includes(home))
   const skipped = source ? skippedOf(entry, source.id) : []
   const [busy, setBusy] = useState(false)
@@ -56,8 +60,9 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
     setBusy(true); setError('')
     try {
       const request = copyRequest(entry, source, selected, folders, replacing.length > 0)
-      // Folders the source lacks are added on the source too, at once.
-      if (extra.length) request.to.push({ machine: source.id, homes: folders })
+      // Folders the source lacks are added on the source too, at once. An ordinary folder with
+      // this name there was named in the same warning, so its agreement travels with the request.
+      if (extra.length) request.to.push({ machine: source.id, homes: folders, ...(sourceOccupied.length ? { replaces_ordinary: sourceOccupied.map((item) => ({ home: item.home, fingerprint: item.fingerprint })) } : {}) })
       setResult(await copySkill(request))
     } catch (e) { setError(problemSentence(e, { action: 'copy the skills' })) } finally { setBusy(false) }
   }
@@ -87,12 +92,12 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
           <FolderList selected={folders} origin={origin} disabled={busy} onChange={setHomes} />
           <Label color={t.textSecondary} size={12.5} lineHeight={18}>{extra.length ? `Also adds it to ${extra.map((home) => SKILL_HOME_DETAILS[home].path).join(' and ')} on ${source.name}.` : `The folders it’s in on ${source.name}. Add ~/.agents/skills to make it available to most agents.`}</Label>
         </Field>
-        {replacing.length > 0 && <Card tone="warning" testId="skill-copy-replace">
+        {(replacing.length > 0 || sourceOccupied.length > 0) && <Card tone="warning" testId="skill-copy-replace">
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
             <div style={{ width: 6, height: 6, borderRadius: 3, marginTop: 7, flexShrink: 0, backgroundColor: toneColor(t, 'warning') }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexShrink: 1, minWidth: 0 }}>
-              <Label color={t.text} size={13} lineHeight={19} weight={500}>{`Replaces the version on ${replacing.map((target) => target.machine.name).join(' and ')}`}</Label>
-              <Label color={t.textSecondary} size={13} lineHeight={19}>The copy there moves to Koko’s data folder on that machine, so you can get it back.</Label>
+              <Label color={t.text} size={13} lineHeight={19} weight={500}>{replacingFolder.length || sourceOccupied.length ? `Replaces the folder on ${[...replacing.map((target) => target.machine.name), ...(sourceOccupied.length && source ? [source.name] : [])].join(' and ')}` : `Replaces the version on ${replacing.map((target) => target.machine.name).join(' and ')}`}</Label>
+              <Label color={t.textSecondary} size={13} lineHeight={19}>{replacingFolder.length || sourceOccupied.length ? 'That folder isn’t a skill. It moves to Koko’s data folder on that machine, so you can get it back.' : 'The copy there moves to Koko’s data folder on that machine, so you can get it back.'}</Label>
             </div>
           </div>
         </Card>}
@@ -102,7 +107,7 @@ export function CopySkillSheet({ view, entry, close, inline = false }: { view: S
     </DialogBody>
     <DialogFooter>
       <Button size="lg" variant="secondary" disabled={busy} onClick={dismiss}>Cancel</Button>
-      <Button size="lg" variant={replacing.length ? 'destructive' : 'primary'} testId="skill-copy-confirm" busy={busy} disabled={!ready} onClick={() => void copy()}>{selected.length ? copyButtonLabel(selected, replacing.length > 0) : source ? `Copy on ${source.name}` : 'Copy'}</Button>
+      <Button size="lg" variant={replacing.length || sourceOccupied.length ? 'destructive' : 'primary'} testId="skill-copy-confirm" busy={busy} disabled={!ready} onClick={() => void copy()}>{selected.length ? copyButtonLabel(selected, replacing.length > 0) : source ? `${sourceOccupied.length ? 'Replace' : 'Copy'} on ${source.name}` : 'Copy'}</Button>
     </DialogFooter>
   </Frame>
 }

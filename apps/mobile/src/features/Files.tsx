@@ -113,7 +113,7 @@ export function Files({
           <Working label="Loading files" />
         ) : (
           <Empty
-            icon={query ? "magnifyingglass" : "folder"}
+            icon={query ? "magnifyingglass" : "folder.badge.gearshape"}
             title={query ? `No files match “${query.trim()}”` : "This folder is empty"}
             detail={query ? "Try part of the file name." : undefined}
           />

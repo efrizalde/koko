@@ -1202,7 +1202,7 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
         assert!(!old.available && old.unavailable_reason.unwrap().contains("agy update"));
         let missing = AntigravityDriver::default().probe(Some(&root.path().join("nope"))).await;
         assert!(!missing.available);
-        assert!(missing.unavailable_reason.unwrap().contains("https://antigravity.google/cli/"));
+        assert!(missing.unavailable_reason.unwrap().contains(&install_hint()));
     }
 
     #[tokio::test]
@@ -1928,4 +1928,10 @@ fn unknown_stream_events_and_step_types_are_captured_not_dropped() {
             "{native_type}: {entries:?}"
         );
     }
+}
+
+#[test]
+fn missing_binary_hint_names_the_vendor_install_command_for_the_platform() {
+    assert_eq!(install_hint_for(false), "Install Antigravity CLI with: curl -fsSL https://antigravity.google/cli/install.sh | bash");
+    assert_eq!(install_hint_for(true), "Install Antigravity CLI in PowerShell with: irm https://antigravity.google/cli/install.ps1 | iex");
 }

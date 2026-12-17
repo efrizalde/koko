@@ -13,6 +13,7 @@ import { isChildThread, visibleSubagentThreads } from '../../../../packages/koko
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { attentionItems } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { inOlder } from '../../../../packages/koko-client/src/older.ts'
+import { newestMentionAtByGroup } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import { compareSnoozed, isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { flatTree } from '../tree/geometry.ts'
 import {
@@ -168,7 +169,7 @@ export function buildRows(input: SidebarInput): Row[] {
   const rows: Row[] = []
 
   // The attention signals every row decision reads, judged at the build's clock so failed claims expire on time.
-  const signals = { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending, now: input.now }
+  const signals = { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending, mentions: newestMentionAtByGroup(nav.mentionReminders ?? []), now: input.now }
 
   // Threads the bell and the filter both allow; null when neither is on.
   let shown: Set<string> | null = null

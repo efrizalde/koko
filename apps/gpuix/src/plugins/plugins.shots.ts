@@ -7,7 +7,7 @@ import { launchFixture } from '../requests/harness.ts'
 
 const out = process.env.SHOT_OUT ?? '/Users/mymac/projects/ade/.koko-artifacts/ade-86/plugins'
 const themes = (process.env.SHOT_THEMES ?? 'dark,light').split(',')
-const ALL = ['page', 'page-different', 'page-missing', 'sheet', 'result']
+const ALL = ['page', 'page-different', 'page-missing', 'sheet', 'sheet-folder', 'result']
 const modes = process.argv.slice(2).length ? process.argv.slice(2) : ALL
 mkdirSync(out, { recursive: true })
 for (const theme of themes) {
