@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { KokoClient, RpcCallError } from "../src/client.ts";
+import { isOutcomeUnknown, KokoClient, RpcCallError } from "../src/client.ts";
 import {
   CONTROL_METHODS,
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -163,9 +163,14 @@ test("a call that waits in the queue past its deadline fails without being sent"
   // queue. (With equal deadlines the first one's timeout could free the slot a millisecond before the second's.)
   const first = client.callRaw("threads.get", { thread_id: "a" }, 300).catch((e) => e);
   const second = client.call("threads.get", { thread_id: "b" }).catch((e) => e);
-  assert.match((await second).message, /did not answer/);
+  const queuedError = await second;
+  assert.match(queuedError.message, /did not answer/);
+  // Never sent, so a plain failure: repeating it cannot double work (#497).
+  assert.equal(isOutcomeUnknown(queuedError), false);
   assert.equal(sent.filter((m) => m.method === "threads.get").length, 1, "the queued call was never sent");
-  assert.match((await first).message, /did not answer/);
+  const sentError = await first;
+  assert.match(sentError.message, /did not answer/);
+  assert.equal(isOutcomeUnknown(sentError), true, "the sent call's outcome is unknown");
   assert.equal(sent.filter((m) => m.method === "threads.get").length, 1);
   client.close();
 });
@@ -176,8 +181,12 @@ test("queued calls fail with the connection when it closes", async () => {
   const queued = client.call("threads.get", { thread_id: "b" }).catch((e) => e);
   await wait();
   client.close("gone");
-  assert.equal((await first).message, "gone");
-  assert.equal((await queued).message, "gone");
+  const sentError = await first;
+  const queuedError = await queued;
+  assert.equal(sentError.message, "gone");
+  assert.equal(queuedError.message, "gone");
+  assert.equal(isOutcomeUnknown(sentError), true, "sent before the close");
+  assert.equal(isOutcomeUnknown(queuedError), false, "queued, never sent");
   assert.equal(sent.length, 1);
 });
 

@@ -105,7 +105,7 @@ export function PermissionPicker({
           label={info.label}
           lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />}
         >
-          {showLabel ? <Label color={accent ?? t.text} size={13} lineHeight={18} weight={500} truncate>{info.label}</Label> : null}
+          {showLabel ? <Label color={accent ?? t.text} size={13} lineHeight={18} weight={500} truncate>{!trigger && info.mode === 'supervised' && current ? 'Ask' : info.label}</Label> : null}
         </PickerChip>
       )}
     >

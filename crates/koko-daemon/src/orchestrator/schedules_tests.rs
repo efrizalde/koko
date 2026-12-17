@@ -1479,6 +1479,42 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_remote_run_now_returns_on_accept_while_the_pre_run_check_still_runs() {
+        // #497: the accepted answer carries the persisted run id while a long pre-run check is
+        // still gated; the launch completes in the background and settles through the run record.
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let mut draft = t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.pre_run_check = Some(if cfg!(windows) {
+            "for /L %%i in (1,1,600) do @if exist accept-gate goto done & ping -n 1 127.0.0.1 >nul\r\n:done\r\necho changed".into()
+        } else {
+            "while [ ! -f accept-gate ]; do sleep 0.05; done; echo changed".into()
+        });
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let mut changes = t.fixture.orchestrator.subscribe_schedules();
+        let run = t.fixture.orchestrator.schedule_run_now_accepted(schedule.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Starting, "answered on accept, not after the check: {run:?}");
+        let stored = t.runs(schedule.id);
+        assert_eq!(stored.len(), 1);
+        assert_eq!((stored[0].id, stored[0].outcome), (run.id, ScheduleRunOutcome::Starting), "the accepted run is persisted");
+        // The started change was broadcast before the launch lands.
+        let mut broadcast = false;
+        while let Ok(change) = changes.try_recv() {
+            if change.schedule.as_ref().and_then(|s| s.last_run.as_ref()).is_some_and(|last| last.id == run.id && last.outcome == ScheduleRunOutcome::Starting) {
+                broadcast = true;
+            }
+        }
+        assert!(broadcast, "the accepted run was broadcast");
+        assert!(t.threads().is_empty(), "the gated check has not started a thread yet");
+        // Release the check: the background launch finishes and records the outcome.
+        std::fs::write(std::path::Path::new(&t.fixture.project.path).join("accept-gate"), "").unwrap();
+        let settled = t.settled(schedule.id).await;
+        assert_eq!(settled.len(), 1, "one run, never a duplicate");
+        assert_eq!((settled[0].id, settled[0].outcome), (run.id, ScheduleRunOutcome::Started));
+        assert_eq!(settled[0].check_output.as_deref(), Some("changed"));
+    }
+
+    #[tokio::test]
     async fn a_script_only_schedule_runs_without_a_thread_and_records_its_output() {
         let t = Scheduled::new();
         let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };

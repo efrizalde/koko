@@ -1,22 +1,27 @@
 //! Keep-awake hold for `settings.background.keep_awake_while_working` (#284).
 //!
-//! While the setting is on and any agent turn is running on this machine, the
+//! While the setting is on and any agent work is running on this machine, the
 //! daemon holds an OS power assertion so idle sleep cannot stall unattended
-//! work. The assertion only defers idle sleep: the display may still sleep,
-//! sleep the user asks for (lid, power button, menu) still works, and nothing
-//! here ever wakes a sleeping machine. The hold releases when the last turn
-//! settles, the moment the setting turns off, and on daemon shutdown; if the
-//! daemon dies outright, the OS drops the assertion with the process (on
-//! Linux the inhibitor child's stdin pipe closes and it exits).
+//! work. That covers running turns and the awaited background work that can
+//! outlive them (#469): subagents, and processes or monitors the agent has
+//! not detached. A detached background command, such as a dev server the
+//! agent does not wait on, never holds the machine awake. The assertion only
+//! defers idle sleep: the display may still sleep, sleep the user asks for
+//! (lid, power button, menu) still works, and nothing here ever wakes a
+//! sleeping machine. The hold releases when the last covered work settles,
+//! the moment the setting turns off, and on daemon shutdown; if the daemon
+//! dies outright, the OS drops the assertion with the process (on Linux the
+//! inhibitor child's stdin pipe closes and it exits).
 //!
-//! The controller re-reads the running-thread count every second while the
-//! setting is on instead of tracking turn events, so a missed event can never
-//! wedge the hold on or off. Turning the setting off wakes it immediately
-//! through the settings broadcast.
+//! The controller re-reads the work counts every second while the setting is
+//! on instead of tracking turn events, so a missed event can never wedge the
+//! hold on or off. Turning the setting off wakes it immediately through the
+//! settings broadcast.
 
 use std::time::{Duration, Instant};
 
 use koko_protocol::methods::KeepAwakeStatus;
+use koko_protocol::{RuntimeTask, RuntimeTaskKind};
 
 use crate::state::AppState;
 
@@ -27,11 +32,22 @@ const TICK: Duration = Duration::from_secs(1);
 /// still running, so a host without a usable assertion is not respawned at.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// The hold is wanted exactly while the setting is on and a turn is running.
+/// Whether one background task is awaited work the hold covers (#469): it is
+/// still active, and the agent still waits on it. A subagent counts even in
+/// the background, because its result is what the thread waits for. A
+/// process or monitor counts only while it is not detached; once detached
+/// (a dev server, a long-running watcher) nothing waits on its exit, and
+/// holding for it could keep the machine awake indefinitely.
+pub(crate) fn task_holds_awake(task: &RuntimeTask) -> bool {
+    task.status.is_active() && !(task.backgrounded && task.kind != RuntimeTaskKind::Agent)
+}
+
+/// The hold is wanted exactly while the setting is on and covered work is
+/// running: a turn, or awaited background work that outlived its turn.
 /// Threads waiting for an approval count as running (`threads_running`):
 /// the turn has not settled, and sleep would stall the answer's arrival.
-pub fn desired(enabled: bool, running_threads: usize) -> bool {
-    enabled && running_threads > 0
+pub fn desired(enabled: bool, running_threads: usize, awaited_background: usize) -> bool {
+    enabled && (running_threads > 0 || awaited_background > 0)
 }
 
 /// Whether this host has a power assertion Koko can hold. Linux needs
@@ -71,7 +87,8 @@ pub async fn run(state: AppState) {
     loop {
         let enabled = state.settings.get().background.keep_awake_while_working;
         let running = if enabled { state.store.threads_running().map(|threads| threads.len()).unwrap_or(0) } else { 0 };
-        if desired(enabled, running) {
+        let background = if enabled { state.orchestrator.awaited_background_work().await } else { 0 };
+        if desired(enabled, running, background) {
             if hold.as_mut().is_some_and(|hold| !hold.alive()) {
                 hold = None;
                 failed = true;
@@ -84,7 +101,7 @@ pub async fn run(state: AppState) {
                         hold = Some(acquired);
                         failed = false;
                         last_error = None;
-                        tracing::info!(running, "holding this computer awake while agents work");
+                        tracing::info!(running, background, "holding this computer awake while agents work");
                     }
                     Ok(Err(error)) => {
                         failed = true;
@@ -110,7 +127,7 @@ pub async fn run(state: AppState) {
         }
         set_status(
             &state,
-            if !supported() || (desired(enabled, running) && failed) {
+            if !supported() || (desired(enabled, running, background) && failed) {
                 KeepAwakeStatus::Unsupported
             } else if hold.is_some() {
                 KeepAwakeStatus::Held
@@ -356,11 +373,53 @@ mod tests {
 
     #[test]
     fn the_hold_is_wanted_only_while_enabled_and_working() {
-        assert!(!desired(false, 0), "off and idle");
-        assert!(!desired(false, 3), "off never holds, however busy");
-        assert!(!desired(true, 0), "on but settled releases");
-        assert!(desired(true, 1), "first running turn acquires");
-        assert!(desired(true, 5));
+        assert!(!desired(false, 0, 0), "off and idle");
+        assert!(!desired(false, 3, 2), "off never holds, however busy");
+        assert!(!desired(true, 0, 0), "on but settled releases");
+        assert!(desired(true, 1, 0), "first running turn acquires");
+        assert!(desired(true, 5, 0));
+        assert!(desired(true, 0, 1), "awaited background work outliving its turn keeps the hold");
+    }
+
+    fn task(kind: RuntimeTaskKind, status: koko_protocol::RuntimeTaskStatus, backgrounded: bool) -> RuntimeTask {
+        RuntimeTask {
+            id: "task".into(),
+            thread_id: uuid::Uuid::now_v7(),
+            origin_turn_id: uuid::Uuid::now_v7(),
+            started_seq: 0,
+            updated_seq: 0,
+            kind,
+            status,
+            title: "work".into(),
+            detail: None,
+            provider_type: None,
+            parent_id: None,
+            tool_call_id: None,
+            provider_thread_id: None,
+            model: None,
+            effort: None,
+            backgrounded,
+            last_tool_name: None,
+            usage: None,
+            stats: Default::default(),
+            capabilities: Default::default(),
+            started_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn awaited_background_work_holds_and_detached_commands_do_not() {
+        use koko_protocol::RuntimeTaskStatus as Status;
+        assert!(task_holds_awake(&task(RuntimeTaskKind::Agent, Status::Running, true)), "a background subagent is awaited");
+        assert!(task_holds_awake(&task(RuntimeTaskKind::Agent, Status::Waiting, false)));
+        assert!(task_holds_awake(&task(RuntimeTaskKind::Process, Status::Running, false)), "a process the agent waits on");
+        assert!(task_holds_awake(&task(RuntimeTaskKind::Monitor, Status::Waiting, false)));
+        assert!(!task_holds_awake(&task(RuntimeTaskKind::Process, Status::Running, true)), "a detached command, such as a dev server");
+        assert!(!task_holds_awake(&task(RuntimeTaskKind::Monitor, Status::Waiting, true)), "a detached monitor");
+        assert!(!task_holds_awake(&task(RuntimeTaskKind::Agent, Status::Completed, true)), "settled work releases");
+        assert!(!task_holds_awake(&task(RuntimeTaskKind::Process, Status::Failed, false)));
     }
 
     #[cfg(target_os = "linux")]

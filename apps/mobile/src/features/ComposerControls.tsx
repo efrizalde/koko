@@ -13,7 +13,8 @@ import { accountLabel } from "../state/accountLabel";
 import { accountMenuRows } from "../state/accountMenu";
 import { loadAccounts, useAccounts } from "../state/accounts";
 import type { CoordinatorSwitchHarnessParams, PermissionMode, PickerRefusals, ProviderStatus, Thread } from "../state/protocol";
-import { NO_REFUSALS, isRefusedMode, isRefusedModel, modeOffered, modelOffered, offerableEfforts } from "../../../../packages/koko-client/src/pickerRefusals";
+import { NO_REFUSALS, isRefusedMode, isRefusedModel, modeOffered, modelOffered, offerableEfforts, refusedEffortsFor } from "../../../../packages/koko-client/src/pickerRefusals";
+import { effortStatus, effortStatusLine } from "../../../../packages/koko-client/src/effortStatus";
 import { coordinatorEditsEnforced } from "../../../../packages/koko-client/src/coordinator";
 import { providerDisplayName } from "../state/protocol";
 import {
@@ -324,6 +325,14 @@ export function ComposerOptions({
     effort,
   );
   const efforts = ["", ...effortSteps];
+  // When no effort choice applies, the row stays and names why: no tier
+  // information from the connection, one fixed tier, or no tiers to choose.
+  const status = effortStatus({
+    catalog: catalogEfforts,
+    steps: effortSteps.filter((step) => !refusedEfforts.has(step)),
+    reported: selectedModel?.efforts_reported,
+    refusedNone: refusedEffortsFor(refusals, [selectedVariant(selectedModel, model)?.id, selectedModel?.id, model]).none,
+  });
   const traits = selectedModel?.parameters ?? [];
   const values = traitValues(selectedModel, model);
 
@@ -697,7 +706,7 @@ export function ComposerOptions({
             disabled={busy}
           />
         )}
-        {efforts.length > 1 && (
+        {status.kind === "slider" ? (
           <ListRow
             title="Reasoning effort"
             leading="gauge.with.dots.needle.33percent"
@@ -709,6 +718,14 @@ export function ComposerOptions({
               subtitle: refusedEfforts.has(e) ? "Not available for this agent" : undefined,
               onPress: () => void update({ effort: e }),
             }))}
+            disabled={busy}
+          />
+        ) : (
+          <ListRow
+            title="Reasoning effort"
+            leading="sparkles"
+            value={status.kind === "fixed" ? effortWord(status.tier) : undefined}
+            subtitle={status.kind === "fixed" ? "Fixed tier, the only one offered" : effortStatusLine(status, effortWord) ?? undefined}
             disabled={busy}
           />
         )}

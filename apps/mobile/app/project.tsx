@@ -216,7 +216,7 @@ export default function ProjectPage() {
         {supportsProjectRoots(currentClient()?.info?.features) && project.id !== FREE_CHAT_PROJECT_ID ? (
           <ListRow
             title="Folders"
-            leading="folder.badge.plus"
+            leading="folder.circle"
             value={scopeSummary(project)}
             chevron
             onPress={() => router.push({ pathname: "/project-folders", params: { projectId: project.id } })}

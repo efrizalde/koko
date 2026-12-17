@@ -97,7 +97,7 @@ export function controlsFor(t: Theme): Controls {
     },
     radio: { dot: light ? '#ffffff' : '#2a2a2a' },
     iconButton: { activeBg: acc(light ? 0.11 : 0.24), activeFg: accentFg },
-    send: { bg: acc(light ? 0.14 : 0.3), fg: light ? '#0160bd' : '#a6d0f7' },
+    send: light ? { bg: '#35543f', fg: '#f6fcf4' } : { bg: '#c4e3b7', fg: '#192c1c' },
     optionSelected: acc(0.12),
     kbd: { edge: ink(0.14), fg: t.textSecondary },
     prop: { hover: ink(0.06) },

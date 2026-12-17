@@ -40,6 +40,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Icon } from '../icons.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 import { Rise } from '../motion/kit.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
@@ -194,11 +195,11 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
           ))}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Button testId="folders-add" variant="ghost" size="sm" icon={N.folderAdd} busy={busy === 'adding'} disabled={!supported || draft.rows.length >= PROJECT_ROOTS_MAX} onClick={() => void addFolders()}>
+          <Button testId="folders-add" variant="ghost" size="sm" icon={N.folderAdd} motion="folderAdd" busy={busy === 'adding'} disabled={!supported || draft.rows.length >= PROJECT_ROOTS_MAX} onClick={() => void addFolders()}>
             Add folders…
           </Button>
           {local && supported && (
-            <Button testId="folders-browse" variant="ghost" size="sm" icon={N.folders} disabled={!!busy} onClick={() => setMode('browse')}>
+            <Button testId="folders-browse" variant="ghost" size="sm" icon={A.browseFolders} motion="browseFolders" disabled={!!busy} onClick={() => setMode('browse')}>
               Browse in Koko
             </Button>
           )}
@@ -313,10 +314,10 @@ function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onM
           />
         )}
         <div style={{ display: 'flex', gap: 2, opacity: showOrder ? 1 : 0 }}>
-          <IconButton size="sm" icon={N.arrowUp} label={`Move ${row.alias} up`} disabled={first} onClick={() => onMove(-1)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
-          <IconButton size="sm" icon={N.arrowDown} label={`Move ${row.alias} down`} disabled={last} onClick={() => onMove(1)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
+          <IconButton size="sm" icon={A.moveUp} motion="moveUp" label={`Move ${row.alias} up`} disabled={first} onClick={() => onMove(-1)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
+          <IconButton size="sm" icon={A.moveDown} motion="moveDown" label={`Move ${row.alias} down`} disabled={last} onClick={() => onMove(1)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
         </div>
-        <IconButton size="sm" icon={N.x} label={`Remove ${row.alias} from the project`} onClick={onRemove} testId={`folders-remove-${row.key}`} />
+        <IconButton size="sm" icon={A.remove} motion="remove" label={`Remove ${row.alias} from the project`} onClick={onRemove} testId={`folders-remove-${row.key}`} />
       </div>
     </div>
   )
@@ -364,9 +365,9 @@ function FolderBrowser({ project, already, client, onCancel, onAdd }: {
         <Label color={t.textSecondary} size={13} lineHeight={19}>Tick the folders to add. Open a folder to look inside it; ticks stay while you move around.</Label>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <IconButton size="sm" icon={N.arrowLeft} label="Parent folder" disabled={!listing?.parent} onClick={() => listing?.parent && setAt(listing.parent)} />
+        <IconButton size="sm" icon={A.parentFolder} motion="parentFolder" label="Parent folder" disabled={!listing?.parent} onClick={() => listing?.parent && setAt(listing.parent)} />
         <TextField label="Folder path" value={typed} onChange={setTyped} size="sm" mono onSubmit={() => setAt(typed.trim() || null)} testId="folders-browse-path" style={{ flexGrow: 1 }} />
-        <IconButton size="sm" icon={N.home} label="Home folder" onClick={() => setAt(null)} />
+        <IconButton size="sm" icon={A.homeFolder} motion="homeFolder" label="Home folder" onClick={() => setAt(null)} />
       </div>
       <div testId="folders-browse-list" role="list" aria-label={listing ? `Folders in ${listing.path}` : 'Loading folders'} style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 4, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, backgroundColor: c.ink(0.015), overflowY: 'scroll', height: Math.max(180, Math.min(380, window.height - 340)) }}>
         {!listing && !error && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24 }}><Spinner size={14} color={t.textTertiary} /></div>}

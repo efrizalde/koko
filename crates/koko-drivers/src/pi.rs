@@ -281,6 +281,7 @@ pub(crate) fn omp_models_from_json(output: &[u8]) -> Option<Vec<ProviderModel>> 
                 description: None,
                 provider,
                 efforts,
+                efforts_reported: item.get("thinking").and_then(Value::as_array).is_some(),
                 default_effort: None,
             })
         })

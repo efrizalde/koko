@@ -1,3 +1,6 @@
+import { InlineDiffHeader } from './transcript/InlineDiff.tsx'
+import { patchOffsets } from './transcript/patchInfo.ts'
+import { isDiffLanguage } from './transcript/diffFence.ts'
 import { SparseRetention, sparseIndices, useSparseList } from './kit/sparseList.tsx'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import { useNav } from './nav/store.ts'
@@ -57,6 +60,7 @@ import { messageMenuHandlers, noteQuoteMouseUp } from './transcript/quoteSelecti
 import { RotationRow } from './transcript/Rotation.tsx'
 import { ForkedRow, SessionClearedRow, SettingsChangedRow } from './transcript/SessionMarkers.tsx'
 import { IdleCompactionRow } from './transcript/IdleCompaction.tsx'
+import { composerFade } from './composer/surface.ts'
 import { useComposerOverlayHeight } from './composer/height.ts'
 import { GlassEdge } from './kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, frostHoverFill, useGlass } from './platform/glass.ts'
@@ -98,7 +102,7 @@ function keyTurns(aliases: Map<string, string>) {
 }
 
 type TurnNodes = Map<string, {row?: PublicInstance | null; user?: PublicInstance | null}>
-type CodeState = { expanded: boolean; wrap: boolean; source?: boolean }
+type CodeState = { collapsed?: boolean; expanded: boolean; wrap: boolean; source?: boolean }
 type SavedAnchor = { key: string; offset: number; tail: boolean; code: Record<string, CodeState> }
 const scrollAnchors = new Map<string, SavedAnchor>()
 
@@ -122,7 +126,7 @@ function useTranscriptScrollbar(dark: boolean) {
   return { scrollbarColor, showScrollbar }
 }
 
-export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
+export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => void; hasComposer?: boolean }) {
   const pane = usePaneAccess()
   const t = useTheme()
   const { scrollbarColor, showScrollbar } = useTranscriptScrollbar(t.variant === 'dark')
@@ -414,12 +418,18 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           const update = (patch: Partial<typeof state>) => setCodeState(value => ({ ...value, [partKey]: { ...state, ...patch } }))
           const partStart = locate(part.text, cursor)
           cursor = partStart + part.text.length
-          result.push({ key: partKey, turn, estimate: 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row><CodeHeader part={part} {...state} onWrap={() => update({ wrap: !state.wrap })} onExpand={chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined} runThreadId={runnableCode(part, chunks.length, state.expanded) ? threadId! : undefined} /></Row> })
+          const diff = isDiffLanguage(part.language)
+          const offsets = diff && state.expanded ? patchOffsets(chunks) : undefined
+          const controls = { ...state, onWrap: () => update({ wrap: !state.wrap }), onExpand: chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined }
+          result.push({ key: partKey, turn, estimate: diff ? 40 : 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row>{diff
+            ? <InlineDiffHeader {...controls} text={part.text} chunks={chunks} collapsed={!!state.collapsed} onCollapse={() => update({ collapsed: !state.collapsed })} />
+            : <CodeHeader part={part} {...controls} runThreadId={runnableCode(part, chunks.length, state.expanded) ? threadId! : undefined} />}</Row> })
+          if (diff && state.collapsed) continue
           let inPart = partStart
           for (const [chunkIndex, chunk] of (state.expanded ? chunks : chunks.slice(0, 1)).entries()) {
             const start = locate(chunk, inPart)
             inPart = start + chunk.length
-            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: inPart, partKey, code: true }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk} code><CodeChunk text={chunk} language={part.language} wrap={state.wrap} first={chunkIndex === 0} last={chunkIndex === chunks.length - 1} /></AnswerPiece> })
+            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: inPart, partKey, code: true }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk} code><CodeChunk start={offsets?.[chunkIndex]} text={chunk} language={part.language} wrap={state.wrap} first={chunkIndex === 0} last={chunkIndex === chunks.length - 1} /></AnswerPiece> })
           }
           if (!state.expanded && chunks.length > 1) {
             result.push({ key: `${partKey}:more`, turn, estimate: 33, node: <Row><CodeMore text={part.text} preview={chunks[0]!} onExpand={() => update({ expanded: true })} /></Row> })
@@ -712,7 +722,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
 
   const find = useFindJump({
     pane, threadId, rows, rowKeys, lead, count, list, surface: surfaceNode, renderer, mountWindow, currentAnchor: mountWindow.currentAnchor, atTail, setAtTail,
-    expandCode: (partKey) => setCodeState((value) => ({ ...value, [partKey]: { ...(value[partKey] ?? { expanded: false, wrap: false }), expanded: true } })),
+    expandCode: (partKey) => setCodeState((value) => ({ ...value, [partKey]: { ...(value[partKey] ?? { expanded: false, wrap: false }), expanded: true, collapsed: false } })),
     rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
   })
   usePinJumpLanding({
@@ -851,6 +861,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
         wheelAtTop(event)
       }}
       style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', opacity: aligning ? 0 : 1, ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
+      <div edgeFade={hasComposer ? composerFade : undefined} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
       <virtual-list
         {...TRANSCRIPT_SCROLL_LAYOUT}
         {...(sparse ? { estimatedItemHeight: 160, itemCount: count, windowStart: windowIndices?.[0] ?? 0, windowIndices, ...nativeWindow.props } : { estimatedItemHeight: 160 })}
@@ -929,6 +940,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           <BottomSpace key="__bottom" nodeRef={bottomRef} testId={`transcript-bottom:${pane.id}`} />,
         ]}
       </virtual-list>
+      </div>
       {overflow && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       {find.open && !pane.frozen && <FindBar />}

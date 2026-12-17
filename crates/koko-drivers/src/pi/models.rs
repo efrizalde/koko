@@ -309,6 +309,7 @@ fn parse_model(model: &Value, default_model: Option<&str>, configured_effort: Op
         description: None,
         provider,
         efforts,
+        efforts_reported: model.get("reasoning").and_then(Value::as_bool).is_some(),
         default_effort,
     })
 }
