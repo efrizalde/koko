@@ -26,7 +26,7 @@ import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
-import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, SuggestionBlock, textChunks } from './transcript/markdown.tsx'
+import { chunkGap, CodeChunk, CodeHeader, CodeMore, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, SuggestionBlock, textChunks } from './transcript/markdown.tsx'
 import { runnableCode } from './transcript/runInTerminal.ts'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
@@ -404,7 +404,10 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
           for (const [chunkIndex, chunk] of (state.expanded ? chunks : chunks.slice(0, 1)).entries()) {
             const start = locate(chunk, inPart)
             inPart = start + chunk.length
-            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: inPart, partKey, code: true }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk} code><CodeChunk text={chunk} language={part.language} wrap={state.wrap} first={chunkIndex === 0} last={!state.expanded || chunkIndex === chunks.length - 1} /></AnswerPiece> })
+            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: inPart, partKey, code: true }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk} code><CodeChunk text={chunk} language={part.language} wrap={state.wrap} first={chunkIndex === 0} last={chunkIndex === chunks.length - 1} /></AnswerPiece> })
+          }
+          if (!state.expanded && chunks.length > 1) {
+            result.push({ key: `${partKey}:more`, turn, estimate: 33, node: <Row><CodeMore text={part.text} preview={chunks[0]!} onExpand={() => update({ expanded: true })} /></Row> })
           }
         } else {
           for (const [chunkIndex, chunk] of chunks.entries()) {
