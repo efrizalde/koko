@@ -226,8 +226,17 @@ impl Orchestrator {
             side_chat: params.side_chat,
         };
 
+        // A fork keeps the source's folders, narrowed like a delegated child's (#997); a fork
+        // into its own worktree reads them without writing to their shared checkouts.
+        let roots = super::thread_roots::inherit(
+            &super::thread_roots::effective(&source, &project),
+            super::thread_roots::snapshot(&project, None, worktree.is_some(), target.provider.kind, permission_mode)?,
+            target.provider.kind,
+            permission_mode,
+        );
         let now = Utc::now();
         let mut thread = Thread {
+            roots,
             id: fork_id,
             project_id: source.project_id,
             title,

@@ -994,6 +994,7 @@ async fn a_following_machine_updates_despite_a_stuck_queue_and_auto_update_off()
     let thread = desktop(&b)
         .await
         .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(project.id),
             provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),

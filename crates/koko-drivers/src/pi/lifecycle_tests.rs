@@ -1121,6 +1121,7 @@ async fn rewinding_to_a_turn_of_a_session_the_thread_left_is_refused_before_fork
         binary: None,
         env: HashMap::new(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     let session = harness.session.clone();
     let (_ready, ready_rx) = oneshot::channel();
@@ -1148,6 +1149,7 @@ async fn rewinding_to_a_turn_of_this_session_still_forks() {
         binary: None,
         env: HashMap::new(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     let session = harness.session.clone();
     let (_ready, ready_rx) = oneshot::channel();

@@ -271,3 +271,100 @@ async fn opencode_switches_to_full_access_without_a_relaunch_and_koko_allows_its
     fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("p1", "bash")).await.unwrap();
     assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce]);
 }
+
+/// A project folder outside the main one, in the fixture's data directory.
+fn add_root(fixture: &Fixture, alias: &str, access: koko_protocol::RootAccess) -> koko_protocol::ProjectRoot {
+    let path = fixture.root.join("elsewhere").join(alias);
+    std::fs::create_dir_all(&path).unwrap();
+    let project = fixture.store.project_get(fixture.project.id).unwrap().unwrap();
+    let mut roots = project.roots.clone();
+    let root = koko_protocol::ProjectRoot {
+        id: Uuid::new_v4(),
+        alias: alias.into(),
+        path: path.to_string_lossy().into_owned(),
+        is_git: false,
+        git_top_level: None,
+        access,
+        status: koko_protocol::MemberStatus::Ok,
+    };
+    roots.push(root.clone());
+    fixture.store.project_roots_apply(project.id, project.roots_revision, &roots).unwrap().unwrap();
+    root
+}
+
+/// The first session the driver launched, once it has.
+async fn first_launch(configs: &std::sync::Mutex<Vec<koko_drivers::SessionConfig>>) -> koko_drivers::SessionConfig {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(config) = configs.lock().unwrap().first().cloned() {
+                return config;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the session launches")
+}
+
+fn create_params(fixture: &Fixture, provider: ProviderKind, mode: PermissionMode) -> methods::ThreadsCreateParams {
+    let mut params: methods::ThreadsCreateParams =
+        serde_json::from_value(json!({ "project_id": fixture.project.id, "provider": ProviderInstance::default_for(provider) })).unwrap();
+    params.permission_mode = Some(mode);
+    params.use_worktree = Some(false);
+    params
+}
+
+#[tokio::test]
+async fn a_thread_launches_with_its_folders_and_read_only_ones_stay_read_only() {
+    use koko_protocol::RootAccess;
+    let (fixture, configs) = recording_fixture(ProviderKind::ClaudeCode);
+    let api = add_root(&fixture, "api", RootAccess::ReadWrite);
+    let specs = add_root(&fixture, "specs", RootAccess::ReadOnly);
+
+    let thread = fixture
+        .orchestrator
+        .create_thread(create_params(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised))
+        .await
+        .unwrap();
+    let given: Vec<_> = thread.roots.iter().map(|root| (root.root_id, root.access)).collect();
+    assert_eq!(given, [(api.id, RootAccess::ReadWrite), (specs.id, RootAccess::ReadOnly)]);
+
+    fixture.orchestrator.send(thread.id, UserMessage::text("look around")).await.unwrap();
+    let dirs = first_launch(&configs).await.additional_dirs;
+    assert_eq!(
+        dirs,
+        [
+            koko_drivers::AdditionalDir { path: api.path.clone().into(), writable: true },
+            koko_drivers::AdditionalDir { path: specs.path.clone().into(), writable: false },
+        ]
+    );
+
+    // Full access can't keep `specs` read-only, so the switch is refused and the mode stays.
+    let refused = fixture.orchestrator.update_session_fields(set_mode(&thread, PermissionMode::FullAccess)).await.unwrap_err();
+    assert!(refused.to_string().contains("can’t keep specs read-only"), "{refused}");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, PermissionMode::Supervised);
+
+    // Choosing only the main folder, or narrowing, is always allowed; widening never is.
+    let mut main_only = create_params(&fixture, ProviderKind::ClaudeCode, PermissionMode::FullAccess);
+    main_only.roots = Some(Vec::new());
+    assert!(fixture.orchestrator.create_thread(main_only).await.unwrap().roots.is_empty());
+    let mut widen = create_params(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised);
+    widen.roots = Some(vec![methods::ThreadRootChoice { root_id: specs.id, access: Some(RootAccess::ReadWrite) }]);
+    assert_eq!(fixture.orchestrator.create_thread(widen).await.unwrap().roots[0].access, RootAccess::ReadOnly);
+}
+
+#[tokio::test]
+async fn a_folder_the_project_drops_is_gone_from_the_next_launch() {
+    use koko_protocol::RootAccess;
+    let (fixture, configs) = recording_fixture(ProviderKind::Codex);
+    add_root(&fixture, "api", RootAccess::ReadWrite);
+    let thread =
+        fixture.orchestrator.create_thread(create_params(&fixture, ProviderKind::Codex, PermissionMode::Supervised)).await.unwrap();
+    assert_eq!(thread.roots.len(), 1);
+
+    let project = fixture.store.project_get(fixture.project.id).unwrap().unwrap();
+    fixture.store.project_roots_apply(project.id, project.roots_revision, &[]).unwrap().unwrap();
+    fixture.orchestrator.send(thread.id, UserMessage::text("go on")).await.unwrap();
+    assert!(first_launch(&configs).await.additional_dirs.is_empty(), "a removed folder is never handed to the agent");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().roots.len(), 1, "the thread's record is history");
+}

@@ -260,6 +260,7 @@ pub(super) fn session_config(binary: PathBuf, dir: &Path) -> SessionConfig {
         binary: Some(binary),
         env: HashMap::new(),
         compaction: crate::CompactionLaunch::default(),
+        additional_dirs: Vec::new(),
     }
 }
 

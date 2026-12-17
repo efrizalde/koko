@@ -82,6 +82,7 @@ impl Group {
 
     fn params(&self, worktree: bool, members: Option<&[&str]>) -> methods::ThreadsCreateParams {
         methods::ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(self.project.id),
             provider: ProviderInstance::default_for(ProviderKind::Codex),

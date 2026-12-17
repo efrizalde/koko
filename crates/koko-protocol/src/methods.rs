@@ -2132,6 +2132,11 @@ pub struct ThreadsCreateParams {
     /// `base_branch` still applies to the primary when this map does not name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branches: Option<BTreeMap<String, String>>,
+    /// Additional folders (#997) this chat may use, each with access no wider than the project's.
+    /// Absent: every available folder at the project's access. An empty list: Main only. Needs
+    /// [`crate::network::features::PROJECT_ROOTS_V1`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Vec<ThreadRootChoice>>,
     /// The selection this chat was started from (#290): recorded on the thread
     /// as its source linkage. The quoted text itself travels in `message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2148,6 +2153,14 @@ pub struct ThreadsCreateParams {
     /// exactly as they did, and nothing is remembered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_base: bool,
+}
+/// One additional folder picked for a new chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRootChoice {
+    pub root_id: ProjectRootId,
+    /// Narrower access for this chat; absent keeps the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<RootAccess>,
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 

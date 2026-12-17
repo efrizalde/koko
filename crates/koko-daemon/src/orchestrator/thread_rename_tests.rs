@@ -153,6 +153,7 @@ async fn a_forwarded_rename_needs_a_thread_id_and_follows_the_fence() {
     let own = |title: &str, origin: Option<Origin>| {
         let now = chrono::Utc::now();
         Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: title.into(),

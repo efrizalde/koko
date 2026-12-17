@@ -61,6 +61,7 @@ impl Host {
         let project = self.state.orchestrator.add_project(self.root.to_string_lossy().into_owned(), Some("Fixture".into()), None).unwrap();
         let now = chrono::Utc::now();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: "Test".into(),
@@ -308,6 +309,7 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
     let client = host.client().await;
     let thread = client
         .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(project.id),
             provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -3251,6 +3253,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
     let now = chrono::Utc::now();
     let mk_thread = |pid: ProjectId, cwd: String, title: &str| {
         let t = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: pid,
             title: title.into(),

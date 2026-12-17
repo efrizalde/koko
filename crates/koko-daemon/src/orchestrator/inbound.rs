@@ -720,6 +720,7 @@ impl Orchestrator {
             project.path.clone()
         };
         let thread = Thread {
+            roots: Vec::new(),
             id,
             project_id: project.id,
             title,

@@ -5,6 +5,7 @@ const ONLY_FULL_ACCESS: &str = "Antigravity only runs in Full access. Choose Ful
 
 fn antigravity_create(project: &Project, mode: Option<PermissionMode>) -> methods::ThreadsCreateParams {
     methods::ThreadsCreateParams {
+        roots: None,
         pin_account: false,
         project_id: Some(project.id),
         provider: ProviderInstance::default_for(ProviderKind::Antigravity),

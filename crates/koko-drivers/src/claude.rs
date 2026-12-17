@@ -255,6 +255,7 @@ impl AgentDriver for ClaudeDriver {
             }
         }
         cmd.args(["--permission-mode", mode_arg(config.permission_mode)]);
+        cmd.args(additional_dir_args(&config.additional_dirs));
         if let Some(native_mcp_config) = &native_mcp_config {
             cmd.args(["--mcp-config", native_mcp_config.path.to_string_lossy().as_ref()]);
         }
@@ -1411,6 +1412,35 @@ fn child_message_context(message: &UserMessage) -> Result<String> {
         return Err(DriverError::Protocol("Subagent message exceeds 64 KiB.".into()));
     }
     Ok(text)
+}
+
+/// `--add-dir` for each additional folder, and for a read-only one a deny rule on every
+/// built-in edit tool under it (Claude Code applies `Edit(...)` rules to Edit, Write,
+/// MultiEdit and NotebookEdit, and keeps deny rules in every permission mode).
+fn additional_dir_args(dirs: &[crate::AdditionalDir]) -> Vec<String> {
+    let mut args = Vec::new();
+    for dir in dirs {
+        args.push("--add-dir".to_string());
+        args.push(dir.path.to_string_lossy().into_owned());
+    }
+    for dir in dirs.iter().filter(|dir| !dir.writable) {
+        args.push("--disallowedTools".to_string());
+        args.push(format!("Edit({}/**)", claude_absolute_rule_path(&dir.path)));
+    }
+    args
+}
+
+/// An absolute path in Claude Code's rule syntax: `//` then the POSIX form, with a Windows
+/// drive written as its lowercase letter (`C:\src` is `//c/src`).
+fn claude_absolute_rule_path(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let bytes = text.as_bytes();
+    let posix = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        format!("/{}{}", (bytes[0] as char).to_ascii_lowercase(), &text[2..])
+    } else {
+        text
+    };
+    format!("/{}", posix.trim_end_matches('/'))
 }
 
 #[cfg(test)]
@@ -2843,6 +2873,19 @@ impl AgentSession for SessionHandle {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn additional_folders_are_added_and_read_only_ones_refuse_edits() {
+        use crate::AdditionalDir;
+        let dirs =
+            [AdditionalDir { path: "/work/api".into(), writable: true }, AdditionalDir { path: "/refs/specs/".into(), writable: false }];
+        assert_eq!(
+            super::additional_dir_args(&dirs),
+            ["--add-dir", "/work/api", "--add-dir", "/refs/specs/", "--disallowedTools", "Edit(//refs/specs/**)"]
+        );
+        assert!(super::additional_dir_args(&[]).is_empty());
+        assert_eq!(super::claude_absolute_rule_path(std::path::Path::new(r"C:\Users\ef\docs")), "//c/Users/ef/docs");
+    }
+
+    #[test]
     fn usage_output_reset_times_parse_with_or_without_date_and_minutes() {
         let limits = crate::claude::parse_usage_limits(
             "Current session: 12% used · resets 3pm (Asia/Jakarta)\nThis week: 13% used · resets Dec 30 at 9:30am (Asia/Jakarta)\nSonnet only: 1% used · resets Dec 30 at 9am",
@@ -3436,6 +3479,7 @@ mod tests {
                     binary: Some(binary),
                     env: Default::default(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3507,6 +3551,7 @@ mod tests {
                     binary: Some(binary),
                     env: Default::default(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3552,6 +3597,7 @@ mod tests {
                     binary: Some(binary.clone()),
                     env: Default::default(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3636,6 +3682,7 @@ mod tests {
                     binary: Some(binary),
                     env: env.map(|value| ("CLAUDE_CODE_ARTIFACT".to_string(), value.to_string())).into_iter().collect(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3686,6 +3733,7 @@ mod tests {
                 binary: Some(binary),
                 env: env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             })
             .await
             .unwrap();
@@ -3745,6 +3793,7 @@ mod tests {
                 binary: Some(binary),
                 env: [("CLAUDE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().to_string())].into_iter().collect(),
                 compaction: crate::CompactionLaunch { background: true, ..Default::default() },
+                additional_dirs: Vec::new(),
             })
             .await
             .unwrap();
@@ -4186,6 +4235,7 @@ mod compaction_tests {
                     binary: Some(crate::test_process::binary().to_path_buf()),
                     env: account.map(|value| (AUTO_COMPACT_WINDOW_ENV.to_string(), value.to_string())).into_iter().collect(),
                     compaction: CompactionLaunch { auto_compact_tokens: threshold, ..CompactionLaunch::default() },
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -4586,6 +4636,7 @@ pub(crate) mod harness_gap_tests {
                     binary: Some(crate::test_process::binary().to_path_buf()),
                     env: account.map(|value| (MCP_NONBLOCKING_ENV.to_string(), value.to_string())).into_iter().collect(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();

@@ -1009,7 +1009,15 @@ impl Orchestrator {
             completed_at: None,
             parent_notified: true,
         };
+        // A child never gets a folder, or access to one, that its parent lacks (#997).
+        let roots = super::thread_roots::inherit(
+            &super::thread_roots::effective(parent, &project),
+            super::thread_roots::snapshot(&project, None, workspace == DelegationWorkspace::Worktree, kind, permission_mode)?,
+            kind,
+            permission_mode,
+        );
         let thread = Thread {
+            roots,
             id: child_id,
             project_id: parent.project_id,
             title: child_title(args.title.as_deref(), &task),

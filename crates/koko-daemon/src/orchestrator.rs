@@ -83,6 +83,7 @@ mod resend;
 mod rewind_guard;
 mod rotation;
 mod schedules;
+pub(crate) mod thread_roots;
 mod usage_pooled;
 pub use schedules::ScheduleError;
 mod secret_request;
@@ -2388,6 +2389,10 @@ impl Orchestrator {
             thread.permission_mode,
         ) {
             self.validate_mode(&thread.provider, thread.provider_session_id.as_deref(), thread.permission_mode)?;
+            // A mode or harness change can't loosen a read-only folder or hand folders to a harness that ignores them.
+            if let Some(refusal) = thread_roots::launch_refusal(thread.provider.kind, thread.permission_mode, &thread.roots) {
+                return Err(anyhow!(refusal));
+            }
         }
         self.write_thread_update(thread, true)
     }
@@ -2739,6 +2744,7 @@ impl Orchestrator {
         )?;
         let now = Utc::now();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: if session.title.trim().is_empty() { DEFAULT_TITLE.into() } else { session.title },
@@ -2927,6 +2933,15 @@ impl Orchestrator {
         let use_worktree =
             if free_chat { false } else { params.use_worktree.or(project.worktrees_default).unwrap_or(settings.worktrees_default) };
         let group = project.kind == ProjectKind::Group;
+        // The thread's additional folders, settled before any worktree exists (#997).
+        let roots = if free_chat {
+            if params.roots.as_ref().is_some_and(|roots| !roots.is_empty()) {
+                return Err(anyhow!("free chats cannot use additional folders"));
+            }
+            Vec::new()
+        } else {
+            thread_roots::snapshot(&project, params.roots.as_deref(), use_worktree, params.provider.kind, permission_mode)?
+        };
         if use_worktree && !project.is_git && !group {
             // Re-probe a stale cached flag before refusing (see `project_path_is_git`);
             // a folder `git init`-ed after registration must still support worktrees.
@@ -3038,6 +3053,7 @@ impl Orchestrator {
         // Worktree and group threads carry their own branch state.
         let branch = if worktree.is_none() && members.is_empty() && !free_chat { Repo::new(&cwd).current_branch().await } else { None };
         let thread = Thread {
+            roots,
             id,
             project_id: project.id,
             title: params.title.clone().unwrap_or_else(|| DEFAULT_TITLE.to_string()),
@@ -7184,6 +7200,18 @@ impl Orchestrator {
             provider_settings.env.insert("OMP_PROFILE".into(), profile.clone());
             profile_binding = Some((key, profile));
         }
+        // Only the folders the project still holds, never wider than the thread was given (#997).
+        let roots = thread_roots::effective(thread, &project);
+        if let Some(refusal) = thread_roots::launch_refusal(thread.provider.kind, thread.permission_mode, &roots) {
+            return Err(anyhow!(refusal));
+        }
+        let additional_dirs = roots
+            .iter()
+            .map(|root| koko_drivers::AdditionalDir {
+                path: PathBuf::from(&root.effective_path),
+                writable: root.access == koko_protocol::RootAccess::ReadWrite,
+            })
+            .collect();
         let session_instance_id = Uuid::now_v7();
         let restrictions = self.native_tool_restrictions(thread)?;
         if thread.coordinator_project_id.is_some() {
@@ -7330,6 +7358,7 @@ impl Orchestrator {
             env: provider_settings.env.into_iter().collect(),
             native_tool_bridge,
             compaction: self.compaction_launch(&thread.provider),
+            additional_dirs,
         };
         let spawned = driver.spawn(config).await;
         // The drivers resolved the lent login's handle while spawning; nothing needs it afterwards.
@@ -10184,6 +10213,7 @@ mod tests {
 
         let thread = orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: None,
                 provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -10217,6 +10247,7 @@ mod tests {
         std::fs::write(PathBuf::from(&thread.cwd).join("experiment.txt"), "one").unwrap();
         let second = orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: None,
                 provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -10262,6 +10293,7 @@ mod tests {
 
         let rejected = orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: None,
                 provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -10292,6 +10324,7 @@ mod tests {
 
     fn client_create(fixture: &Fixture, thread_id: ThreadId, message_id: Option<MessageId>, text: &str) -> methods::ThreadsCreateParams {
         methods::ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(fixture.project.id),
             provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -10603,6 +10636,7 @@ mod tests {
         };
         store.project_insert(&project).unwrap();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: "Fixture".into(),
@@ -11069,6 +11103,7 @@ mod tests {
         fn thread_with_provider(&self, status: ThreadStatus, provider: ProviderKind) -> Thread {
             let now = chrono::Utc::now();
             let thread = Thread {
+                roots: Vec::new(),
                 id: Uuid::now_v7(),
                 project_id: self.project.id,
                 title: "Fixture".into(),

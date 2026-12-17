@@ -25,6 +25,7 @@ fn project(host: &Host, name: &str) -> Project {
 fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> Thread {
     let at = chrono::Utc::now() - chrono::Duration::minutes(minutes_ago);
     let thread = Thread {
+        roots: Vec::new(),
         id: Uuid::now_v7(),
         project_id: project.id,
         title: title.into(),

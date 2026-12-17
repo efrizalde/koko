@@ -304,6 +304,10 @@ impl Orchestrator {
     /// `validate_permission` for account switches and rotations, with the
     /// same refusal memory.
     pub(super) fn validate_permission_recorded(&self, stored: &Thread, receiving: &Thread, mode: PermissionMode) -> Result<()> {
+        // A thread's folders bind every later mode and harness: none may loosen a read-only folder (#997).
+        if let Some(refusal) = super::thread_roots::launch_refusal(receiving.provider.kind, mode, &stored.roots) {
+            return Err(anyhow::anyhow!(refusal));
+        }
         let result = accounts::validate_permission(&self.inner.drivers, stored, receiving, mode);
         self.remember_mode_outcome(&receiving.provider, receiving.provider_session_id.as_deref(), mode, &result);
         result

@@ -814,6 +814,7 @@ mod tests {
     fn thread(store: &Store, project: &Project, title: &str) -> Thread {
         let now = Utc::now();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: title.into(),

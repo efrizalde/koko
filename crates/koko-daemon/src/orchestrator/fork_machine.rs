@@ -712,6 +712,7 @@ impl Orchestrator {
         let permission_mode = narrower(params.permission_mode, origin.permission_cap);
         super::antigravity_rules::require_full_access_here(&self.inner.drivers, kind, permission_mode, &hub_name)?;
         let thread = Thread {
+            roots: Vec::new(),
             id: thread_id,
             project_id: project.id,
             title: params.title.clone().unwrap_or_else(|| params.source_title.clone()),

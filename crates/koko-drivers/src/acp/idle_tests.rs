@@ -117,6 +117,7 @@ async fn start(mode: &str) -> (tempfile::TempDir, SpawnedSession) {
         binary: Some(binary),
         env: [("FAKE_MODE".to_string(), mode.to_string())].into_iter().collect(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;

@@ -1961,6 +1961,13 @@ expression: schema_for!(ThreadEvent)
             "$ref": "#/$defs/ThreadMember"
           }
         },
+        "roots": {
+          "description": "The project's additional folders this thread may use (#997), fixed when it starts and never\nwidened afterwards: a later project edit can only narrow what a resumed session gets. Empty\nfor threads of projects without additions and for threads from before them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThreadRoot"
+          }
+        },
         "origin": {
           "description": "Set when another machine started this thread (a remote delegation, a forwarded call). Only a\ndaemon sets it, from the live session, and it never changes. Absent for work the user started here.",
           "anyOf": [
@@ -2792,6 +2799,68 @@ expression: schema_for!(ThreadEvent)
         "name",
         "included",
         "source_path"
+      ]
+    },
+    "ThreadRoot": {
+      "description": "A thread's record of one additional folder, fixed when the thread starts (#997).",
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "alias": {
+          "description": "The alias when the thread started; history keeps it after a rename or removal.",
+          "type": "string"
+        },
+        "source_path": {
+          "description": "The folder the project named when the thread started.",
+          "type": "string"
+        },
+        "effective_path": {
+          "description": "Where this thread works in it: `source_path` in local mode, the thread's worktree of it in\nworktree mode.",
+          "type": "string"
+        },
+        "access": {
+          "description": "The access this thread was given: never wider than the project's at start.",
+          "$ref": "#/$defs/RootAccess"
+        },
+        "is_git": {
+          "type": "boolean"
+        },
+        "worktree": {
+          "description": "This thread's worktree of the folder's checkout (worktree mode, Git, read and write).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_branch": {
+          "description": "Branch the worktree forked from, or the branch checked out at start.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "root_id",
+        "alias",
+        "source_path",
+        "effective_path",
+        "access"
+      ]
+    },
+    "RootAccess": {
+      "description": "What an agent may do in an additional folder. New folders default to read-only.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "read_write"
       ]
     },
     "Origin": {

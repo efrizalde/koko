@@ -216,6 +216,24 @@ pub struct SessionConfig {
     pub env: HashMap<String, String>,
     /// Koko's compaction settings for this session, mapped to the harness's own.
     pub compaction: CompactionLaunch,
+    /// Folders outside `cwd` the session may use (#997). The daemon only sends these to a
+    /// harness [`supports_additional_dirs`] names, and never a read-only one in Full access.
+    pub additional_dirs: Vec<AdditionalDir>,
+}
+
+/// One additional folder of a session: readable always, writable only when `writable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdditionalDir {
+    pub path: PathBuf,
+    pub writable: bool,
+}
+
+/// Whether a harness can be handed folders outside its working directory and keep a
+/// read-only one read-only: Claude Code (`--add-dir` plus edit deny rules) and Codex
+/// (extra sandbox writable roots; its sandbox reads anywhere). Every other harness
+/// would either not see the folders or write to all of them.
+pub fn supports_additional_dirs(kind: ProviderKind) -> bool {
+    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex)
 }
 
 /// Compaction settings a driver applies at launch, through the harness's own
@@ -973,6 +991,7 @@ mod lifecycle_tests {
                     std::collections::HashMap::new()
                 },
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             };
             let driver = registry.get(kind).unwrap();
             let mut startup = Box::pin(driver.spawn(config.clone()));

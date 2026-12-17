@@ -531,6 +531,7 @@ fn config(binary: &Path, cwd: &Path) -> SessionConfig {
         binary: Some(binary.into()),
         env: Default::default(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     }
 }
 

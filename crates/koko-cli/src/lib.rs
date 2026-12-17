@@ -2368,6 +2368,7 @@ pub async fn run() -> Result<()> {
             };
             let thread = client
                 .call::<ThreadsCreate>(ThreadsCreateParams {
+                    roots: None,
                     pin_account: account.is_some(),
                     project_id: Some(project_id),
                     provider: ProviderInstance {

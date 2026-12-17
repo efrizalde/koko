@@ -1131,6 +1131,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX project_roots_order ON project_roots(project_id, position) WHERE removed_at IS NULL;
     COMMIT;
     ",
+    // A thread's additional folders (#997): JSON of Vec<ThreadRoot>, written once when the thread
+    // starts and never changed by an upsert, so a project edit can't widen an old chat.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN roots TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
