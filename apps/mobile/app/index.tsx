@@ -161,13 +161,15 @@ function HomeScreen() {
     sendMotion.flight?.id,
   ]);
   const [prompt, setPrompt] = useState("");
-  // The computer the phone is at answers (`connected`), or another machine of the network does (`reachable`): Home
-  // works either way, and only shows the way to Connections when nothing answers.
+  // The computer the phone is at answers (`connected`), or another machine of the network does (`answering`): Home
+  // works either way. Inside the reconnect grace Home also stays (`reachable`) with at most one quiet line, and only
+  // shows the way to Connections once the drop reads offline or final (#434).
   const view = useMachineView();
-  const { connected, reachable } = homeReach(app.status, view.machines);
+  const { connected, answering, reachable, reconnecting } = homeReach(app.status, view.machines);
+  const reconnectingName = view.machines.find((machine) => machine.isLocal)?.name;
   useEffect(() => {
-    if (!connected && reachable) loadSpacesThroughNetwork();
-  }, [connected, reachable, view.version]);
+    if (!connected && answering) loadSpacesThroughNetwork();
+  }, [connected, answering, view.version]);
   // Home works in the active space: a draft project from another space gives way to this one's first.
   const spaceProjects = useSpaceProjects();
   const project =
@@ -409,6 +411,11 @@ function HomeScreen() {
                 Work with your coding agents from anywhere.
               </T>
             )}
+            {reconnecting && (
+              <T variant="subhead" tone="secondary" accessibilityLiveRegion="polite" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
+                {reconnectingName ? `Reconnecting to ${reconnectingName}…` : "Reconnecting…"}
+              </T>
+            )}
             {!reachable && (
               <View style={{ marginTop: space.xl, alignSelf: "center" }}>
                 <Button
@@ -567,7 +574,7 @@ function HomeScreen() {
             </View>
             <Composer
               onSend={send}
-              disabled={!reachable || !project}
+              disabled={!answering || !project}
               prompt={prompt}
               onPromptConsumed={() => setPrompt("")}
             />
