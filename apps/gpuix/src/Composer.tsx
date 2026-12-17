@@ -78,7 +78,7 @@ import { mergeRestoreText } from '../../../packages/koko-client/src/questionDraf
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
-import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
+import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
@@ -111,6 +111,8 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
+import { chordMatches, commandChord, customChordClaim, isCustomized } from './nav/keybindings.ts'
+import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep.ts'
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
@@ -1015,6 +1017,20 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     if (!props.loadPickerRefusals || !props.provider) return
     void props.loadPickerRefusals(props.provider).then(setModeRefusals)
   }, [props.loadPickerRefusals, props.provider])
+  // The effort keys step through the picker's range (`composer/effortStep.ts`),
+  // refused steps included, so the refusal memory loads with the composer
+  // instead of waiting for a picker to open. Keyed by provider identity:
+  // the loader prop is a fresh closure on every render.
+  const loadRefusalsRef = useRef(props.loadPickerRefusals)
+  loadRefusalsRef.current = props.loadPickerRefusals
+  const refusalsKey = props.provider ? `${props.currentThreadId ?? props.draftKey}:${props.provider.kind}:${props.provider.instance}` : null
+  useEffect(() => {
+    if (!refusalsKey || !props.provider || !loadRefusalsRef.current) return
+    let live = true
+    void loadRefusalsRef.current(props.provider).then((refusals) => { if (live) setModeRefusals(refusals) })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refusalsKey])
   const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
   const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[]; savedAttachments?: Attachment[] }>(idleRecall)
   const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
@@ -1502,7 +1518,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const group = focusedGroup()
     const allowed = strayAllowed({
       readOnly: !!props.readOnly,
-      paneFocused: getFocusedPaneId() === pane.id,
+      paneFocused: getFocusedPaneId() === hostLeaf(pane.id),
       paneFrozen: pane.frozen,
       chatTabActive: !group || group.group.active === CHAT,
       pageHome: nav.page === 'home',
@@ -2134,6 +2150,91 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     stop: () => requestStopRef.current(),
   }
 
+  // Reasoning effort from the keyboard (#494): the shipped pair is
+  // Control+Shift+comma / period on every platform, rebindable in
+  // Settings › Keyboard like the other commands. A press steps once
+  // through the picker's range and stops at its ends (the key then passes
+  // through); the draft and focus never move, only the chip changes.
+  // Rapid presses accumulate onto the pending target while a change is
+  // still applying, so each press counts even before the daemon answers.
+  const effortPending = useRef<string | null>(null)
+  const effortApplying = useRef(false)
+  const effortIdentity = `${props.currentThreadId ?? props.draftKey}:${provider?.kind ?? ''}:${provider?.instance ?? ''}:${model ?? ''}`
+  const effortIdentityRef = useRef(effortIdentity)
+  if (effortIdentityRef.current !== effortIdentity) {
+    effortIdentityRef.current = effortIdentity
+    if (!effortApplying.current) effortPending.current = null
+  }
+  const applyEffortPending = async () => {
+    if (effortApplying.current || !props.onModelChange) return
+    effortApplying.current = true
+    setChangingModel(true)
+    const identity = effortIdentity
+    const selector = variantSelector(current, model) ?? model ?? undefined
+    try {
+      while (effortPending.current) {
+        // The thread or model moved under a queued step: it named the old
+        // range, so it drops instead of landing on the new one.
+        if (effortIdentityRef.current !== identity) { effortPending.current = null; break }
+        const want = effortPending.current
+        effortPending.current = null
+        await props.onModelChange(selector, want)
+      }
+    } catch (e) {
+      effortPending.current = null
+      setError(problemLine(e, { action: 'change the model' }))
+    } finally {
+      effortApplying.current = false
+      setChangingModel(false)
+    }
+  }
+  const effortKeyPress = (event: { key?: string | null; keyChar?: string | null; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }): boolean => {
+    let direction: -1 | 1 | null = null
+    let command = ''
+    for (const [id, step] of [['lower-reasoning-effort', -1], ['raise-reasoning-effort', 1]] as const) {
+      const chord = commandChord(id)
+      if (chord && chordMatches(chord, event)) { direction = step; command = id; break }
+    }
+    if (!direction) return false
+    // A shipped default yields to a binding the person made themselves.
+    if (!isCustomized(command) && customChordClaim(event, ['lower-reasoning-effort', 'raise-reasoning-effort'])) return false
+    const nav = getNav()
+    const group = focusedGroup()
+    const focusedId = renderer.getFocusedElementId?.()
+    const ownEditor = focusedId != null && focusedId === editor.current?.id
+    const allowed = effortKeyAllowed({
+      readOnly: !!props.readOnly,
+      paneFocused: getFocusedPaneId() === hostLeaf(pane.id),
+      paneFrozen: pane.frozen,
+      pageHome: nav.page === 'home',
+      settingsOpen: nav.settingsOpen,
+      paletteOpen: nav.paletteOpen,
+      navOverlayOpen: !!(nav.sessions || nav.archived || nav.handoff),
+      overlayOpen: kitOverlayOpen() || navMenuOpen() || navDialogOpen() || pickerMenuOpen() || fullscreenLayerOpen(),
+      chatTabActive: !group || group.group.active === CHAT,
+      terminalFocused: terminalHasFocus(),
+      dockFocused: getActiveRegion() === 'dock' && !ownEditor,
+      editorFocused: editorHasFocus(),
+      cardFocused: cardHasFocus(),
+      otherEditableFocused: (editableHasFocus() || keyboardOwnerFocused(focusedId)) && !ownEditor,
+      composing: !!tokenEditor.current?.selection().composing,
+      canPickModel,
+    })
+    if (!allowed) return false
+    // Another change (the picker) is still applying; the press passes
+    // through rather than queueing a step from a stale value.
+    if (changingModel && !effortApplying.current) return false
+    const range = effortRange({ current, model, effort, fallbackEfforts: status?.supported_efforts, refusals: modeRefusals })
+    const next = stepEffort(range, effortPending.current ?? range.value, direction)
+    if (!next) return false
+    effortPending.current = next
+    void applyEffortPending()
+    return true
+  }
+  const effortKeyPressRef = useRef(effortKeyPress)
+  effortKeyPressRef.current = effortKeyPress
+  useEffect(() => addWindowKeyHandler((event) => effortKeyPressRef.current(event)), [])
+
   const quoteChips = useMemo(() => (
     <QuoteChips
       onSend={() => { void submitLatest.current() }}
@@ -2341,7 +2442,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
               onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
               testId="composer"
               autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
-              onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}
+              onFocus={() => { if (!pane.frozen) { focusPane(pane.id); noteRegionFocus('composer') } }}
               value={text}
               readOnly={props.readOnly || (!!props.launch && sending)}
               minRows={MIN_ROWS}

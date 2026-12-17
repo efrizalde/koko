@@ -823,7 +823,14 @@ highlight, frost classes, readability floors), not a blur filter.
   pointer or key moves; Escape closes the innermost overlay first;
   sheets and dialogs return focus to their opener. Shortcuts use
   platform primaries (⌘ on macOS, Ctrl elsewhere) with AltGr-safe
-  chords off macOS.
+  chords off macOS. The one shipped exception is reasoning effort:
+  Control+Shift+comma and Control+Shift+period step it down and up on
+  every platform, leaving Settings and zoom free, listed and rebindable
+  in Settings › Keyboard like the other commands; the pair acts only on
+  the composer surface, never in a terminal, preview, or another text
+  field, stops at the ends of the offered range, and yields to a binding
+  the person made on the same chord. No second control announces it:
+  the model chip's effort label is the feedback.
 - **Density.** Whole-window UI zoom 80–200% scales text, icons,
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
