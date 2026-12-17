@@ -520,6 +520,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       onAdvance={() => backgroundNote.current}
       onSend={async (message, _delivery, snapshot, advance) => {
         backgroundNote.current = undefined
+        // The draft instance this send owns; late drops below leave a newer draft alone.
+        const sentToken = drafts.token(`${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`)
         if (!provider) return
         // A new chat is made on the machine the user is at, or on the one the machine chip names (`composer/machineTarget.ts`).
         const target = machine.remote && !coordinator && !extras.task ? machine.chosen : undefined
@@ -549,7 +551,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             // machine is accepted locally and starts when that machine returns.
             const result = await create(sent, crypto.randomUUID())
             clearQuotedFrom()
-            drafts.drop(draftKey)
+            drafts.drop(draftKey, false, sentToken)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
               ? `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
@@ -560,7 +562,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           if (!optimistic) {
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
             clearQuotedFrom()
-            drafts.drop(draftKey)
+            drafts.drop(draftKey, false, sentToken)
             if (!id || !live()) return
             extras.onLaunch?.(id, snapshot)
             await refreshLists()
@@ -576,7 +578,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             const result = await create(sent, messageId)
             if (!live()) return
             clearQuotedFrom()
-            drafts.drop(draftKey)
+            drafts.drop(draftKey, false, sentToken)
             extras.onLaunch?.(threadId, snapshot)
             let first = true
             launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, messageId, machine: { id: target.machineId, name: target.name }, create: async (firstMessage, firstId) => {
@@ -587,7 +589,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
           clearQuotedFrom()
-          drafts.drop(draftKey)
+          drafts.drop(draftKey, false, sentToken)
           extras.onLaunch?.(threadId, snapshot)
           launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, create, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}) })
         }
@@ -633,7 +635,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           // The project has its Coordinator already: the message is an ordinary send to it.
           const existing = getState().threads.find(t => t.coordinator_project_id === projectId)
           if (existing) {
-            drafts.drop(`${pane.id}:coordinator:${projectId}`)
+            drafts.drop(`${pane.id}:coordinator:${projectId}`, false, sentToken)
             void selectPaneThread(pane.id, existing.id)
             await sendToThread(existing.id, sent, 'send')
             if (task) extras.onTaskSent?.()
@@ -666,7 +668,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           const groupId = uuidv7()
           const runs = compareSelections.map((selection) => resolveCompareRun(selection, accounts))
           patchDraft({ compare: null, ...(draft.quotedFrom ? { quotedFrom: null } : {}) }, pane.id)
-          drafts.drop(`${pane.id}:project:${projectId}`)
+          drafts.drop(`${pane.id}:project:${projectId}`, false, sentToken)
           runs.forEach((run, index) => {
             const runThreadId = uuidv7()
             const runStatus = providers.find((item) => item.kind === run.provider.kind)
@@ -1058,9 +1060,12 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   /** The key is in the file: its run in the text becomes a `$NAME` chip, which is all the agent receives. */
   const secretStored = (stored: StoredSecret) => {
     const current = secretCatchRef.current
-    if (!current) return
+    // Left the form (cancelled, kept as text, switched thread): the late store
+    // must not rewrite whatever draft is here now at the old offsets.
+    if (!current || current.phase !== 'name') return
     const located = findSecret(textNow.current)
-    const match = located && located.value === current.match.value ? located : current.match
+    if (!located || located.value !== current.match.value) { setSecretCatch(null); return }
+    const match = located
     const source = textNow.current
     const token = `$${stored.name}`
     const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
@@ -1495,17 +1500,22 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     const editing = editingQueuedRef.current
     if (editing && props.currentThreadId) {
       const parts = buildParts()
+      const sentDraft = { text, attachments, quotes }
+      const sentToken = drafts.token(props.draftKey)
       setSending(true)
       setError(null)
       try {
         await updateQueued(props.currentThreadId, { id: editing.id, thread_id: props.currentThreadId, message: { parts } })
         setEditingQueued(null)
-        setText('')
-        textNow.current = ''
-        setAttachments([])
-        setQuotes([])
-        completion.reset()
-        drafts.drop(props.draftKey)
+        // Clear only the draft that was saved: words typed while it saved are a new draft.
+        if (textNow.current === sentDraft.text && attachmentsNow.current.map((a) => a.id).join() === sentDraft.attachments.map((a) => a.id).join() && quotesNow.current.map((q) => q.id).join() === sentDraft.quotes.map((q) => q.id).join()) {
+          setText('')
+          textNow.current = ''
+          setAttachments([])
+          setQuotes([])
+          completion.reset()
+        }
+        drafts.drop(props.draftKey, false, sentToken)
         setFeedback('Queued follow-up updated')
       } catch (e) {
         // It already started or was removed: the edit stays here as a normal draft, never a duplicate send.
@@ -1522,6 +1532,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     // The message leaves the composer on this frame; the send runs behind it. Thread sends show at once as a pending
     // bubble and report a rejection there (`composer/pending.ts`); other callers get the draft back with the error.
     const parts = buildParts(), draft = { text, attachments, quotes }
+    const sentToken = drafts.token(props.draftKey)
     rememberSentDraft(parts, { text, attachments, references: completion.snapshot(), quotes })
     // The new chat keeps the prompt where it is until the thread exists; the thread page then carries it off.
     const hold = !!props.launch
@@ -1541,13 +1552,21 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
-      completion.reset()
+      // Only the sent draft is cleared. A draft typed while the send ran (this
+      // composer, or the same key after switching away and back) stays whole:
+      // its references, attachments and saved copy are not the send's to drop.
+      const untouched = hold
+        ? textNow.current === draft.text && attachmentsNow.current.map((a) => a.id).join() === draft.attachments.map((a) => a.id).join() && quotesNow.current.map((q) => q.id).join() === draft.quotes.map((q) => q.id).join()
+        : !textNow.current && attachmentsNow.current.length === 0 && quotesNow.current.length === 0
+      if (untouched) completion.reset()
       if (hold) {
         // The page has usually switched already; clear what this composer saved so the next new chat starts empty.
-        drafts.drop(props.draftKey, true)
-        setText('')
-        setAttachments([])
-        setQuotes([])
+        drafts.drop(props.draftKey, true, sentToken)
+        if (untouched) {
+          setText('')
+          setAttachments([])
+          setQuotes([])
+        }
       }
       // Send-and-advance (#256): the send is accepted, so move on. A rejected send throws above and stays here.
       // Moving on must never resurrect the sent draft, so its own failure stays out of the send's catch.

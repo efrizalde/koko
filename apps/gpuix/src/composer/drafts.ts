@@ -14,6 +14,17 @@ export function createDraftStore<A>(
   debounceMs = 0,
 ) {
   const drafts = new Map<string, StoredDraft<A>>(load())
+  // Bumped only when a key's stored content actually changes, so an async send can
+  // tell its own draft from one typed after it left (`token`/`drop` below).
+  const versions = new Map<string, number>()
+  const same = (a: StoredDraft<A> | undefined, text: string, attachments: A[], quotes: Quote[]) =>
+    !!a && a.text === text && a.attachments.length === attachments.length &&
+    a.attachments.every((item, i) => item === attachments[i] ||
+      (typeof item === 'object' && item !== null && 'id' in item && typeof attachments[i] === 'object' && attachments[i] !== null && 'id' in attachments[i]
+        ? (item as { id: unknown }).id === (attachments[i] as { id: unknown }).id
+        : JSON.stringify(item) === JSON.stringify(attachments[i]))) &&
+    (a.quotes?.length ?? 0) === quotes.length && (a.quotes ?? []).every((q, i) => q.id === quotes[i]?.id)
+  const bump = (key: string) => versions.set(key, (versions.get(key) ?? 0) + 1)
   let timer: ReturnType<typeof setTimeout> | undefined
   let dirty = false
   let exitHooked = false
@@ -43,17 +54,28 @@ export function createDraftStore<A>(
     get: (key: string) => drafts.get(key),
     /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = []) {
-      if (text || attachments.length || quotes.length) drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}) })
-      else drafts.delete(key)
+      if (text || attachments.length || quotes.length) {
+        if (!same(drafts.get(key), text, attachments, quotes)) bump(key)
+        drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}) })
+      } else {
+        if (drafts.has(key)) bump(key)
+        drafts.delete(key)
+      }
       schedule()
     },
-    /** Forgets a draft that left (sent); `persist` writes it out when requested. */
-    drop(key: string, flushNow = false) {
-      drafts.delete(key)
+    /** The draft instance now stored under `key`: capture before an async send, pass to `drop`. */
+    token(key: string) { return versions.get(key) ?? 0 },
+    /** Forgets a draft that left (sent); `persist` writes it out when requested. With a `token`
+     *  from before the send, a draft typed meanwhile (same key, new instance) is left alone:
+     *  a late success must not clear the current draft. Returns whether it dropped. */
+    drop(key: string, flushNow = false, token?: number) {
+      if (token !== undefined && token !== (versions.get(key) ?? 0)) return false
+      if (drafts.delete(key)) bump(key)
       if (flushNow) {
         dirty = true
         persistNow()
       }
+      return true
     },
     /** Replaces everything with what storage holds (another environment became active). */
     reload() {
@@ -63,6 +85,7 @@ export function createDraftStore<A>(
       }
       dirty = false
       drafts.clear()
+      versions.clear()
       for (const [key, value] of load()) drafts.set(key, value)
     },
     persist: persistNow,

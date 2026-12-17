@@ -103,7 +103,9 @@ export function Accounts() {
   const [selected, setSelected] = useState<string | null>(lastSelected)
   const current = items.find((item) => item.id === selected) ?? items[0]
   const select = (id: string) => { lastSelected = id; setSelected(id) }
-  const close = () => setPending(null)
+  // Scoped to the pending instance that started an action: its late finish
+  // cannot close a dialog opened since for another account.
+  const close = (opened?: Pending | null) => setPending((current) => (opened === undefined || current === opened ? null : current))
   const loading = !(view.loaded && providersLoaded) && items.length === 0
   return <>
     {listed.length > 0 && <OfferRows offers={listed} view={view} />}
@@ -116,10 +118,10 @@ export function Accounts() {
           : <AgentDetail key={current.id} group={current.group} view={view} />}
       </SplitCard>
       {/* A dialog sits in the block that opened it: one at the end of this long page could be culled by the virtual list. */}
-      {pending && pending.kind !== 'stop-sharing' && <AccountDialog pending={pending} view={view} onClose={close} />}
+      {pending && pending.kind !== 'stop-sharing' && <AccountDialog key={`${pending.kind}:${pending.account.id}:${'machine' in pending ? pending.machine ?? '' : ''}`} pending={pending} view={view} onClose={() => close(pending)} />}
     </div></PageBlock>}
     {!current && !loading && outdated.length > 0 && <OutdatedMachinesCard machines={outdated} />}
-    <SharedSignIns view={view} pending={pending?.kind === 'stop-sharing' ? pending : null} onPending={setPending} onClose={close} />
+    <SharedSignIns view={view} pending={pending?.kind === 'stop-sharing' ? pending : null} onPending={setPending} onClose={() => close(pending)} />
     {missing.length > 0 && <PageBlock><div testId="accounts-notes" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', paddingBottom: 30 }}><Note>{`${list(missing.map((p) => p.display_name))} ${missing.length === 1 ? 'isn’t' : 'aren’t'} installed. Set ${missing.length === 1 ? 'it' : 'them'} up in `}</Note><TextLink testId="accounts-agent-providers" onClick={() => openSettingsTab('agents')}>Agent providers</TextLink><Note>.</Note></div></PageBlock>}
   </>
 }
@@ -445,6 +447,8 @@ function NameField({ account, view }: { account: UnifiedAccount; view: UnifiedVi
   const [error, setError] = useState(false)
   const saving = useRef(false)
   const canceled = useRef(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => { setDraft(account.name); setError(false) }, [account.name])
   const save = async () => {
     if (canceled.current) { canceled.current = false; return }
@@ -454,9 +458,9 @@ function NameField({ account, view }: { account: UnifiedAccount; view: UnifiedVi
     saving.current = true
     try {
       await setProfile(view, account, { name })
-      toast.success(`Renamed to ${name}`)
+      if (alive.current) toast.success(`Renamed to ${name}`)
     } catch (problem) {
-      toastProblem(problem, { action: 'rename the account' })
+      if (alive.current) toastProblem(problem, { action: 'rename the account' })
     } finally { saving.current = false }
   }
   return <Tip label="Enter a name up to 120 characters." disabled={!error} open={error || undefined} side="top" size={200}>
@@ -560,7 +564,7 @@ function ConfirmDialog({ testId, title, body, confirm, onConfirm, onClose }: { t
   const run = async () => { setBusy(true); try { await onConfirm(); onClose() } finally { setBusy(false) } }
   return <DialogShell testId={testId} onClose={() => { if (!busy) onClose() }}>
     <DialogText title={title} body={body} />
-    <DialogFooter><Button testId={`${testId}-cancel`} size="lg" onClick={onClose}>Cancel</Button><Button testId={`${testId}-confirm`} size="lg" variant="destructive" busy={busy} disabled={busy} onClick={() => void run()}>{confirm}</Button></DialogFooter>
+    <DialogFooter><Button testId={`${testId}-cancel`} size="lg" disabled={busy} onClick={onClose}>Cancel</Button><Button testId={`${testId}-confirm`} size="lg" variant="destructive" busy={busy} disabled={busy} onClick={() => void run()}>{confirm}</Button></DialogFooter>
   </DialogShell>
 }
 
@@ -592,7 +596,7 @@ function MachinesDialog({ mode, account, only, view, onClose }: { mode: 'remove'
   return <DialogShell testId={`account-${mode}`} onClose={() => { if (!busy) onClose() }}>
     <DialogText title={mode === 'remove' ? `Remove ${account.name}${where}?` : `Sign out ${account.name}${on}?`} body={body} />
     {rows.length > 1 && <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 4 }}><MachineChecks rows={rows} unticked={unticked} onToggle={(id) => setUnticked((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })} /></div>}
-    <DialogFooter><Button testId={`account-${mode}-cancel`} size="lg" onClick={onClose}>Cancel</Button><Button testId={`account-${mode}-confirm`} size="lg" variant="destructive" busy={busy} disabled={busy || !targets.length} onClick={() => void run()}>{mode === 'remove' ? 'Remove account' : 'Sign out'}</Button></DialogFooter>
+    <DialogFooter><Button testId={`account-${mode}-cancel`} size="lg" disabled={busy} onClick={onClose}>Cancel</Button><Button testId={`account-${mode}-confirm`} size="lg" variant="destructive" busy={busy} disabled={busy || !targets.length} onClick={() => void run()}>{mode === 'remove' ? 'Remove account' : 'Sign out'}</Button></DialogFooter>
   </DialogShell>
 }
 
@@ -607,6 +611,8 @@ function ProjectsDialog({ account, view, onClose }: { account: UnifiedAccount; v
   const stored = settings?.providers[kind]?.project_accounts ?? {}
   const [checked, setChecked] = useState(() => new Set(local.filter((p) => stored[p.path] === instance).map((p) => p.path)))
   const [saving, setSaving] = useState(false)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const otherName = (path: string) => {
     const other = stored[path]
     if (!other || other === instance) return null
@@ -627,15 +633,15 @@ function ProjectsDialog({ account, view, onClose }: { account: UnifiedAccount; v
       })
       onClose()
     } catch (error) {
-      toastProblem(error, { action: 'save the projects' })
+      if (alive.current) toastProblem(error, { action: 'save the projects' })
     } finally {
       setSaving(false)
     }
   }
   const toggle = (path: string) => setChecked((prev) => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next })
-  return <DialogShell testId="account-projects" onClose={onClose}>
+  return <DialogShell testId="account-projects" onClose={() => { if (!saving) onClose() }}>
     <DialogText title={`Use ${account.name} for projects`} body={`These projects use ${account.name} instead of the default. Their worktrees do too.`} />
-    <CloseX onClose={onClose} />
+    <CloseX onClose={() => { if (!saving) onClose() }} />
     <div testId="account-projects-list" aria-label="Projects" style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 288, overflowY: 'scroll', paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 12 }}>
       {sorted.map((project) => {
         const other = otherName(project.path)
@@ -647,6 +653,6 @@ function ProjectsDialog({ account, view, onClose }: { account: UnifiedAccount; v
       })}
       {sorted.length === 0 && <div style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 12, paddingBottom: 12 }}><Label color={t.textSecondary} size={14} lineHeight={21}>No projects yet. Add a project from the sidebar.</Label></div>}
     </div>
-    <DialogFooter><Button testId="account-projects-cancel" size="lg" variant="ghost" onClick={onClose}>Cancel</Button><Button testId="account-projects-save" size="lg" variant="primary" disabled={saving} onClick={() => void save()}>Save</Button></DialogFooter>
+    <DialogFooter><Button testId="account-projects-cancel" size="lg" variant="ghost" disabled={saving} onClick={onClose}>Cancel</Button><Button testId="account-projects-save" size="lg" variant="primary" disabled={saving} onClick={() => void save()}>Save</Button></DialogFooter>
   </DialogShell>
 }
