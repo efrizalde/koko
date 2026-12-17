@@ -1,4 +1,4 @@
-// Its own process folder: `imageFiles.ts` reads KOKO_CLIENT_CONFIG_DIR once.
+// Its own folder: `imageFiles.ts` follows KOKO_CLIENT_CONFIG_DIR, which test files share one process to set.
 import { expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

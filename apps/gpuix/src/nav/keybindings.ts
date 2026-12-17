@@ -49,8 +49,15 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
 ]
 
+/** Stepping between user turns in the open thread: unbound until the person binds them, so no
+ *  shipped chord can collide with composer editing keys. */
+export const TURN_COMMANDS: readonly BindableCommand[] = [
+  { id: 'previous-turn', label: 'Previous turn', defaultChord: null, context: 'Thread' },
+  { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
+]
+
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TURN_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 

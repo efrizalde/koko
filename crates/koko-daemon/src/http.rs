@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::auth::authenticate;
 use crate::state::AppState;
-use crate::thread_image::ImageError;
+use crate::thread_image::{ImageError, Loaded};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -421,7 +421,7 @@ async fn asset_preflight(headers: HeaderMap) -> Response {
     response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type, x-koko-filename, x-koko-upload-id"),
+        HeaderValue::from_static("authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"),
     );
     response.headers_mut().insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
     response
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_METHODS).unwrap(), "GET, POST, OPTIONS");
         assert_eq!(
             response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
-            "authorization, content-type, x-koko-filename, x-koko-upload-id"
+            "authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"
         );
     }
 }
@@ -969,6 +969,11 @@ async fn get_thread_image(
         }
         let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
         let reference = query.path.clone();
+        // The tile's `ETag`, sent back: a file still at that version is answered with a 304, unread (`thread_image::version`).
+        let tag_kind = if query.preview { "p" } else { "o" };
+        let known = headers.get(header::IF_NONE_MATCH).and_then(|value| value.to_str().ok()).and_then(|value| {
+            value.trim().strip_prefix("W/\"")?.strip_suffix('"')?.strip_suffix(tag_kind)?.strip_suffix('-').map(str::to_owned)
+        });
         // Finding and reading the file blocks, and a hung network mount can block it for good: it runs on the blocking
         // pool, and the request gets an answer after IMAGE_READ_TIMEOUT whatever the thread is stuck on.
         let read = tokio::task::spawn_blocking(move || {
@@ -976,10 +981,17 @@ async fn get_thread_image(
             // serves absolute and `~/` references.
             let cwd = std::path::PathBuf::from(&thread.cwd);
             let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES)
+            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref())
         });
         let image = match tokio::time::timeout(IMAGE_READ_TIMEOUT, read).await {
-            Ok(Ok(Ok(image))) => image,
+            Ok(Ok(Ok(Loaded::Fresh(image)))) => image,
+            Ok(Ok(Ok(Loaded::Unchanged(version)))) => {
+                return (
+                    StatusCode::NOT_MODIFIED,
+                    [(header::ETAG, image_tag(&version, tag_kind)), (header::CACHE_CONTROL, "private, no-store".into())],
+                )
+                    .into_response();
+            }
             Ok(Ok(Err(ImageError::NotFound))) => return IMAGE_NOT_FOUND.into_response(),
             Ok(Ok(Err(ImageError::TooLarge))) => return (StatusCode::PAYLOAD_TOO_LARGE, "images are limited to 50 MB").into_response(),
             Ok(Ok(Err(ImageError::NotImage))) => {
@@ -993,7 +1005,7 @@ async fn get_thread_image(
                     .into_response();
             }
         };
-        let (mime, bytes) = (image.mime, image.bytes);
+        let (mime, bytes, etag) = (image.mime, image.bytes, image_tag(&image.version, tag_kind));
         // Decodes run two at a time. The permit is taken once the bytes are in hand (a slow read holds none), and
         // owned inside spawn_blocking so a cancelled HTTP request cannot oversubscribe decodes.
         static DECODES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
@@ -1020,7 +1032,15 @@ async fn get_thread_image(
         } else {
             (mime, bytes)
         };
-        ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], bytes)
+        (
+            [
+                (header::CONTENT_TYPE, mime.to_owned()),
+                (header::CACHE_CONTROL, "private, no-store".to_owned()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                (header::ETAG, etag),
+            ],
+            bytes,
+        )
             .into_response()
     }
     .await;
@@ -1033,7 +1053,18 @@ async fn get_thread_image(
         ms = started.elapsed().as_millis() as u64,
         "thread image"
     );
-    with_asset_cors(response, origin)
+    let exposed = origin.is_some();
+    let mut response = with_asset_cors(response, origin);
+    if exposed {
+        response.headers_mut().insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("etag"));
+    }
+    response
+}
+
+/// A thread image's `ETag`: the file's version, and which answer it is for (`p` the tile's preview, `o` the original).
+/// Weak, as a preview is made from the file rather than being it.
+fn image_tag(version: &str, kind: &str) -> String {
+    format!("W/\"{version}-{kind}\"")
 }
 
 #[derive(Deserialize)]

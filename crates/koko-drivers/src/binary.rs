@@ -7,6 +7,16 @@ use koko_protocol::ProviderKind;
 
 use crate::{DriverError, Result};
 
+/// A second look for a program PATH missed, registered by the daemon: on Windows it re-reads the
+/// registry Path and the usual tool folders and widens the process PATH, so an agent installed
+/// after the daemon started is found without a restart. It says whether a retry is worth it.
+type PathRefresher = fn(&str) -> bool;
+static PATH_REFRESHER: std::sync::OnceLock<PathRefresher> = std::sync::OnceLock::new();
+
+pub fn set_path_refresher(refresher: PathRefresher) {
+    let _ = PATH_REFRESHER.set(refresher);
+}
+
 pub fn resolve(kind: ProviderKind, override_path: Option<&PathBuf>) -> Result<PathBuf> {
     resolve_with_home(kind, override_path, user_home().as_deref())
 }
@@ -19,10 +29,12 @@ fn resolve_with_home(kind: ProviderKind, override_path: Option<&PathBuf>, home: 
         }
         return Err(DriverError::BinaryNotFound(expanded.display().to_string()));
     }
-    which::which(kind.default_binary())
-        .ok()
-        .or_else(|| installed_location(kind))
-        .ok_or_else(|| DriverError::BinaryNotFound(kind.default_binary().to_string()))
+    let program = kind.default_binary();
+    let found = which::which(program).ok().or_else(|| installed_location(kind));
+    // A configured override never reaches here: it errors above rather than falling back to PATH.
+    let found =
+        found.or_else(|| PATH_REFRESHER.get().is_some_and(|refresh| refresh(program)).then(|| which::which(program).ok()).flatten());
+    found.ok_or_else(|| DriverError::BinaryNotFound(program.to_string()))
 }
 
 fn user_home() -> Option<PathBuf> {
