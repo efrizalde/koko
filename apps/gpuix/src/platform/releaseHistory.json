@@ -1,5 +1,153 @@
 [
   {
+    "version": "0.2.9",
+    "channel": "Stable",
+    "date": "2026-12-17",
+    "summary": "Steer now reports what it actually did, palette thread results filter by machine, the Projects header can mark all as read, and settings can find a shortcut by pressing its chord. A failed rename keeps the typed name open for retry, a single-choice question can carry an option plus a note, each question opens at the top of its body, the focus ring stays visible on accent-filled controls, pasted links survive plain text with list markers, the PR card drops its redundant Open button, context menus cap at the window width, files open in a new kept tab from the tree menu, and collapsed code shows its hidden line count. Command chips show PowerShell pipeline receivers, search highlights never split a grapheme cluster, late subagent reports open as their own response, and retry warnings merge with recovered reconnects cleared. On mobile, confirmed archive and restore update the startup cache at once, leaving the app no longer pauses a queued message, and away machines stop claiming retry or sync. Underneath, a project id that matches no project is refused, a revoked device stops retrying and drops its key while staying visible, the Mermaid worker is embedded in desktop builds, deleted threads stay deleted, backslash traversal is rejected at the landing resolver, late results stay scoped to their thread, draft, and account, confirmed moves survive stale list reads, device-session HTTP requests hold until sign-in completes, and the session endpoint refuses browser origins and non-loopback peers. Concurrent approval answers settle once with credential detail redacted, and the MCP gateway cancels timed-out requests, ends HTTP sessions with DELETE while capping bodies as they stream, and re-initializes an expired HTTP session once.",
+    "links": [
+      {
+        "label": "Report what steer now actually did",
+        "url": "https://github.com/efrizalde/koko/pull/927"
+      },
+      {
+        "label": "Show PowerShell pipeline receivers in command chips",
+        "url": "https://github.com/efrizalde/koko/pull/928"
+      },
+      {
+        "label": "Filter thread results by machine in the palette",
+        "url": "https://github.com/efrizalde/koko/pull/929"
+      },
+      {
+        "label": "Refuse a project id that matches no project",
+        "url": "https://github.com/efrizalde/koko/pull/930"
+      },
+      {
+        "label": "Mark all as read from the desktop Projects header",
+        "url": "https://github.com/efrizalde/koko/pull/931"
+      },
+      {
+        "label": "Find a shortcut by pressing its chord",
+        "url": "https://github.com/efrizalde/koko/pull/932"
+      },
+      {
+        "label": "Keep the typed name open for retry after a failed save",
+        "url": "https://github.com/efrizalde/koko/pull/933"
+      },
+      {
+        "label": "Let a single-choice question carry an option plus a note",
+        "url": "https://github.com/efrizalde/koko/pull/934"
+      },
+      {
+        "label": "Keep the focus ring visible on accent-filled controls",
+        "url": "https://github.com/efrizalde/koko/pull/935"
+      },
+      {
+        "label": "Restore pasted links when the plain text carries list markers",
+        "url": "https://github.com/efrizalde/koko/pull/936"
+      },
+      {
+        "label": "Remove the redundant Open button from the PR card",
+        "url": "https://github.com/efrizalde/koko/pull/937"
+      },
+      {
+        "label": "Open each question at the top of its body",
+        "url": "https://github.com/efrizalde/koko/pull/939"
+      },
+      {
+        "label": "A revoked device stops retrying, drops its key, and stays visible",
+        "url": "https://github.com/efrizalde/koko/pull/940"
+      },
+      {
+        "label": "Embed the Mermaid worker in desktop builds",
+        "url": "https://github.com/efrizalde/koko/pull/941"
+      },
+      {
+        "label": "Deleted threads stay deleted and released requests stop needing attention",
+        "url": "https://github.com/efrizalde/koko/pull/942"
+      },
+      {
+        "label": "Confirmed archive and restore update the startup cache at once",
+        "url": "https://github.com/efrizalde/koko/pull/943"
+      },
+      {
+        "label": "Add the redundancy-aware design judgment principle",
+        "url": "https://github.com/efrizalde/koko/pull/945"
+      },
+      {
+        "label": "Reject backslash traversal at the landing resolver",
+        "url": "https://github.com/efrizalde/koko/pull/946"
+      },
+      {
+        "label": "Scope late results to their thread, draft, and account",
+        "url": "https://github.com/efrizalde/koko/pull/947"
+      },
+      {
+        "label": "Leaving the app no longer pauses a queued message",
+        "url": "https://github.com/efrizalde/koko/pull/948"
+      },
+      {
+        "label": "Open a file in a new kept tab from the tree menu",
+        "url": "https://github.com/efrizalde/koko/pull/949"
+      },
+      {
+        "label": "Stop claiming retry or sync for away machines",
+        "url": "https://github.com/efrizalde/koko/pull/950"
+      },
+      {
+        "label": "Search highlights never split a grapheme cluster",
+        "url": "https://github.com/efrizalde/koko/pull/951"
+      },
+      {
+        "label": "Cap context menus at the window width",
+        "url": "https://github.com/efrizalde/koko/pull/952"
+      },
+      {
+        "label": "Hold device-session HTTP requests until sign-in completes",
+        "url": "https://github.com/efrizalde/koko/pull/953"
+      },
+      {
+        "label": "Keep confirmed moves over stale list reads",
+        "url": "https://github.com/efrizalde/koko/pull/954"
+      },
+      {
+        "label": "Refuse browser origins and non-loopback peers at the session endpoint",
+        "url": "https://github.com/efrizalde/koko/pull/955"
+      },
+      {
+        "label": "Open late subagent reports as their own response",
+        "url": "https://github.com/efrizalde/koko/pull/956"
+      },
+      {
+        "label": "Cancel a timed-out MCP gateway request and free its pending entry",
+        "url": "https://github.com/efrizalde/koko/pull/957"
+      },
+      {
+        "label": "Merge retry warnings and clear recovered reconnects",
+        "url": "https://github.com/efrizalde/koko/pull/958"
+      },
+      {
+        "label": "Settle concurrent approval answers once and redact credential detail",
+        "url": "https://github.com/efrizalde/koko/pull/959"
+      },
+      {
+        "label": "End MCP gateway HTTP sessions with DELETE and cap bodies while streaming",
+        "url": "https://github.com/efrizalde/koko/pull/960"
+      },
+      {
+        "label": "Re-initialize an expired MCP gateway HTTP session once",
+        "url": "https://github.com/efrizalde/koko/pull/961"
+      },
+      {
+        "label": "Show hidden line counts below collapsed code",
+        "url": "https://github.com/efrizalde/koko/pull/964"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.9"
+      }
+    ]
+  },
+  {
     "version": "0.2.8",
     "channel": "Stable",
     "date": "2026-12-17",
