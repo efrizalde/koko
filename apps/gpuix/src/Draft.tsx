@@ -14,6 +14,7 @@ import { DraftComposer, useDraftTarget, type ComposerSnapshot } from './Composer
 import { selectDraft, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSpaceProjects } from './spaces/current.ts'
 import { COLUMN, GUTTER } from './Transcript.tsx'
+import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { patchDraft } from './composer/store.ts'
 import { LandingTray, landingTrayShown } from './composer/Tray.tsx'
 import { Rise } from './motion/kit.tsx'
@@ -222,6 +223,7 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
   paint?: ExitPaint
   frozen?: boolean
 }) {
+  const column = useMessageColumnWidth()
   return (
     <div
       ref={rootRef}
@@ -230,10 +232,10 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
     >
       <div style={{ flexGrow: 7, flexBasis: 0 }} />
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', flexShrink: 0 }}>
-        <Rise kind="stagger" index={0} play={enter} paint={paint?.headline} style={{ alignItems: 'center', width: '100%', maxWidth: COLUMN }}>
+        <Rise kind="stagger" index={0} play={enter} paint={paint?.headline} style={{ alignItems: 'center', width: '100%', maxWidth: column }}>
           {headline}
         </Rise>
-        <div ref={blockRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: COLUMN, marginTop: HEAD_GAP, position: 'relative' }}>
+        <div ref={blockRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: column, marginTop: HEAD_GAP, position: 'relative' }}>
           <Rise kind="stagger" index={1} play={enter} style={{ alignItems: 'center', width: '100%' }}>
             {middle}
           </Rise>

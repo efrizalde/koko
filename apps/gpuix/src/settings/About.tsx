@@ -75,7 +75,7 @@ function UpdateTrackRow() {
     // Look again only once the daemon saved it; a failed save shows its error and leaves the track as it was.
     void updateSettings({ update_track: next }).then(() => { if (latestSettings()?.update_track === next) updateTrackChanged(next) })
   }
-  return <Row title="Update track" description="Dev gets new features first and may have rough edges. Stable gets them once they have settled." status={status} shared="update_track">
+  return <Row searchId="update-track" title="Update track" description="Dev gets new features first and may have rough edges. Stable gets them once they have settled." status={status} shared="update_track">
     <Segmented testId="about-update-track" aria-label="Update track" options={TRACK_OPTIONS} value={track} onChange={choose} />
   </Row>
 }

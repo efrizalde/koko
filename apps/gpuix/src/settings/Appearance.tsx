@@ -37,6 +37,11 @@ import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationM
 import { AUTOSAVE_DEFAULT_MS, AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
 import { setDiffSettings, useDiffSettings, type DiffLayout } from '../dock/diffSettings.ts'
+import {
+  COLUMN_PERCENT_MAX, COLUMN_PERCENT_MIN, effectiveColumnWidth, isMessageColumnCustomized,
+  previewMessageColumnPercent, restoreMessageColumnDefault, setMessageColumnPercent, setMessageLayout,
+  useMessageColumnSetting, type MessageLayout,
+} from '../transcript/columnWidth.ts'
 
 const WINDOW_OPTIONS = [{ value: 'solid', label: 'Solid' }, { value: 'translucent', label: 'Translucent' }] as const
 /** Windows 11: the system backdrop instead of a blur radius (Windows sets the strength); Acrylic keeps a numeric blur in the prefs. */
@@ -187,7 +192,7 @@ function InterfaceSize() {
   const shown = live ?? index
   const tooSmall = largest < UI_ZOOM_STEPS.length - 1
   return <Section id="size" title="Size">
-    <Row title="Interface size" testId="settings-ui-zoom-row" customized={customizedProp(zoom, 1, setUiZoom)} description={`Scales text and controls in every Koko window ${osLabels().onThisComputer}.`} status={tooSmall ? 'Larger sizes don’t fit this display.' : undefined}>
+    <Row searchId="interface-size" title="Interface size" testId="settings-ui-zoom-row" customized={customizedProp(zoom, 1, setUiZoom)} description={`Scales text and controls in every Koko window ${osLabels().onThisComputer}.`} status={tooSmall ? 'Larger sizes don’t fit this display.' : undefined}>
       <Slider testId="settings-ui-zoom" aria-label="Interface size" ariaValueText={`${Math.round(UI_ZOOM_STEPS[shown] * 100)} percent`} value={index} min={0} max={UI_ZOOM_STEPS.length - 1} limit={largest} detents
         valueLabel={formatZoom(UI_ZOOM_STEPS[shown])} onChange={setLive} onCommit={(next) => { setLive(null); setUiZoom(UI_ZOOM_STEPS[next]) }} />
     </Row>
@@ -208,7 +213,7 @@ function PanelMotionSetting() {
   const shown = live.live ?? ms
   const [previewOpen, setPreviewOpen] = useState(false)
   return <Section id="motion" title="Motion">
-    <Row title="Panel animation" testId="settings-panel-duration-row" customized={customizedProp(ms, PANEL_DURATION_DEFAULT_MS, setPanelDurationMs)} description="How long the sidebar, dock, and sheets take to open and close on this device. 0 is instant." status={a11y.reduceMotion ? 'Reduce Motion is on in system settings, so panels open instantly regardless.' : undefined}>
+    <Row searchId="panel-animation" title="Panel animation" testId="settings-panel-duration-row" customized={customizedProp(ms, PANEL_DURATION_DEFAULT_MS, setPanelDurationMs)} description="How long the sidebar, dock, and sheets take to open and close on this device. 0 is instant." status={a11y.reduceMotion ? 'Reduce Motion is on in system settings, so panels open instantly regardless.' : undefined}>
       <Button variant="ghost" size="sm" testId="settings-panel-duration-preview" onClick={() => setPreviewOpen(true)}>Preview</Button>
       <Slider testId="settings-panel-duration" aria-label="Panel animation duration" ariaValueText={shown === 0 ? 'Instant' : `${shown} milliseconds`} value={ms} min={0} max={PANEL_DURATION_MAX_MS}
         valueLabel={shown === 0 ? 'Instant' : `${shown} ms`} onChange={live.onChange} onCommit={live.onCommit} />
@@ -245,7 +250,7 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 function TranscriptDensitySetting() {
   const density = useTranscriptDensity()
   return <Section id="transcript" title="Transcript">
-    <Row title="Tool calls" testId="settings-transcript-density-row" customized={customizedProp(density, 'all' as TranscriptDensity, setTranscriptDensity)} description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
+    <Row searchId="tool-calls-density" title="Tool calls" testId="settings-transcript-density-row" customized={customizedProp(density, 'all' as TranscriptDensity, setTranscriptDensity)} description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
   </Section>
@@ -256,13 +261,45 @@ function MathSection() {
   const mathOn = useMathEnabled()
   const openAtLast = useOpenAtLastMessage()
   return <Section id="reading" title="Reading">
-    <Row title="Typeset math" testId="settings-math-row" customized={customizedProp(mathOn, true, setMathEnabled)} description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
+    <Row searchId="typeset-math" title="Typeset math" testId="settings-math-row" customized={customizedProp(mathOn, true, setMathEnabled)} description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
       <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
     </Row>
-    <Row title="Open at your last message" testId="settings-open-at-last-row" customized={customizedProp(openAtLast, false, setOpenAtLastMessage)} description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
+    <MessageColumnRows />
+    <Row searchId="open-last-message" title="Open at your last message" testId="settings-open-at-last-row" customized={customizedProp(openAtLast, false, setOpenAtLastMessage)} description="Open a thread at your last message so a long reply reads from its start. A place you scrolled to still wins, and short replies open at the end.">
       <Switch aria-label="Open at your last message" testId="settings-open-at-last" checked={openAtLast} onCheckedChange={setOpenAtLastMessage} />
     </Row>
   </Section>
+}
+
+/** Message column width: Standard is the existing column; Wide scales it with a slider that previews live
+ * (miniature and the real column) and only saves on release. Escape, blur, or leaving the slider without
+ * releasing restores the saved width because the preview is never written. */
+function MessageColumnRows() {
+  const t = useTheme()
+  const c = useControls()
+  const { setting, previewPercent } = useMessageColumnSetting()
+  const shown = previewPercent ?? setting.percent
+  const customized = isMessageColumnCustomized(setting)
+  const previewWidth = effectiveColumnWidth(setting, previewPercent)
+  const miniature = Math.round((previewWidth / (736 * COLUMN_PERCENT_MAX / 100)) * 100)
+  return <>
+    <Row title="Message column" description="How wide messages and the composer run on a large window, without resizing text or chrome.">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: 76, flexShrink: 0 }}>
+        {customized && <div testId="settings-message-column-customized" style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accentFg, flexShrink: 0 }} />}
+        {customized && <Button variant="ghost" size="sm" testId="settings-message-column-restore" label="Restore message column to its default" onClick={() => restoreMessageColumnDefault()}>Restore</Button>}
+      </div>
+      <Segmented testId="settings-message-column-layout" aria-label="Message column layout" options={[{ value: 'standard', label: 'Standard' }, { value: 'wide', label: 'Wide' }]} value={setting.layout} onChange={(value) => setMessageLayout(value as MessageLayout)} />
+    </Row>
+    {setting.layout === 'wide' && <Row title="Column width" description="Drag to preview the column at this width. It saves when you let go; Escape restores the saved width.">
+      <div testId="settings-message-column-preview" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, width: 120, flexShrink: 0, pointerEvents: 'none' }}>
+        {[92, 100, 64].map((fill, i) => <div key={i} style={{ height: 4, borderRadius: 2, backgroundColor: i === 1 ? c.accentFg : t.textSecondary, opacity: i === 1 ? 0.9 : 0.45, width: `${Math.round(miniature * fill / 100)}%` }} />)}
+      </div>
+      <div onKeyDown={(e) => { if (e.key === 'escape') previewMessageColumnPercent(null) }} onBlur={() => previewMessageColumnPercent(null)}>
+        <Slider testId="settings-message-column-width" aria-label="Message column width" ariaValueText={`${shown} percent`} value={setting.percent} min={COLUMN_PERCENT_MIN} max={COLUMN_PERCENT_MAX}
+          valueLabel={`${shown}%`} onChange={(value) => previewMessageColumnPercent(value)} onCommit={(value) => setMessageColumnPercent(value)} onCancel={() => previewMessageColumnPercent(null)} />
+      </div>
+    </Row>}
+  </>
 }
 
 /** Proactive panels (#262, `dock/proactive.ts`): off by default; on, a finished turn's diff or pull request and a new subagent's
@@ -270,7 +307,7 @@ function MathSection() {
 function PanelsSection() {
   const on = useProactivePanels()
   return <Section id="panels" title="Panels">
-    <Row title="Open panels as work finishes" testId="settings-proactive-panels-row" customized={customizedProp(on, false, setProactivePanels)} description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
+    <Row searchId="open-panels" title="Open panels as work finishes" testId="settings-proactive-panels-row" customized={customizedProp(on, false, setProactivePanels)} description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
       <Switch aria-label="Open panels as work finishes" testId="settings-proactive-panels" checked={on} onCheckedChange={setProactivePanels} />
     </Row>
   </Section>
@@ -284,10 +321,10 @@ function EditorSection() {
   const shown = normalizeAutosaveDelay(live.live ?? ms)
   const seconds = (value: number) => `${value / 1000}`.replace(/\.0$/, '')
   return <Section id="editor" title="Editor">
-    <Row title="Autosave" testId="settings-autosave-row" customized={customizedProp(on, false, setAutosaveEnabled)} description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
+    <Row searchId="autosave" title="Autosave" testId="settings-autosave-row" customized={customizedProp(on, false, setAutosaveEnabled)} description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
       <Switch aria-label="Autosave" testId="settings-autosave" checked={on} onCheckedChange={setAutosaveEnabled} />
     </Row>
-    <Row title="Delay" testId="settings-autosave-delay-row" customized={customizedProp(ms, AUTOSAVE_DEFAULT_MS, setAutosaveDelayMs)} description="How long typing must pause before autosave writes.">
+    <Row searchId="autosave-delay" title="Delay" testId="settings-autosave-delay-row" customized={customizedProp(ms, AUTOSAVE_DEFAULT_MS, setAutosaveDelayMs)} description="How long typing must pause before autosave writes.">
       <Slider testId="settings-autosave-delay" aria-label="Autosave delay" ariaValueText={`${seconds(shown)} seconds`} value={ms} min={AUTOSAVE_MIN_MS} max={AUTOSAVE_MAX_MS}
         valueLabel={`${seconds(shown)} s`} disabled={!on} onChange={live.onChange} onCommit={live.onCommit} />
     </Row>
@@ -298,7 +335,7 @@ function EditorSection() {
 function DiffSection() {
   const settings = useDiffSettings()
   return <Section id="diffs" title="Diffs">
-    <Row title="Default layout" testId="settings-diff-layout-row" customized={customizedProp(settings.layout, 'unified' as DiffLayout, (layout) => setDiffSettings({ layout }))} description="How diffs open in a thread that has no layout of its own. Picking a layout inside a thread remembers it for that thread only.">
+    <Row searchId="diff-layout" title="Default layout" testId="settings-diff-layout-row" customized={customizedProp(settings.layout, 'unified' as DiffLayout, (layout) => setDiffSettings({ layout }))} description="How diffs open in a thread that has no layout of its own. Picking a layout inside a thread remembers it for that thread only.">
       <Segmented testId="settings-diff-layout" aria-label="Default diff layout" options={[{ value: 'unified', label: 'Unified' }, { value: 'split', label: 'Side by side' }]} value={settings.layout} onChange={(value) => setDiffSettings({ layout: value as DiffLayout })} />
     </Row>
   </Section>
