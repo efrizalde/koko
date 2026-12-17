@@ -1,17 +1,10 @@
-// The interaction-mode chip (#111): Default / Plan / Debug, orthogonal to the
-// permission chip beside it. Compact at rest like the other composer chips:
-// Default is icon-only (today's behavior needs no label), while Plan and
-// Debug name themselves in the chip so a steered turn is never a surprise.
-// The menu carries the one-line promise of each mode, including that Plan
-// refuses approval-gated mutations rather than only asking nicely.
+import { Tip } from '../nav/overlay.tsx'
 import { Icon } from '../icons.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import type { InteractionMode } from '../../../../packages/koko-client/src/types.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { useFooterFit } from './footerWidth.tsx'
-import { usePaneCompact } from '../state.ts'
 
 interface ModeInfo {
   mode: InteractionMode
@@ -37,9 +30,6 @@ export function InteractionPicker({
 }) {
   const t = useTheme()
   const info = INTERACTION_MODES.find((m) => m.mode === mode) ?? INTERACTION_MODES[0]
-  // A steered mode names itself; Default stays an icon so the resting
-  // composer does not grow a second always-on label.
-  const showLabel = mode !== 'default' && useFooterFit().labels && !usePaneCompact()
   const accent = mode === 'default' ? undefined : t.link
 
   return (
@@ -53,16 +43,12 @@ export function InteractionPicker({
       gap={4}
       disabled={locked}
       trigger={(open) => (
-        <PickerChip
-          bare
-          truncate
-          open={open}
-          chevron={showLabel}
-          label={info.label}
-          lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />}
-        >
-          {showLabel ? <Label color={accent ?? t.text} size={13} lineHeight={18} weight={500} truncate>{info.label}</Label> : null}
-        </PickerChip>
+        <Tip label={info.label + ' mode'} size={28}>
+          <div style={{ display: 'flex' }}>
+            <PickerChip bare open={open} chevron={false} label={info.label}
+              lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />} />
+          </div>
+        </Tip>
       )}
     >
       {INTERACTION_MODES.map((m) => {

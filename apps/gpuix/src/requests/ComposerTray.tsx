@@ -1,3 +1,5 @@
+import { ActivityToggle, useActivitySlot } from '../composer/ActivitySlot.tsx'
+import { Kbd } from '../kit/Kbd.tsx'
 // The composer tray: one surface above the composer for everything running beside the turn — the turn's subagents,
 // background tasks, helper threads and queued follow-ups — with one summary line that opens and closes it. It replaces the
 // separate subagent strip, runtime activity strip, helper panel and queued card, so they no longer stack card on card.
@@ -96,17 +98,20 @@ export const ComposerTray = memo(function ComposerTray({ data, divided = false }
     if (!open && !viaKeyboard) markTreeOpen()
     chosen.set(threadId, !open); setKeyboard(viaKeyboard); setOpen(!open)
   }
+  const trigger = useMemo(() => <ActivityToggle counts={counts} open={open} toggle={toggle} />, [threadId, subagents, tasks, helpers, queued, open])
+  const compact = useActivitySlot(trigger)
+  const stopGroup = open && stoppableSubagents(subagents).length + stoppableTasks(tasks).length >= 2
   const body = <TrayBody data={data} open={open} />
   return (
     <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
-      <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} />
+      {(!compact || stopGroup) && <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} compact={compact} />}
       {keyboard ? (open ? body : null) : <Collapse open={open}>{body}</Collapse>}
     </div>
   )
 }, (a, b) => a.divided === b.divided && a.data.threadId === b.data.threadId && a.data.subagents === b.data.subagents
   && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued)
 
-function TrayHeader({ counts, subagents, tasks, open, onToggle }: { counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void }) {
+function TrayHeader({ counts, subagents, tasks, open, onToggle, compact }: { compact: boolean; counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void }) {
   const t = useTheme()
   const segments = traySummary(counts)
   // Every row the tray can stop: working subagents and running background tasks.
@@ -116,6 +121,9 @@ function TrayHeader({ counts, subagents, tasks, open, onToggle }: { counts: Tray
     for (const child of stoppable) void controlSubagent(child, 'stop')
     for (const task of stoppableTaskRows) void stopRuntimeTask(task)
   }
+  if (compact) return <div style={{ display: 'flex', justifyContent: 'flex-end', paddingRight: 8, paddingTop: 4 }}>
+    <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button>
+  </div>
   const working = counts.subagents.working > 0 || tasks.length > 0 || counts.helpers.working > 0
   const state = working ? 'working' : counts.subagents.failed > 0 ? 'failed' : counts.subagents.done + counts.subagents.stopped > 0 ? 'done' : 'queued'
   const label = segments.map(s => s.text).join(', ')
@@ -251,7 +259,7 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     <div testId="composer-tray-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD, paddingRight: BODY_PAD, paddingBottom: 6 }}>
       {sections.map((section, i) => (
         <div key={section.key} testId={`composer-tray-section-${section.key}`} style={{ display: 'flex', flexDirection: 'column' }}>
-          {label(section, i === 0)}
+          {sections.length === 1 && section.key === 'queued' ? <div style={{ height: 6 }} /> : label(section, i === 0)}
           {section.key === 'subagents'
             ? <div style={{ display: 'flex', flexDirection: 'column', marginLeft: INDENT }}><TreeGroup {...SUBAGENT_TREE} open={open}>{section.rows.map(row => row.node)}</TreeGroup></div>
             : section.rows.map(row => row.node)}
@@ -514,7 +522,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
   }
   const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} upButton={upButton} downButton={downButton} />
   return (<>
-    <Row testId={`queued-${item.id}`} hoverable={false} onKeyDown={onKeyDown}
+    <Row testId={`queued-${item.id}`} pinned={!canMoveDown && !canMoveUp && !preview.imageCount} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
         ? <img src={thumb} objectFit="cover" style={{ width: 16, height: 16, borderRadius: 4, borderWidth: 1, borderColor: outline }} />
         : <Icon source={preview.kind === 'update' ? G.workflow : G.clock} size={14} color={ink(t, 0.5)} />}
@@ -552,11 +560,14 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
 function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, move, markKeyboardMove, edit, merge, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
   return <>
-    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
-    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
-    <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
+    {(canMoveUp || canMoveDown) && <>
+      <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
+      <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+    </>}
+    {!canMoveDown && !canMoveUp && <Kbd keys={['⌘', '⇧', 'E']} />}
+    <IconButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={G.pencil} glyph={14} size="sm" onClick={edit} {...focus} />
     {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
-    {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
+    {steerable && <IconButton testId={`queued-steer-${item.id}`} icon={G.pointer} label="Steer now" glyph={14} size="sm" onClick={steer} {...focus} />}
     <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
   </>
 }

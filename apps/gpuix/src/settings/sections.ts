@@ -38,6 +38,7 @@ export const SETTINGS_SECTIONS = [
   section('dark-theme', 'appearance', 'Dark theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
   section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
   section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
+  section('composer-style', 'appearance', 'Composer style', 'composer shape chat input attached flat legacy'),
   section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed'),
   section('reading', 'appearance', 'Reading', 'typeset math latex formulas'),
   section('editor', 'appearance', 'Editor', 'autosave delay save file typing'),

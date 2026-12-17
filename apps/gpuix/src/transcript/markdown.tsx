@@ -1,3 +1,5 @@
+import { InlineDiffHeader } from './InlineDiff.tsx'
+import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
 import { actOnThreadFile } from './threadFiles.ts'
@@ -679,10 +681,10 @@ export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExp
 })
 
 /** `pre` is padded .5rem .6rem; the body continues the header's surface. */
-export const CodeChunk = memo(function CodeChunk({ text, language, wrap, first = true, last = true }: { text: string; language?: string; wrap: boolean; first?: boolean; last?: boolean }) {
+export const CodeChunk = memo(function CodeChunk({ text, language, wrap, first = true, last = true, start }: { start?: HunkCursor; text: string; language?: string; wrap: boolean; first?: boolean; last?: boolean }) {
   const t = useTheme()
   // `diff` and `patch` fences get the diff view's line styling (#294).
-  if (isDiffLanguage(language)) return <DiffChunk text={text} wrap={wrap} first={first} last={last} />
+  if (isDiffLanguage(language)) return <DiffChunk text={text} start={start} wrap={wrap} first={first} last={last} />
   return <div testId="code-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 9.6, paddingRight: 9.6, paddingTop: first ? 8 : 0, paddingBottom: last ? 8 : 0, backgroundColor: t.codeSurface, minWidth: 0, borderBottomLeftRadius: last ? CODE.radius : 0, borderBottomRightRadius: last ? CODE.radius : 0, overflow: 'hidden' }}>
     <code softWrap={wrap} code={text.replace(/\n$/, '')} language={language} theme={cachedCodeTheme(t, language)} style={{ minWidth: 0, userSelect: 'text' }} />
   </div>
@@ -995,13 +997,14 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
   const key = useMemo(() => `diff-fence:${language}:${text.length}:${contentHash(text)}`, [text, language])
   const [wrap, setWrap] = useRowState(`${key}:wrap`, true)
   const [expanded, setExpanded] = useRowState(`${key}:expanded`, false)
-  const part = useMemo<MarkdownPart>(() => ({ kind: 'code', text: raw, language, key: 'diff' }), [raw, language])
+  const [collapsed, setCollapsed] = useRowState(key + ':collapsed', false)
   const chunks = useMemo(() => lineChunks(text), [text])
-  const shown = expanded ? chunks : chunks.slice(0, 1)
+  const shown = collapsed ? [] : expanded ? chunks : chunks.slice(0, 1)
+  const offsets = useMemo(() => patchOffsets(chunks), [chunks])
   return <div testId="diff-fence" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-    <CodeHeader part={part} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
-    {shown.map((chunk, i) => <CodeChunk key={i} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === chunks.length - 1} />)}
-    {!expanded && chunks.length > 1 && <CodeMore text={text} preview={chunks[0]!} onExpand={() => setExpanded(true)} />}
+    <InlineDiffHeader chunks={chunks} text={raw} collapsed={collapsed} onCollapse={() => setCollapsed(!collapsed)} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
+    {shown.map((chunk, i) => <CodeChunk key={i} start={offsets[i]} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === chunks.length - 1} />)}
+    {!collapsed && !expanded && chunks.length > 1 && <CodeMore text={text} preview={chunks[0]!} onExpand={() => setExpanded(true)} />}
   </div>
 })
 

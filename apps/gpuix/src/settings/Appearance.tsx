@@ -1,3 +1,5 @@
+import { useTranslucentComposer, setTranslucentComposer, setComposerShape } from '../composer/surface.ts'
+import { ComposerStyle } from './ComposerStyle.tsx'
 // Settings › Appearance (desktop `SettingsScreen.tsx` `Appearance`): the three theme cards, then the window
 // material of each theme variant (`platform/translucency.ts`): Solid or Translucent, Sidebar only, and an Advanced
 // section with Contrast, Sidebar opacity, Content opacity, Surface opacity and Blur. The variant in use comes first. Everything
@@ -248,8 +250,12 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 
 /** Transcript density (`transcript/density.ts`): how much tool activity a transcript shows, on this device. */
 function TranscriptDensitySetting() {
+  const translucent = useTranslucentComposer()
   const density = useTranscriptDensity()
   return <Section id="transcript" title="Transcript">
+    <Row title="Translucent composer" description="Blur messages as they scroll behind the input and controls. Follows your system accessibility settings.">
+      <Switch aria-label="Translucent composer" testId="settings-composer-translucent" checked={translucent} onCheckedChange={setTranslucentComposer} />
+    </Row>
     <Row searchId="tool-calls-density" title="Tool calls" testId="settings-transcript-density-row" customized={customizedProp(density, 'all' as TranscriptDensity, setTranscriptDensity)} description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
@@ -374,6 +380,7 @@ export function Appearance() {
     {error && <Label color={t.red}>{error}</Label>}
     <InterfaceSize />
     <PanelMotionSetting />
+    <ComposerStyle onSelect={value => run(() => setComposerShape(value))} />
     <TranscriptDensitySetting />
     <MathSection />
     <EditorSection />

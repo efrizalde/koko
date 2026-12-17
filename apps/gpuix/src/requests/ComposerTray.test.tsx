@@ -194,7 +194,7 @@ test('only pure reorders slide, and exiting rows do not count toward move bounda
   expect(h.props(h.find('queued-move-down-a')).tabIndex).not.toBe(-1)
 })
 
-test('queued rows carry move actions, disabled at the ends of the queue', () => {
+test('move actions are disabled at queue boundaries and hidden for a single message', () => {
   const h = harness()
   h.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('q1', 'first'), queuedItem('q2', 'second'), queuedItem('q3', 'third')])} /></ThemeProvider>)
   expect(h.props(h.find('queued-move-up-q1')!).tabIndex).toBe(-1)
@@ -205,8 +205,8 @@ test('queued rows carry move actions, disabled at the ends of the queue', () => 
   // A single queued follow-up has nowhere to go.
   const solo = harness()
   solo.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('only', 'alone')])} /></ThemeProvider>)
-  expect(solo.props(solo.find('queued-move-up-only')!).tabIndex).toBe(-1)
-  expect(solo.props(solo.find('queued-move-down-only')!).tabIndex).toBe(-1)
+  expect(solo.find('queued-move-up-only')).toBeFalsy()
+  expect(solo.find('queued-move-down-only')).toBeFalsy()
 })
 
 test('the move actions name the neighbor crossed, one position per press', async () => {

@@ -1,9 +1,12 @@
+import { FooterActivity } from './composer/ActivitySlot.tsx'
 import { clipboardAttachments, type ClipboardImage } from './composer/clipboard.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
-import { FooterRow, useFooterFit } from './composer/footerWidth.tsx'
+import { ComposerShortcuts } from './composer/Shortcuts.tsx'
+import { COMPOSER_JOINT, COMPOSER_RADIUS, composerFade, useComposerSurface } from './composer/surface.ts'
+import { FooterRow } from './composer/footerWidth.tsx'
 import { TokenTextarea, type TokenTextareaHandle } from './composer/TokenTextarea.tsx'
 import { CHIP_FONT_SIZE, type TokenReference } from './composer/token-text.ts'
 import { type InputSelection } from './native/api.ts'
@@ -66,8 +69,7 @@ import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
-import { GlassEdge } from './kit/GlassEdge.tsx'
-import { frostBackdrop, frostFill, raisedFill, useGlass } from './platform/glass.ts'
+import { raisedFill, useGlass } from './platform/glass.ts'
 import { isPrimary, isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
 import { observePrimaryModifier } from './native/primaryModifier.ts'
 import { useChatHidden } from './tabs/hidden.ts'
@@ -222,8 +224,8 @@ import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
 
-export const COMPOSER_RADIUS = 19.2
-const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention, $ skills, or / commands'
+export { COMPOSER_RADIUS }
+const DEFAULT_PLACEHOLDER = 'Type / for commands'
 
 function StashRows({ children }: { children: () => ReactNode }) {
   return <>{children()}</>
@@ -422,6 +424,7 @@ export function useDraftTarget(stayLocal = false) {
 /** What the new chat screen (`Draft.tsx`) adds to the draft composer: an attached Up next task, the pick-up's keyboard entry
  *  and the launch record for the send transition. */
 export interface DraftExtras {
+  footer?: ReactNode
   /** Sends through `tasks.items.send` (Send to agent) instead of `threads.create`; Send works with nothing typed. */
   task?: TaskItem | null
   placeholder?: string
@@ -505,7 +508,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         return client ? loadPickerRefusals(client, target, projectId ?? undefined) : {}
       }}
       onReloadModels={(force) => machine.machineId ? loadMachineLists(machine.machineId, force, machine.chosen?.projectId) : loadProviders(force, projectId ?? undefined).then(() => {})}
-      machinePicker={machine.show ? <MachinePicker target={machine} /> : undefined}
+      machinePicker={<>{machine.show && <MachinePicker target={machine} />}{extras.footer}</>}
       uploadMachine={machine.remote ? machine.machineId : undefined}
       uploadWaits={machine.remote && !machine.reachable}
       agentsOn={machine.remote ? machine.chosen?.name : undefined}
@@ -904,16 +907,15 @@ export interface ComposerSnapshot {
   images: { id: string; src: string; rect: LayoutRect }[]
 }
 
-const MIN_ROWS = 2
+const LEGACY_RADIUS = 19.2
 const LINE_HEIGHT = 19.6
 /** Share of the window height the text field may take (`max-h-[40vh]`). */
 const MAX_FIELD_SHARE = 0.4
 
-export function ComposerView(input: ComposerViewProps) {  const columnWidth = useMessageColumnWidth()
-
-  const compact = usePaneCompact()
+export function ComposerView(input: ComposerViewProps) {
+  const columnWidth = useMessageColumnWidth()
   // The field stops growing at 40% of the window and scrolls inside beyond that, so a long draft never covers the thread.
-  const maxRows = Math.max(MIN_ROWS, Math.floor((useNativeWindowSize().height * MAX_FIELD_SHARE) / LINE_HEIGHT))
+  const maxRows = Math.max(2, Math.floor((useNativeWindowSize().height * MAX_FIELD_SHARE) / LINE_HEIGHT))
   const pane = usePaneAccess()
   const props = { ...input, draftKey: `${pane.id}:${input.draftKey}`, readOnly: input.readOnly || pane.frozen }
   const measureOverlay = useMeasureComposerOverlay()
@@ -1121,6 +1123,9 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected])
 
+  const surface = useComposerSurface(g, t.glass.composer, t.variant === 'dark', text.length > 0)
+  const { legacy } = surface
+  const radius = usePaneCompact() ? COMPOSER_RADIUS : LEGACY_RADIUS
   const empty = text.trim().length === 0 && attachments.length === 0 && quotes.length === 0
   const tileNodes = useRef(new Map<string, PublicInstance>())
   useEffect(() => { props.onEmptyChange?.(empty) }, [empty])
@@ -2113,6 +2118,11 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     // 'stopping': consumed above, no second interrupt.
   }
 
+  const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
+  const submitControl = <ComposerSubmit stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
+    steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
+    advanceHint={props.advanceHint} compare={props.compare} hasStop={!!props.onStop} actionsRef={footerActionsRef} />
+
   return (
     <div ref={measureOverlay} testId="composer-overlay" onKeyDown={onComposerEscape} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: columnWidth }}>
       {props.above}
@@ -2173,194 +2183,200 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           if (props.readOnly || !e.paths?.length) return
           void addFiles(e.paths)
         }}
-        // Whole-window glass (`platform/glass.ts`): the frost tint over a scene blur, a hairline rim and a top highlight, no shadow.
-        backdrop={frostBackdrop(g, 'composer', compact ? 14 : COMPOSER_RADIUS)}
+        backdrop={legacy && surface.editor ? { ...surface.editor, radius } : undefined}
         style={{
-          position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          width: '100%',
-          borderRadius: compact ? 14 : COMPOSER_RADIUS,
-          borderWidth: 1,
-          borderColor: g.on ? g.frostRim : t.variant === 'dark' ? 'rgba(252, 252, 252, 0.052)' : 'rgba(13, 13, 13, 0.076)',
-          backgroundColor: frostFill(g, 'composer', t.glass.composer),
+          position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
+          ...(legacy && {
+            borderRadius: radius, borderWidth: 1, backgroundColor: surface.fill,
+            borderColor: g.on ? g.frostRim : t.variant === 'dark' ? 'rgba(252, 252, 252, 0.052)' : 'rgba(13, 13, 13, 0.076)',
+          }),
         }}
       >
-        <GlassEdge radius={compact ? 14 : COMPOSER_RADIUS} color={g.frostHighlight} />
-        {completion.menu(cardWidth)}
-        {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
-        <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
-        <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
-          {quoteChips}
-          {attachmentTray}
-          <div style={{ position: 'relative', display: 'flex' }}>
-            {/* GPUIX paints its own placeholder in a fixed grey; this one is the kit's muted × 40%. */}
-            {!text && (
-              <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
-                <Label color={muted(t, 0.4)} lineHeight={19.6} truncate>
-                  {props.placeholder ?? DEFAULT_PLACEHOLDER}
+        <div testId="composer-editor" backdrop={legacy ? undefined : surface.editor} style={{
+          position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
+          borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
+          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
+          backgroundColor: legacy ? undefined : surface.fill,
+        }}>
+          {completion.menu(cardWidth)}
+          {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
+          <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
+          <div style={{ display: 'flex', flexDirection: 'column', ...(legacy ? { paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 } : { padding: 7 }) }}>
+            {quoteChips}
+            {attachmentTray}
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, minWidth: 0 }}>
+              {!legacy && addControl}
+              <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
+                {!text && (
+                  <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
+                    <Label color={legacy ? muted(t, 0.4) : t.textSecondary} lineHeight={LINE_HEIGHT} truncate>
+                      {props.placeholder ?? (legacy ? 'Ask anything, @ to mention, $ skills, or / commands' : DEFAULT_PLACEHOLDER)}
+                    </Label>
+                  </div>
+                )}
+                <TokenTextarea
+                  editorRef={tokenEditor}
+                  onEditorError={setError}
+                  wash={secretCatch?.phase === 'detected' ? { start: secretCatch.match.start, end: secretCatch.match.end } : null}
+                  references={tokenReferences}
+                  nativeRef={(el) => {
+                    editor.current = el
+                  }}
+                  interceptKeys={COMPOSER_KEYS}
+                  onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
+                  testId="composer"
+                  autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
+                  onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}
+                  value={text}
+                  readOnly={props.readOnly || (!!props.launch && sending)}
+                  minRows={legacy ? 2 : 1}
+                  maxRows={maxRows}
+                  onClick={readSelection}
+                  onChange={(e) => {
+                    const selection = readSelection()
+                    setFeedback(pastePending.current ? 'Pasted text' : null)
+                    pastePending.current = false
+                    if (approvalDigit.current && e.value === approvalDigit.current) setText('')
+                    else {
+                      const next = e.value ?? ''
+                      // Every way text arrives (⌘V, the menu, a drop) comes through here, so the scan reads what was inserted.
+                      const inserted = props.readOnly ? null : insertedRange(textNow.current, next)
+                      const hit = secretCatchRef.current ? null : scanInsert(next, inserted)
+                      if (hit && !keptSecrets.has(hit.value)) setSecretCatch({ match: hit, phase: 'detected' })
+                      // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
+                      // when both apply, and IME composition text is never converted.
+                      const large = !hit && !selection?.composing ? scanLargePaste(next, inserted) : null
+                      if (large) {
+                        const kept = withoutPaste(next, large)
+                        textNow.current = kept
+                        noteKeystroke()
+                        setText(kept)
+                        void addPastedText(large)
+                      } else {
+                        // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
+                        const links = !selection?.composing && inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
+                        textNow.current = next
+                        // Editing a recalled prompt makes it a normal draft (`composer/promptDraft.ts`).
+                        setRecall((s) => recallEdited(s, next))
+                        // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
+                        noteKeystroke()
+                        setText(next)
+                        if (inserted && links.length) {
+                          for (const link of [...links].reverse()) completion.insertThreadChip(link, [inserted.start + link.start, inserted.start + link.end])
+                        }
+                      }
+                    }
+                    if (error) setError(null)
+                  }}
+                  onKeyDown={(e) => {
+                    readSelection()
+                    // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
+                    if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
+                      if (pasteAttachments()) { e.preventDefault(); return }
+                      // An ordinary paste reads both clipboard flavors so links come back as Markdown
+                      // (`composer/pasteRich.ts`); with Shift it stays the native plain-text paste, as in the
+                      // rich editor, and an IME composition keeps the native path too.
+                      if (!e.modifiers?.shift && !tokenEditor.current?.selection().composing) {
+                        e.preventDefault()
+                        const sel = tokenEditor.current?.selection()
+                        pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+                        return
+                      }
+                      pastePending.current = true
+                    }
+                    // Native navigation is applied after the key notification.
+                    if (['left', 'right', 'up', 'down', 'home', 'end'].includes(e.key ?? '')) setTimeout(readSelection, 32)
+                    // Marked IME input bypasses native interception. Do not turn
+                    // its ordinary key notification into a completion or send.
+                    if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return
+                    // A caught key: ↵ goes to the name form (the message is not sent: a key must not go out by habit), ⌘↵ keeps it
+                    // as text and sends, Esc keeps it as text.
+                    const caught = secretCatchRef.current
+                    if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
+                    if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
+                      e.preventDefault()
+                      if (secretWorkspace) setSecretCatch({ ...caught, phase: 'name' })
+                      return
+                    }
+                    if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
+                    // Esc leaves a queued edit: the text stays as a normal draft.
+                    if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); return }
+                    // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
+                    // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
+                    if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
+                      const key = (e.key ?? '').toLowerCase()
+                      if (key === 's') { e.preventDefault(); stashCurrent(); return }
+                      if (key === 'e') {
+                        e.preventDefault()
+                        const last = currentQueue()?.at(-1)
+                        if (last) editQueuedItem(last)
+                        else setFeedback('No queued follow-up to edit')
+                        return
+                      }
+                      if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
+                    }
+                    // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
+                    // running it is send-and-advance (#256): send, then move to the next thread (or start this chat in
+                    // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
+                    if (isAdvanceKey(e.key, e.modifiers)) {
+                      e.preventDefault()
+                      void submit(running ? 'steer' : 'queue', !running)
+                      return
+                    }
+                    if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
+                    if (completion.onKey(e.key ?? '', !!e.modifiers?.shift, !!e.modifiers?.ctrl, !!(e.modifiers?.alt || e.modifiers?.cmd))) {
+                      e.preventDefault()
+                      return
+                    }
+                    // ↑/↓ recall this thread's sent prompts from an empty composer (`composer/promptDraft.ts`); a pending
+                    // approval card takes the arrows first (the window handler above routes them to the card).
+                    if (e.key === 'up' || e.key === 'down') {
+                      const approval = pane.get().open.pendingApprovals[0]
+                      const cardTakesArrows = !!approval && approval.thread_id === props.currentThreadId && (!!cardKeyHandler(approval.id) || isRowCard(approval))
+                      if (!cardTakesArrows && recallStep(e.key)) { e.preventDefault(); return }
+                    }
+                    if (e.key === 'down' && empty && props.onEmptyDown?.()) {
+                      e.preventDefault()
+                      return
+                    }
+                    if (e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
+                      e.preventDefault()
+                      void submit()
+                    }
+                  }}
+                  onSubmit={() => { void submit() }}
+                  theme={{ caret: t.text }}
+                  style={{ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }}
+                />
+              </div>
+              {!legacy && submitControl}
+            </div>
+            {editingQueued && (
+              <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
+                <Icon source={G.pencil} size={13} color={t.textSecondary} />
+                <Label color={t.textSecondary} size={12}>Editing queued follow-up — Enter saves it in place</Label>
+                <div style={{ flexGrow: 1 }} />
+                <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); focusEditor() }}>Cancel</Button>
+                <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
+              </div>
+            )}
+            {feedback && !error && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
+            {error && (
+              <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>
+                <Label color={t.red} size={12} lineHeight={16}>
+                  {error}
                 </Label>
               </div>
             )}
-            <TokenTextarea
-              editorRef={tokenEditor}
-              onEditorError={setError}
-              wash={secretCatch?.phase === 'detected' ? { start: secretCatch.match.start, end: secretCatch.match.end } : null}
-              references={tokenReferences}
-              nativeRef={(el) => {
-                editor.current = el
-              }}
-              interceptKeys={COMPOSER_KEYS}
-              onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
-              testId="composer"
-              autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
-              onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}
-              value={text}
-              readOnly={props.readOnly || (!!props.launch && sending)}
-              minRows={MIN_ROWS}
-              maxRows={maxRows}
-              onClick={readSelection}
-              onChange={(e) => {
-                const selection = readSelection()
-                setFeedback(pastePending.current ? 'Pasted text' : null)
-                pastePending.current = false
-                if (approvalDigit.current && e.value === approvalDigit.current) setText('')
-                else {
-                  const next = e.value ?? ''
-                  // Every way text arrives (⌘V, the menu, a drop) comes through here, so the scan reads what was inserted.
-                  const inserted = props.readOnly ? null : insertedRange(textNow.current, next)
-                  const hit = secretCatchRef.current ? null : scanInsert(next, inserted)
-                  if (hit && !keptSecrets.has(hit.value)) setSecretCatch({ match: hit, phase: 'detected' })
-                  // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
-                  // when both apply, and IME composition text is never converted.
-                  const large = !hit && !selection?.composing ? scanLargePaste(next, inserted) : null
-                  if (large) {
-                    const kept = withoutPaste(next, large)
-                    textNow.current = kept
-                    noteKeystroke()
-                    setText(kept)
-                    void addPastedText(large)
-                  } else {
-                    // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
-                    const links = !selection?.composing && inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
-                    textNow.current = next
-                    // Editing a recalled prompt makes it a normal draft (`composer/promptDraft.ts`).
-                    setRecall((s) => recallEdited(s, next))
-                    // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
-                    noteKeystroke()
-                    setText(next)
-                    if (inserted && links.length) {
-                      for (const link of [...links].reverse()) completion.insertThreadChip(link, [inserted.start + link.start, inserted.start + link.end])
-                    }
-                  }
-                }
-                if (error) setError(null)
-              }}
-              onKeyDown={(e) => {
-                readSelection()
-                // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
-                if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
-                  if (pasteAttachments()) { e.preventDefault(); return }
-                  // An ordinary paste reads both clipboard flavors so links come back as Markdown
-                  // (`composer/pasteRich.ts`); with Shift it stays the native plain-text paste, as in the
-                  // rich editor, and an IME composition keeps the native path too.
-                  if (!e.modifiers?.shift && !tokenEditor.current?.selection().composing) {
-                    e.preventDefault()
-                    const sel = tokenEditor.current?.selection()
-                    pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
-                    return
-                  }
-                  pastePending.current = true
-                }
-                // Native navigation is applied after the key notification.
-                if (['left', 'right', 'up', 'down', 'home', 'end'].includes(e.key ?? '')) setTimeout(readSelection, 32)
-                // Marked IME input bypasses native interception. Do not turn
-                // its ordinary key notification into a completion or send.
-                if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return
-                // A caught key: ↵ goes to the name form (the message is not sent: a key must not go out by habit), ⌘↵ keeps it
-                // as text and sends, Esc keeps it as text.
-                const caught = secretCatchRef.current
-                if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
-                if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
-                  e.preventDefault()
-                  if (secretWorkspace) setSecretCatch({ ...caught, phase: 'name' })
-                  return
-                }
-                if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
-                // Esc leaves a queued edit: the text stays as a normal draft.
-                if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); return }
-                // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
-                // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
-                if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
-                  const key = (e.key ?? '').toLowerCase()
-                  if (key === 's') { e.preventDefault(); stashCurrent(); return }
-                  if (key === 'e') {
-                    e.preventDefault()
-                    const last = currentQueue()?.at(-1)
-                    if (last) editQueuedItem(last)
-                    else setFeedback('No queued follow-up to edit')
-                    return
-                  }
-                  if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
-                }
-                // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
-                // running it is send-and-advance (#256): send, then move to the next thread (or start this chat in
-                // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
-                if (isAdvanceKey(e.key, e.modifiers)) {
-                  e.preventDefault()
-                  void submit(running ? 'steer' : 'queue', !running)
-                  return
-                }
-                if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
-                if (completion.onKey(e.key ?? '', !!e.modifiers?.shift, !!e.modifiers?.ctrl, !!(e.modifiers?.alt || e.modifiers?.cmd))) {
-                  e.preventDefault()
-                  return
-                }
-                // ↑/↓ recall this thread's sent prompts from an empty composer (`composer/promptDraft.ts`); a pending
-                // approval card takes the arrows first (the window handler above routes them to the card).
-                if (e.key === 'up' || e.key === 'down') {
-                  const approval = pane.get().open.pendingApprovals[0]
-                  const cardTakesArrows = !!approval && approval.thread_id === props.currentThreadId && (!!cardKeyHandler(approval.id) || isRowCard(approval))
-                  if (!cardTakesArrows && recallStep(e.key)) { e.preventDefault(); return }
-                }
-                if (e.key === 'down' && empty && props.onEmptyDown?.()) {
-                  e.preventDefault()
-                  return
-                }
-                if (e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
-                  e.preventDefault()
-                  void submit()
-                }
-              }}
-              onSubmit={() => { void submit() }}
-              theme={{ caret: t.text }}
-              style={{ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }}
-            />
           </div>
-          {editingQueued && (
-            <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
-              <Icon source={G.pencil} size={13} color={t.textSecondary} />
-              <Label color={t.textSecondary} size={12}>Editing queued follow-up — Enter saves it in place</Label>
-              <div style={{ flexGrow: 1 }} />
-              <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); focusEditor() }}>Cancel</Button>
-              <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
-            </div>
-          )}
-          {feedback && !error && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
-          {error && (
-            <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>
-              <Label color={t.red} size={12} lineHeight={16}>
-                {error}
-              </Label>
-            </div>
-          )}
         </div>
         <ComposerFooter
-          empty={empty}
-          readOnly={!!props.readOnly}
+          legacyControls={legacy ? { add: addControl, submit: submitControl } : undefined}
+          attached={surface.attached}
+          fill={surface.fill}
+          launch={!!props.launch}
           stashCount={stashEntries.length}
           stashOpen={stashOpen}
-          machines={machines}
           lockMode={props.lockMode}
           mode={mode}
           interactionMode={props.interactionMode}
@@ -2371,7 +2387,6 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           currentThreadId={props.currentThreadId}
           chatKey={props.currentThreadId ? `thread:${props.currentThreadId}` : props.draftKey}
           running={!!running}
-          starting={!!props.starting}
           agentsOn={props.agentsOn}
           model={model}
           effort={effort}
@@ -2386,20 +2401,14 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           canReload={canReload}
           hasBrowseCatalog={!!props.onBrowseCatalog}
           hasAccountChange={!!props.onAccountChange}
-          hasStop={!!props.onStop}
-          stopping={stopping}
           catalogLoading={props.catalogLoading}
           changingModel={changingModel}
           accounts={props.accounts}
           accountFollowsDefaults={props.accountFollowsDefaults}
           accountKept={props.accountKept}
           canSteer={props.canSteer}
-          sending={sending}
           steering={steering}
           deliveryMode={deliveryMode}
-          canSend={canSend}
-          disabledReason={disabledReason}
-          advanceHint={props.advanceHint}
           compare={props.compare}
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
@@ -2436,12 +2445,108 @@ interface ComposerFooterActions {
   stop: () => void
 }
 
+const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stashCount, actionsRef }: {
+  machines: ReturnType<typeof useMachines>
+  empty: boolean
+  readOnly: boolean
+  stashCount: number
+  actionsRef: { current: ComposerFooterActions }
+}) {
+  const t = useTheme()
+  const clipboardSend = sendTargets(machines)
+  const clipboardPaste = clipboardSources(machines)
+  return (
+  <PickerMenu
+    testId="composer-plus"
+    side="top"
+    align="start"
+    trigger={(open) => (
+      <IconButton icon="plus" label="Add" active={open} />
+    )}
+  >
+    <PickerItem id="files" testId="add-files" onSelect={() => actionsRef.current.addFiles()}>
+      <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
+      <Label color={t.text}>Add files</Label>
+    </PickerItem>
+    <PickerItem id="folder" testId="add-folder" onSelect={() => actionsRef.current.addFolder()}>
+      <Icon source={G.folder} size={16} color={t.text} style={{ opacity: 0.8 }} />
+      <Label color={t.text}>Add folder…</Label>
+    </PickerItem>
+    <PickerItem id="stash" testId="stash-prompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
+      <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
+      <Label color={t.text}>Stash prompt</Label>
+      <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+    </PickerItem>
+    {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" onSelect={() => actionsRef.current.openStash()}>
+      <Icon source={G.clock} size={16} color={t.text} style={{ opacity: 0.8 }} />
+      <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>
+    </PickerItem>}
+    {clipboardSend.length > 0 && <>
+      <PickerLabel>Send clipboard to…</PickerLabel>
+      {clipboardSend.map((target) => <PickerItem key={target.machineId} id={`clipboard-send-${target.machineId}`} testId={`clipboard-send-${target.machineId}`} onSelect={() => actionsRef.current.sendClipboard(target)}>
+        <MachineBadge glyph={glyphOfMachine(target.machineId)} size={16} />
+        <Label color={t.text}>{target.name}</Label>
+      </PickerItem>)}
+    </>}
+    {clipboardPaste.length > 0 && <>
+      <PickerLabel>Paste from…</PickerLabel>
+      {clipboardPaste.map((source) => <PickerItem key={source.machineId} id={`clipboard-paste-${source.machineId}`} testId={`clipboard-paste-${source.machineId}`} disabled={readOnly} onSelect={() => actionsRef.current.pasteClipboard(source)}>
+        <MachineBadge glyph={glyphOfMachine(source.machineId)} size={16} />
+        <Label color={t.text}>{source.name}</Label>
+      </PickerItem>)}
+    </>}
+  </PickerMenu>
+  )
+})
+
+const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+  running: boolean
+  starting: boolean
+  sending: boolean
+  canSteer?: boolean
+  steering: boolean
+  deliveryMode: DeliveryMode
+  canSend: boolean
+  disabledReason: string | null
+  advanceHint?: string
+  compare?: ComposerViewProps['compare']
+  hasStop: boolean
+  stopping: boolean
+  showLabel: boolean
+  actionsRef: { current: ComposerFooterActions }
+}) {
+  const t = useTheme()
+  return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+    {running && canSteer !== undefined && (
+      <RunningControls
+        showLabel={showLabel}
+        sending={sending}
+        steering={steering}
+        mode={deliveryMode}
+        canSend={canSend}
+        canSteer={!!canSteer}
+        onModeChange={(m) => actionsRef.current.changeDelivery(m)}
+        onSubmit={(steer) => actionsRef.current.submit(steer ? 'steer' : 'queue')}
+      />
+    )}
+    {compare && compare.selected.length > 1 && (
+      <Tip label={`${compare.selected.length} runs will start, each in its own worktree`}>
+        <div testId="composer-compare-count" style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 7, paddingRight: 7, borderRadius: 11, backgroundColor: t.buttonSecondary, flexShrink: 0 }}>
+          <Label color={t.text} size={12} weight={500}>{`×${compare.selected.length}`}</Label>
+        </div>
+      </Tip>
+    )}
+    <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+  </div>
+})
+
 const ComposerFooter = memo(function ComposerFooter({
-  empty,
-  readOnly,
+  legacyControls,
+  attached,
+  fill,
+  launch,
   stashCount,
   stashOpen,
-  machines,
   lockMode,
   mode,
   interactionMode,
@@ -2452,7 +2557,6 @@ const ComposerFooter = memo(function ComposerFooter({
   currentThreadId,
   chatKey,
   running,
-  starting,
   agentsOn,
   model,
   effort,
@@ -2467,29 +2571,24 @@ const ComposerFooter = memo(function ComposerFooter({
   canReload,
   hasBrowseCatalog,
   hasAccountChange,
-  hasStop,
-  stopping,
   catalogLoading,
   changingModel,
   accounts,
   accountFollowsDefaults,
   accountKept,
   canSteer,
-  sending,
   steering,
   deliveryMode,
-  canSend,
-  disabledReason,
-  advanceHint,
   compare,
   modeRefusals,
   actionsRef,
 }: {
-  empty: boolean
-  readOnly: boolean
+  legacyControls?: { add: ReactNode; submit: ReactNode }
+  attached: boolean
+  fill: string
+  launch: boolean
   stashCount: number
   stashOpen: boolean
-  machines: ReturnType<typeof useMachines>
   lockMode?: boolean
   mode: PermissionMode
   interactionMode?: InteractionMode
@@ -2500,7 +2599,6 @@ const ComposerFooter = memo(function ComposerFooter({
   currentThreadId?: string
   chatKey: string
   running: boolean
-  starting: boolean
   agentsOn?: string
   model?: string | null
   effort?: string | null
@@ -2515,82 +2613,53 @@ const ComposerFooter = memo(function ComposerFooter({
   canReload: boolean
   hasBrowseCatalog: boolean
   hasAccountChange: boolean
-  hasStop: boolean
-  stopping: boolean
   catalogLoading: boolean
   changingModel: boolean
   accounts: AccountSummary[]
   accountFollowsDefaults?: boolean
   accountKept?: boolean
   canSteer?: boolean
-  sending: boolean
   steering: boolean
   deliveryMode: DeliveryMode
-  canSend: boolean
-  disabledReason: string | null
-  advanceHint?: string
   compare?: ComposerViewProps['compare']
   modeRefusals: import('../../../packages/koko-client/src/types.ts').PickerRefusals
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
-  const clipboardSend = sendTargets(machines)
-  const clipboardPaste = clipboardSources(machines)
+  const permission = <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
+  const stash = (legacyControls || stashCount > 0) && (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
+      {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
+    </div>
+  )
+  // On renderers without edge fades, protect only the controls themselves.
+  const backing = !legacyControls && currentThreadId && !composerFade ? t.surface : undefined
   return (
-    <FooterRow style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, paddingLeft: 12, paddingRight: 12, paddingBottom: 12, minWidth: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, minWidth: 0 }}>
-        <PickerMenu
-          testId="composer-plus"
-          side="top"
-          align="start"
-          trigger={(open) => (
-            <IconButton icon="plus" label="Add" active={open} />
-          )}
-        >
-          <PickerItem id="files" testId="add-files" onSelect={() => actionsRef.current.addFiles()}>
-            <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
-            <Label color={t.text}>Add files</Label>
-          </PickerItem>
-          <PickerItem id="folder" testId="add-folder" onSelect={() => actionsRef.current.addFolder()}>
-            <Icon source={G.folder} size={16} color={t.text} style={{ opacity: 0.8 }} />
-            <Label color={t.text}>Add folder…</Label>
-          </PickerItem>
-          <PickerItem id="stash" testId="stash-prompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
-            <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
-            <Label color={t.text}>Stash prompt</Label>
-            <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
-          </PickerItem>
-          {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" onSelect={() => actionsRef.current.openStash()}>
-            <Icon source={G.clock} size={16} color={t.text} style={{ opacity: 0.8 }} />
-            <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>
-          </PickerItem>}
-          {clipboardSend.length > 0 && <>
-            <PickerLabel>Send clipboard to…</PickerLabel>
-            {clipboardSend.map((target) => <PickerItem key={target.machineId} id={`clipboard-send-${target.machineId}`} testId={`clipboard-send-${target.machineId}`} onSelect={() => actionsRef.current.sendClipboard(target)}>
-              <MachineBadge glyph={glyphOfMachine(target.machineId)} size={16} />
-              <Label color={t.text}>{target.name}</Label>
-            </PickerItem>)}
-          </>}
-          {clipboardPaste.length > 0 && <>
-            <PickerLabel>Paste from…</PickerLabel>
-            {clipboardPaste.map((source) => <PickerItem key={source.machineId} id={`clipboard-paste-${source.machineId}`} testId={`clipboard-paste-${source.machineId}`} disabled={readOnly} onSelect={() => actionsRef.current.pasteClipboard(source)}>
-              <MachineBadge glyph={glyphOfMachine(source.machineId)} size={16} />
-              <Label color={t.text}>{source.name}</Label>
-            </PickerItem>)}
-          </>}
-        </PickerMenu>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
-          {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
-        </div>
-        <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
+    <FooterRow style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: attached ? 14 : 4, minHeight: 36, minWidth: 0, ...(legacyControls && { paddingLeft: 6, paddingRight: 6, paddingBottom: 10 }) }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 1, minWidth: 0, paddingLeft: 6, paddingRight: 4, borderRadius: COMPOSER_RADIUS, backgroundColor: backing }}>
+        {legacyControls?.add}
+        {legacyControls && stash}
+        {legacyControls && permission}
         {interactionMode !== undefined && (
           <InteractionPicker locked={lockMode} mode={interactionMode} onChange={(m) => actionsRef.current.changeInteractionMode(m)} />
         )}
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
+        <FooterActivity />
+        {!legacyControls && stash}
+        <ComposerShortcuts launch={launch} running={running} canSteer={!!canSteer} steer={deliveryMode === 'steer'} />
         {machinePicker}
-        {provider && currentThreadId && <StatusGlyph provider={provider} running={running} />}
+      </div>
+      <div testId="composer-model-tab" style={{
+        display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'flex-end',
+        gap: 2, paddingLeft: attached ? 10 : 4, paddingRight: 6, minHeight: 36, minWidth: 0, flexShrink: 1,
+        borderTopLeftRadius: attached ? 0 : COMPOSER_RADIUS, borderTopRightRadius: attached ? 0 : COMPOSER_RADIUS,
+        borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: COMPOSER_RADIUS,
+        backgroundColor: attached ? fill : backing,
+      }}>
+        {attached && <svg source={COMPOSER_JOINT}
+          style={{ position: 'absolute', top: 0, left: -COMPOSER_RADIUS, width: COMPOSER_RADIUS, height: COMPOSER_RADIUS, color: fill, pointerEvents: 'none' }} />}
+        {provider && <StatusGlyph provider={provider} draft={!currentThreadId} running={running} />}
+        {!legacyControls && permission}
         {provider && (
           <ModelPicker
             chatKey={chatKey}
@@ -2631,25 +2700,7 @@ const ComposerFooter = memo(function ComposerFooter({
             )}
           />
         )}
-        {running && canSteer !== undefined && (
-          <RunningControls
-            sending={sending}
-            steering={steering}
-            mode={deliveryMode}
-            canSend={canSend}
-            canSteer={!!canSteer}
-            onModeChange={(m) => actionsRef.current.changeDelivery(m)}
-            onSubmit={(steer) => actionsRef.current.submit(steer ? 'steer' : 'queue')}
-          />
-        )}
-        {compare && compare.selected.length > 1 && (
-          <Tip label={`${compare.selected.length} runs will start, each in its own worktree`}>
-            <div testId="composer-compare-count" style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 7, paddingRight: 7, borderRadius: 11, backgroundColor: t.buttonSecondary, flexShrink: 0 }}>
-              <Label color={t.text} size={12} weight={500}>{`×${compare.selected.length}`}</Label>
-            </div>
-          </Tip>
-        )}
-        <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+        {legacyControls?.submit}
       </div>
     </FooterRow>
   )
@@ -2662,11 +2713,13 @@ const ComposerFooter = memo(function ComposerFooter({
 export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
-  const glyph = inactive ? c.disabled.fg : c.send.fg
+  const t = useTheme()
+  const steerStop = running && steering
+  const glyph = steerStop ? t.surface : inactive ? c.disabled.fg : c.send.fg
   const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
     <Tip label={label}>
-      <RoundButton testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
+      <RoundButton accent={steerStop ? t.link : undefined} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
         {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
         <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
           {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stop} size={10} color={glyph} /> : <Icon name="send" size={20} color={glyph} />}
@@ -2688,9 +2741,10 @@ function rgbOf(color: string): [number, number, number] {
  * Direction C Send (`useControls().send`): a 32 px circle (28 in a split pane) in the accent tint with the tinted glyph; an inactive
  * Send drops to the disabled fill and glyph. Stop is the same circle. It still grows to 1.05 on hover and squashes on press.
  */
-function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
+function RoundButton({ children, accent, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
   disabled?: boolean
+  accent?: string
   /** Looks switched off (a Send with nothing to send); a sending Send is disabled but keeps its tint. */
   inactive?: boolean
   onClick?: () => void
@@ -2707,7 +2761,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
   const c = useControls()
   const [hover, setHover] = useState(false)
   // `surfaceMode === "split" && "!size-7"`: 28px in a split pane.
-  const size = usePaneCompact() ? 28 : 32
+  const size = usePaneCompact() ? 28 : 30
   return (
     <div
       testId={testId}
@@ -2730,7 +2784,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
         height: size,
         borderRadius: size / 2,
         flexShrink: 0,
-        backgroundColor: inactive ? c.disabled.bg : c.send.bg,
+        backgroundColor: accent ?? (inactive ? c.disabled.bg : c.send.bg),
         cursor: disabled ? 'default' : 'pointer',
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}

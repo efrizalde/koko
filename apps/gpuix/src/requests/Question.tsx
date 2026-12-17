@@ -167,11 +167,11 @@ function useScrollTopOnQuestion(questionKey: string) {
 }
 
 /** The question's body under the title, bounded: a long body scrolls inside the card. */
-function QuestionBody({ text, questionKey }: { text: string; questionKey: string }) {
+function QuestionBody({ text, indent = 34, questionKey }: { text: string; indent?: number; questionKey: string }) {
   const k = useCardTokens()
   const region = useScrollTopOnQuestion(questionKey)
   return (
-    <div ref={region} testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: 34, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
+    <div ref={region} testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: indent, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
       <FencedMarkdown source={text} theme={questionMarkdown(k.t, k.chipBg, 'body')} style={{ color: k.t.textSecondary, userSelect: 'text' }} />
     </div>
   )
@@ -288,11 +288,11 @@ const sendFailed = (e: unknown) => problemSentence(e, { action: 'send your answe
 
 /** Rough widths of the footer's parts (GPUIX cannot measure before it paints): the hint drops "↑ ↓ to move" first, then goes
  *  entirely, before any action button would have to shrink. */
-const W = { attach: 28, decline: 60, back: 62, gap: 6, primary: { Send: 64, Next: 62, Review: 78, 'Sending…': 92 } as Record<string, number> }
+const W = { attach: 28, decline: 60, back: 62, gap: 6, primary: { Send: 64, 'Send answer': 120, Next: 62, Review: 78, 'Sending…': 92 } }
 const HINT = { move: 100, choose: 116, toggle: 106, send: 76, back: 196, newline: 124 }
 
 /** One step per question, then a review with several. Rows are picked with digits, ↑ ↓ or a click; Return runs the primary. */
-function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
+function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onHide?: () => void; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
   const k = useCardTokens()
   const [attached, setAttached] = useState<Record<string, Held[]>>({})
   const [attachError, setAttachError] = useState('')
@@ -377,7 +377,8 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   // One question sends straight away; several go step by step to a review.
   const direct = specs.length === 1
   const last = step === specs.length - 1
-  const primary = busy ? 'Sending…' : reviewing || direct ? 'Send' : last ? 'Review' : 'Next'
+  const asyncQuestion = draftKey?.startsWith('async:')
+  const primary = busy ? 'Sending…' : reviewing || direct ? (asyncQuestion ? 'Send answer' : 'Send') : last ? 'Review' : 'Next'
   const goto = (next: number) => {
     setStep(next)
     setExpanded(false)
@@ -470,7 +471,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   const toggleExpanded = () => setExpanded((open) => !open)
 
   // The footer: hints on the lead edge, actions on the trailing edge; the hint gives way before a button would shrink.
-  const actionsWidth = (canAttach ? W.attach + W.gap : 0) + (onDecline ? W.decline + W.gap : 0) + (step > 0 ? W.back + W.gap : 0) + (W.primary[primary] ?? 80)
+  const actionsWidth = (canAttach ? W.attach + W.gap : 0) + (onDecline ? W.decline + W.gap : 0) + (step > 0 ? W.back + W.gap : 0) + W.primary[primary]
   const room = width ? width - 32 - actionsWidth - W.gap : Infinity
   const fieldHint = !q?.options.length
     ? { full: HINT.send + HINT.newline, short: HINT.send }
@@ -515,13 +516,17 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   const preview = (layout: 'inline' | 'pane') => q && (
     <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} questionKey={questionKey} />
   )
+  // Keep long or rich choices stacked. The custom button enters the same editable row as digit 3.
+  const inline = asyncQuestion && direct && q && rows === 2 && !q.multiple && !previews && !deadline
+    && !editing && !draft(q) && !canAttach && width >= 520
+    && q.options.every(option => !option.description && option.label.length * 8 + 72 < width / 2)
   const list = q && (
-    <OptionList label={q.header || split.title} bleed={wide ? 'start' : 'both'} style={wide ? { marginTop: 0, flexGrow: 1, flexShrink: 1, flexBasis: 0 } : undefined}>
+    <OptionList label={q.header || split.title} bleed={wide ? 'start' : 'both'} style={inline ? { flexDirection: 'row', gap: 8, marginTop: 4 } : wide ? { marginTop: 0, flexGrow: 1, flexShrink: 1, flexBasis: 0 } : undefined}>
       {q.options.flatMap((option, i) => {
         const picked = (selected[q.id] ?? []).includes(option.label)
         const row = (
           <OptionRow
-            key={option.label} n={q.multiple ? undefined : i + 1} label={plain(option.label)} description={option.description} testId={`question-option-${i}`}
+            key={option.label} quiet={asyncQuestion} enterHint={!asyncQuestion} n={q.multiple ? undefined : i + 1} label={plain(option.label)} description={option.description} testId={`question-option-${i}`}
             tag={deadline && defaults(q) === i ? 'Default' : undefined}
             role={q.multiple ? 'checkbox' : 'radio'} highlighted={!q.multiple && picked} checked={q.multiple && picked}
             cursor={q.multiple && cursor === i} focused={ring && cursor === i} disabled={busy} dim={busy}
@@ -529,14 +534,14 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
             onClick={() => choose(i, 'choose')}
           />
         )
+        if (inline) return [<div testId={`question-inline-${i}`} key={option.label} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 }}>{row}</div>]
         return previews && !wide && cursor === i ? [row, preview('inline')] : [row]
       })}
-      {fieldRow >= 0 && (
+      {!inline && fieldRow >= 0 && (
         <OptionRow
-          key="free" n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
-          label={plain(draft(q) ? custom[q.id]!.trim() : noteBesidePick ? 'Add a note…' : 'Something else…')} muted
-          highlighted={!q.multiple && !editing && !!draft(q)} checked={q.multiple && !!draft(q)}
-          enterHint={!(selected[q.id] ?? []).length}
+          key="free" quiet={asyncQuestion} enterHint={!asyncQuestion && !(selected[q.id] ?? []).length} n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
+          label={plain(draft(q) ? custom[q.id]!.trim() : noteBesidePick ? 'Add a note…' : asyncQuestion ? 'Custom answer' : 'Something else…')} muted
+          highlighted={!q.multiple && !editing && !(selected[q.id] ?? []).length && !!draft(q)} checked={q.multiple && !!draft(q)}
           cursor={q.multiple && cursor === fieldRow && !editing} focused={ring && cursor === fieldRow && !editing} disabled={busy} dim={busy}
           lead={q.multiple ? <DigitKey n="+" highlighted={editing || !!draft(q)} /> : undefined}
           field={editing ? field : undefined}
@@ -547,10 +552,24 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   )
   return (
     <CardShell
-      testId="question-panel" onKey={onKey} onWidth={setWidth} onFocusChange={setFocused} onPointerDown={() => setPointer(true)}
+      testId="question-panel" compact={asyncQuestion} onKey={onKey} onWidth={setWidth} onFocusChange={setFocused} onPointerDown={() => setPointer(true)}
       {...(deadline ? { onPointerEnter: () => pause.hover(true), onPointerLeave: () => pause.hover(false), onFocusIn: pause.touch } : {})}
     >
-      <RequestHeader
+      {asyncQuestion ? (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
+          <text style={{ color: k.t.text, fontSize: 14, fontWeight: 600, lineHeight: 20, marginTop: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+            {reviewing ? 'Review your answers' : split.title}
+          </text>
+          {count > 1 && <Label size={12} color={k.t.textSecondary} lineHeight={24}>{`${count} requests`}</Label>}
+          {!direct && <div testId="question-step"><Label color={k.t.textSecondary} size={12} lineHeight={24}>
+            {reviewing ? `${specs.length} answered` : `${step + 1} of ${specs.length}`}
+          </Label></div>}
+          {width >= 520 && <Label size={12} color={k.t.textSecondary} lineHeight={24}>Work continues</Label>}
+          {onHide && <Tip label="Hide while I read" size={24}>
+            <IconButton size="sm" icon={T.chevronDown} label="Hide while I read" testId="request-hide" onClick={onHide} />
+          </Tip>}
+        </div>
+      ) : <RequestHeader
         glyph={T.question} wrap
         title={reviewing ? 'Review your answers' : split.title}
         badge={count > 1 ? `${count} requests` : undefined}
@@ -560,8 +579,8 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
             <Label color={k.t.textTertiary} size={12} lineHeight={16} weight={500} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`${step + 1} of ${specs.length}`}</Label>
           </div>
         )}
-      />
-      {!reviewing && body && <QuestionBody text={body} questionKey={questionKey} />}
+      />}
+      {!reviewing && body && <QuestionBody text={body} questionKey={questionKey} indent={asyncQuestion ? 0 : 34} />}
       {reviewing ? (
         <Well>
           {specs.map((s, index) => (
@@ -590,9 +609,11 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
         </div>
       )}
       <Hints
-        actions
+        actions={!asyncQuestion}
         error={error || attachError}
-        left={hint}
+        left={inline && fieldRow >= 0
+          ? <Button variant={cursor === fieldRow ? 'secondary' : 'ghost'} size="sm" disabled={busy} testId="question-row-custom" onClick={() => choose(fieldRow, 'choose')}>{noteBesidePick ? 'Add a note' : 'Custom answer'}</Button>
+          : hint}
         right={
           <div style={{ display: 'flex', alignItems: 'center', gap: W.gap, flexShrink: 0 }}>
             {canAttach && <AttachMenu disabled={busy} full={held.length >= MAX_ATTACHMENTS} onAdd={attach(q!)} onError={setAttachError} onTouch={pause.touch} />}
@@ -756,13 +777,13 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
 }
 
 /** Async questions stay open while the agent works; picking never submits. */
-export function AsyncQuestionPanel({ threadId, request, count }: { threadId: ThreadId; request: AsyncQuestionRequest; count: number }) {
+export function AsyncQuestionPanel({ threadId, request, count, onHide }: { threadId: ThreadId; request: AsyncQuestionRequest; count: number; onHide?: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   return (
     <QuestionCard
       count={count} busy={busy} error={error}
-      draftKey={`async:${request.id}`} threadId={threadId}
+      draftKey={`async:${request.id}`} threadId={threadId} onHide={onHide}
       specs={request.questions.map((q, i): Spec => ({ id: String(i), title: q.title, options: q.options.map((label) => ({ label, description: '' })), multiple: false, custom: true, secret: false }))}
       onSend={async (answers) => {
         if (busy) return

@@ -15,7 +15,6 @@ import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { RADIUS, useControls } from '../kit/controls.ts'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
-import { useFooterFit } from './footerWidth.tsx'
 import { G } from './glyphs.ts'
 import { CheckMark, muted, PickerItem, PickerMenu } from './Menu.tsx'
 
@@ -47,6 +46,7 @@ export const deliveryFallbackWidth = (text: string, showLabel: boolean): number 
   10 + (showLabel ? (LABEL_FALLBACK[text] ?? text.length * 7) + 6 : 0) + 11
 
 export function RunningControls({
+  showLabel = true,
   sending,
   steering,
   mode,
@@ -55,6 +55,7 @@ export function RunningControls({
   onModeChange,
   onSubmit,
 }: {
+  showLabel?: boolean
   sending: boolean
   steering: boolean
   mode: DeliveryMode
@@ -65,7 +66,6 @@ export function RunningControls({
 }) {
   const t = useTheme()
   const c = useControls()
-  const fit = useFooterFit()
   const { renderer } = useGpuix()
   const [hover, setHover] = useState(false)
   const [focus, setFocus] = useState(false)
@@ -126,6 +126,7 @@ export function RunningControls({
       onTriggerFocus={() => setFocus(true)}
       onTriggerBlur={() => setFocus(false)}
       trigger={(open) => (
+        <Tip label={shortcutLabel(steering ? 'Steer now · ⌘ ↵' : 'After the turn · ↵')}>
         <div
           testId="delivery-pill"
           onMouseEnter={() => setHover(true)}
@@ -141,7 +142,7 @@ export function RunningControls({
           <motion.div
             testId="delivery-expand"
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: expanded ? (contentW ?? deliveryFallbackWidth(text, fit.model)) : 0, opacity: expanded ? 1 : 0 }}
+            animate={{ width: expanded ? (contentW ?? deliveryFallbackWidth(text, showLabel)) : 0, opacity: expanded ? 1 : 0 }}
             transition={timing}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', height: 28, overflow: 'hidden', flexShrink: 0, pointerEvents: 'none' }}
           >
@@ -149,7 +150,7 @@ export function RunningControls({
               ref={(el) => { contentRef.current = el }}
               style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, flexShrink: 0, paddingLeft: 10 }}
             >
-              {fit.model && <Label color={fg} size={13} lineHeight={18} weight={500}>{text}</Label>}
+              {showLabel && <Label color={fg} size={13} lineHeight={18} weight={500}>{text}</Label>}
               <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? c.chip.selFg : t.iconSecondary} />
             </div>
           </motion.div>
@@ -157,6 +158,7 @@ export function RunningControls({
             {icon}
           </div>
         </div>
+        </Tip>
       )}
     >
       <PickerItem id="queue" testId="delivery-queue" onSelect={() => onModeChange('queue')}>
