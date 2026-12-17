@@ -1,5 +1,169 @@
 [
   {
+    "version": "0.3.0",
+    "channel": "Stable",
+    "date": "2026-12-18",
+    "summary": "Unique animated icons across desktop and mobile, compact composer layouts with a legacy style, multi-folder projects end to end, and 39 frozen updates.",
+    "links": [
+      {
+        "label": "feat(projects): add folders anywhere on the machine to a project (#997, slice 1)",
+        "url": "https://github.com/efrizalde/koko/pull/1011"
+      },
+      {
+        "label": "feat(dock): copy selected spreadsheet preview cells",
+        "url": "https://github.com/efrizalde/koko/pull/1015"
+      },
+      {
+        "label": "feat(queue): pause queued follow-ups on stop, failure, or usage limit",
+        "url": "https://github.com/efrizalde/koko/pull/1016"
+      },
+      {
+        "label": "Hold unfinished streaming lines as plain text",
+        "url": "https://github.com/efrizalde/koko/pull/1017"
+      },
+      {
+        "label": "Browse commit history as a branch graph with search",
+        "url": "https://github.com/efrizalde/koko/pull/1018"
+      },
+      {
+        "label": "feat(composer): keep pasted text, images and files inline as compact chips",
+        "url": "https://github.com/efrizalde/koko/pull/1019"
+      },
+      {
+        "label": "fix(editor): keep held-save edges from abandoning drafts",
+        "url": "https://github.com/efrizalde/koko/pull/1020"
+      },
+      {
+        "label": "feat(switch): lapse an armed harness switch when the thread closes",
+        "url": "https://github.com/efrizalde/koko/pull/1021"
+      },
+      {
+        "label": "feat(helper): bound first-title wait and key refused config by CLI version",
+        "url": "https://github.com/efrizalde/koko/pull/1023"
+      },
+      {
+        "label": "Starter templates and a sessions choice on delete, on mobile",
+        "url": "https://github.com/efrizalde/koko/pull/1024"
+      },
+      {
+        "label": "feat(update): drain the local daemon before installing",
+        "url": "https://github.com/efrizalde/koko/pull/1025"
+      },
+      {
+        "label": "perf(gpuix): stop stringifying the drafts twice on every typing pause",
+        "url": "https://github.com/efrizalde/koko/pull/1026"
+      },
+      {
+        "label": "feat(threads): give agents a project's additional folders with enforced access",
+        "url": "https://github.com/efrizalde/koko/pull/1027"
+      },
+      {
+        "label": "feat(dock): word-level changes toggle in the review display",
+        "url": "https://github.com/efrizalde/koko/pull/1028"
+      },
+      {
+        "label": "Diagram zoom: 50\u2013300% of fit, percentage resets, separate full-screen zoom",
+        "url": "https://github.com/efrizalde/koko/pull/1029"
+      },
+      {
+        "label": "fix(home): keep Home through the reconnect grace",
+        "url": "https://github.com/efrizalde/koko/pull/1030"
+      },
+      {
+        "label": "fix(provider): overlapping releases must not clear each other's barrier",
+        "url": "https://github.com/efrizalde/koko/pull/1031"
+      },
+      {
+        "label": "feat(projects): reach a project\u2019s folders from files, search, terminals and new chats",
+        "url": "https://github.com/efrizalde/koko/pull/1032"
+      },
+      {
+        "label": "feat(mentions): mention hint on the row, mentions lead triage lists",
+        "url": "https://github.com/efrizalde/koko/pull/1033"
+      },
+      {
+        "label": "fix(archive): keep snoozed child threads active when archiving a parent",
+        "url": "https://github.com/efrizalde/koko/pull/1034"
+      },
+      {
+        "label": "feat(git): give worktree chats their own worktree of each Git folder and scope Git to one folder",
+        "url": "https://github.com/efrizalde/koko/pull/1035"
+      },
+      {
+        "label": "fix(provider): refuse duplicate driver registration",
+        "url": "https://github.com/efrizalde/koko/pull/1036"
+      },
+      {
+        "label": "fix(schedules): commit permission-block pause atomically",
+        "url": "https://github.com/efrizalde/koko/pull/1037"
+      },
+      {
+        "label": "feat(projects): manage project folders from the command line and document them",
+        "url": "https://github.com/efrizalde/koko/pull/1038"
+      },
+      {
+        "label": "fix(menu): keep submenu rows opaque over the parent picker",
+        "url": "https://github.com/efrizalde/koko/pull/1040"
+      },
+      {
+        "label": "feat(drivers): name the exact install command when a harness is missing",
+        "url": "https://github.com/efrizalde/koko/pull/1041"
+      },
+      {
+        "label": "docs(pi-antigravity): document the Pi contract and Antigravity parity bar",
+        "url": "https://github.com/efrizalde/koko/pull/1042"
+      },
+      {
+        "label": "feat(composer): step reasoning effort with Control+Shift+comma and period",
+        "url": "https://github.com/efrizalde/koko/pull/1052"
+      },
+      {
+        "label": "feat(providers): seed the provider catalog on cold start",
+        "url": "https://github.com/efrizalde/koko/pull/1053"
+      },
+      {
+        "label": "Ask before replacing an ordinary folder on skill or plugin import",
+        "url": "https://github.com/efrizalde/koko/pull/1054"
+      },
+      {
+        "label": "fix(keep-awake): hold awake while awaited background work outlives its turn",
+        "url": "https://github.com/efrizalde/koko/pull/1055"
+      },
+      {
+        "label": "feat(model-picker): explain unknown, fixed, and absent effort tiers",
+        "url": "https://github.com/efrizalde/koko/pull/1056"
+      },
+      {
+        "label": "fix(schedules): answer remote run-now on accept, timeout reads as outcome unknown",
+        "url": "https://github.com/efrizalde/koko/pull/1057"
+      },
+      {
+        "label": "feat(worktrees): stream real creation progress to the creating surface",
+        "url": "https://github.com/efrizalde/koko/pull/1058"
+      },
+      {
+        "label": "feat(composer): hold a new chat in the app when its attachments are too large to queue",
+        "url": "https://github.com/efrizalde/koko/pull/1059"
+      },
+      {
+        "label": "fix(schedules): show the late note in past-run history",
+        "url": "https://github.com/efrizalde/koko/pull/1060"
+      },
+      {
+        "label": "feat(icons): unique glyphs and glyph-level press motion",
+        "url": "https://github.com/efrizalde/koko/pull/1062"
+      },
+      {
+        "label": "feat(icons): unique glyph shape per distinct action",
+        "url": "https://github.com/efrizalde/koko/pull/1066"
+      },
+      {
+        "label": "feat(composer): add compact chat layouts and a legacy style",
+        "url": "https://github.com/efrizalde/koko/pull/1067"
+      }
+    ]
+  },
+  {
     "version": "0.2.10",
     "channel": "Stable",
     "date": "2026-12-17",
@@ -2079,7 +2243,7 @@
     "version": "0.1.3",
     "channel": "Stable",
     "date": null,
-    "summary": "The published files and release notes describe this build. Use the 0.1.2 → 0.1.3 comparison to inspect the source changes.",
+    "summary": "The published files and release notes describe this build. Use the 0.1.2 \u2192 0.1.3 comparison to inspect the source changes.",
     "links": []
   },
   {
