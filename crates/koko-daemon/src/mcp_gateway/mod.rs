@@ -193,6 +193,7 @@ impl McpGateway {
             status.state = McpGatewayServerState::NotRunning;
         }
         status.missing_secrets = self.missing_secrets(server);
+        status.missing_variables = missing_variables(server);
         McpGatewayServerView { server: redacted(server), status }
     }
 
@@ -537,8 +538,9 @@ impl McpGateway {
             self.stop_running(&server.name).await;
         }
         let missing = self.missing_secrets(server);
-        if !missing.is_empty() {
-            let problem = format!("Enter the secret value for {} and save the server again.", missing.join(", "));
+        let missing_vars = missing_variables(server);
+        if !missing.is_empty() || !missing_vars.is_empty() {
+            let problem = missing_problem(&missing, &missing_vars);
             if self.slot_current(&server.name, &fingerprint, generation) {
                 self.set_status(&server.name, failed(McpGatewayServerState::Failed, problem.clone()));
             }
@@ -740,6 +742,10 @@ impl McpGateway {
 
     /// Resolve a server's values: secrets from the store, `${NAME}` reads from this daemon's environment.
     fn endpoint(&self, server: &McpGatewayServer) -> Result<Endpoint> {
+        // Never resolve a reference to a variable that is not set (and has no default) into
+        // empty text: a blank key or bearer token would start the server misconfigured.
+        let missing_vars = missing_variables(server);
+        ensure!(missing_vars.is_empty(), "{}", missing_problem(&[], &missing_vars));
         let resolve = |kind: ValueKind, key: &str, value: &McpGatewayValue| -> Result<String> {
             if value.secret {
                 return self
@@ -765,7 +771,10 @@ impl McpGateway {
                 for (key, value) in env {
                     resolved.insert(key.clone(), resolve(ValueKind::Env, key, value)?);
                 }
-                Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd: cwd.as_deref().map(expand), env: resolved }
+                let cwd = cwd.as_deref().map(expand);
+                // As with the address, the expanded folder is held to the save-time rule.
+                ensure!(cwd.as_ref().is_none_or(|cwd| Path::new(cwd).is_absolute()), "Give the working folder as a full path.");
+                Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd, env: resolved }
             }
             McpGatewayTransport::Http { url, headers } => {
                 // A configuration stored before this check existed must fail here, at check or
@@ -777,7 +786,11 @@ impl McpGateway {
                     check_header_value(key, &value)?;
                     resolved.insert(key.clone(), value);
                 }
-                Endpoint::Http { url: expand(url), headers: resolved }
+                let url = expand(url);
+                // The address may only become checkable once its references resolve, so the
+                // expanded form is held to the same rule as a literal one at save time.
+                check_url(&url)?;
+                Endpoint::Http { url, headers: resolved }
             }
         })
     }
@@ -934,6 +947,99 @@ fn text_of(blocks: &[Value]) -> String {
     if text.is_empty() { "The tool reported an error.".into() } else { text.join("\n") }
 }
 
+/// The address rule, on an expanded address: https anywhere, http only on this computer,
+/// and no credentials in the address itself.
+fn check_url(url: &str) -> Result<()> {
+    let parsed = url::Url::parse(url).map_err(|_| anyhow!("Enter the server's full address, starting with https://."))?;
+    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
+    ensure!(
+        parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback),
+        "Use an https:// address. Plain http:// is only for a server on this computer."
+    );
+    ensure!(parsed.username().is_empty() && parsed.password().is_none(), "Put credentials in a secret header, not in the address.");
+    Ok(())
+}
+
+/// The variables one configured text references that are not set for this daemon and carry
+/// no default, each named once. A variable set to empty text is set: it expands as it does
+/// today. A reference with a default is never missing, set or not.
+fn missing_in(text: &str) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else { break };
+        let inner = &after[..end];
+        let inner = inner.strip_prefix("env:").unwrap_or(inner);
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid && default.is_none() && std::env::var(name).is_err() && !missing.iter().any(|seen| seen == name) {
+            missing.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    missing
+}
+
+/// Every missing variable a server's configuration references, across its command,
+/// arguments, working folder, address, and plain environment or header values, each named
+/// once in first-seen order. Secret values never read the environment, so they are not
+/// scanned. Only names are collected: no expanded value can reach a status through here.
+fn missing_variables(server: &McpGatewayServer) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut scan = |text: &str| {
+        for name in missing_in(text) {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+    };
+    match &server.transport {
+        McpGatewayTransport::Stdio { command, args, cwd, env } => {
+            scan(command);
+            for arg in args {
+                scan(arg);
+            }
+            if let Some(cwd) = cwd {
+                scan(cwd);
+            }
+            for value in env.values().filter(|value| !value.secret) {
+                scan(value.value.as_deref().unwrap_or_default());
+            }
+        }
+        McpGatewayTransport::Http { url, headers } => {
+            scan(url);
+            for value in headers.values().filter(|value| !value.secret) {
+                scan(value.value.as_deref().unwrap_or_default());
+            }
+        }
+    }
+    missing
+}
+
+/// Why a server was left out for want of a value, distinguishing a secret the store does
+/// not hold from an environment variable that is not set, and pointing at the fix.
+fn missing_problem(secrets: &[String], variables: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !secrets.is_empty() {
+        parts.push(format!("Enter the secret value for {} and save the server again.", secrets.join(", ")));
+    }
+    match variables {
+        [] => {}
+        [one] => parts.push(format!(
+            "The environment variable {one} is not set for Koko, so the server was not started. Set it, or edit the server in Settings to add a default, then check again."
+        )),
+        many => parts.push(format!(
+            "The environment variables {} are not set for Koko, so the server was not started. Set them, or edit the server in Settings to add defaults, then check again.",
+            many.join(", ")
+        )),
+    }
+    parts.join(" ")
+}
+
 /// `${NAME}`, `${NAME:-default}` and `${env:NAME}` read this daemon's environment. Anything else is kept.
 pub(crate) fn expand(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1058,7 +1164,12 @@ fn validate(server: &McpGatewayServer) -> Result<()> {
         McpGatewayTransport::Stdio { command, args, cwd, env } => {
             ensure!(!command.trim().is_empty(), "Enter the command that starts the server.");
             ensure!(args.len() <= 64 && args.iter().all(|a| a.len() <= 4096), "The server has too many or too long arguments.");
-            ensure!(cwd.as_ref().is_none_or(|cwd| Path::new(cwd).is_absolute()), "Give the working folder as a full path.");
+            // A reference may supply the folder; while a referenced variable is missing the
+            // server cannot start anyway, and the expanded folder is checked then.
+            ensure!(
+                cwd.as_ref().is_none_or(|cwd| !missing_in(cwd).is_empty() || Path::new(&expand(cwd)).is_absolute()),
+                "Give the working folder as a full path."
+            );
             ensure!(env.len() <= 64, "The server has too many environment values.");
             for key in env.keys() {
                 ensure!(
@@ -1071,13 +1182,11 @@ fn validate(server: &McpGatewayServer) -> Result<()> {
             }
         }
         McpGatewayTransport::Http { url, headers } => {
-            let parsed = url::Url::parse(&expand(url)).map_err(|_| anyhow!("Enter the server's full address, starting with https://."))?;
-            let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
-            ensure!(
-                parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback),
-                "Use an https:// address. Plain http:// is only for a server on this computer."
-            );
-            ensure!(parsed.username().is_empty() && parsed.password().is_none(), "Put credentials in a secret header, not in the address.");
+            // While a referenced variable is missing the address cannot be judged yet; the
+            // server does not start until it is set, and the expanded address is checked then.
+            if missing_in(url).is_empty() {
+                check_url(&expand(url))?;
+            }
             ensure!(headers.len() <= 32, "The server has too many headers.");
             check_header_names(headers.keys().map(String::as_str))?;
             for (key, value) in headers {

@@ -10,7 +10,7 @@ export type Tone = 'normal' | 'warning' | 'danger'
 
 /** Servers that need the person come first: a missing token, then a failure, then the rest by name. */
 export function serverOrder(views: readonly McpGatewayServerView[]): McpGatewayServerView[] {
-  const rank = (view: McpGatewayServerView) => view.status.state === 'needs_sign_in' || view.status.missing_secrets?.length ? 0 : view.status.state === 'failed' ? 1 : 2
+  const rank = (view: McpGatewayServerView) => view.status.state === 'needs_sign_in' || view.status.missing_secrets?.length || view.status.missing_variables?.length ? 0 : view.status.state === 'failed' ? 1 : 2
   return [...views].sort((a, b) => rank(a) - rank(b) || a.server.name.localeCompare(b.server.name))
 }
 
@@ -18,7 +18,12 @@ export function serverOrder(views: readonly McpGatewayServerView[]): McpGatewayS
 export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { line: string; tone: Tone; fix: 'add_token' | 'check' | null } {
   const { status, server } = view
   const missing = status.missing_secrets ?? []
+  const variables = status.missing_variables ?? []
+  // A missing secret and a missing environment variable are different fixes, so the line
+  // names each kind. Edit is already on the row; no second button for the variable case.
+  if (missing.length && variables.length) return { line: `Needs secret ${missing.join(', ')} and environment variable ${variables.join(', ')}. Edit it to enter the secret, and set the variable for Koko or add a default.`, tone: 'warning', fix: 'add_token' }
   if (missing.length) return { line: `Needs ${missing.join(', ')}. Edit it to enter the value.`, tone: 'warning', fix: 'add_token' }
+  if (variables.length) return { line: `Needs environment variable${variables.length > 1 ? 's' : ''} ${variables.join(', ')}. Set ${variables.length > 1 ? 'them' : 'it'} for Koko, or edit the server to add a default.`, tone: 'warning', fix: null }
   if (!gatewayOn) return { line: 'Off while the gateway is off.', tone: 'normal', fix: null }
   if (server.enabled === false) return { line: 'Turned off.', tone: 'normal', fix: null }
   switch (status.state) {

@@ -3138,6 +3138,7 @@ export interface McpGatewayServerStatus {
   tools?: string[];
   omitted_tools?: string[];
   missing_secrets?: string[];
+  missing_variables?: string[];
   checked_at?: string | null;
 }
 
