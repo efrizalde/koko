@@ -1,4 +1,4 @@
-//! Finding a `gh` installed after the daemon started (Windows).
+//! Finding a program installed after the daemon started (Windows): `gh`, and agent CLIs.
 //!
 //! The daemon reads the registry Path once at startup (`widen_path`), and it outlives desktop
 //! windows, so a `winget install GitHub.cli` made later stays invisible to it: every `gh` call
@@ -89,6 +89,68 @@ pub(crate) fn refresh(program: &str) -> bool {
     }
 }
 
+/// Whether `program` (a bare name) sits in one of `dirs`, under a Windows executable extension.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn find_program(dirs: &[PathBuf], program: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    if program.contains(['/', '\\']) {
+        return None;
+    }
+    let names: Vec<String> = if program.contains('.') {
+        vec![program.to_string()]
+    } else {
+        [".exe", ".cmd", ".bat", ".com"].iter().map(|ext| format!("{program}{ext}")).collect()
+    };
+    dirs.iter().flat_map(|dir| names.iter().map(|name| dir.join(name))).find(|path| exists(path))
+}
+
+/// After agent lookup missed `program` on PATH: re-read the registry Path plus the usual home and
+/// Node tool folders, widen the process PATH (terminals opened later inherit it), and say whether
+/// the program is on it now, so the caller retries once. Misses are throttled per program, so one
+/// missing agent never delays finding another that was just installed. Always `false` off Windows.
+pub(crate) fn refresh_agent(program: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use std::collections::HashMap;
+        static LAST_MISS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+        if program.contains(['/', '\\']) {
+            return false;
+        }
+        let key = program.to_lowercase();
+        let mut last_miss = LAST_MISS.lock().unwrap_or_else(|error| error.into_inner());
+        let misses = last_miss.get_or_insert_with(HashMap::new);
+        if misses.get(&key).is_some_and(|at| at.elapsed() < THROTTLE) {
+            return false;
+        }
+        let current: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+        let mut candidates = crate::windows_path::registry_path();
+        candidates.extend(crate::windows_path::tool_dirs(|name| std::env::var_os(name)));
+        candidates.extend(crate::windows_path::home_dirs(|name| std::env::var_os(name)));
+        let entries = match crate::windows_path::widened(&current, &candidates, Path::is_dir) {
+            Some(entries) => {
+                if let Ok(joined) = std::env::join_paths(&entries) {
+                    tracing::info!(program, "agent was not on PATH; added the folders a new terminal would have");
+                    // SAFETY: Windows keeps the environment behind its own lock (see `refresh`).
+                    unsafe { std::env::set_var("PATH", joined) };
+                }
+                entries
+            }
+            None => current,
+        };
+        let found = find_program(&entries, program, Path::is_file).is_some();
+        if found {
+            misses.remove(&key);
+        } else {
+            misses.insert(key, Instant::now());
+        }
+        found
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +183,16 @@ mod tests {
         let files: HashSet<PathBuf> = [Path::new("/winget").join("gh.exe"), Path::new("/scoop").join("gh.exe")].into_iter().collect();
         assert_eq!(find_gh(&dirs, |path| files.contains(path)), Some(Path::new("/winget").join("gh.exe")));
         assert_eq!(find_gh(&dirs[..1], |path| files.contains(path)), None);
+    }
+
+    #[test]
+    fn finds_an_agent_under_its_windows_extensions() {
+        let dirs = ["/a", "/npm"].map(PathBuf::from);
+        let files: HashSet<PathBuf> = [Path::new("/npm").join("codex.cmd")].into_iter().collect();
+        assert_eq!(find_program(&dirs, "codex", |path| files.contains(path)), Some(Path::new("/npm").join("codex.cmd")));
+        assert_eq!(find_program(&dirs, "missing", |path| files.contains(path)), None);
+        assert_eq!(find_program(&dirs, r"C:\tools\codex", |_| true), None);
+        assert!(!refresh_agent("codex") || cfg!(windows));
     }
 
     #[test]
