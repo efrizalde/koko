@@ -32,6 +32,7 @@ import {
   traitValues,
   type FavoriteModel,
   type ModelSection,
+  searchModels,
 } from '../../../../packages/koko-client/src/models.ts'
 import type {
   AccountSummary,
@@ -64,7 +65,6 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
 import { compareKey, type CompareSelection } from './compare.ts'
-import { searchModelsCached } from './modelSearch.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { halo, planets, trails, ULTRA_AURA_REST, ultraSky, ultraSurge, universe, type SkyLayerStyle } from './effortSky.ts'
@@ -349,7 +349,7 @@ function ModelPickerPanel({
   const agentName = status?.display_name ?? PROVIDER_LABEL[viewed.kind]
   const effortValue = effort ?? selectorEffort(current, model) ?? current?.default_effort ?? null
   const search = query.trim()
-  const results = useMemo(() => (search && !showFavorites ? searchModelsCached(catalog, search) : []), [catalog, search, showFavorites])
+  const results = useMemo(() => (search && !showFavorites ? searchModels(catalog, search) : []), [catalog, search, showFavorites])
 
   const tabs = useMemo(
     () =>
@@ -446,7 +446,7 @@ function ModelPickerPanel({
     if (showFavorites) {
       const out: Block[] = []
       for (const { account, label, models, backends } of favoriteGroups) {
-        const shown = offeredModels(account, search ? searchModelsCached(models, search) : models)
+        const shown = offeredModels(account, search ? searchModels(models, search) : models)
         if (!shown.length) continue
         out.push({ key: `favorites:${account.kind}:${account.instance}`, label, icon: account.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, account)) })
       }

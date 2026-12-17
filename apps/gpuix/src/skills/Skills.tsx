@@ -18,8 +18,10 @@ import { ErrorText, Hint } from '../environments/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { FONT_MONO } from '../theme.ts'
 import { Row, Section } from '../settings/controls.tsx'
+import { Dialog } from '../nav/overlay.tsx'
 import { CopySkillSheet } from './CopySkillSheet.tsx'
-import { copySkill, useSkillsView } from './store.ts'
+import { SkillPage } from './SkillPage.tsx'
+import { copySkill, skillsClient, useSkillsView } from './store.ts'
 
 /** Rows shown before "Show more": the page stays light with hundreds of skills. */
 const PAGE = 60
@@ -30,6 +32,7 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const [filter, setFilter] = useState<SkillFilter>('all')
   const [limit, setLimit] = useState(PAGE)
   const [copying, setCopying] = useState<string | null>(null)
+  const [viewing, setViewing] = useState<{ name: string; folder: string } | null>(null)
   const rows = useMemo(() => (view ? skillRows(view, query, filter) : []), [view, query, filter])
   const counts = useMemo(() => (view ? filterCounts(view) : { all: 0, different: 0, missing: 0 }), [view])
   if (!view) return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>{loading ? 'Reading the skills on your machines…' : 'Connect to a machine to see its skills.'}</Hint>} /></Section>
@@ -47,7 +50,10 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
       <div style={{ display: 'flex', paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <SearchField testId="skills-search" label="Search skills" placeholder="Search skills" value={query} onChange={(next) => { setQuery(next); setLimit(PAGE) }} width="100%" />
       </div>
-      {rows.slice(0, limit).map((row) => <SkillRow key={row.name} row={row} several={several} onCopy={() => setCopying(row.name)} />)}
+      {rows.slice(0, limit).map((row) => {
+        const folder = localFolder(view, row.name)
+        return <SkillRow key={row.name} row={row} several={several} onCopy={() => setCopying(row.name)} onOpen={folder ? () => setViewing({ name: row.name, folder }) : undefined} />
+      })}
       {rows.length === 0 && <EmptyRows view={view} query={query} filter={filter} clear={() => { setQuery(''); setFilter('all') }} />}
       {rows.length > limit && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 10, paddingBottom: 10 }}>
         <Button testId="skills-more" size="sm" variant="ghost" onClick={() => setLimit((current) => current + PAGE)}>{`Show ${Math.min(PAGE, rows.length - limit)} more of ${rows.length - limit}`}</Button>
@@ -56,6 +62,11 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
     <Folders view={view} />
     {error && <Section title="Something went wrong"><Row title="" description={<ErrorText>{error}</ErrorText>} /></Section>}
     {entry && <CopySkillSheet key={entry.name} view={view} entry={entry} inline={inlineSheet} close={() => setCopying(null)} />}
+    {viewing && <Dialog onClose={() => setViewing(null)} width={SHEET_WIDTH} testId="skill-page-sheet">
+      <div style={{ display: 'flex', flexDirection: 'column', height: SHEET_HEIGHT, minWidth: 0 }}>
+        <SkillPage path={viewing.folder} name={viewing.name} client={skillsClient()} width={SHEET_WIDTH} onClose={() => setViewing(null)} />
+      </div>
+    </Dialog>}
   </>
 }
 
@@ -89,11 +100,13 @@ function MachineRow({ view, summary }: { view: SkillsNetworkView; summary: Skill
   </div>
 }
 
-function SkillRow({ row, several, onCopy }: { row: SkillRowModel; several: boolean; onCopy: () => void }) {
+function SkillRow({ row, several, onCopy, onOpen }: { row: SkillRowModel; several: boolean; onCopy: () => void; onOpen?: () => void }) {
   const t = useTheme()
   const tone = row.status === 'different' ? toneColor(t, 'warning') : row.status === 'missing' ? toneColor(t, 'neutral') : null
   return <div testId={`skill-${row.name}`} style={{ display: 'flex', alignItems: 'center', gap: 14, paddingLeft: 18, paddingRight: 14, paddingTop: 11, paddingBottom: 11 }}>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+    <div role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} aria-label={onOpen ? `Open the ${row.name} skill` : undefined} testId={`skill-open-${row.name}`}
+      onClick={onOpen} onKeyDown={onOpen ? (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space' || e.key === ' ') onOpen() } : undefined}
+      style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0, cursor: onOpen ? 'pointer' : 'default' }}>
       <Label color={t.text} size={14} lineHeight={20} weight={500} truncate>{row.title}</Label>
       {row.description && <Label color={t.textSecondary} size={13} lineHeight={18} truncate>{row.description}</Label>}
       {several && <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 2 }}>
@@ -104,6 +117,18 @@ function SkillRow({ row, several, onCopy }: { row: SkillRowModel; several: boole
     {several && <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>{row.cells.map((cell) => <Cell key={cell.machine.id} cell={cell} />)}</div>}
     <Button testId={`skill-copy-${row.name}`} size="sm" variant="secondary" onClick={onCopy}>Copy…</Button>
   </div>
+}
+
+/** The skill page sheet: wide enough for the rail beside the file, tall enough to read. */
+const SHEET_WIDTH = 960
+const SHEET_HEIGHT = 640
+
+/** The skill's folder on this computer, which its page reads; null when only other machines have it. */
+function localFolder(view: SkillsNetworkView, name: string): string | null {
+  const self = view.machines.find((machine) => machine.is_self)
+  const entry = view.skills.find((skill) => skill.name === name)
+  const copies = entry?.machines.find((on) => on.machine_id === self?.id)?.copies ?? []
+  return (copies.find((copy) => !copy.linked_to) ?? copies[0])?.path ?? null
 }
 
 const CELL_WORDS: Record<SkillMachineCell['state'], string> = { same: 'Has it', different: 'Has a different version', missing: 'Doesn’t have it', unknown: 'Didn’t report' }

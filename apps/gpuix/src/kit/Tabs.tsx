@@ -10,7 +10,7 @@
 // Overflow scrolls sideways with a 16 px fade at the cut edges and a » menu of every tab. Motion: a new tab fades into
 // view (opacity and scale 0.97, 150 ms, `EASE.out`), a closed one shrinks away (120 ms); switching is instant.
 // Reduce Motion: opacity only, 90 ms.
-import { ArrowRightDoubleIcon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRightDoubleIcon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { motion, useGpuix, type EventPayload, type PublicInstance } from '@gpuix/react'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { glyph, Icon } from '../icons.tsx'
@@ -19,6 +19,7 @@ import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE, PATCHED_NATIVE } from '../native/local-build.ts'
 import { EASE } from '../motion/tokens.ts'
 import { pressTransform } from '../motion/press.ts'
+import { Spinner } from './Spinner.tsx'
 import { markdownTheme } from '../transcript/kit.tsx'
 import type { Theme } from '../theme.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
@@ -26,6 +27,7 @@ import { isRightToLeftText } from '../../../../packages/koko-client/src/textDire
 
 const OVERFLOW = glyph(ArrowRightDoubleIcon)
 const X = glyph(Cancel01Icon)
+const CHECK = glyph(Tick02Icon)
 
 export interface TabsItem {
   key: string
@@ -40,6 +42,8 @@ export interface TabsItem {
   pinned?: boolean
   /** A 6 px dot in place of the ✕ until hover (a running terminal, an unsaved note). */
   dirty?: boolean
+  /** File save state in the close slot: a spinner while saving/reloading (close disabled), a brief check once saved. */
+  status?: 'saving' | 'reloading' | 'saved'
   /** Shown but not selectable (an account that needs signing in); the label dims. */
   disabled?: boolean
   /** Glyph only; `label` stays the accessible name and the » menu entry. */
@@ -144,6 +148,15 @@ function clip(label: string, size: number) {
 }
 /** The trailing fade of a cut tab label. */
 const LABEL_FADE = { right: 20 }
+
+/** What the close slot shows: an in-flight save/reload wins over hover and the dirty dot; the saved check shows briefly and its slot stays clickable, so it never blocks closing. */
+export function tabCloseSlot(item: Pick<TabsItem, 'dirty' | 'status'>, active: boolean, hover: boolean): 'close' | 'dirty' | 'saving' | 'reloading' | 'saved' | null {
+  if (item.status === 'saving' || item.status === 'reloading') return item.status
+  if (item.status === 'saved' && !item.dirty) return 'saved'
+  if (hover) return 'close'
+  if (item.dirty) return 'dirty'
+  return active ? 'close' : null
+}
 
 export const Tabs = memo(function Tabs(props: TabsProps) {
   const { items, active, size = 'md', focused = true, onSelect, dividerAfter, separators = false, overflow = true, trailing, testId, dropIndex = null, animate = true, style } = props
@@ -278,7 +291,9 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   const [hover, setHover] = useState(false)
   const node = useRef<PublicInstance | null>(null)
   const closable = !item.pinned && !!props.onClose
-  const showClose = closable && (hover || (active && !item.dirty))
+  const slot = tabCloseSlot(item, active, hover)
+  const busy = slot === 'saving' || slot === 'reloading'
+  const showClose = closable && (slot === 'close' || slot === 'saved')
   const dim = active && !focused
   const labelColor = item.disabled ? t.textTertiary : active ? (dim ? t.textSecondary : t.text) : hover ? t.text : t.textSecondary
   const iconColor = active && !dim ? t.text : t.textSecondary
@@ -338,7 +353,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       {label && <div edgeFade={fade ? LABEL_FADE : undefined} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none', ...(fade ? { overflow: 'hidden' } : {}) }}>{label}</div>}
       {item.detail && <Label color={t.textTertiary} size={geometry.text - 1} style={{ flexShrink: 0 }}>{item.detail}</Label>}
       {item.extra}
-      {!closable && item.dirty && <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.textSecondary }} />}
+      {!closable && (busy ? <Spinner size={12} color={t.textSecondary} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <Icon source={CHECK} size={12} color={t.green} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.textSecondary }} /> : null)}
     </div>
   )
   const tab = (
@@ -359,12 +374,13 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
         <div
           testId={item.closeTestId ?? `${item.testId ?? `tab-${item.key}`}-close`}
           role="button"
-          aria-label={`Close ${item.label}`}
-          onClick={() => props.onClose?.(item.key)}
+          aria-label={busy ? (slot === 'saving' ? 'Saving file' : 'Reloading file') : `Close ${item.label}`}
+          aria-disabled={busy || undefined}
+          onClick={() => { if (!busy) props.onClose?.(item.key) }}
           paintTransform={pressTransform(showClose)}
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: CLOSE, height: CLOSE, borderRadius: 5, flexShrink: 0, cursor: 'pointer', pointerEvents: showClose ? 'auto' : 'none', hover: { backgroundColor: tok.closeHover } }}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: CLOSE, height: CLOSE, borderRadius: 5, flexShrink: 0, cursor: busy ? 'default' : 'pointer', pointerEvents: showClose ? 'auto' : 'none', hover: { backgroundColor: tok.closeHover } }}
         >
-          {showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary }} /> : null}
+          {busy ? <Spinner size={12} color={t.textSecondary} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <div testId={`${item.testId ?? `tab-${item.key}`}-status`} role="status" aria-label="Saved" style={{ display: 'flex' }}><Icon source={CHECK} size={12} color={t.green} /></div> : showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary }} /> : null}
         </div>
       )}
       {active && (props.items.length > 1 || props.markSingle) && <div testId={`${item.testId ?? `tab-${item.key}`}-underline`} style={{ position: 'absolute', left: 8, right: 8, bottom: -underlineGap, height: 2, borderRadius: 2, backgroundColor: dim ? tok.dimLine : tok.accent, pointerEvents: 'none' }} />}

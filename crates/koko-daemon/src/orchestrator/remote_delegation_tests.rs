@@ -687,6 +687,55 @@ async fn removing_the_target_makes_its_children_unreachable_with_a_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_the_remote_session_settles_once_with_an_unconfirmed_result() {
+    let Some(p) = Pair::new().await else { return };
+    let vanished = task_id_of(&p.delegate(json!({"task": "Vanishing job"})).await);
+    let survivor = task_id_of(&p.delegate(json!({"task": "Surviving job"})).await);
+    eventually(|| async { p.child_on_b(vanished) }).await;
+    eventually(|| async { p.child_on_b(survivor) }).await;
+    p.agent("Vanishing job").await;
+    let survivor_agent = p.agent("Surviving job").await;
+
+    // The session is deleted on b while a cannot see b, so a's next poll is
+    // the first word of it: a strict not-found for that exact task.
+    p.b_offline().await;
+    let child_id = p.child_on_b(vanished).unwrap().id;
+    p.b.state.orchestrator.delete_thread(child_id).await.unwrap();
+    assert!(p.child_on_b(vanished).is_none());
+    p.end_parent_turn().await;
+    p.b_online().await;
+
+    eventually(|| async { (p.row(vanished).state == RemoteChildState::Unreachable).then_some(()) }).await;
+    let error = p.row(vanished).info.error.clone().unwrap_or_default();
+    assert!(error.contains("could not be confirmed"), "{error}");
+    assert!(!error.contains("did not run"), "{error}");
+    let items = eventually(|| async { Some(p.results()).filter(|items| !items.is_empty()) }).await;
+    assert_eq!(items.len(), 1, "one unconfirmed-result report: {items:?}");
+    assert_eq!((items[0].task_id, items[0].status), (vanished, DelegationStatus::Failed));
+    eventually(|| async { p.row(vanished).info.parent_notified.then_some(()) }).await;
+
+    // A restart re-sends only unnotified outcomes: the report is not repeated
+    // and the settled child is not followed again.
+    p.a.state.orchestrator.remote_start();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(p.results().len(), 1, "no duplicate report after restart");
+    assert_eq!(p.row(vanished).state, RemoteChildState::Unreachable);
+
+    // The other delegated task on the same machine kept working throughout.
+    survivor_agent.finish("Survived.").await;
+    let items = eventually(|| async { Some(p.results()).filter(|items| items.len() >= 2) }).await;
+    assert!(items.iter().any(|item| item.task_id == survivor && item.status == DelegationStatus::Completed), "{items:?}");
+    eventually(|| async { (p.row(survivor).state == RemoteChildState::Completed).then_some(()) }).await;
+
+    // Mere absence from the member list is not removal: an unknown machine
+    // is retryable, never a final "gone".
+    let hub = p.a.state.orchestrator.remote_hub().unwrap();
+    assert!(!hub.target_removed("no-such-machine"));
+    let failure = hub.call("no-such-machine", "peer.delegation.get", json!({})).await.unwrap_err();
+    assert!(matches!(failure, super::remote_delegation::CallFailure::Offline(_)), "{failure:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_item_that_waited_seven_days_expires_and_retry_runs_it() {
     let Some(p) = Pair::new().await else { return };
     p.b_offline().await;

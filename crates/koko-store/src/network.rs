@@ -502,6 +502,7 @@ mod tests {
             network_protocol: 1,
             features: vec!["network.v1".into()],
             harnesses: vec![HarnessSummary { kind: ProviderKind::ClaudeCode, available: true, signed_in: Some(false), version: None }],
+            time_zone: Some("Asia/Jakarta".into()),
             load: Some(0.5),
             battery: None,
             at: Utc::now(),

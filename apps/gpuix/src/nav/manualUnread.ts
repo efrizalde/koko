@@ -60,6 +60,27 @@ export function markThreadUnread(id: string) {
  * on another device) stands. The manual mark leaves the list when the
  * daemon answers, never optimistically.
  */
+/**
+ * Toggle the open thread between read and unread (#50), for the assignable
+ * command in Settings › Keyboard. It acts on the latest result marker (the
+ * unread dot) under the same permissions as the menu action: a thread that
+ * waits or errored does not toggle, and another device's manual mark is
+ * never cleared from here, so a dot only that mark raises stays. True when
+ * the marker flipped, so the chord is consumed only then.
+ */
+export function toggleThreadRead(id: string): boolean {
+  const nav = getNav()
+  const thread = getState().threads.find((t) => t.id === id)
+  if (!thread || !canMarkUnread(thread, { pending: nav.pending })) return false
+  if (!nav.unread[id]) {
+    markThreadUnread(id)
+    return true
+  }
+  if (!nav.automaticUnread[id] && !ownManualMark(nav.manualUnread, id, desktopDeviceId())) return false
+  clearThreadUnread(id)
+  return true
+}
+
 export function clearThreadUnread(id: string) {
   const nav = getNav()
   if (nav.automaticUnread[id]) {

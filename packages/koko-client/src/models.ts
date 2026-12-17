@@ -383,6 +383,46 @@ export function modelSections<T extends Pick<ProviderModel, "id" | "display_name
   return sections.length > 1 ? sections : [{ key: "all", label: null, models: [...catalog] }];
 }
 
+type FoldedModel = {
+  id: string;
+  displayName: string;
+  provider: string | null | undefined;
+  name: string;
+  exact: string;
+  parts: string[];
+  haystack: string;
+}
+
+const foldedModels = new WeakMap<object, FoldedModel>();
+const backendFolded = new Map<string, string>();
+
+function foldBackend(provider: string): string {
+  let folded = backendFolded.get(provider);
+  if (folded === undefined) {
+    folded = foldSearchText(backendLabel(provider));
+    if (backendFolded.size >= 64) backendFolded.delete(backendFolded.keys().next().value!);
+    backendFolded.set(provider, folded);
+  }
+  return folded;
+}
+
+function foldedOf(model: Pick<ProviderModel, "id" | "display_name" | "provider">): FoldedModel {
+  const cached = foldedModels.get(model);
+  if (cached && cached.id === model.id && cached.displayName === model.display_name && cached.provider === model.provider) return cached;
+  const name = foldSearchText(model.display_name);
+  const folded: FoldedModel = {
+    id: model.id,
+    displayName: model.display_name,
+    provider: model.provider,
+    name,
+    exact: model.display_name.normalize("NFC").toLowerCase(),
+    parts: name.split(/[\s\-/]+/),
+    haystack: `${name} ${foldSearchText(model.id)} ${model.provider ? foldBackend(model.provider) : ""}`,
+  };
+  foldedModels.set(model, folded);
+  return folded;
+}
+
 /**
  * Every query word must appear in the name, id or backend, so "grok cursor"
  * narrows to Cursor's Grok models. Matching is accent-insensitive; names
@@ -396,22 +436,21 @@ export function searchModels<T extends Pick<ProviderModel, "id" | "display_name"
   const prepared = prepareSearchQuery(query);
   if (!prepared.folded) return [...catalog];
   const words = prepared.folded.split(/\s+/);
-  const scored: { model: T; rank: number; index: number }[] = [];
-  catalog.forEach((model, index) => {
-    const name = foldSearchText(model.display_name);
-    const haystack = `${name} ${foldSearchText(model.id)} ${model.provider ? foldSearchText(backendLabel(model.provider)) : ""}`;
-    if (!words.every((word) => haystack.includes(word))) return;
-    const exactName = model.display_name.normalize("NFC").toLowerCase();
-    const rank = exactName.startsWith(prepared.exact)
+  // Appending in catalog order preserves ties within each rank.
+  const ranks: T[][] = [[], [], [], []];
+  catalog.forEach((model) => {
+    const folded = foldedOf(model);
+    if (!words.every((word) => folded.haystack.includes(word))) return;
+    const rank = folded.exact.startsWith(prepared.exact)
       ? 0
-      : name.startsWith(prepared.folded)
+      : folded.name.startsWith(prepared.folded)
         ? 1
-        : name.split(/[\s\-/]+/).some((part) => part.startsWith(words[0]!))
+        : folded.parts.some((part) => part.startsWith(words[0]!))
           ? 2
           : 3;
-    scored.push({ model, rank, index });
+    ranks[rank]!.push(model);
   });
-  return scored.sort((a, b) => a.rank - b.rank || a.index - b.index).map((entry) => entry.model);
+  return ranks[0]!.concat(ranks[1]!, ranks[2]!, ranks[3]!);
 }
 
 /** Most recent first, deduplicated, capped. */
@@ -548,6 +587,16 @@ export function favoriteSpeedVariant(
   if (!parameter || !parameter.values.some((item) => item.value === favorite.speed)) return undefined;
   if (traitValues(model, selected)[parameter.id] === favorite.speed) return selectedVariant(model, selected);
   return changeTrait(model, selected, parameter.id, favorite.speed);
+}
+
+/** Choices are catalog entries plus the empty default and an unmatched custom id.
+ * Index only literal ids here. Keep the first duplicate, as findModel does. */
+export function indexModelChoices<T extends { id: string }>(catalog: readonly T[]) {
+  const byId = new Map<string, T>();
+  for (const row of catalog) {
+    if (row.id && !byId.has(row.id)) byId.set(row.id, row);
+  }
+  return byId;
 }
 
 /** A discovered catalog is a set of suggestions, not an allowlist. */

@@ -35,7 +35,8 @@ export async function launchFixture(entry: string, env: Record<string, string>, 
   if (!childEnv.KOKO_NETWORK_INTRO && !existsSync(intro)) {
     try { mkdirSync(path.dirname(intro), { recursive: true }); writeFileSync(intro, JSON.stringify({ choice: 'later' })) } catch {}
   }
-  const child = spawn('bun', [entry], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
+  const executable = process.platform === 'win32' && entry.toLowerCase().endsWith('.exe')
+  const child = spawn(executable ? entry : 'bun', executable ? [] : [entry], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''
   const frames:number[]=[]
   let frameRemainder=''

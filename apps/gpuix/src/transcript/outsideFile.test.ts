@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { allowOutsideFile, askOutside, currentOutsideRequest, outsideChoices } from './outsideFile.ts'
+import { allowOutsideFile, askOutside, bareFileDestination, currentOutsideRequest, outsideChoices } from './outsideFile.ts'
 import type { ThreadFileOutsideParams, ThreadFileOutsideResult } from '../../../../packages/koko-client/src/types.ts'
 
 const THREAD = 'thread-1'
@@ -55,4 +55,14 @@ test('a refused file says why, and a failing check leaves the link as written', 
   await expect(allowOutsideFile(refused, THREAD, '/tmp/y')).rejects.toThrow('Open it in Koko on the computer it is on.')
   expect(await allowOutsideFile(client([]), THREAD, '/tmp/y')).toBeNull()
   expect(await allowOutsideFile(null, THREAD, '/tmp/y')).toBeNull()
+})
+
+test('a bare path links only where this client can open the file', () => {
+  // Inside the workspace: the relative path the daemon placed it at.
+  expect(bareFileDestination({ verdict: 'open', path: 'src/main.ts' }, '/home/me/app/src/main.ts')).toBe('src/main.ts')
+  // Outside it, allowed or askable here: the absolute path, so the click asks as a Markdown link does.
+  expect(bareFileDestination({ verdict: 'open', path: '/tmp/x/plan.md' }, '/tmp/x/plan.md')).toBe('/tmp/x/plan.md')
+  expect(bareFileDestination({ verdict: 'ask', path: '/tmp/x/plan.md', folder: '/tmp/x' }, '/tmp/x/plan.md')).toBe('/tmp/x/plan.md')
+  // Refused here (another machine, a closed folder): plain text, as a refused Markdown link shows.
+  expect(bareFileDestination({ verdict: 'refused', reason: 'Open it in Koko on the computer it is on.' }, '/tmp/x/plan.md')).toBeNull()
 })

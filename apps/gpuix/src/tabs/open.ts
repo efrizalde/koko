@@ -2,7 +2,7 @@
 // should hold the tab (the one that already has it, else the focused group of that thread, else the thread's first group),
 // and a thread with no group on screen just remembers the tab for when it is shown.
 import { callThread, getFocusedPaneId, focusPane, getPaneState, getState, getThreadOpen, selectThread, setPaneAlias } from '../state.ts'
-import { bufferKey, getBuffer } from '../dock/fileBuffers.ts'
+import { bufferKey, fileTabActivity, getBuffer } from '../dock/fileBuffers.ts'
 import { fileLeaveBlocked } from '../dock/leaveGuard.ts'
 import { requestCloseDirty } from './closeDirtyRequest.ts'
 import { closePane, closeTab, collectThreadPanes, getGroup, getGroups, groupsOfThread, moveTabToGroup, reopenClosedTab, splitTab, updateGroup, updateMemory, getSplitRoot, splitFocusedPane, type SplitDirection } from '../split/store.ts'
@@ -122,6 +122,9 @@ export function closeTabAction(leafId: string, key: string) {
   if (!tab || tab.kind === 'chat') return
   if (tab.kind === 'terminal') closeTerminal(group.threadId, tab)
   const buffer = fileTabBuffer(group.threadId, tab)
+  // A save or reload in flight keeps its tab: the close slot spins, and ⌘W waits with it.
+  const activity = fileTabActivity(buffer)
+  if (activity === 'saving' || activity === 'reloading') return
   if (buffer && getBuffer(buffer)?.dirty && tab.kind === 'file') {
     requestCloseDirty({ leafId, key, buffer, name: tab.path.split('/').pop() || tab.path })
     return

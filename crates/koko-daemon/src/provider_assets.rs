@@ -671,7 +671,9 @@ mod tests {
     #[test]
     fn codex_accounts_share_history_and_keep_auth_private() {
         let scratch = Scratch::new();
-        let provider = scratch.provider();
+        let mut provider = scratch.provider();
+        // Ignore the invoking CLI's database override while testing account defaults.
+        provider.env.insert("CODEX_SQLITE_HOME".into(), String::new());
         scratch.put("home/.codex/sessions/2026/11/27/rollout-terminal.jsonl", "terminal rollout");
         scratch.put("home/.codex/session_index.jsonl", "{\"id\":\"terminal\"}\n");
         scratch.put("home/.codex/auth.json", "terminal auth");
@@ -720,7 +722,7 @@ mod tests {
         assert!(stores.iter().all(|store| *store == stores[0]));
         // Named accounts open the terminal login's databases.
         assert_eq!(codex_shared_sqlite_home(&provider).unwrap(), scratch.0.join("home/.codex"));
-        scratch.put("home/.codex/config.toml", &format!("sqlite_home = \"{}\"\n", scratch.0.join("db").display()));
+        scratch.put("home/.codex/config.toml", &format!("sqlite_home = {}\n", serde_json::json!(scratch.0.join("db"))));
         assert_eq!(codex_shared_sqlite_home(&provider).unwrap(), scratch.0.join("db"));
     }
     #[test]

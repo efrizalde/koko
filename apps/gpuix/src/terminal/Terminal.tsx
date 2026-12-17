@@ -33,7 +33,7 @@ import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { DURATION, EASE, revealTransform } from '../motion/kit.tsx'
 import { fadeTo } from '../shell/motion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
-import { noteTerminalFocus } from './focus.ts'
+import { noteTerminalFocus, noteTerminalFocused, registerTerminalFocus } from './focus.ts'
 import { createInputStream, type InputStream } from './inputStream.ts'
 import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -458,6 +458,9 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   useEffect(() => () => publishTerminalSelection(null), [])
   const cursorLine = (model.alternate || model.mouseTracking ? 0 : model.history.length) + model.y
   const press = useCallback(() => { if (host.current) renderer?.focusElement?.(host.current.id) }, [renderer])
+  // Re-opening this thread returns focus here when this terminal is the
+  // surface on top, or held focus right before the sidebar press (#771).
+  useEffect(() => registerTerminalFocus(info.id, press), [info.id, press])
   const reportMouse = (line: Line, column: number, event: EventPayload, kind: TerminalMouseEvent['kind'], rows = 0) => {
     if (kind === 'wheel' && model.alternate && !model.mouseTracking && !event.modifiers?.shift) {
       // xterm.js: in the alternate buffer the wheel moves the cursor, three lines a notch, in bursts the trackpad softens.
@@ -533,7 +536,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       <Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
     </div>}
     <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal"
-      onFocus={() => { if (!model.focused) noteTerminalFocus(true); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
+      onFocus={() => { if (!model.focused) noteTerminalFocus(true); noteTerminalFocused(info.id, threadId ?? null); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
       onBlur={() => { if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
       onAuxClick={e => { if ((!model.mouseTracking || e.modifiers?.shift) && (e.isRightClick || e.button === 2)) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 }) }}
       onMouseUp={() => { selecting.current = false }} onMouseDownOutside={() => { selecting.current = false }}

@@ -67,9 +67,8 @@ impl Orchestrator {
             })
             .await;
         self.enrich_local_limits(&mut limits);
-        let excluded = self.inner.settings.get().usage.untracked_providers;
         let mut detailed = self.inner.store.usage_detail(params.since)?;
-        detailed.retain(|row| !excluded.contains(&row.provider) && !params.untracked_providers.contains(&row.provider));
+        detailed.retain(|row| !params.untracked_providers.contains(&row.provider));
         Ok(PeerUsageSnapshot { machine_id, machine_name, limits, detailed })
     }
 
@@ -186,7 +185,7 @@ impl Orchestrator {
             let (rows, total) = summarize_in(&detail, &pricing, &params);
             return Ok(UsageSummaryResult { rows, total, machines: Vec::new() });
         }
-        let snapshots = self.all_snapshots(&pricing.untracked_providers, params.since).await;
+        let snapshots = self.all_snapshots(&Default::default(), params.since).await;
         let mut detail = Vec::new();
         let mut machines = Vec::new();
         for (status, snapshot) in snapshots {

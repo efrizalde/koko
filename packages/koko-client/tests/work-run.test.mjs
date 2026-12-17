@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { basename, liveAction, runSummary } from "../src/workRun.ts";
+import { basename, fileLabel, liveAction, runSummary } from "../src/workRun.ts";
 
 let n = 0;
 const tool = (name, input, extra = {}) =>
@@ -76,6 +76,14 @@ test("one action reads as itself; counts start at two", () => {
   const long = runSummary([tool("Bash", { command: `bun test ${"src/very/long/path/".repeat(6)}` })]).label;
   assert.ok(long.length <= 52);
   assert.ok(long.endsWith("…"));
+});
+
+test("a skill's SKILL.md is named by its skill, other files by their basename", () => {
+  assert.equal(fileLabel("/home/me/.claude/skills/pr-review/SKILL.md"), "pr-review/SKILL.md");
+  assert.equal(fileLabel("C:\\Users\\me\\.agents\\skills\\toco-staging-cicd\\skill.md"), "toco-staging-cicd/skill.md");
+  assert.equal(fileLabel("SKILL.md"), "SKILL.md");
+  assert.equal(fileLabel("/w/src/Hero.tsx"), "Hero.tsx");
+  assert.equal(liveAction({ id: "x", name: "Read", input: { file_path: "/s/pr-review/SKILL.md" } }), "Reading pr-review/SKILL.md");
 });
 
 test("a fetch is Fetched, a web search Searched", () => {

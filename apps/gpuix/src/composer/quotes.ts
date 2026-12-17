@@ -63,7 +63,7 @@ export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId
 
 const TERMINAL_ASK = {
   explain: 'Explain this terminal output: what happened, and what I should do next.',
-  fix: 'Suggest a corrected command for this. Reply with the single corrected command and a one-line reason; I will review it before running anything myself.',
+  fix: 'Suggest a corrected command for this. Reply with the single corrected command in a ```sh fenced block, then a one-line reason. I will insert it at my prompt, review it, and run it myself; do not run anything.',
 } as const
 
 /** A terminal selection as a chip (#104): capped with the omitted count kept, ask preset as the comment so it can be edited before sending. */

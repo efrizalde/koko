@@ -10,7 +10,7 @@ import { currentSpaceId } from '../spaces/current.ts'
 import { openThread } from './history.ts'
 import { getNav } from './store.ts'
 
-export { applyManualMarks, clearThreadUnread, dismissAllAttention, markThreadUnread } from './manualUnread.ts'
+export { applyManualMarks, clearThreadUnread, dismissAllAttention, markThreadUnread, toggleThreadRead } from './manualUnread.ts'
 
 /** Open the next thread needing attention (blocked, then failed, then finished-unseen), wrapping around. True when one opened. */
 export function goToNextAttention(): boolean {

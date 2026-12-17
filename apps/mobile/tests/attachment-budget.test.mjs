@@ -76,7 +76,7 @@ test("mobile tiles load thumbnails first and fall back to the original", () => {
   }
   // Opening an image still loads the original, with the thumbnail behind it.
   const bubble = read("../src/features/UserMessageBubble.tsx");
-  assert.match(bubble, /<Lightbox\n\s+source=\{imageSource\(/);
+  assert.match(bubble, /<Lightbox\r?\n\s+source=\{imageSource\(/);
   assert.match(bubble, /thumbnailSource=\{thumbnailSource\(/);
 });
 
