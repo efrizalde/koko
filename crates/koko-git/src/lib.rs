@@ -11,6 +11,9 @@
 
 pub mod generated;
 mod legacy_encoding;
+
+/// Legacy text decoding shared by diffs and the file pane (#167).
+pub use legacy_encoding::{decode_text, detected_encoding, encode_text};
 pub mod seed;
 
 use koko_protocol::process::{NoWindow, SpawnError};

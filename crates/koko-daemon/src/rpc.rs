@@ -1987,17 +1987,30 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: FilesReadParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::read_file(std::path::Path::new(&project.path), &p.path, p.max_bytes, p.if_version.as_deref())
-                .await
-                .map_err(bad)?)
+            ok(crate::files::read_file_as(
+                std::path::Path::new(&project.path),
+                &p.path,
+                p.max_bytes,
+                p.if_version.as_deref(),
+                p.encoding.as_deref(),
+            )
+            .await
+            .map_err(bad)?)
         }
         FilesWrite::NAME => {
             let p: FilesWriteParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::write_file(std::path::Path::new(&project.path), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_file_as(
+                std::path::Path::new(&project.path),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         _ => {
             *slot = Some(params);
@@ -2029,13 +2042,14 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: ThreadFileReadParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
             let outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
-            ok(crate::files::read_thread_file(
+            ok(crate::files::read_thread_file_as(
                 &state.file_indexes,
                 std::path::Path::new(&thread.cwd),
                 &p.path,
                 p.max_bytes,
                 p.if_version.as_deref(),
                 &outside,
+                p.encoding.as_deref(),
             )
             .await
             .map_err(bad)?)
@@ -2054,9 +2068,16 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ThreadFileWrite::NAME => {
             let p: ThreadFileWriteParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(crate::files::write_thread_file(std::path::Path::new(&thread.cwd), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_thread_file_as(
+                std::path::Path::new(&thread.cwd),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         ThreadFilesResolve::NAME => {
             let p: ThreadFilesResolveParams = parse(params)?;
