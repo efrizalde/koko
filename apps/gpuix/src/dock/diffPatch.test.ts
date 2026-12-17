@@ -1,7 +1,7 @@
 // Display-option patch work: whitespace-only hunks fold away, find counts
 // content lines only, and split rows pair removals with additions.
 import { expect, test } from 'bun:test'
-import { findInPatch, hideWhitespaceOnly, patchCopyVerdict, splitRows } from './diffPatch.ts'
+import { diffViewport, findInPatch, hideWhitespaceOnly, patchCopyVerdict, splitRows } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -79,4 +79,11 @@ test('copy-as-patch refuses truncated and binary diffs, never copies in part', (
   expect(binary.ok).toBe(false)
   if (!binary.ok) expect(binary.reason).toContain('logo.png')
   expect(patchCopyVerdict({ patch: '', files: [] }).ok).toBe(false)
+})
+
+test('diff viewport counts context and leaves long lines horizontally scrollable', () => {
+  expect(diffViewport(' context\n'.repeat(200)).bounded).toBe(false)
+  expect(diffViewport(' context\n'.repeat(200) + '+edit').bounded).toBe(true)
+  expect(diffViewport('+' + 'x'.repeat(500))).toEqual({ bounded: false, columns: 500 })
+  expect(diffViewport('@@ -1 +1 @@\n-abc\n+\t界').columns).toBe(6)
 })
