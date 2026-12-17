@@ -149,18 +149,23 @@ test("an earlier separate message stays muted work; the final message is the ans
   )
 })
 
-test("a Claude continuation after a provisional result stays in the parent turn and becomes its answer", () => {
+
+test("a late subagent report opens its own response segment after the settled turn", () => {
   const finalText = "Both subagents are back — this is the final answer."
   const events = JSON.parse(readFileSync(new URL("../../../fixtures/transcript/claude-background-continuation.json", import.meta.url), "utf8"))
   let state = emptyThreadState()
   for (const event of events) state = applyEvent(state, event)
   const groups = groupTurns(state.blocks)
 
-  assert.equal(groups.length, 1)
-  assert.equal(groups[0]?.answer?.text, finalText)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].answer?.text, "Holding for the last agent.")
+  assert.equal(groups[0].end.durationMs, 85000)
+  assert.equal(groups[1].continuation, true)
+  assert.equal(groups[1].running, true)
+  assert.equal(groups[1].startedAt, "2026-09-04T16:18:18Z", "elapsed counts from the report, not the prompt")
   assert.deepEqual(
-    groups[0]?.work.filter((block) => block.kind === "assistant").map((block) => block.text),
-    ["Holding for the last agent."],
+    groups[1].work.filter((block) => block.kind === "assistant").map((block) => block.text),
+    [finalText],
   )
 })
 
@@ -434,9 +439,9 @@ test("async questions stay answerable through completion and reload without bloc
   assert.deepEqual(loaded.pendingQuestions, [request])
   const answered = applyEvent(state, { seq: 5, turn_id: T, at: AT, kind: "async_questions_answered", request_id: request.id, answers: ["Keep current", "Use scratch data"], message_id: "answer", message: { parts: [{ type: "text", text: "Keep current. Use scratch data." }] } })
   assert.deepEqual(answered.pendingQuestions, [])
-  const [group] = groupTurns(answered.blocks)
-  assert.equal(group.user.id, "u1", "an answer must not replace the original prompt")
-  assert.equal(group.work.filter(block => block.kind === "user").length, 1)
+  const groups = groupTurns(answered.blocks)
+  assert.equal(groups[0].user.id, "u1", "an answer must not replace the original prompt")
+  assert.equal(groups[1].user.id, "answer", "the answer opens the segment it resumes")
 })
 
 test("an idle async answer has one user bubble when its turn and receipt arrive", () => {
@@ -529,7 +534,8 @@ test("turn grouping updates late events, follows ordering, and drops rewound tur
 })
 
 // Regression probe: daemon has already settled a background-process turn.
-test("background process follow-up tools and final answer stay with the parent turn", () => {
+
+test("background follow-up tools and final answer open their own segment", () => {
   const state = fold([
     start,
     { kind: "assistant_message_completed", message_id: "waiting", text: "Waiting for the task.", thinking: null, origin: ROOT },
@@ -539,18 +545,23 @@ test("background process follow-up tools and final answer stay with the parent t
     { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up-answer", text: "Final result.", thinking: null, origin: ROOT },
   ])
   const groups = groupTurns(state.blocks)
-  assert.equal(groups.length, 1, "continuation must not create an anonymous Worked group")
-  assert.equal(groups[0].answer?.text, "Final result.")
+  assert.equal(groups.length, 2, "the late report is its own response, not folded into the settled one")
+  assert.equal(groups[0].answer?.text, "Waiting for the task.")
+  assert.equal(groups[1].continuation, true)
+  assert.deepEqual(groups[1].work.map((block) => block.kind), ["tool", "assistant"])
 })
 
-test("background process final answer replaces the provisional waiting answer", () => {
+
+test("a report during a working turn stays inside that turn", () => {
   const state = fold([
     start,
     { kind: "assistant_message_completed", message_id: "waiting", text: "Waiting for the task.", thinking: null, origin: ROOT },
-    { ...done, terminal_message_id: "waiting" },
     { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up-answer", text: "Final result.", thinking: null, origin: ROOT },
+    { ...done, terminal_message_id: "follow-up-answer" },
   ])
-  assert.equal(groupTurns(state.blocks)[0].answer?.text, "Final result.")
+  const groups = groupTurns(state.blocks)
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].answer?.text, "Final result.")
 })
 
 test("a runtime task start explicitly reactivates a reusable completed agent", () => {
@@ -572,51 +583,55 @@ test("a runtime task start explicitly reactivates a reusable completed agent", (
 })
 
 
-test("native resumption removes the provisional answer until the scoped continuation settles", () => {
+
+test("native resumption keeps the settled segment and opens its own", () => {
   const events = JSON.parse(readFileSync(new URL("../../../fixtures/transcript/claude-process-resumed.json", import.meta.url), "utf8"))
   let state = emptyThreadState()
   for (const event of events) {
     state = applyEvent(state, event)
     if (event.kind === "turn_resumed") {
-      const [group] = groupTurns(state.blocks)
-      assert.equal(group.running, true)
-      assert.equal(group.answer, null)
-      assert.equal(group.end, null)
+      const groups = groupTurns(state.blocks)
+      assert.equal(groups.length, 2, "the report opens its segment at once")
+      assert.equal(groups[0].running, false)
+      assert.equal(groups[0].end.durationMs, 1000, "the settled fold keeps its own elapsed time")
+      assert.equal(groups[1].running, true)
+      assert.equal(groups[1].startedAt, event.at, "the new segment counts from the report")
+      assert.equal(groups[1].answer, null)
+      assert.equal(groups[1].end, null)
     }
   }
-  const [group, ...extra] = groupTurns(state.blocks)
-  assert.equal(extra.length, 0)
-  assert.equal(group.running, false)
-  assert.equal(group.answer.text, "All four replay arms completed. **The results are ready.**")
-  assert.equal(group.end.usage.input_tokens, 3)
-  assert.equal(state.blocks.filter((block) => block.kind === "turn_end").length, 1)
-  assert.equal(group.work.filter((block) => block.kind === "tool").length, 1)
+  const groups = groupTurns(state.blocks)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[1].running, false)
+  assert.equal(groups[1].answer.text, "All four replay arms completed. **The results are ready.**")
+  assert.equal(groups[1].end.usage.input_tokens, 3)
+  assert.equal(groups[1].end.durationMs, 25000, "the late segment's fold excludes the idle wait")
+  assert.equal(state.blocks.filter((block) => block.kind === "turn_end").length, 2)
+  assert.equal(groups[1].work.filter((block) => block.kind === "tool").length, 1)
   assert.equal(state.blocks.filter((block) => block.kind === "user").length, 1)
   const resumed = applyEvent(state, { ...events[5], seq: 13 })
   const failed = applyEvent(resumed, { ...events[5], seq: 14, kind: "turn_failed", error: "Provider disconnected" })
-  assert.equal(groupTurns(failed.blocks)[0].end.error, "Provider disconnected")
-  assert.equal(failed.blocks.filter((block) => block.kind === "turn_end").length, 1)
+  const failedGroups = groupTurns(failed.blocks)
+  assert.equal(failedGroups.at(-1).end.error, "Provider disconnected")
+  assert.equal(failed.blocks.filter((block) => block.kind === "turn_end").length, 3)
 })
 
 
-test("mobile live projection removes a provisional summary when Claude resumes", async () => {
+test("mobile live projection keeps each segment summary when Claude resumes", async () => {
   const mobile = await import("../../../apps/mobile/src/state/transcript.ts")
   const events = JSON.parse(readFileSync(new URL("../../../fixtures/transcript/claude-process-resumed.json", import.meta.url), "utf8"))
   let state = mobile.emptyThreadState()
   for (const event of events) {
     state = mobile.applyEvent(state, event)
-    if (event.kind === "turn_resumed") assert.equal(state.blocks.some((entry) => entry.kind === "turn_end"), false)
+    if (event.kind === "turn_resumed") assert.equal(state.blocks.filter((entry) => entry.kind === "turn_end").length, 1)
   }
   const summaries = state.blocks.filter((entry) => entry.kind === "turn_end")
-  assert.equal(summaries.length, 1)
-  assert.equal(summaries[0].terminalMessageId, events.at(-1).terminal_message_id)
+  assert.equal(summaries.length, 2)
+  assert.equal(summaries.at(-1).terminalMessageId, events.at(-1).terminal_message_id)
   assert.equal(state.blocks.filter((entry) => entry.kind === "user").length, 1)
   assert.equal(state.blocks.filter((entry) => entry.kind === "tool").length, 1)
 })
 
-
-// The same captures and row signatures as `rotation_fixtures_project_to_the_shared_signatures`
-// in crates/koko-store/src/projection.rs.
 test("rotation fixtures fold to the signatures the reload projector produces", async () => {
   const fixture = (name) => JSON.parse(readFileSync(new URL(`../../../fixtures/transcript/${name}.json`, import.meta.url), "utf8"))
   const expected = fixture("coordinator-rotation.expected")
@@ -1255,18 +1270,20 @@ test("tail merge guards keep root tools, explicit terminal ids, and post-turn co
     ["Interim note."],
   );
 
-  // 3. An unscoped post-turn continuation (seq > end.seq) replaces the pre-turn provisional answer.
+  // 3. An unscoped post-turn continuation (seq > end.seq) is its own segment;
+  // the settled segment keeps its provisional answer.
   const postTurn = fold([
     start,
     { kind: "assistant_text_delta", message_id: "waiting", delta: "Waiting for task.", origin: ROOT },
     { ...done, terminal_message_id: null },
     { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up", text: "Final result.", thinking: null, origin: ROOT },
   ]);
-  const [postGroup] = groupTurns(postTurn.blocks);
-  assert.equal(postGroup.answer?.text, "Final result.");
+  const postGroups = groupTurns(postTurn.blocks);
+  assert.equal(postGroups.length, 2);
+  assert.equal(postGroups[0].answer?.text, "Waiting for task.");
   assert.deepEqual(
-    postGroup.work.filter((b) => b.kind === "assistant").map((b) => b.text),
-    ["Waiting for task."],
+    postGroups[1].work.filter((b) => b.kind === "assistant").map((b) => b.text),
+    ["Final result."],
   );
 });
 
