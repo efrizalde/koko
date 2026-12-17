@@ -8,6 +8,7 @@ import { alpha, tinted } from '../transcript/kit.tsx'
 import { RichHistory, textEdit } from '../notes/rich-text.ts'
 import { CHIP_ICON_SIZE, CHIP_PAD, editTokenText, snapToChips, tokenDisplayOffset, tokenSourceOffset, tokenText, type TokenReference, type TokenText } from './token-text.ts'
 import { writeClipboardText, writeClipboardTextSync } from '../platform/os.ts'
+import { pasteInk } from './token-icons.ts'
 import { chordKeys } from '../native/local-build.ts'
 
 export interface TokenTextareaHandle {
@@ -40,6 +41,7 @@ const EDITOR_KEYS = chordKeys(['mod+c', 'mod+x', 'mod+z', 'ctrl+y', 'backspace',
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
   const t = useTheme()
   const accent = t.v('--color-accent-blue')
+  const pasteColor = pasteInk(t)
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
   // Memoized: a new projection object on every render would also rebuild `decorations` below, which the decorated input
@@ -163,9 +165,12 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
     return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
-      return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style: { color: accent, fontWeight: 500 }, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
+      const style = /^@pasted\d+$/.test(span.token)
+        ? { color: pasteColor, fontWeight: 500, backgroundColor: alpha(pasteColor, 0.14), borderRadius: 4, backgroundOutsetX: 3 }
+        : { color: accent, fontWeight: 500 }
+      return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
     }), ...washMarks]
-  }, [projection, references, wash, accent])
+  }, [projection, references, wash, accent, pasteColor])
   return <DecoratedTextarea {...props} value={projection.text}
     ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
     decorations={decorations}

@@ -211,7 +211,7 @@ import {
   uploadAgain,
   useComposer,
 } from './composer/store.ts'
-import { alreadyAttachedText, attachmentView, contentHash, newFiles } from './composer/attached.ts'
+import { alreadyAttachedText, attachmentView, contentHash, newFiles, removalEdit } from './composer/attached.ts'
 import { folderReferenceAllowed, partitionDropPaths, remoteFolderExplanation } from './composer/folderDrop.ts'
 import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
@@ -1917,7 +1917,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const pasteInline = () => {
     const notice = pasteNotice
     if (!notice) return
-    cancelledPastes.current.add(notice.hash)
+    if (pendingHashes.current.has(notice.hash)) cancelledPastes.current.add(notice.hash)
     setAttachments((list) => list.filter((a) => a.hash !== notice.hash))
     setPasteNotice(null)
     setText((current) => restorePastedText(current, notice.paste, notice.edit))
@@ -2029,7 +2029,9 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const tokenReferences = useMemo(
     () => (completion.tokens.length === 0 && attachmentRefs.length === 0
       ? NO_TOKEN_REFS
-      : [...completion.tokens, ...attachmentRefs.map(r => ({ token: r.token, label: r.token.slice(1), icon: tokenIcon('attachment', r.token) }))]),
+      : [...completion.tokens, ...attachmentRefs.map(({ token }) => token.startsWith('@pasted')
+          ? { token, label: token }
+          : { token, label: token.slice(1), icon: tokenIcon('attachment', token) })]),
     [completion.tokens, attachmentRefs],
   )
   /** A click on a text attachment's chip (`@pasted1`, `@file1`) opens the full-text preview dialog. */
@@ -2090,9 +2092,12 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       onRemove={(id) => setQuotes((list) => list.filter((quote) => quote.id !== id))}
     />
   ), [quotes, pane.id])
+  const pasted = pasteNotice && attachments.find(a => a.hash === pasteNotice.hash && !a.stale && !moving.has(a.id))
+  const showPaste = pasteNotice && (pasted || pendingHashes.current.has(pasteNotice.hash))
   const attachmentTray = useMemo(() => (
     <Attachments
       items={attachments}
+      noticeId={pasted?.id}
       uploading={uploading}
       moving={moving}
       onRemove={(a) => setAttachments((list) => list.filter((item) => item.id !== a.id))}
@@ -2102,7 +2107,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       textPreviewId={textPreviewId}
       onTextPreviewId={setTextPreviewId}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, pasted?.id])
 
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
@@ -2196,11 +2201,6 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           <Label color={t.textTertiary} size={12} lineHeight={16}>{`Attachments ${budgetLabel(budgetUsage(attachments))}`}</Label>
         </div>
       )}
-      <PanelPresence show={!!pasteNotice}>
-        <PanelEnter>
-          {pasteNotice && <PasteNotice paste={pasteNotice.paste} name={pasteNotice.name} onInline={pasteInline} onKeep={() => { setPasteNotice(null); focusEditor() }} />}
-        </PanelEnter>
-      </PanelPresence>
       <div
         ref={(el) => {
           card.current = el
@@ -2231,6 +2231,18 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
         <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           {quoteChips}
+          {showPaste && <PasteNotice paste={pasteNotice.paste} name={pasteNotice.name} token={pasteNotice.edit.token}
+            onPreview={pasted ? () => setTextPreviewId(pasted.id) : undefined}
+            onInline={pasteInline}
+            onKeep={() => { setPasteNotice(null); focusEditor() }}
+            onRemove={() => {
+              if (pendingHashes.current.has(pasteNotice.hash)) cancelledPastes.current.add(pasteNotice.hash)
+              setAttachments(list => list.filter(a => a.hash !== pasteNotice.hash))
+              const delta = removalEdit(textNow.current, pasteNotice.edit.token, null)
+              if (delta) edit(delta.start, delta.end, delta.replacement)
+              setPasteNotice(null)
+              focusEditor()
+            }} />}
           {attachmentTray}
           <div style={{ position: 'relative', display: 'flex' }}>
             {/* GPUIX paints its own placeholder in a fixed grey; this one is the kit's muted × 40%. */}
@@ -2777,7 +2789,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId }: { items: Attachment[]; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void }) {
+export function Attachments({ items, noticeId, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId }: { items: Attachment[]; noticeId?: string; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void }) {
   const t = useTheme()
   const g = useGlass()
   const renderer = useGpuixRequired()
@@ -2814,9 +2826,9 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
   const elevated = t.v('--color-background-elevated-secondary')
   // Only the ✕ removal leaves with an exit; sending clears the tray at once.
   const removed = useRef(new Set<string>())
-  const [entries, gone] = useLeavingList(items, (id) => removed.current.delete(id))
+  const [entries, gone] = useLeavingList(noticeId ? items.filter(a => a.id !== noticeId) : items, (id) => removed.current.delete(id))
   const remove = (a: Attachment) => { removed.current.add(a.id); onRemove(a) }
-  if (!entries.length && uploading <= 0) return null
+  if (!entries.length && uploading <= 0 && !textPreview) return null
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 6, marginLeft: -6, marginRight: -6, marginTop: -4, marginBottom: 8 }}>
       {entries.map(({ item: a, leaving }) => (

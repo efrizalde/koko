@@ -17,7 +17,7 @@ import { createComposerThreadReference } from '../../../../packages/koko-client/
 import { parseKokoMention } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
-import { tokenIcon } from '../composer/token-icons.ts'
+import { pasteInk, tokenIcon } from '../composer/token-icons.ts'
 import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { openNote } from '../notes/store.ts'
@@ -29,6 +29,7 @@ import { goPage, openThread } from '../nav/history.ts'
 import { usePaneAccess } from '../state.ts'
 import { openTask } from '../tasks/store.ts'
 import { FONT_UI } from '../theme.ts'
+import { alpha } from './kit.tsx'
 import { truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { TEXT } from './kit.tsx'
 import { openSkillPage, useResolvedSkill } from '../skills/threadSkills.ts'
@@ -43,6 +44,14 @@ function openReview(url: string, event?: Press) {
 
 type AttachmentPreview = { assetId: string; name: string; size: number }
 type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; attachment?: AttachmentPreview }
+export function inlinePasteIds(segments: readonly Segment[] | null) {
+  const ids = new Set<string>()
+  for (const segment of segments ?? []) {
+    if ('token' in segment && segment.attachment && segment.token.startsWith('@pasted')) ids.add(segment.attachment.assetId)
+  }
+  return ids
+}
+
 const WORD_LIMIT = 400
 /** The sentence as text and token segments, as `UserBubble` builds it; null when there is no token to draw. */
 export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
@@ -122,6 +131,15 @@ function Token({ segment, threadId, onOpenAttachment }: { segment: Extract<Segme
   if (segment.skill) return <SkillToken segment={segment} target={segment.skill} threadId={threadId} />
   const [, first = '', rest = ''] = /^(\S*)([\s\S]*)$/.exec(segment.label) ?? []
   const open = segment.open ?? (segment.attachment && onOpenAttachment ? () => onOpenAttachment(segment.attachment!) : undefined)
+  if (segment.attachment && segment.token.startsWith('@pasted') && open) {
+    const ink = pasteInk(t)
+    return <div testId="inline-token-attachment" role="button" tabIndex={0} aria-label={`Preview ${segment.attachment.name}`}
+      onClick={open} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') open() }}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      style={{ display: 'flex', alignItems: 'center', paddingLeft: 5, paddingRight: 5, borderRadius: 5, backgroundColor: alpha(ink, hover ? 0.24 : 0.14), cursor: 'pointer' }}>
+      <Word text={segment.token} color={ink} weight={500} />
+    </div>
+  }
   const color = hover && open ? t.link : accent
   return <>
     <div role={open ? 'link' : undefined} aria-label={segment.attachment ? `Preview ${segment.attachment.name}` : undefined} testId={`inline-token-${segment.kind}`} onClick={open} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
