@@ -804,10 +804,14 @@ highlight, frost classes, readability floors), not a blur filter.
   branches: contrast forces Solid scope, real card borders, and
   stronger problem edges. Chrome text is non-selectable; document
   bodies opt into selection.
-- **File editor.** Save state reads at a glance and stays quiet: the
-  tab carries the unsaved dot, the file header says "Unsaved" or
-  "Saving…" in tertiary text, and a completed save simply clears
-  both — no success toast, no "Saved" banner. Optional autosave
+- **File editor.** Save state reads at a glance and stays quiet, in
+  the one slot that already carries it: the tab's close slot holds
+  the unsaved dot, a spinner while a save or an explicit reload is
+  in flight (closing waits), and a brief check once a save lands
+  (the slot stays clickable) before it clears — no extra badge, no
+  success toast, no "Saved" banner. The file header still says
+  "Unsaved" or "Saving…" in tertiary text; the silent 2 s disk
+  check never spins the tab. Optional autosave
   (off by default, per device) writes after typing pauses for the
   chosen delay; it never overwrites a file that changed on disk
   (the conflict bar's Overwrite / Reload decides first; Reload

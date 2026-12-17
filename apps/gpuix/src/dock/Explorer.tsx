@@ -4,7 +4,7 @@ import { SvgFilePreview, TablePreview } from './FilePreview.tsx'
 import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
@@ -345,6 +345,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const [preview, setPreview] = useState(() => !!kind)
   useEffect(() => { setPreview(!!previewKind(path)) }, [path])
   const [reload, setReload] = useState(0)
+  // An explicit reload reads the file again: the tab's close slot spins until the read lands.
+  const reloadFile = useCallback(() => { if (key) noteFileReloading(key, true); setReload((n) => n + 1) }, [key])
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
   const buffer = useBufferState(key)
   // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
@@ -378,7 +380,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       // dirty edits behind the gone notice, and say so instead of showing the old commit's text.
       if (problemOf(e)?.kind === 'not_found') { forgetRead(owner, path); noteGone(key); if (!getBuffer(key)?.dirty) setFile(null) }
       setError(asError(e))
-    })
+    }).finally(() => { if (key) noteFileReloading(key, false) })
     return () => { current = false }
   }, [owner, root, key, path, reload])
   // Changes on disk (an agent edited the file, or the checkout moved, #591): a cheap version check
@@ -491,12 +493,12 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout; reload to discard them.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
       {confirmReload
         ? <><Button size="sm" testId="file-conflict-reload-cancel" onClick={() => setConfirmReload(false)}>Keep editing</Button>
-          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); setReload((n) => n + 1) } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
+          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); reloadFile() } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
         : <>{!buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
           <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => setConfirmReload(true)}>Reload</Button></>}
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
-    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
+    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
