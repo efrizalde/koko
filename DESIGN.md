@@ -496,7 +496,12 @@ states are one quiet line plus at most one action. Status words,
 problem wording, and turn footers are shared between platforms through
 `packages/koko-client`, so the same event reads identically on desktop
 and phone. Numbers and durations use tabular figures; times are
-relative in lists, absolute in detail.
+relative in lists, absolute in detail. A brief connection drop keeps
+the current surface and its last lists through the reconnect grace:
+settling shows nothing, reconnecting one quiet line in place, and only
+an offline or final state replaces the surface with the problem.
+Actions that need the machine still read the raw connection, so the
+grace calms the display without promising a send will land.
 
 ## Components
 
