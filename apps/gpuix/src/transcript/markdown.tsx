@@ -788,7 +788,7 @@ function useChatLinkHandler() {
           {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
         </div>}
         <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} onMouseDown={onMouseDown} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} onMouseDown={onMouseDown} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} wiki={rendered} threadId={threadId} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
         </virtual-list>
       </Dialog>}
     </>
@@ -1090,13 +1090,20 @@ export function resolveCrossBlockFootnotes(text: string, definedLabels: Readonly
 /**
  * Drop-in for `<markdown>` (and, with `document`, a worker-parsed `DocumentMarkdown`) that also draws `diff` / `patch`,
  * `mermaid`, `svg`, `suggestion`, `<details>` blocks, tables, alerts, and typeset math (#75) across every Markdown surface.
+ * With `wiki`, `[[target]]` links also resolve against known notes, tasks, and workspace files (#55), as in the
+ * transcript; file previews opt in, other surfaces (PR bodies, release notes) keep the literal text.
  */
-export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, skipRepair = false, skipAlerts = false, threadId, ...props }: MarkdownProps & { document?: boolean; definitions?: string; skipRepair?: boolean; skipAlerts?: boolean; threadId?: string | null }) {
+export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, skipRepair = false, skipAlerts = false, wiki = false, threadId, ...props }: MarkdownProps & { document?: boolean; definitions?: string; skipRepair?: boolean; skipAlerts?: boolean; wiki?: boolean; threadId?: string | null }) {
   const defaultLinkClick = useCallback((e: LinkEvent) => {
     if (e.value) void openMarkdownHref(e.value, { threadId, browser: browserClick(e) })
   }, [threadId])
   const hostProps = props.onLinkClick ? props : { ...props, onLinkClick: defaultLinkClick }
-  const source = useMemo(() => (skipRepair ? (props.source ?? '') : linkifyBareUrls(repairTablesMemo(props.source ?? ''))), [props.source, skipRepair])
+  const wikiResolve = useWikiResolver(wiki ? (props.source ?? '') : '', threadId ?? null)
+  const source = useMemo(() => {
+    const repaired = skipRepair ? (props.source ?? '') : repairTablesMemo(props.source ?? '')
+    const linked = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+    return skipRepair ? linked : linkifyBareUrls(linked)
+  }, [props.source, skipRepair, wikiResolve])
   const mathOn = useMathEnabled()
   const blocks = useMemo((): FencedBlock[] | null => {
     const special = splitSpecialBlocks(source)
