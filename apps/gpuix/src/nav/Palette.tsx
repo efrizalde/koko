@@ -92,6 +92,7 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, SHORTCUT, shortcutCaps } from '../platform/keys.ts'
 import { getNav, setNav, useNav } from './store.ts'
 import { openCurrentSessions } from './sessionSource.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Item {
   id: string
@@ -273,7 +274,7 @@ function PaletteDialog() {
         meta: spaces.length >= 2 && (index < 8 || (index === spaces.length - 1 && spaces.length > 8)) ? kbd([SHORTCUT.space, index === spaces.length - 1 && spaces.length > 8 ? '9' : String(index + 1)]) : undefined,
         run: () => { switchSpace(space.id, 'pointer') },
       }]),
-      ...(current ? [{ id: 'space-rename', label: SPACE_COPY.paletteRename, keywords: 'rename edit space name color icon', group: 'Suggested' as const, icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: current.id, mode: 'edit', still: true }) }] : []),
+      ...(current ? [{ id: 'space-rename', label: SPACE_COPY.paletteRename, keywords: 'rename edit space name color icon', group: 'Suggested' as const, icon: <Icon source={A.renameSpace} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: current.id, mode: 'edit', still: true }) }] : []),
       { id: 'space-new', label: SPACE_COPY.paletteNew, keywords: 'new space create group projects', group: 'Suggested', icon: <Icon source={N.plus} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: 'plus', mode: 'create', still: true }) },
     ]
     const actions: Item[] = [
@@ -303,13 +304,13 @@ function PaletteDialog() {
         : []),
       // Runs after the palette closes, so the pane closes while the tabs are on screen.
       ...(inSplit && page === 'home' && !settingsOpen
-        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={N.x} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'W']), run: () => void closeFocusedPane() }]
+        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'W']), run: () => void closeFocusedPane() }]
         : []),
       ...(settingsOpen || canMoveNavHistory(history, -1, isNavEntryValid)
         ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.back)), run: () => void goBack() }]
         : []),
       ...(page === 'home' && switcherList().entries.length > 1
-        ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={N.clock} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
+        ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={A.recentThread} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
         : []),
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
         ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
@@ -325,17 +326,17 @@ function PaletteDialog() {
           }]
         : []),
       ...(selectedId && canMark && page === 'home'
-        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
+        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
         : []),
       ...(page === 'home'
-        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
+        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={A.nextAttention} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
         : []),
       ...(page === 'home' || page === 'pulls'
-        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={ICONS.copy} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
+        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={A.copySurface} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
         : []),
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable
-        ? [{ id: 'project-rename', label: PROJECT_RENAME_COPY.palette, keywords: `rename project name ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, run: () => renameProjectInline(renamable.id) }]
+        ? [{ id: 'project-rename', label: PROJECT_RENAME_COPY.palette, keywords: `rename project name ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={A.rename} size={15} color={muted(t, 1)} />, run: () => renameProjectInline(renamable.id) }]
         : []),
       ...(selectedId || secretProjectId
         ? [{ id: 'secret-add', label: 'Add a secret to this workspace', keywords: 'add secret api key token password credential env store private', group: 'Suggested' as const, icon: <Icon source={G.key} size={15} color={muted(t, 1)} />, run: () => showDialog(selectedId ? { kind: 'secret', threadId: selectedId } : { kind: 'secret', projectId: secretProjectId! }) }]
@@ -395,7 +396,7 @@ function PaletteDialog() {
         run: () => openThread(thread.id, (thread as { machineId?: string }).machineId),
       }))
     const taskItems: Item[] = [
-      { id: 'task-new', label: 'New task', keywords: 'new task create todo add', group: 'Tasks', icon: <Icon source={N.plus} size={15} color={muted(t, 1)} />, run: () => { goPage('tasks'); quickAdd() } },
+      { id: 'task-new', label: 'New task', keywords: 'new task create todo add', group: 'Tasks', icon: <Icon source={A.newTask} size={15} color={muted(t, 1)} />, run: () => { goPage('tasks'); quickAdd() } },
       { id: 'task-open', label: 'Open Tasks', keywords: 'tasks open list board todo', group: 'Tasks', icon: <Icon source={N.tasks} size={15} color={muted(t, 1)} />, run: () => goPage('tasks') },
       ...Object.values(taskMap)
         .filter((task) => inSpace(task.project_id, projects, spaceId))
@@ -440,8 +441,8 @@ function PaletteDialog() {
         run: () => newThread(p.id),
       }))
     const noteItems: Item[] = [
-      { id: 'note-new', label: 'New note', keywords: 'new note create write notes', group: 'Notes', icon: <Icon source={N.plus} size={15} color={muted(t, 1)} />, meta: page === 'notes' ? kbd(['⌘', 'N']) : undefined, run: () => void newNote() },
-      { id: 'note-capture', label: 'Capture note…', keywords: 'quick note capture jot write notes', group: 'Notes', icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'N']), run: openQuickNote },
+      { id: 'note-new', label: 'New note', keywords: 'new note create write notes', group: 'Notes', icon: <Icon source={A.newNote} size={15} color={muted(t, 1)} />, meta: page === 'notes' ? kbd(['⌘', 'N']) : undefined, run: () => void newNote() },
+      { id: 'note-capture', label: 'Capture note…', keywords: 'quick note capture jot write notes', group: 'Notes', icon: <Icon source={A.captureNote} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'N']), run: openQuickNote },
       { id: 'note-open', label: 'Open Notes', keywords: 'notes open list pages', group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => goPage('notes') },
       ...notes.filter((n) => !n.deleted_at && inSpace(n.project_id, projects, spaceId)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50).map((note): Item => ({ id: `note:${note.id}`, label: note.title || 'Untitled', keywords: `${note.title} ${note.preview}`, group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => openNote(note.id) })),
     ]

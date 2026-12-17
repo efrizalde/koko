@@ -47,6 +47,7 @@ import { Utf8ToUtf32 } from './utf8.ts'
 import { fitTerminal, PANE_BOTTOM, PANE_X, XTERM_X, XTERM_Y } from './fit.ts'
 import { blend, indexedColor, parseCss, terminalColors, terminalPalette, type TerminalPalette } from './palette.ts'
 import { drawnUnderline, resolveUnderlineColor, underlineRects } from './underline.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 // xterm.js on the desktop: JetBrains Mono 12px, line height 1.35. Its cell is 7 x 21.5 CSS px
 // at 2x (device width floor(7.2 * 2) = 14, height floor(32 * 1.35) = 43). The font is sized so a
@@ -150,16 +151,16 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
       <Tabs testId="terminal-tabs" size="sm" minWidth={0} underlineGap={6}
         items={tabs.map((tab, index): TabsItem => { const kind = kinds.current.get(tab.id) ?? 'shell'; return { key: tab.id, label: label(tab, index), testId: `terminal-tab-${tab.id}`, closeTestId: `terminal-tab-close-${tab.id}`, ...(kind === 'shell' ? { icon: DOCK_ICONS.terminal } : { mark: kind }) } })}
         active={current?.id ?? null} onSelect={select} onClose={(id) => void close(id)}
-        trailing={<SidebarIconButton icon={N.plus} size="sm" label="New terminal" tooltip="New terminal" tooltipSide="bottom" testId="terminal-new" onClick={() => { if (!busy) void create() }} />} />
+        trailing={<SidebarIconButton icon={A.newTerminal} size="sm" label="New terminal" tooltip="New terminal" tooltipSide="bottom" testId="terminal-new" onClick={() => { if (!busy) void create() }} />} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={N.clock} size="sm" label="Command history" tooltip="Command history" tooltipSide="bottom" testId="terminal-history" onClick={() => { if (current) setHistorySignal(v => v + 1) }} /></div>
+        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={A.commandHistory} size="sm" label="Command history" tooltip="Command history" tooltipSide="bottom" testId="terminal-history" onClick={() => { if (current) setHistorySignal(v => v + 1) }} /></div>
         <Menu align="end" testId="terminal-cli" width={208} trigger={() => <SidebarIconButton icon={DOCK_ICONS.terminal} size="sm" label="Open an agent CLI" tooltip="Open an agent CLI" tooltipSide="bottom" />}>
           <MenuLabel>Open in a new tab</MenuLabel>
           <MenuItem id="shell" icon={DOCK_ICONS.terminal} label="Shell" onSelect={() => void create()} />
           {providers.some(p => p.available && p.binary_path) && <><MenuSeparator /><MenuLabel>Agent CLIs in this environment</MenuLabel></>}
           {providers.filter(p => p.available && p.binary_path).map(p => <MenuItem key={p.kind} id={p.kind} iconNode={<ProviderMark kind={p.kind} size={14} />} label={p.display_name} onSelect={() => void create([p.binary_path!], p.kind)} />)}
         </Menu>
-        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={DOCK_ICONS.trash} size="sm" label="Close active terminal tab" tooltip="Close terminal" tooltipSide="bottom" testId={current ? `terminal-close-${current.id}` : undefined} onClick={() => { if (current) void close(current.id) }} /></div>
+        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={A.closeTerminal} size="sm" label="Close active terminal tab" tooltip="Close terminal" tooltipSide="bottom" testId={current ? `terminal-close-${current.id}` : undefined} onClick={() => { if (current) void close(current.id) }} /></div>
       </div>
     </div>
     <ErrorLine error={error} action="open the terminal" retry={() => void refresh()} />

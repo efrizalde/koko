@@ -34,6 +34,7 @@ import {
   useSchedules,
   useSchedulesFeed,
 } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function SchedulesPage({ width }: { width?: number }) {
   const t = useTheme()
@@ -137,16 +138,16 @@ export function SchedulesBar() {
             testId="schedule-more"
             align="end"
             trigger={() => (
-              <Tip label="More" side="bottom"><div style={{ display: 'flex' }}><IconButton testId="schedule-more-button" icon={ICONS.ellipsis} label="More" glyph={16} onClick={() => {}} /></div></Tip>
+              <Tip label="More" side="bottom"><div style={{ display: 'flex' }}><IconButton testId="schedule-more-button" icon={A.scheduleMore} label="More" glyph={16} onClick={() => {}} /></div></Tip>
             )}
           >
-            <MenuItem id="duplicate" testId="schedule-duplicate" icon={ICONS.copy} label="Duplicate" onSelect={() => void duplicateSchedule(schedule, listedProject(schedule.project_id, schedule.holder, projectCopies()))} />
-            {!schedule.repo && <MenuItem id="share" testId="schedule-share" icon={N.folder} label={`Share in ${REPO_SCHEDULES_FILE}`} onSelect={() => void shareSchedule(schedule)} />}
+            <MenuItem id="duplicate" testId="schedule-duplicate" icon={A.duplicateSchedule} label="Duplicate" onSelect={() => void duplicateSchedule(schedule, listedProject(schedule.project_id, schedule.holder, projectCopies()))} />
+            {!schedule.repo && <MenuItem id="share" testId="schedule-share" icon={A.shareInSchedules} label={`Share in ${REPO_SCHEDULES_FILE}`} onSelect={() => void shareSchedule(schedule)} />}
             {/* A shared schedule leaves when its entry leaves the file; once retired, its history can be deleted here. */}
             {(!schedule.repo || repoState === 'retired') && (
               <>
                 <MenuSeparator />
-                <MenuItem id="delete" testId="schedule-delete" icon={N.trash} label="Delete…" destructive onSelect={() => setSchedules({ deleting: listKey(schedule.holder, schedule.id) })} />
+                <MenuItem id="delete" testId="schedule-delete" icon={A.deleteSchedule} label="Delete…" destructive onSelect={() => setSchedules({ deleting: listKey(schedule.holder, schedule.id) })} />
               </>
             )}
           </Menu>

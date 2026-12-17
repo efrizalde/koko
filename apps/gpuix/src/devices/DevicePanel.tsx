@@ -20,6 +20,7 @@ import { parseSize } from '../transcript/images.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { deviceHub, devices, screenshot, startDevice, streamDevice, type Device, type Hub, type Input } from './hub.ts'
 import { getDock, subscribeDock } from '../dock/store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export const deviceIcon = glyph(SmartPhone01Icon)
 const row = { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 } as const
@@ -157,7 +158,7 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
     <div style={row}>
       <div style={column}><Label color={t.text} size={13} weight={600} truncate>{device.name}</Label><Label size={11} color={t.textSecondary} truncate>{new URL(hub.base).host}</Label></div>
       <Button size="sm" onClick={() => void attach()} disabled={!!capture.current}>Attach screenshot</Button>
-      <IconButton label="Disconnect" icon={N.x} onClick={disconnect} />
+      <IconButton label="Disconnect" icon={A.disconnectDevice} onClick={disconnect} />
     </div>
     <div testId="device-viewport" style={{ ...column, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}
       onMouseDown={e => { if (!e.button) point('begin', e) }} onMouseMove={e => point('move', e)} onMouseUp={e => point('end', e)} onMouseLeave={e => point('end', e)}>
