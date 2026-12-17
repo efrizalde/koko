@@ -1,7 +1,9 @@
 //! Sessions against a fake ACP agent that wedges: alive, prompt accepted, then
-//! silence (or heartbeat-style updates only). The idle-progress watchdog must fail
-//! the turn, cancel the prompt, and leave the session usable for the next message;
-//! steady progress, and the user's Off choice, must never be failed by it.
+//! silence (or heartbeat-style updates only), or alive at spawn but never reaching
+//! its ready state. The idle-progress watchdog must fail the turn, cancel the
+//! prompt, and leave the session usable for the next message; the startup bound
+//! must fail a stalled start; steady progress, and the user's Off choice, must
+//! never be failed by either.
 
 use std::path::Path;
 use std::time::Duration;
@@ -48,6 +50,7 @@ impl AcpFlavor for Wedge {
 /// - `silent`: never answers; reads until the cancel arrives, then returns.
 /// - `heartbeat`: sends usage and mode updates every 100ms, never progress.
 /// - `progress`: sends a message chunk every 100ms, then answers after ~1.2s.
+/// - `stall_initialize` / `stall_new`: alive, but that startup step never answers.
 const FAKE_WEDGE: &str = r##"#!/usr/bin/env python3
 import json, os, select, sys, time
 def send(msg):
@@ -64,10 +67,14 @@ prompts = 0
 while True:
     msg = read()
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
-    if method == "initialize":
+    if method == "initialize" and mode == "stall_initialize":
+        time.sleep(60)
+    elif method == "initialize":
         send({"id": mid, "result": {"protocolVersion": 1,
             "agentCapabilities": {"loadSession": False},
             "agentInfo": {"name": "wedge", "version": "1"}}})
+    elif method in ("session/new", "session/resume") and mode == "stall_new":
+        time.sleep(60)
     elif method in ("session/new", "session/resume"):
         send({"id": mid, "result": {"sessionId": "s1"}})
     elif method == "session/prompt":
@@ -101,9 +108,18 @@ while True:
 "##;
 
 async fn start(mode: &str) -> (tempfile::TempDir, SpawnedSession) {
+    let (root, spawned) = start_result(mode, None).await;
+    (root, spawned.unwrap())
+}
+
+async fn start_result(mode: &str, startup_ms: Option<&str>) -> (tempfile::TempDir, crate::Result<SpawnedSession>) {
     let root = tempfile::tempdir().unwrap();
     let binary = root.path().join("wedge");
     koko_protocol::process::write_executable(&binary, FAKE_WEDGE).unwrap();
+    let mut env: std::collections::HashMap<String, String> = [("FAKE_MODE".to_string(), mode.to_string())].into_iter().collect();
+    if let Some(ms) = startup_ms {
+        env.insert(super::turn::TEST_STARTUP_MS.to_string(), ms.to_string());
+    }
     let config = SessionConfig {
         cwd: root.path().into(),
         model: None,
@@ -115,7 +131,7 @@ async fn start(mode: &str) -> (tempfile::TempDir, SpawnedSession) {
         fork: false,
         rewind: None,
         binary: Some(binary),
-        env: [("FAKE_MODE".to_string(), mode.to_string())].into_iter().collect(),
+        env,
         compaction: Default::default(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
@@ -126,7 +142,7 @@ async fn start(mode: &str) -> (tempfile::TempDir, SpawnedSession) {
                 attempts += 1;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            result => break result.unwrap(),
+            result => break result,
         }
     };
     (root, spawned)
@@ -201,6 +217,26 @@ async fn turning_the_watchdog_off_applies_to_new_turns_only() {
     // The session still works for the next message.
     session.send_message("m2", &UserMessage::text("Again")).await.unwrap();
     let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the next turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_that_stalls_before_its_ready_state_fails_the_start() {
+    // Spawn-stall shape: the process is alive but `initialize` (then `session/new`)
+    // never answers, so the start must fail at the bound instead of hanging forever,
+    // and a fresh start against a healthy agent still works.
+    for (mode, step) in [("stall_initialize", "Initialize"), ("stall_new", "NewSession")] {
+        let started = std::time::Instant::now();
+        let (_root, spawned) = start_result(mode, Some("1000")).await;
+        let error = spawned.err().expect("a stalled start fails");
+        assert!(error.to_string().contains(step), "{mode}: {error}");
+        assert!(error.to_string().contains("no answer in 1 second"), "{mode}: {error}");
+        assert!(started.elapsed() < Duration::from_secs(20), "{mode} gave up at its bound, not the agent's pace");
+    }
+    let (_root, SpawnedSession { session, mut events }) = start("answer").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("a healthy start still works");
     assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
     session.close().await.unwrap();
 }
