@@ -74,6 +74,7 @@ mod pick_request;
 mod picker_refusals;
 mod pins;
 mod project_map;
+pub(crate) mod project_roots;
 pub(crate) mod provision;
 mod pull_links;
 mod queue_hold;
@@ -2639,6 +2640,8 @@ impl Orchestrator {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -3181,6 +3184,8 @@ impl Orchestrator {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -10906,6 +10911,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -11356,6 +11363,8 @@ mod tests {
                 kind: Default::default(),
                 members: Vec::new(),
                 worktree_copy: Vec::new(),
+                roots: Vec::new(),
+                roots_revision: 0,
                 worktree_seed: true,
                 instructions_offer_dismissed: false,
             };

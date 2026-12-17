@@ -95,6 +95,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features
                 },
@@ -538,6 +539,24 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ProjectsInstructionsCreateParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             ok(state.orchestrator.create_group_instructions(p.project_id)?)
+        }
+        ProjectsRootsPreview::NAME => {
+            let p: ProjectsRootsPreviewParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            // Previewing reads arbitrary folders on this machine, like `projects.browse`.
+            if ctx.principal.allowed_projects.is_some() {
+                return Err(RpcError::forbidden("project access restricted"));
+            }
+            ok(state.orchestrator.preview_project_roots(p).await?)
+        }
+        ProjectsRootsApply::NAME => {
+            let p: ProjectsRootsApplyParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            // Adding a folder widens what the project's agents may reach: never from a project-scoped device.
+            if ctx.principal.allowed_projects.is_some() {
+                return Err(RpcError::forbidden("project access restricted"));
+            }
+            ok(state.orchestrator.apply_project_roots(p).await?)
         }
         _ => {
             *slot = Some(params);

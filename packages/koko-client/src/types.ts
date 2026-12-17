@@ -350,8 +350,114 @@ export interface Project {
   repo?: RepoIdentity | null;
   /** A group's members' identities, sorted. */
   repos?: RepoIdentity[];
+  /**
+   * Additional folders anywhere on the daemon's machine, in display order (#997). The main folder (`path`) is never
+   * listed and stays the project's identity, icon and default working directory. Absent means none. Only
+   * `projects.roots.apply` changes it; a missing field is never a deletion. See `projectRoots`.
+   */
+  roots?: ProjectRoot[];
+  /** Bumped by every `projects.roots.apply`; absent means 0. Send it back as `expected_revision`. */
+  roots_revision?: number;
   created_at: DateTime;
   updated_at: DateTime;
+}
+
+export type ProjectRootId = string;
+/** What an agent may do in an additional folder. Plain folders start read-only. */
+export type RootAccess = "read_only" | "read_write";
+
+/** One additional folder of a project: a Git checkout or a plain folder, attached by logical membership (#997). */
+export interface ProjectRoot {
+  /** Stable and opaque; a folder removed and added again gets a fresh id. */
+  id: ProjectRootId;
+  /** Unique within the project ignoring case; presentation only. */
+  alias: string;
+  /** The canonical absolute folder the user selected (never widened to its Git top level). */
+  path: string;
+  is_git?: boolean;
+  /** The Git top level when `path` is a subfolder of a checkout. */
+  git_top_level?: string | null;
+  access?: RootAccess;
+  /** `ok` or `missing`. */
+  status: MemberStatus;
+}
+
+export type RootProblemKind =
+  | "not_absolute"
+  | "not_found"
+  | "not_directory"
+  | "is_main"
+  | "inside_main"
+  | "contains_main"
+  | "duplicate"
+  | "overlaps"
+  | "too_many"
+  | "alias_taken"
+  | "alias_invalid"
+  | "unknown_root";
+
+/** Most additional folders a project may have (64 roots with the main folder). */
+export const PROJECT_ROOTS_MAX = 63;
+
+export interface RootProblem {
+  kind: RootProblemKind;
+  /** A sentence the user can act on. */
+  message: string;
+  /** The selected folder this one conflicts with. */
+  conflict_path?: string | null;
+}
+
+export interface ProjectsRootsPreviewParams {
+  project_id: ProjectId;
+  /** Absolute directories on the daemon host, in the order picked. */
+  paths: string[];
+  /** The folders already in the editor's draft; absent means the saved folders. */
+  draft?: string[] | null;
+}
+
+export interface RootCandidate {
+  /** As sent. */
+  path: string;
+  canonical?: string | null;
+  /** Suggested alias, unique among the project's folders and this batch. */
+  alias: string;
+  is_git?: boolean;
+  git_top_level?: string | null;
+  branch?: string | null;
+  /** Suggested access: read and write for a Git checkout, read-only for a plain folder. */
+  access?: RootAccess;
+  existing_root_id?: ProjectRootId | null;
+  /** Why it cannot be added; absent when it can. */
+  problem?: RootProblem | null;
+}
+
+export interface ProjectsRootsPreviewResult {
+  /** One per sent path, same order. */
+  candidates: RootCandidate[];
+  revision: number;
+}
+
+export interface RootDraft {
+  /** A saved folder's id to keep it; absent for a new folder. */
+  id?: ProjectRootId | null;
+  path: string;
+  alias?: string | null;
+  access?: RootAccess;
+}
+
+/** The complete list; a saved folder left out is removed (files untouched). `CONFLICT` with `data.revision` when stale. */
+export interface ProjectsRootsApplyParams {
+  project_id: ProjectId;
+  expected_revision: number;
+  roots: RootDraft[];
+}
+
+/** One entry of a rejected `projects.roots.apply`'s `data.problems`. */
+export interface RootIssue {
+  /** Index into the sent `roots`. */
+  index: number;
+  root_id?: ProjectRootId | null;
+  problem: RootProblem;
 }
 
 export type ProjectKind = "single" | "group";
@@ -4611,6 +4717,8 @@ export const ACCOUNT_WAIT_CONTINUE_FEATURE = "account_wait.continue.v1";
 export const ACP_AGENTS_FEATURE = "acp.agents.v1";
 /** `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree). Older daemons list the project. */
 export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
+/** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
+export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
 
 // ---- ACP agents ----
 
@@ -7168,6 +7276,8 @@ export interface Methods {
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
+  "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
+  "projects.roots.apply": [ProjectsRootsApplyParams, Project];
   "spaces.list": [Empty, SpacesListResult];
   "spaces.place": [SpacesPlaceParams, SpacesListResult];
   "peer.spaces.sync": [PeerSpacesSyncParams, PeerSpacesSyncResult];

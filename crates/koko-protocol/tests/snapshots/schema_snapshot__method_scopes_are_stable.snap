@@ -144,6 +144,10 @@ expression: scopes
   - "orchestration:read"
 - - projects.instructions.create
   - "orchestration:operate"
+- - projects.roots.preview
+  - "orchestration:read"
+- - projects.roots.apply
+  - "orchestration:operate"
 - - spaces.list
   - "orchestration:read"
 - - spaces.create

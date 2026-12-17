@@ -4147,3 +4147,113 @@ async fn k11_thread_file_http_serves_worktree_project_nested_and_denies_remote_o
     let _ = std::fs::remove_dir_all(&worktree_dir);
     let _ = std::fs::remove_dir_all(&outside_dir);
 }
+
+/// #997: one project, a main checkout plus a Git checkout and a plain folder elsewhere on the
+/// machine. Preview names conflicts, apply saves once against a revision, a stale editor and an
+/// old client's `projects.update` never lose folders, and removing every addition restores the
+/// original project.
+#[tokio::test]
+async fn a_project_gains_and_loses_folders_anywhere_without_changing_identity() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_V1));
+
+    let web = host.root.join("dev/web");
+    let api = host.root.join("services/api");
+    let specs = host.root.join("design/specs");
+    for dir in [&web, &api, &specs] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        assert!(std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success(), "git {args:?}");
+    };
+    git(&api, &["init", "--quiet", "--initial-branch=main"]);
+    let project = client
+        .call::<ProjectsAdd>(ProjectsAddParams {
+            path: web.to_string_lossy().into_owned(),
+            name: Some("Checkout".into()),
+            space_id: None,
+            kind: None,
+            members: None,
+        })
+        .await
+        .unwrap();
+    assert!(project.roots.is_empty() && project.roots_revision == 0);
+
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let preview = client
+        .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams {
+            project_id: project.id,
+            paths: vec![text(&api), text(&specs), text(&web), text(&api), text(&host.root.join("nowhere"))],
+            draft: None,
+        })
+        .await
+        .unwrap();
+    let kinds: Vec<_> = preview.candidates.iter().map(|c| c.problem.as_ref().map(|p| p.kind)).collect();
+    assert_eq!(kinds, [None, None, Some(RootProblemKind::IsMain), Some(RootProblemKind::Duplicate), Some(RootProblemKind::NotFound)]);
+    assert!(preview.candidates[0].is_git && !preview.candidates[1].is_git);
+    assert_eq!((preview.candidates[0].access, preview.candidates[1].access), (RootAccess::ReadWrite, RootAccess::ReadOnly));
+    assert_eq!(preview.candidates[0].branch.as_deref(), Some("main"));
+    assert_eq!(preview.revision, 0);
+
+    let draft = |id, path: &std::path::Path, access| RootDraft { id, path: text(path), alias: None, access };
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![draft(None, &api, RootAccess::ReadWrite), draft(None, &specs, RootAccess::ReadOnly)],
+        })
+        .await
+        .unwrap();
+    assert_eq!((saved.id, saved.path.as_str(), saved.roots_revision), (project.id, project.path.as_str(), 1));
+    assert_eq!(saved.roots.iter().map(|r| r.alias.as_str()).collect::<Vec<_>>(), ["api", "specs"]);
+    assert_eq!(saved.roots[1].access, RootAccess::ReadOnly);
+
+    // A second editor that loaded revision 0 saves nothing.
+    let stale = client
+        .call_raw(
+            ProjectsRootsApply::NAME,
+            serde_json::to_value(ProjectsRootsApplyParams { project_id: project.id, expected_revision: 0, roots: vec![] }).unwrap(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(stale.contains(&format!("code {}", codes::CONFLICT)), "{stale}");
+
+    // A rejected list saves nothing, and names every bad row.
+    let rejected = client
+        .call_raw(
+            ProjectsRootsApply::NAME,
+            serde_json::to_value(ProjectsRootsApplyParams {
+                project_id: project.id,
+                expected_revision: 1,
+                roots: vec![
+                    draft(Some(saved.roots[0].id), &api, RootAccess::ReadWrite),
+                    draft(None, &web.join(".."), RootAccess::ReadOnly),
+                ],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(rejected.contains(&format!("code {}", codes::INVALID_PARAMS)), "{rejected}");
+
+    // An old client's edit carries no roots and must not clear them.
+    let renamed = client
+        .call_raw(ProjectsUpdate::NAME, json!({ "project_id": project.id, "name": "Checkout 2" }))
+        .await
+        .map(|value| serde_json::from_value::<Project>(value).unwrap())
+        .unwrap();
+    assert_eq!((renamed.name.as_str(), renamed.roots.len(), renamed.roots_revision), ("Checkout 2", 2, 1));
+
+    // Removing every addition leaves the project as it began; the folders stay on disk.
+    let restored = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams { project_id: project.id, expected_revision: 1, roots: vec![] })
+        .await
+        .unwrap();
+    assert!(restored.roots.is_empty());
+    assert_eq!((restored.id, restored.path.as_str()), (project.id, project.path.as_str()));
+    assert!(api.is_dir() && specs.is_dir());
+}

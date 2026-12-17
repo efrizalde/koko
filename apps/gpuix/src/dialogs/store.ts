@@ -8,6 +8,8 @@ type Dialog =
   | { kind: 'group'; path: string }
   /** The members of a group project (sidebar menu, palette, badge card). */
   | { kind: 'repositories'; projectId: string }
+  /** #997: the main folder plus additional folders anywhere on the same machine. */
+  | { kind: 'folders'; projectId: string }
   | { kind: 'worktree'; threadId: string; machineId?: string }
   /** Export a thread as a ZIP (`dialogs/ExportThread.tsx`); built on the thread's machine. */
   | { kind: 'export'; threadId: string; machineId?: string }

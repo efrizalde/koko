@@ -61,7 +61,8 @@ import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { clientFor, getClient, getFocusedPaneId, useApp, useMachines } from '../state.ts'
+import { clientFor, getClient, getFocusedPaneId, projectClientOrNull, useApp, useMachines } from '../state.ts'
+import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
@@ -344,6 +345,9 @@ function PaletteDialog() {
       { id: 'project-add', label: GROUP_COPY.paletteAddProject, keywords: 'add project folder repository open', group: 'Suggested', icon: <Icon source={N.folder} size={15} color={muted(t, 1)} />, run: () => void addRepository(renderer) },
       ...(groupsOn
         ? [{ id: 'project-add-group', label: GROUP_COPY.paletteAddGroup, keywords: 'add group repositories multi repo monorepo folder', group: 'Suggested' as const, icon: <Icon source={N.folders} size={15} color={muted(t, 1)} />, run: () => void addGroup(renderer) }]
+        : []),
+      ...(renamable && supportsProjectRoots(projectClientOrNull(renamable.id)?.info?.features)
+        ? [{ id: 'project-folders', label: 'Add projects or folders to this project', keywords: `folders roots multi repo add directory ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.folderAdd} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'folders', projectId: renamable.id }) }]
         : []),
       ...(renamable && isGroupProject(renamable)
         ? [{ id: 'project-repositories', label: GROUP_COPY.paletteEditRepositories, keywords: `repositories members group ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.repo} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'repositories', projectId: renamable.id }) }]

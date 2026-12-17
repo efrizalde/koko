@@ -57,7 +57,8 @@ import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
-import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, useApp, type StateThread } from '../state.ts'
+import { callThread, getState, machinesOfProject, prefetchThread, projectClientOrNull, toggleProject as toggleProjectState, useApp, type StateThread } from '../state.ts'
+import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { PREFETCH_HOVER_MS } from '../../../../packages/koko-client/src/threadWarmth.ts'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { MachineBadge } from './MachineBadge.tsx'
@@ -706,6 +707,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           }} />
           <MenuItem id="rename" testId="project-menu-rename" icon={A.rename} motion="rename" label={PROJECT_RENAME_COPY.menu} onSelect={() => startProjectRename(project.id)} />
           {group && <MenuItem id="repositories" testId="project-menu-repositories" icon={A.repositories} motion="repositories" label={GROUP_COPY.repositoriesMenuItem} onSelect={() => showDialog({ kind: 'repositories', projectId: project.id })} />}
+          {supportsProjectRoots(projectClientOrNull(project.id)?.info?.features) && project.id !== FREE_CHAT_PROJECT_ID && <MenuItem id="folders" testId="project-menu-folders" icon={N.folderAdd} motion="folderAdd" label="Add projects or folders…" onSelect={() => showDialog({ kind: 'folders', projectId: project.id })} />}
           {(canMoveUp || canMoveDown) && (
             <>
               <MenuSeparator />

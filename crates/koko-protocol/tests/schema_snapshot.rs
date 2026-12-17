@@ -803,3 +803,34 @@ fn access_exposure_settings_and_params_stay_backward_compatible() {
     let decoded: ExposureSetParams = serde_json::from_value(encoded).unwrap();
     assert_eq!(decoded.mode, Some(TailscaleAccessMode::MagicDnsHttps));
 }
+
+#[test]
+fn project_roots_contract_is_stable() {
+    // #997: additional folders. Both methods must be registered with these scopes, and the
+    // shapes are a contract with desktop and mobile clients of either age.
+    assert_eq!(scope_for("projects.roots.preview"), Some(Some(Scope::OrchestrationRead)));
+    assert_eq!(scope_for("projects.roots.apply"), Some(Some(Scope::OrchestrationOperate)));
+    insta::assert_json_snapshot!("project_root", schema_for!(ProjectRoot));
+    insta::assert_json_snapshot!("projects_roots_preview_params", schema_for!(ProjectsRootsPreviewParams));
+    insta::assert_json_snapshot!("projects_roots_preview_result", schema_for!(ProjectsRootsPreviewResult));
+    insta::assert_json_snapshot!("projects_roots_apply_params", schema_for!(ProjectsRootsApplyParams));
+    insta::assert_json_snapshot!("root_issue", schema_for!(RootIssue));
+}
+
+#[test]
+fn a_project_from_an_older_daemon_reads_with_no_additional_folders() {
+    // Missing new fields are legacy defaults, never a deletion.
+    let legacy = serde_json::json!({
+        "id": "0196c5d6-0000-7000-8000-000000000001",
+        "name": "web",
+        "path": "/work/web",
+        "is_git": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+    });
+    let project: Project = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(project.roots.is_empty());
+    assert_eq!(project.roots_revision, 0);
+    let back = serde_json::to_value(&project).unwrap();
+    assert!(back.get("roots").is_none() && back.get("roots_revision").is_none(), "{back}");
+}

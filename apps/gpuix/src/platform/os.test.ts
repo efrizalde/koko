@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, cfHtmlFragment, clipboardHtmlCommands, clipboardHtmlReadCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands,
+  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, cfHtmlFragment, clipboardHtmlCommands, clipboardHtmlReadCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands, foldersPickerCommands, parsePickedFolders, pickFoldersDialog,
   gpuixCacheDir, gpuixConfigDir, homeFor, launchFirst, observeLaunch, openCommands, openManyCommands, osLabels, pathPlan, pickFolderDialog, powershell, revealCommands, runFirst, runFirstSync,
   openTarget, openTargets, savePanelCommands, userDirsDownload, windowCaptureCommand, windowsTarget, withPath, type Cmd, type OsContext,
 } from './os.ts'
@@ -180,6 +180,19 @@ test('pickers: osascript on macOS, a PowerShell dialog on Windows, zenity or kdi
   expect(savePanelCommands('/Users/ada/Downloads', 'a.md', mac)).toEqual([])
   expect(decode(savePanelCommands('C:\\Users\\O\'Brien', 'n.md', win)[0]!)).toContain('$d.InitialDirectory=$env:KOKO_SAVE_DIR')
   expect(savePanelCommands('/home/ada/Downloads', 'n.md', linux)[0]!.args).toContain('--filename=/home/ada/Downloads/n.md')
+})
+
+test('several folders from one Open: structured on every picker, never only the first', async () => {
+  // #997: macOS and zenity return every pick; kdialog and the Windows fallback can't, so the in-app browser takes over.
+  expect(foldersPickerCommands(mac)[0]!.args.join(' ')).toContain('multiple selections allowed')
+  expect(foldersPickerCommands(linux)[0]!.args).toContain('--multiple')
+  expect(foldersPickerCommands(linux).map(c => c.command)).toEqual(['zenity'])
+  expect(foldersPickerCommands(win)).toEqual([])
+  expect(await pickFoldersDialog(win)).toEqual({ kind: 'unsupported' })
+  const sep = '\u001f'
+  expect(parsePickedFolders(`/Users/ada/a b/${sep}/Users/ada/c,d/${sep}`, mac)).toEqual(['/Users/ada/a b', '/Users/ada/c,d'])
+  expect(parsePickedFolders(`/home/ada/one${sep}/home/ada/line\nbreak${sep}/home/ada/ünï\n`, linux)).toEqual(['/home/ada/one', '/home/ada/line\nbreak', '/home/ada/ünï'])
+  expect(parsePickedFolders('', linux)).toEqual([])
 })
 
 test('window capture exists on macOS only', () => {
