@@ -45,7 +45,7 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) {
   message(ws, raw) {
     const request = JSON.parse(String(raw)) as { id: number; method: string; params: Record<string, any> }
     const handlers: Record<string, () => unknown> = {
-      'daemon.info': () => ({ protocol_version: PROTOCOL_VERSION, environment_id: 'studio', machine_id: 'studio', hostname: 'Studio', version: '0.1.9', os: 'windows', arch: 'x86_64', data_dir: '/fixture', scopes: [], started_at: at, features: [] }),
+      'daemon.info': () => ({ protocol_version: PROTOCOL_VERSION, environment_id: 'studio', machine_id: 'studio', hostname: 'Studio', version: '0.1.9', os: 'windows', arch: 'x86_64', data_dir: '/fixture', scopes: ['access_read', 'access_write'], started_at: at, features: [] }),
       'projects.list': () => ({ projects: [project] }),
       'threads.list': () => ({ threads: request.params.parent_thread_id ? [] : [thread] }),
       'threads.get': () => ({ thread, transcript: [], pending_approvals: [], next_before_seq: null }),
@@ -63,6 +63,8 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) {
       'access.exposure.set': () => { exposure = { ...exposure, tailscale: request.params.tailscale, ...(request.params.mode ? { tailscale_mode: request.params.mode } : {}) }; return exposure },
       'access.tokens.list': () => ({ tokens }),
       'access.tokens.revoke': () => { const token = tokens.find((t) => t.id === request.params.token_id); if (token) token.revoked = true; return {} },
+      'access.tokens.restore': () => { const token = tokens.find((t) => t.id === request.params.token_id); if (token) token.revoked = false; return {} },
+      'access.tokens.delete': () => { const at = tokens.findIndex((t) => t.id === request.params.token_id); if (at >= 0) tokens.splice(at, 1); return {} },
       'access.pairing.create': () => ({ code: '482913', expires_at: new Date(Date.now() + 10 * 60_000).toISOString(), endpoints: [`wss://${DNS}:8444/ws`, 'ws://127.0.0.1:4219/ws'] }),
     }
     const handler = handlers[request.method]

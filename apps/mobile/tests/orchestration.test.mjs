@@ -126,3 +126,21 @@ test("record threads never enter the thread index, leave it if listed, and still
   const asked = applyIndexEvent(empty, { kind: "approval_requested", approval, seq: 2, thread_id: "record", at: thread.created_at });
   assert.deepEqual(asked.approvals, [approval], "its approval cards still surface for answering");
 });
+
+test("late events for an archived thread resurrect nothing in the index", () => {
+  const archived = { ...thread, id: "gone", parent_thread_id: null, status: "archived", last_seq: 5 };
+  const card = { id: "card", thread_id: "gone" };
+  const state = { threads: [archived], approvals: [card], queue: [] };
+  const at = thread.created_at;
+  // A late turn end does not flip the row back to idle.
+  const ended = applyIndexEvent(state, { kind: "turn_completed", seq: 6, thread_id: "gone", at, stop_reason: "completed" });
+  assert.equal(ended.threads[0].status, "archived");
+  // A late request raises no card.
+  const asked = applyIndexEvent({ ...state, approvals: [] }, { kind: "approval_requested", seq: 7, thread_id: "gone", at, approval: card });
+  assert.deepEqual(asked.approvals, []);
+  // Archiving itself drops the thread's waiting cards at once.
+  const live = { threads: [{ ...archived, status: "awaiting-approval" }], approvals: [card], queue: [] };
+  const gone = applyIndexEvent(live, { kind: "thread_archived", seq: 8, thread_id: "gone", at });
+  assert.equal(gone.threads[0].status, "archived");
+  assert.deepEqual(gone.approvals, []);
+});

@@ -39,6 +39,8 @@ export function applyIndexEvent<S extends ThreadIndex>(
       };
     }
     case "thread_archived":
+      // Archiving is terminal for its requests too: its cards leave the
+      // index at once instead of counting as needing attention.
       return {
         ...state,
         threads: state.threads.map((t) =>
@@ -46,6 +48,7 @@ export function applyIndexEvent<S extends ThreadIndex>(
             ? { ...t, status: "archived", last_seq: event.seq }
             : t,
         ),
+        approvals: state.approvals.filter((a) => a.thread_id !== event.thread_id),
       };
     case "turn_started":
     case "turn_resumed":
@@ -54,7 +57,10 @@ export function applyIndexEvent<S extends ThreadIndex>(
       return {
         ...state,
         threads: state.threads.map((t) =>
-          t.id === event.thread_id && t.last_seq <= event.seq
+          // A late turn event for an archived thread changes nothing: it
+          // must not flip the row back to running, idle or failed and
+          // resurrect it in the live lists.
+          t.id === event.thread_id && t.status !== "archived" && t.last_seq <= event.seq
             ? {
                 ...t,
                 status:
@@ -74,7 +80,12 @@ export function applyIndexEvent<S extends ThreadIndex>(
             : state.queue,
       };
     case "approval_requested":
-    case "user_input_requested":
+    case "user_input_requested": {
+      // A late request from an archived thread raises no card. A thread
+      // the index does not list (a delegated child, a record thread)
+      // still surfaces its cards for answering.
+      const owner = state.threads.find((t) => t.id === event.thread_id);
+      if (owner?.status === "archived") return state;
       return {
         ...state,
         approvals: [
@@ -82,6 +93,7 @@ export function applyIndexEvent<S extends ThreadIndex>(
           event.approval,
         ],
       };
+    }
     case "approval_resolved":
       return {
         ...state,

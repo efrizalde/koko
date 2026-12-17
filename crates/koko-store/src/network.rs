@@ -794,4 +794,21 @@ mod tests {
         assert!(store.token_is_active(boot).unwrap());
         assert!(!store.token_is_active(active_id).unwrap());
     }
+
+    #[test]
+    fn a_revoked_token_can_be_restored_or_deleted_and_an_active_one_cannot() {
+        let store = Store::open_in_memory().unwrap();
+        let id = Uuid::now_v7();
+        store.token_insert(id, "hash-phone", "Phone", &Scope::CLIENT).unwrap();
+        assert!(!store.token_restore(id).unwrap(), "an active token is not restored");
+        assert!(!store.token_delete(id).unwrap(), "an active token is not deleted");
+        store.token_revoke(id).unwrap();
+        assert!(store.tokens_list().unwrap().iter().any(|t| t.id == id && t.revoked), "a revoked device stays listed");
+        assert!(store.token_restore(id).unwrap());
+        assert!(store.token_is_active(id).unwrap());
+        store.token_revoke(id).unwrap();
+        assert!(store.token_delete(id).unwrap());
+        assert!(store.tokens_list().unwrap().iter().all(|t| t.id != id));
+        assert!(!store.token_delete(id).unwrap(), "deleting twice is a no-op");
+    }
 }

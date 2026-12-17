@@ -1088,7 +1088,7 @@ pub fn place(
                 placed.push(SkillPlaced { home, path, action: SkillPlaceAction::Written, backup: None });
             }
             Plan::Replace => {
-                let backup = backups.join(&stamp).join(home.as_str()).join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let backup = super::files_push::landed_path(&backups.join(&stamp).join(home.as_str()), name)?;
                 if let Some(parent) = backup.parent() {
                     std::fs::create_dir_all(parent).map_err(RpcError::internal)?;
                 }
@@ -1123,14 +1123,26 @@ fn write_skill(base: &Path, dest: &Path, files: &[PlaceFile]) -> Result<(), RpcE
     }
     let hold = canonical_parent.join(format!(".koko-skill-{}", Uuid::now_v7().simple()));
     std::fs::create_dir(&hold).map_err(RpcError::internal)?;
+    // Resolve every target inside the hold before writing any of them, so a
+    // relative path that climbs out with either separator is refused here
+    // even if it reached this point unchecked.
+    let mut targets = Vec::with_capacity(files.len());
+    for file in files {
+        match super::files_push::landed_path(&hold, &file.rel) {
+            Ok(target) => targets.push(target),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&hold);
+                return Err(error);
+            }
+        }
+    }
     let written = (|| -> std::io::Result<()> {
-        for file in files {
-            let target = hold.join(file.rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        for (file, target) in files.iter().zip(&targets) {
             if let Some(dir) = target.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            std::fs::copy(&file.src, &target)?;
-            set_mode(&target, file.executable)?;
+            std::fs::copy(&file.src, target)?;
+            set_mode(target, file.executable)?;
         }
         std::fs::rename(&hold, dest)
     })();

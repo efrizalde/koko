@@ -1246,7 +1246,15 @@ fn api_retry_data(frame: &Value) -> Value {
             data.insert(key.into(), value.clone());
         }
     }
-    json!({ "api_retry": data })
+    // A stable identity for the failure, so repeats of the same retry merge
+    // into one transcript entry and a changed reason starts a new one.
+    let key = frame
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| frame.get("error_status").and_then(Value::as_u64).map(|status| format!("status:{status}")))
+        .unwrap_or_else(|| if frame.get("no_response").is_some_and(Value::is_object) { "no_response".into() } else { "connect".into() });
+    json!({ "kind": "provider_retry", "key": key, "api_retry": data })
 }
 
 /// The usage row a `rate_limit_event` window feeds, with the names `/usage` gives the same window
@@ -4349,6 +4357,11 @@ pub(crate) mod harness_gap_tests {
                 (NoticeLevel::Warning, "Claude Code's request got no answer. Retrying in 2 min (attempt 2)."),
             ]
         );
+        // Each retry carries the stable identity its repeats merge under; a
+        // changed reason is a different identity.
+        let keys: Vec<_> = seen.iter().map(|(_, _, data)| data.as_ref().unwrap()["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["overloaded_error", "ECONNRESET", "timeout"]);
+        assert!(seen.iter().all(|(_, _, data)| data.as_ref().unwrap()["kind"] == "provider_retry"));
         let data = seen[0].2.as_ref().unwrap();
         assert_eq!(
             data["api_retry"],

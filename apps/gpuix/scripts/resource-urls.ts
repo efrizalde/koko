@@ -9,6 +9,11 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
+// Bun only embeds workers listed as additional compile entrypoints.
+export function appEntrypoints(root: string, entry: string) {
+  return [path.join(root, entry), path.join(root, 'src/transcript/mermaidWorker.ts')]
+}
+
 export function resourceUrlPlugin(root: string, options: { appId?: string } = {}): import('bun').BunPlugin {
   const normal = (file: string) => file.replaceAll('\\', '/')
   const src = `${normal(root)}/src/`

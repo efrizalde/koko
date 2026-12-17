@@ -12,7 +12,7 @@ import { Button } from '../kit/Button.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import {
-  BINDABLE_COMMANDS, BUILTIN_CHORDS, builtinCollision, chordCaps, chordFromEvent,
+  BINDABLE_COMMANDS, BUILTIN_CHORDS, builtinCollision, chordCaps, chordFromEvent, chordOwners,
   commandChord, conflictingCommand, formatChord, isCustomized, moveBinding,
   parseChord, resetAllBindings, resetCommandBinding, searchCommands,
   setCommandBinding, useKeybindings, validateChord, type Chord,
@@ -39,9 +39,13 @@ export function Keyboard() {
   const [recording, setRecording] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
+  const [finding, setFinding] = useState(false)
+  const [found, setFound] = useState<Chord | null>(null)
+  const [findNote, setFindNote] = useState<string | null>(null)
 
   const stop = () => { setRecording(null); setError(null) }
-  const start = (id: string) => { setPending(null); setError(null); setRecording(id) }
+  const start = (id: string) => { setPending(null); setError(null); setFinding(false); setFound(null); setRecording(id) }
+  const stopFinding = () => { setFinding(false); setFound(null); setFindNote(null) }
 
   useEffect(() => {
     if (!recording) return
@@ -69,10 +73,35 @@ export function Keyboard() {
     })
   }, [recording])
 
-  const commands = searchCommands(query)
+  // Press-to-find: capture chords without touching any binding. Escape
+  // leaves the mode; each press refilters to that chord's owner.
+  useEffect(() => {
+    if (!finding) return
+    return addWindowKeyHandler((event) => {
+      const key = (event.key ?? '').toLowerCase()
+      if (key === 'escape') { stopFinding(); return true }
+      const chord = chordFromEvent(event)
+      if (!chord) {
+        // A modifier alone keeps waiting; anything else the shell kept from
+        // us (the other command key) is named instead of staying silent.
+        if (!['shift', 'alt', 'ctrl', 'control', 'cmd', 'command', 'meta', 'super', 'win'].includes(key)) {
+          setFindNote('That chord cannot be captured here; the system or shell keeps it. Try another, or press Escape.')
+        }
+        return true
+      }
+      setFindNote(null)
+      setFound(chord)
+      return true
+    })
+  }, [finding])
+
+  const owners = found ? chordOwners(found) : null
+  const commands = owners ? owners.commands.map((owner) => owner.command) : searchCommands(query)
   const needle = query.trim().toLowerCase()
-  const builtins = BUILTIN_CHORDS.filter((builtin) => !needle
-    || builtin.label.toLowerCase().includes(needle) || builtin.chord.includes(needle))
+  const builtins = owners
+    ? BUILTIN_CHORDS.filter((builtin) => builtin.chord === formatChord(found!))
+    : BUILTIN_CHORDS.filter((builtin) => !needle
+      || builtin.label.toLowerCase().includes(needle) || builtin.chord.includes(needle))
   const anyCustom = BINDABLE_COMMANDS.some((command) => isCustomized(command.id))
 
   return <>
@@ -81,9 +110,17 @@ export function Keyboard() {
       title="Shortcuts"
       accessory={<Button testId="keyboard-reset-all" variant="ghost" size="sm" disabled={!anyCustom} onClick={() => { setPending(null); stop(); resetAllBindings() }}>Reset all</Button>}
     >
-      <Row title="" description="Select Record, then press a chord. Escape cancels; Backspace unassigns. A modifier is required except for function keys.">
-        <SearchField testId="keyboard-search" label="Search shortcuts" placeholder="Search shortcuts…" value={query} onChange={setQuery} width={220} />
+      <Row title="" description={finding
+        ? findNote ?? (found
+          ? `Showing what ${chordLabel(found)} does. Press another chord, or Escape to stop.`
+          : 'Press a chord to see what it does. Escape stops; nothing is changed.')
+        : 'Select Record, then press a chord. Escape cancels; Backspace unassigns. A modifier is required except for function keys.'}>
+        <SearchField testId="keyboard-search" label="Search shortcuts" placeholder="Search shortcuts…" value={query} onChange={(value) => { stopFinding(); setQuery(value) }} width={220} />
+        <Button testId="keyboard-press-find" variant={finding ? 'primary' : 'ghost'} size="sm" onClick={() => finding ? stopFinding() : (stop(), setPending(null), setQuery(''), setFound(null), setFindNote(null), setFinding(true))}>{finding ? 'Listening…' : 'Press to find'}</Button>
       </Row>
+      {owners && found && !owners.commands.length && !owners.builtins.length && <Row title={`${chordLabel(found)} is unassigned`} description="No command or built-in shortcut uses this chord, so it is free to record.">
+        <Button testId="keyboard-find-clear" variant="ghost" size="sm" onClick={stopFinding}>Clear</Button>
+      </Row>}
       {commands.map((command) => {
         const chord = commandChord(command.id)
         const isRecording = recording === command.id
@@ -113,17 +150,17 @@ export function Keyboard() {
               </>}
         </Row>
       })}
-      {!commands.length && <Row title="" description={`No shortcuts match “${query}”.`}><Button testId="keyboard-clear-search" variant="ghost" size="sm" onClick={() => setQuery('')}>Clear search</Button></Row>}
+      {!owners && !commands.length && <Row title="" description={`No shortcuts match “${query}”.`}><Button testId="keyboard-clear-search" variant="ghost" size="sm" onClick={() => setQuery('')}>Clear search</Button></Row>}
     </Section>
     <Section id="keyboard-builtins" title="Built-in shortcuts">
       <Row title="" description="These chords are fixed for now. A custom binding above shadows one while its command's surface is showing; the last matching rule wins." />
       {builtins.map((builtin) => {
         const chord = parseChord(builtin.chord)!
-        return <Row key={`${builtin.chord}-${builtin.label}`} title={builtin.label} description="Everywhere">
+        return <Row key={`${builtin.chord}-${builtin.label}`} title={builtin.label} description={owners ? 'Built-in · Everywhere' : 'Everywhere'}>
           <Kbd keys={chordCaps(chord)} />
         </Row>
       })}
-      {!builtins.length && <Row title="" description="No built-in shortcuts match your search." />}
+      {!owners && !builtins.length && <Row title="" description="No built-in shortcuts match your search." />}
     </Section>
     <div style={{ display: 'flex', justifyContent: 'center', paddingLeft: 40, paddingRight: 40 }}>
       <Label color={t.textSecondary} size={12} lineHeight={18}>Changes apply immediately and persist across restarts.</Label>

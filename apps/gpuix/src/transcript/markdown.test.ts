@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
+import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
@@ -7,6 +7,16 @@ import { renderMermaidSvg } from './mermaidWorker.ts'
 import { releaseMath, renderMath, formulaColor } from './math.ts'
 
 describe('bounded transcript Markdown', () => {
+  test('collapsed code counts hidden lines without counting a final newline twice', () => {
+    const preview = 'SELECT 1;\n'.repeat(32)
+    for (const [tail, expected] of [['COMMIT;', 'Show 1 more line'], ['\nCOMMIT;\n', 'Show 2 more lines']] as const) {
+      const source = preview + tail
+      expect(codeMoreLabel(source, lineChunks(source)[0]!)).toBe(expected)
+    }
+    const long = 'x'.repeat(9000)
+    expect(codeMoreLabel(long, lineChunks(long)[0]!)).toBe('Show remaining code')
+  })
+
   test('expanded code chunks preserve the entire source and bound each native node', () => {
     const source = Array.from({ length: 5000 }, (_, i) => `const value${i} = ${i};`).join('\n')
     const chunks = lineChunks(source)

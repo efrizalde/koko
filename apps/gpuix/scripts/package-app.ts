@@ -9,7 +9,7 @@ import { cpSync, mkdirSync, readFileSync, existsSync, readdirSync, rmSync, write
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { COMPANION_CFLAGS } from './companion-flags.ts'
-import { resourceUrlPlugin } from './resource-urls.ts'
+import { appEntrypoints, resourceUrlPlugin } from './resource-urls.ts'
 import { writePackagedReleaseTag } from '../packaging/release-tag.ts'
 const root = path.resolve(import.meta.dir, '..')
 // Windows has its own pipeline (compiled app + NSIS installer); `--windows` cross-builds it from another OS.
@@ -76,7 +76,7 @@ process.chdir(root)
 let result: Awaited<ReturnType<typeof Bun.build>>
 try {
 result = await Bun.build({
-  entrypoints: [path.join(root, 'packaging/entry.ts')], target: 'bun',
+  entrypoints: appEntrypoints(root, 'packaging/entry.ts'), target: 'bun',
   // Production React: the development build records a performance entry per component render and never clears them.
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   compile: {target:`bun-darwin-${arch}`, outfile:path.join(macos, 'Koko'), autoloadDotenv:false, autoloadBunfig:false, autoloadTsconfig:false, autoloadPackageJson:false},

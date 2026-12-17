@@ -23,6 +23,9 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 2048;
 /// Pages of `tools/list` read before giving up.
 const MAX_TOOL_PAGES: usize = 20;
+/// How long a best-effort cancellation may take before it is given up on: it must never
+/// hold up the timeout path it follows.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A failure whose explanation includes what the server wrote to its error output. Servers print
 /// tokens, connection strings and signed URLs there, so the tail is kept apart from the message:
@@ -117,8 +120,8 @@ pub(crate) struct Connection {
 }
 
 enum Transport {
-    Stdio(Stdio),
-    Http(Http),
+    Stdio(Box<Stdio>),
+    Http(Arc<Http>),
 }
 
 impl Connection {
@@ -127,9 +130,9 @@ impl Connection {
         let tools_changed = Arc::new(AtomicU64::new(0));
         let transport = match endpoint {
             Endpoint::Stdio { program, args, cwd, env } => {
-                Transport::Stdio(Stdio::spawn(&program, &args, cwd.as_deref(), &env, tools_changed.clone())?)
+                Transport::Stdio(Box::new(Stdio::spawn(&program, &args, cwd.as_deref(), &env, tools_changed.clone())?))
             }
-            Endpoint::Http { url, headers } => Transport::Http(Http::new(url, headers, tools_changed.clone())?),
+            Endpoint::Http { url, headers } => Transport::Http(Arc::new(Http::new(url, headers, tools_changed.clone())?)),
         };
         let connection = Self { transport, next_id: AtomicU64::new(1), tools_changed };
         match tokio::time::timeout(timeout, connection.handshake()).await {
@@ -288,6 +291,15 @@ impl Connection {
     /// The tool-list-changed generation now; a cached list read at an older one is stale.
     pub(crate) fn tools_changed_generation(&self) -> u64 {
         self.tools_changed.load(Ordering::Relaxed)
+    }
+
+    /// Requests still waiting for an answer, for tests of the cancellation path.
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.pending.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            Transport::Http(_) => 0,
+        }
     }
 
     pub(crate) async fn list_tools(&self) -> Result<Vec<ServerTool>> {
@@ -524,11 +536,17 @@ impl Stdio {
         }
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        // Armed until the request settles: if this future is dropped first (the call timed
+        // out, or its caller went away), the guard frees the pending entry at once and tells
+        // the server, best-effort, that the answer is no longer wanted.
+        let mut guard = CancelGuard::stdio(self.pending.clone(), self.stdin.clone(), id);
         if let Err(error) = self.send(&message).await {
+            guard.disarm();
             self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             return Err(error);
         }
         let reply = rx.await.map_err(|_| anyhow!("The server stopped before it answered."));
+        guard.disarm();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         reply
     }
@@ -861,7 +879,17 @@ impl Http {
         }
     }
 
-    async fn request(&self, id: u64, method: &str, message: Value) -> Result<Value> {
+    async fn request(self: &Arc<Self>, id: u64, method: &str, message: Value) -> Result<Value> {
+        // Armed until the request settles, as on stdio: a dropped future (timeout, caller
+        // gone) posts a best-effort cancellation on its own connection, with the session
+        // header, bounded so it never holds up the timeout path.
+        let mut guard = CancelGuard::http(self.clone(), id);
+        let reply = self.request_inner(id, method, message).await;
+        guard.disarm();
+        reply
+    }
+
+    async fn request_inner(&self, id: u64, method: &str, message: Value) -> Result<Value> {
         let response = self.post(method, &message).await?;
         let is_stream = response
             .headers()
@@ -911,6 +939,64 @@ impl Http {
             self.note(value);
         }
         last.filter(|value| answers(value, id)).ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
+    }
+}
+
+/// The `notifications/cancelled` for a request nobody is waiting for any more.
+fn cancelled_message(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": id, "reason": "The request timed out or its caller went away." },
+    })
+}
+
+/// Cancels a request whose future was dropped before it settled. A request that answers,
+/// errors, or never reaches the server disarms the guard, so cancellation is sent only on
+/// abandonment, exactly once, and its failure changes nothing the caller sees. The call
+/// itself is never retried, and a late answer for the freed id is discarded by `route`.
+struct CancelGuard {
+    action: Option<CancelAction>,
+}
+
+enum CancelAction {
+    Stdio { pending: Pending, stdin: Arc<Mutex<tokio::process::ChildStdin>>, id: u64 },
+    Http { http: Arc<Http>, id: u64 },
+}
+
+impl CancelGuard {
+    fn stdio(pending: Pending, stdin: Arc<Mutex<tokio::process::ChildStdin>>, id: u64) -> Self {
+        Self { action: Some(CancelAction::Stdio { pending, stdin, id }) }
+    }
+
+    fn http(http: Arc<Http>, id: u64) -> Self {
+        Self { action: Some(CancelAction::Http { http, id }) }
+    }
+
+    fn disarm(&mut self) {
+        self.action = None;
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        let Some(action) = self.action.take() else { return };
+        // The pending entry goes first and synchronously, even if no runtime is left to
+        // carry the notification: a server that never replies must not leak it.
+        if let CancelAction::Stdio { pending, id, .. } = &action {
+            pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            match action {
+                CancelAction::Stdio { stdin, id, .. } => {
+                    let _ = tokio::time::timeout(CANCEL_TIMEOUT, write_line(&stdin, &cancelled_message(id))).await;
+                }
+                CancelAction::Http { http, id } => {
+                    let _ = tokio::time::timeout(CANCEL_TIMEOUT, http.notify("notifications/cancelled", cancelled_message(id))).await;
+                }
+            }
+        });
     }
 }
 

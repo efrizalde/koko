@@ -2,7 +2,7 @@
 // default; restoring files is a destructive choice that says exactly what it
 // undoes. Short labels on the choices, the explanation inside the dialog
 // (DESIGN.md voice: confirmations name what happens and repeat the verb).
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { folderSharedWithRunningThread } from '../../../../packages/koko-client/src/rewind.ts'
 import type { ContentPart, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
@@ -21,6 +21,8 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
   const [restoreFiles, setRestoreFiles] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const alive = useRef(true)
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const sharedFolder = !!thread && folderSharedWithRunningThread(threads, thread)
   const revertBlocked = sharedFolder ? 'Another thread is working in this folder right now, so files can\'t be restored.' : null
 
@@ -30,8 +32,9 @@ export function EditFromHereDialog({ threadId, turnId, parts, onClose }: { threa
     setError(null)
     try {
       await editFromHere(threadId, turnId, restoreFiles, parts)
-      onClose()
+      if (alive.current) onClose()
     } catch (e) {
+      if (!alive.current) return
       setError(problemSentence(e, { action: 'rewind this thread' }))
       setBusy(false)
     }

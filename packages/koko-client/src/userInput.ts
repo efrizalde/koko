@@ -59,7 +59,7 @@ export function questionsFor(approval: Pick<ApprovalRequest, "tool_name" | "inpu
       title: string(question.question),
       header: string(question.header),
       multiple: question.multiSelect === true || question.multiple === true,
-      custom: question.custom !== false,
+      custom: question.custom !== false && question.isOther !== false && approval.tool_name !== CURSOR_QUESTION_TOOL,
       secret: question.isSecret === true,
       options: array(question.options).map(option),
     }
@@ -71,8 +71,23 @@ export function questionsFor(approval: Pick<ApprovalRequest, "tool_name" | "inpu
 export function questionResponse(approval: Pick<ApprovalRequest, "tool_name" | "input" | "questions">, answers: string[][]): unknown {
   const questions = questionsFor(approval)
   if (answers.length !== questions.length || answers.some((answer) => !answer.length || answer.some((s) => !s.trim()))) throw new Error("Answer each question before continuing.")
+  // A single choice may carry [option, note] where a written answer is accepted;
+  // exact questions (and Cursor's option ids) stay one value.
+  const optionNote = (i: number) => {
+    const q = questions[i]!
+    return !q.multiple && answers[i]!.length === 2 && q.custom && !q.secret && approval.tool_name !== CURSOR_QUESTION_TOOL
+      && q.options.some((o) => o.label === answers[i]![0])
+  }
+  if (questions.some((q, i) => !q.multiple && answers[i]!.length > 1 && !optionNote(i))) throw new Error("Choose one answer for this question.")
   if (approval.tool_name === "opencode_question") return { answers }
-  if (approval.tool_name === "AskUserQuestion") return { answers: Object.fromEntries(questions.map((q, i) => [q.title, q.multiple ? answers[i]! : answers[i]!.join(", ")])) }
+  if (approval.tool_name === "AskUserQuestion") {
+    // The option stays the exact answer; its note rides in `annotations`, as the daemon encodes it.
+    const annotations = Object.fromEntries(questions.flatMap((q, i) => (optionNote(i) ? [[q.title, { notes: answers[i]![1] }]] : [])))
+    return {
+      answers: Object.fromEntries(questions.map((q, i) => [q.title, q.multiple ? answers[i]! : answers[i]![0]!])),
+      ...(Object.keys(annotations).length ? { annotations } : {}),
+    }
+  }
   if (approval.tool_name === CURSOR_QUESTION_TOOL) {
     const ids = approval.questions ?? []
     return { answers: questions.map((q, i) => ({ questionId: q.id, selectedOptionIds: answers[i]!.map((label) => ids[i]?.options.find((o) => o.label === label)?.value ?? label) })) }

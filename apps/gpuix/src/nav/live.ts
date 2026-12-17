@@ -200,6 +200,18 @@ function onEvent(event: ThreadEvent) {
     }
     case 'thread_archived': {
       archived.set(event.thread_id, event.seq)
+      // Its busy and needs-attention state clears at once, not on the
+      // debounced activity re-read; an unread dot it already had stays
+      // until the thread is read.
+      if (localActivity[event.thread_id] || localPending[event.thread_id]) {
+        const activity = { ...localActivity }
+        delete activity[event.thread_id]
+        localActivity = activity
+        const pending = { ...localPending }
+        delete pending[event.thread_id]
+        localPending = pending
+        publishActivity()
+      }
       // The project's Archived row follows the daemon's count.
       scheduleActivity()
       forgetThreadTranscript(event.thread_id)
@@ -223,6 +235,8 @@ function onEvent(event: ThreadEvent) {
     case 'turn_completed': {
       // A finished turn the reader did not watch (desktop `announce` → "done").
       if (event.stop_reason !== 'completed' || event.quiet) return
+      // A late turn end after archiving changes nothing.
+      if (archived.has(event.thread_id)) return
       const thread = getState().threads.find((t) => t.id === event.thread_id && !t.machineId)
       if (!thread || thread.parent_thread_id || (getState().selectedId === event.thread_id && !getState().selectedMachineId)) return
       if (!getNav().automaticUnread[event.thread_id]) setNav({ automaticUnread: { ...getNav().automaticUnread, [event.thread_id]: true } })

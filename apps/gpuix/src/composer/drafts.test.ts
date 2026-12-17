@@ -48,6 +48,21 @@ describe('composer drafts', () => {
     expect(afterRestart.get('pane:thread:1')).toEqual({ text: 'look at this', attachments: [image] })
   })
 
+  test('a late send drops only its own draft instance, never one typed meanwhile', () => {
+    const { drafts } = store()
+    drafts.keep('pane:project:1', 'sent words', ['a.png'])
+    const sent = drafts.token('pane:project:1')
+    // The reader switches away, comes back and types a new draft under the same key.
+    drafts.keep('pane:project:1', 'new draft', ['b.png'])
+    expect(drafts.drop('pane:project:1', true, sent)).toBe(false)
+    expect(drafts.get('pane:project:1')).toEqual({ text: 'new draft', attachments: ['b.png'] })
+    // The same draft, untouched (a remount re-keeps identical content), still drops.
+    const current = drafts.token('pane:project:1')
+    drafts.keep('pane:project:1', 'new draft', ['b.png'])
+    expect(drafts.drop('pane:project:1', true, current)).toBe(true)
+    expect(drafts.get('pane:project:1')).toBeUndefined()
+  })
+
   test('only the newest hundred are written out', () => {
     const { drafts, saved } = store()
     for (let i = 0; i < 105; i++) drafts.keep(`k${i}`, `t${i}`, [])

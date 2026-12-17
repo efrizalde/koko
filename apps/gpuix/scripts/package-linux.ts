@@ -16,7 +16,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { resourceUrlPlugin } from './resource-urls.ts'
+import { appEntrypoints, resourceUrlPlugin } from './resource-urls.ts'
 import { writePackagedReleaseTag } from '../packaging/release-tag.ts'
 const root = path.resolve(import.meta.dir, '..')
 if (process.platform !== 'linux') throw Error('Linux packaging runs on Linux')
@@ -116,7 +116,7 @@ process.chdir(root)
 let result: Awaited<ReturnType<typeof Bun.build>>
 try {
   result = await Bun.build({
-    entrypoints: [path.join(root, 'packaging/entry-linux.ts')], target: 'bun',
+    entrypoints: appEntrypoints(root, 'packaging/entry-linux.ts'), target: 'bun',
     // Production React: the development build records a performance entry per component render and never clears them.
     define: { 'process.env.NODE_ENV': JSON.stringify('production') },
     compile: { target: bunTarget, outfile: executable, autoloadDotenv: false, autoloadBunfig: false, autoloadTsconfig: false, autoloadPackageJson: false },

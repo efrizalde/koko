@@ -99,6 +99,8 @@ export interface DeviceGroup {
   machines: string[];
   tokens: DeviceToken[];
   lastUsedAt?: string;
+  /** Every token of this device is revoked: it stays listed so it can be restored or deleted. */
+  revoked: boolean;
 }
 
 /** "On Mac Studio", "On Mac Studio and satyamas", "On Mac Studio, satyamas and instabox". */
@@ -107,15 +109,15 @@ export function reachText(machines: readonly string[]): string {
   return `On ${machines.slice(0, -1).join(", ")} and ${machines[machines.length - 1]}`;
 }
 
-/** One entry per device across every machine, the most recently used first. Revoked tokens are not devices any more. */
+/** One entry per device across every machine, the most recently used first. Revoked devices stay listed. */
 export function groupDevices(entries: readonly DeviceToken[]): DeviceGroup[] {
   const groups = new Map<string, DeviceGroup>();
   for (const entry of entries) {
-    if (entry.token.revoked) continue;
     const key = entry.token.label.trim().toLowerCase();
-    const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [] };
+    const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [], revoked: true };
     if (!group.machines.includes(entry.machineName)) group.machines.push(entry.machineName);
     group.tokens.push(entry);
+    if (!entry.token.revoked) group.revoked = false;
     const used = entry.token.last_used_at ?? undefined;
     if (used && (!group.lastUsedAt || Date.parse(used) > Date.parse(group.lastUsedAt))) group.lastUsedAt = used;
     groups.set(key, group);
@@ -125,7 +127,7 @@ export function groupDevices(entries: readonly DeviceToken[]): DeviceGroup[] {
 
 export function deviceSubtitle(group: DeviceGroup): string {
   const used = group.lastUsedAt ? `Last used ${new Date(group.lastUsedAt).toLocaleDateString()}` : "Not used yet";
-  return `${reachText(group.machines)} · ${used}`;
+  return `${group.revoked ? "Revoked · " : ""}${reachText(group.machines)} · ${used}`;
 }
 
 // ---- a machine's page ----
