@@ -454,7 +454,7 @@ test("members found through network.status are added, connected and forgotten wh
   world.host(T, "b");
   world.lists("a", [], []);
   world.lists("b", [project("p", "x", "r1")], [thread("t", "p", "2026-10-28T10:00:00Z")]);
-  let members = [card("a"), card("b", { name: "satyamas", os: "windows" })];
+  let members = [card("a", { time_zone: "Asia/Jakarta" }), card("b", { name: "satyamas", os: "windows", time_zone: "Europe/Berlin" })];
   world.on("a", "network.status", () => ({ enabled: true, self_machine: card("a"), members }));
   world.on("a", "network.routes", () => ({ routes: [tailnet(T)] }));
   world.on("a", "network.client_grant", () => ({ token: "tok-b", scopes: [], routes: [tailnet(T)], signing_key: "key-b" }));
@@ -464,6 +464,8 @@ test("members found through network.status are added, connected and forgotten wh
   const b = set.connection("b");
   assert.equal(b.record.name, "satyamas");
   assert.equal(b.record.member, true);
+  assert.equal(b.record.timeZone, "Europe/Berlin", "#732: the keeper's zone arrives with presence, before its lists");
+  assert.equal(set.merged().machines.find((m) => m.machineId === "b").timeZone, "Europe/Berlin");
   assert.equal(b.status, "online");
   assert.ok(cache.get("b"));
   assert.ok(store.records.some((r) => r.machineId === "b"));

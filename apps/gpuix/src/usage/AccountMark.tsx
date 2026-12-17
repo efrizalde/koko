@@ -79,7 +79,7 @@ export function LimitFill({ fill, color, play = false, height = 4, radius = 2 }:
   const [ref, width] = useBoxWidth()
   const [grow] = useState(play)
   const value = Math.max(0, Math.min(100, fill))
-  return <div ref={ref} style={{ display: 'flex', width: '100%', height, flexShrink: 0 }}>
+  return <div ref={ref} style={{ display: 'flex', width: '100%', height, overflow: 'hidden', flexShrink: 0 }}>
     {width > 0 ? <MeterFill value={value / 100} length={width} thickness={height} radius={radius} color={color} play={grow} /> : !grow && <div style={{ width: `${value}%`, height, borderRadius: radius, backgroundColor: color }} />}
   </div>
 }

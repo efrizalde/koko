@@ -79,22 +79,28 @@ export default function FileScreen() {
     };
   }, [projectId, threadId, scope, path, retry]);
 
-  async function save(overwrite = false) {
+  async function save(overwrite = false, convertToUtf8 = false) {
     if (!file) return;
     setSaving(true);
     setError("");
-    const params = { path, content: text, ...(overwrite ? {} : { expected_version: file.version }) };
+    const params = { path, content: text, ...(overwrite ? {} : { expected_version: file.version }), encoding: file.encoding, convert_to_utf8: convertToUtf8 || undefined };
     try {
       const saved = thread
         ? await rpc("threads.files.write", { thread_id: threadId!, ...params })
         : await rpc("files.write", { project_id: projectId, ...params });
-      setFile({ ...file, content: text, version: saved.version, size: saved.size });
+      setFile({ ...file, content: text, version: saved.version, size: saved.size, encoding: convertToUtf8 ? undefined : file.encoding });
       setEditing(false);
       haptics.success();
       showToast(`Saved ${name}`);
     } catch (e) {
+      const unrepresentable = /cannot be saved in ([^.]+)\./.exec(rawErrorMessage(e));
       if ((e as { code?: number }).code === CONFLICT || /changed on disk/.test(rawErrorMessage(e))) conflict();
-      else setError(errorText(e, `save ${name}`));
+      else if (unrepresentable) {
+        Alert.alert(`Cannot save in ${unrepresentable[1]}`, "Some characters cannot be saved in this file's encoding. Convert the file to UTF-8, or edit them out and save again.", [
+          { text: "Keep editing", style: "cancel" },
+          { text: "Convert to UTF-8", onPress: () => void save(false, true) },
+        ]);
+      } else setError(errorText(e, `save ${name}`));
     } finally {
       setSaving(false);
     }
@@ -210,7 +216,7 @@ export default function FileScreen() {
         />
         <View style={{ paddingHorizontal: gutter(width), paddingTop: space.sm, paddingBottom: space.md, gap: space.md }}>
           <T variant="code" tone="muted" numberOfLines={1} ellipsizeMode="middle" selectable>
-            {path}{line ? ` · Line ${line}` : ""}
+            {path}{line ? ` · Line ${line}` : ""}{file?.encoding ? ` · ${file.encoding}` : ""}
           </T>
           {markdown && !editing && (
             <Segmented

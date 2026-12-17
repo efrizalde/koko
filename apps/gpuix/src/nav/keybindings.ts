@@ -56,8 +56,15 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
 ]
 
+/** Thread commands (#50): toggling the open thread between read and unread
+ *  ships unbound, so it never collides with the built-in mark-unread chord;
+ *  the person's own binding is the only one. */
+export const THREAD_COMMANDS: readonly BindableCommand[] = [
+  { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
+]
+
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TURN_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 

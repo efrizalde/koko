@@ -45,6 +45,7 @@ jobs:
       release: ${{ steps.paths.outputs.release }}
       macos: ${{ steps.paths.outputs.macos }}
       gpuix: ${{ steps.paths.outputs.gpuix }}
+      mobile: ${{ steps.paths.outputs.mobile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -201,6 +202,41 @@ jobs:
         # process never exits into a named failure within a minute instead of a stuck job.
         run: node --experimental-strip-types --test --test-timeout=60000 packages/koko-client/tests/*.test.mjs
 
+  mobile:
+    # Mobile typecheck and unit tests gate pull requests here, not only the
+    # Android release build, so stale tests fail before a release discovers them.
+    name: mobile (typecheck + test)
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Enable Corepack and install mobile dependencies
+        working-directory: apps/mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          corepack enable
+          export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile && break
+            if [ "$attempt" = 3 ]; then echo "::error::pnpm install failed" >&2; exit 1; fi
+            sleep 15
+          done
+      - name: Run mobile unit tests and typecheck
+        working-directory: apps/mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm run typecheck
+          pnpm run test
+
   gpuix-macos:
     name: gpuix (macOS companions)
     needs: changes
@@ -260,7 +296,7 @@ jobs:
     # rule needs only this name.
     name: CI
     if: always()
-    needs: [changes, fmt, clippy, test, release, gpuix, gpuix-macos, gpuix-windows, security]
+    needs: [changes, fmt, clippy, test, release, gpuix, mobile, gpuix-macos, gpuix-windows, security]
     runs-on: ubuntu-24.04
     steps:
       - env:

@@ -6,6 +6,7 @@ import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
 import { getNav, setNav } from './store.ts'
+import { resetAllBindings, setCommandBinding } from './keybindings.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
@@ -145,5 +146,25 @@ describe('recent-thread switcher keys', () => {
     expect(getSwitcherSession()).toBeNull()
     expect(getState().selectedId).toBe('keys-a')
     noteTerminalFocus(false)
+  })
+})
+
+describe('assignable toggle thread read/unread', () => {
+  beforeEach(() => { restore = setKeyPlatform('darwin') })
+  test('unbound by default; a bound chord flips the open thread marker', () => {
+    resetAllBindings()
+    set({ threads: [{ id: 'toggle-a', title: 'A', status: 'idle', last_seq: 1 } as never], selectedId: 'toggle-a' })
+    setNav({ automaticUnread: { 'toggle-a': true }, manualUnread: [], attentionDismissals: {} })
+    press('r', { cmd: true, shift: true })
+    expect(getNav().unread['toggle-a']).toBe(true)
+    setCommandBinding('toggle-thread-read', 'mod+shift+r')
+    press('r', { cmd: true, shift: true })
+    expect(getNav().unread['toggle-a']).toBeUndefined()
+    expect(getNav().keyboardNav).toBe(true)
+    // The palette keeps its keys: the chord does not act under it.
+    setNav({ automaticUnread: { 'toggle-a': true }, paletteOpen: true })
+    press('r', { cmd: true, shift: true })
+    expect(getNav().unread['toggle-a']).toBe(true)
+    resetAllBindings()
   })
 })

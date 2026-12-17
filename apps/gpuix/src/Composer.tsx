@@ -111,6 +111,7 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
+import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
 import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
 import { clearNativeSelection, readClipboardPaste } from './platform/os.ts'
@@ -332,7 +333,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
-      onStop={() => void interruptThread(threadId).catch(() => {})}
+      onStop={() => interruptThread(threadId)}
       onSend={(message, delivery) => {
         // A message typed while a visual waits for an answer answers it in words.
         const waiting = pendingVisualAnswer(threadId)
@@ -425,7 +426,7 @@ export interface DraftExtras {
   task?: TaskItem | null
   placeholder?: string
   onEmptyDown?: () => boolean
-  focusRef?: (focus: () => void) => void
+  focusRef?: (focus: () => void) => void | (() => void)
   /** The send has a thread id: record where the prompt was, before the page switches. */
   onLaunch?: (threadId: string, snapshot: ComposerSnapshot | undefined) => void
   /** The send started the task's run. */
@@ -820,7 +821,8 @@ export interface ComposerViewProps {
   /** `running` only because a send has not been answered yet: Enter still queues behind it, but the button shows that send
    *  in flight, not Stop (there is no turn to stop yet). */
   starting?: boolean
-  onStop?: () => void
+  /** Stops the running turn; a rejection clears the stopping state and shows the problem. */
+  onStop?: () => Promise<void> | void
   /** Sends; resolves with the pending send's id when there is one. `advance` is the send-and-advance chord (#256):
    *  the draft composer starts the thread in the background instead of switching to it. */
   onSend: (message: UserMessage, delivery: 'send' | 'queue' | 'steer', snapshot?: ComposerSnapshot, advance?: boolean) => Promise<string | void>
@@ -865,7 +867,7 @@ export interface ComposerViewProps {
   /** ↓ in an empty editor with no completion open; true when it moved focus elsewhere (the new chat's pick-up). */
   onEmptyDown?: () => boolean
   /** Receives a function that focuses the editor (focus comes back from the pick-up). */
-  focusRef?: (focus: () => void) => void
+  focusRef?: (focus: () => void) => void | (() => void)
   /** The placeholder's entrance (the thread composer holds it while a prompt flies off the card). */
   placeholderEnter?: PaintTransformProps
   /** The machine chip of a new chat (`composer/MachinePicker.tsx`), before the agent and model chips. */
@@ -941,6 +943,37 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   // A Finder drag over the card (`dragOver` in the desktop composer), eased by `DropHighlight`.
   const [dragOver, setDragOver] = useState(false)
   const [sending, setSending] = useState(false)
+  // The shared stopping state (#735): button, Escape and /stop all enter it
+  // through `requestStop`, repeats send no second interrupt, and it clears
+  // on run end, failure, disconnect, thread change or the timeout.
+  const [stopPending, setStopPending] = useState<StopPending | null>(null)
+  const stopPendingRef = useRef<StopPending | null>(null)
+  const clearStopping = useCallback(() => {
+    stopPendingRef.current = null
+    setStopPending(null)
+  }, [])
+  const stopping = stopPendingActive(stopPending, props.currentThreadId, !!running && !props.starting, Date.now())
+  const requestStop = () => {
+    if (!props.onStop || !props.currentThreadId || props.starting || props.readOnly) return
+    const threadId = props.currentThreadId
+    const next = requestStopPending(stopPendingRef.current, threadId, !!running, Date.now())
+    if (!next.send) return
+    stopPendingRef.current = next.pending
+    setStopPending(next.pending)
+    void Promise.resolve(props.onStop()).catch((e) => {
+      if (stopPendingRef.current?.threadId === threadId) clearStopping()
+      setError(problemLine(e, { action: 'stop the turn' }))
+    })
+  }
+  const requestStopRef = useRef(requestStop)
+  requestStopRef.current = requestStop
+  const stableRequestStop = useCallback(() => requestStopRef.current(), [])
+  useEffect(() => {
+    if (!stopPending) return
+    if (!connected || !running || stopPending.threadId !== props.currentThreadId) { clearStopping(); return }
+    const timer = setTimeout(clearStopping, Math.max(0, stopPending.requestedAt + STOP_PENDING_TIMEOUT_MS - Date.now()))
+    return () => clearTimeout(timer)
+  }, [stopPending, connected, running, props.currentThreadId, clearStopping])
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
@@ -1112,7 +1145,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     visible: () => true,
   }), [pane.id])
   const stableFocusEditor = useCallback(() => focusEditorRef.current(), [])
-  useEffect(() => { props.focusRef?.(stableFocusEditor) }, [props.focusRef, stableFocusEditor])
+  useEffect(() => props.focusRef?.(stableFocusEditor), [props.focusRef, stableFocusEditor])
 
   const attachmentRefs = useMemo<AttachmentReference[]>(
     () => attachments.map((a) => ({ token: `@${a.label}`, part: { type: 'attachment', asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size } })),
@@ -1122,7 +1155,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
   const attachmentViews = useMemo(() => new Map(attachments.map((a): [string, AttachmentView] => [a.label, attachmentView(a)])), [attachments])
   const addFilesProxy = useRef<() => void>(() => {})
   const runAddFiles = useCallback(() => addFilesProxy.current(), [])
-  const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles)
+  const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles, stableRequestStop)
   const openDraftSessions = useCallback(() => openSessionScope(props.projectId, props.listsOn?.id), [props.projectId, props.listsOn?.id])
   const commands = useMemo(
     () => props.thread ? threadCommands : [
@@ -1375,7 +1408,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       // composer's own claims (menu, selection, find) already took theirs in
       // the card handler before this window handler saw the press.
       if (e.key !== 'escape' || !running || props.starting || !props.onStop || props.readOnly || kitOverlayOpen() || pickerMenuOpen() || navMenuOpen() || navDialogOpen() || fullscreenLayerOpen() || getNav().paletteOpen || getNav().settingsOpen) return false
-      props.onStop()
+      requestStopRef.current()
       return true
     }
     if (!/^[1-9]$/.test(e.key!)) return true
@@ -2008,7 +2041,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     accountChange: props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined,
     changeDelivery: (m) => setDeliveryMode(m),
     submit: (override) => void submit(override),
-    stop: () => props.onStop?.(),
+    stop: () => requestStopRef.current(),
   }
 
   const quoteChips = useMemo(() => (
@@ -2065,6 +2098,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
       starting: !!props.starting,
       hasStop: !!props.onStop,
       readOnly: !!props.readOnly,
+      stopping,
     })
     if (action === 'none') return
     e.preventDefault()
@@ -2075,7 +2109,8 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
     else if (action === 'close-stash') setStashOpen(false)
     else if (action === 'clear-selection') { closeMessageMenu(); clearQuoteSelection(); clearNativeSelection() }
     else if (action === 'close-find') closeFind(pane.id)
-    else props.onStop?.()
+    else if (action === 'stop') requestStopRef.current()
+    // 'stopping': consumed above, no second interrupt.
   }
 
   return (
@@ -2352,6 +2387,7 @@ export function ComposerView(input: ComposerViewProps) {  const columnWidth = us
           hasBrowseCatalog={!!props.onBrowseCatalog}
           hasAccountChange={!!props.onAccountChange}
           hasStop={!!props.onStop}
+          stopping={stopping}
           catalogLoading={props.catalogLoading}
           changingModel={changingModel}
           accounts={props.accounts}
@@ -2432,6 +2468,7 @@ const ComposerFooter = memo(function ComposerFooter({
   hasBrowseCatalog,
   hasAccountChange,
   hasStop,
+  stopping,
   catalogLoading,
   changingModel,
   accounts,
@@ -2479,6 +2516,7 @@ const ComposerFooter = memo(function ComposerFooter({
   hasBrowseCatalog: boolean
   hasAccountChange: boolean
   hasStop: boolean
+  stopping: boolean
   catalogLoading: boolean
   changingModel: boolean
   accounts: AccountSummary[]
@@ -2611,7 +2649,7 @@ const ComposerFooter = memo(function ComposerFooter({
             </div>
           </Tip>
         )}
-        <SendButton running={running && !starting} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+        <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
       </div>
     </FooterRow>
   )
@@ -2621,16 +2659,17 @@ const ComposerFooter = memo(function ComposerFooter({
  * One button for send, sending and stop, so the glyph can cross-swap (`IconSwap`: the arrow shrinks and blurs out while the
  * spinner or the stop square grows in). A keyboard send still swaps because it reports state, not navigation, and never delays input.
  */
-export function SendButton({ running, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
+export function SendButton({ running, stopping, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; stopping?: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
   const glyph = inactive ? c.disabled.fg : c.send.fg
+  const label = stopping ? 'Stopping…' : running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')
   return (
-    <Tip label={running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')}>
-      <RoundButton testId={running ? 'stop' : 'send'} disabled={running ? false : !canSend} inactive={inactive} onClick={running ? onStop : onSubmit}>
-        {/* `IconSwap` arrow ↔ spinner while sending, arrow ↔ stop square while the thread runs (`Composer.tsx:1441`); the spinner is the shared-clock loader. */}
-        <SwapOnChange kind="icon" active={running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
-          {running ? <Icon source={G.stop} size={10} color={glyph} /> : sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : <Icon name="send" size={20} color={glyph} />}
+    <Tip label={label}>
+      <RoundButton testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} inactive={inactive} onClick={running ? onStop : onSubmit}>
+        {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
+        <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
+          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stop} size={10} color={glyph} /> : <Icon name="send" size={20} color={glyph} />}
         </SwapOnChange>
       </RoundButton>
     </Tip>
@@ -2649,7 +2688,7 @@ function rgbOf(color: string): [number, number, number] {
  * Direction C Send (`useControls().send`): a 32 px circle (28 in a split pane) in the accent tint with the tinted glyph; an inactive
  * Send drops to the disabled fill and glyph. Stop is the same circle. It still grows to 1.05 on hover and squashes on press.
  */
-function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId }: {
+function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
   children: ReactNode
   disabled?: boolean
   /** Looks switched off (a Send with nothing to send); a sending Send is disabled but keeps its tint. */
@@ -2663,6 +2702,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
   onBlur?: () => void
   onKeyDown?: (event: { key?: string }) => void
   testId: string
+  ariaLabel?: string
 }) {
   const c = useControls()
   const [hover, setHover] = useState(false)
@@ -2672,6 +2712,7 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
     <div
       testId={testId}
       role="button"
+      aria-label={ariaLabel}
       aria-disabled={disabled}
       onClick={disabled ? undefined : onClick}
       onMouseEnter={() => { setHover(true); onMouseEnter?.() }}

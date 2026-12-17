@@ -12,8 +12,9 @@
 //! **Declining.** Deleting a proposal before approving it declines it, and that thread proposes nothing more unless
 //! the user asks (`user_requested`), so an agent offers a schedule once.
 //!
-//! **Failures.** A schedule counts its failed runs since a person last opened it (`unseen_failed_runs`);
-//! `schedules.mark_seen` clears the count.
+//! **Failures.** A schedule counts its unresolved failed runs since a person last opened it
+//! (`unseen_failed_runs`): a later run that started, succeeded, skipped, or is still starting supersedes
+//! older failures, so a recovered schedule stops counting them. `schedules.mark_seen` clears the count.
 
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};

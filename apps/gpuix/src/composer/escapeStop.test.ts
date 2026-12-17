@@ -17,6 +17,7 @@ const idle: ComposerEscapeState = {
   starting: false,
   hasStop: true,
   readOnly: false,
+  stopping: false,
 }
 const running: ComposerEscapeState = { ...idle, running: true }
 
@@ -74,6 +75,15 @@ describe('composerEscapeAction', () => {
     expect(composerEscapeAction({ ...idle, completionOpen: true })).toBe('dismiss-completion')
     expect(composerEscapeAction({ ...idle, selectionActive: true })).toBe('clear-selection')
     expect(composerEscapeAction({ ...idle, findOpen: true })).toBe('close-find')
+  })
+
+  test('while a stop is pending, Escape sends no second interrupt', () => {
+    // Claims still dismiss first; only the stop itself is already taken.
+    expect(composerEscapeAction({ ...running, stopping: true, selectionActive: true })).toBe('clear-selection')
+    expect(composerEscapeAction({ ...running, stopping: true, findOpen: true })).toBe('close-find')
+    expect(composerEscapeAction({ ...running, stopping: true })).toBe('stopping')
+    // An open picker still owns its Escape while stopping.
+    expect(composerEscapeAction({ ...running, stopping: true, blocked: true })).toBe('none')
   })
 
   test('IME composition keeps its Escape', () => {

@@ -1893,3 +1893,38 @@ async fn failing_or_rate_limited_agy_usage_pauses_subsequent_reads() {
     assert!(second.retry_at.is_some());
     assert_eq!(call_count(&calls), 1, "rate-limited/failed read is paused until retry");
 }
+
+#[test]
+fn unknown_stream_events_and_step_types_are_captured_not_dropped() {
+    let mut mapper = TurnMapper::new(None);
+    let events = feed(
+        &mut mapper,
+        r#"
+{"event":"future_event_capture_test","api_key":"test-secret-value-123","note":"new"}
+{"event":"step_update","step_update":{"conversation_id":"c","step_index":1,"state":"DONE","step_type":"future_step_capture_test","note":"step"}}
+{"event":"step_update","step_update":{"conversation_id":"c","step_index":2,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"c","step_index":3,"state":"DONE","step_type":"system_message"}}
+"#,
+    );
+    assert!(events.is_empty(), "{events:?}");
+    let entries = crate::diagnostics::unrecognized_snapshot();
+    for native_type in ["future_event_capture_test", "step:future_step_capture_test"] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.harness == "antigravity" && entry.native_type == native_type)
+            .unwrap_or_else(|| panic!("{native_type} captured: {entries:?}"));
+        assert!(entry.count >= 1, "{entry:?}");
+        assert!(!entry.samples.is_empty(), "{entry:?}");
+    }
+    let event = entries.iter().find(|entry| entry.native_type == "future_event_capture_test").unwrap();
+    let sample = event.samples[0].to_string();
+    assert!(!sample.contains("test-secret-value"), "{sample}");
+    assert!(sample.contains("new"), "{sample}");
+    // Recognized bookkeeping steps are not captured.
+    for native_type in ["step:user_input", "step:system_message"] {
+        assert!(
+            !entries.iter().any(|entry| entry.harness == "antigravity" && entry.native_type == native_type),
+            "{native_type}: {entries:?}"
+        );
+    }
+}

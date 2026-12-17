@@ -14,6 +14,7 @@ import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { glyph, Icon } from '../icons.tsx'
 import { DOCK_ICONS } from '../dock/icons.ts'
 import { N } from '../nav/glyphs.ts'
+import { G } from '../composer/glyphs.ts'
 import { T } from '../transcript/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
@@ -26,7 +27,7 @@ import { useFocusedPane, useGroup, useSplitRoot } from '../split/store.ts'
 import { ink, ProviderMark, useTheme } from '../ui.tsx'
 import { CHAT, tabKey, type Tab } from './model.ts'
 import { closeTabAction, fileTabBuffer, keepTab, openTab, selectTab } from './open.ts'
-import { useDirtyKeys } from '../dock/fileBuffers.ts'
+import { parseFileTabActivities, useDirtyKeys, useFileTabActivities } from '../dock/fileBuffers.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { MachinePill } from '../machines/ThreadMachine.tsx'
@@ -59,6 +60,8 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
   const attentionVersion = useSyncExternalStore(terminalAttention.subscribe, () => terminalAttention.version)
   const dirtyKeys = useDirtyKeys()
   const dirty = useMemo(() => new Set(dirtyKeys.split('\n')), [dirtyKeys])
+  const activitySnapshot = useFileTabActivities()
+  const activity = useMemo(() => parseFileTabActivities(activitySnapshot), [activitySnapshot])
   // A thread on another machine says which in its chat tab (`MachinePill`).
   const ownMachine = (thread as { machineId?: string } | null)?.machineId
   const remoteMachine = ownMachine && machineHub().machineCount > 1 && ownMachine !== machineHub().localMachineId ? ownMachine : undefined
@@ -68,7 +71,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
     switch (tab.kind) {
       // A dot on the chat while an approval waits there (it is hidden behind a document tab).
       case 'chat': return { ...common, pinned: true, label: thread?.title || 'Untitled', mark: thread?.provider.kind, testId: 'tab-chat', extra: remoteMachine ? <MachinePill machineId={remoteMachine} testId="header-machine" /> : undefined, dirty: tabs.length > 1 && thread?.status === 'awaiting-approval', tooltip: thread?.status === 'awaiting-approval' ? `${thread.title || 'Untitled'} · waiting for approval` : undefined }
-      case 'file': { const unsaved = dirty.has(fileTabBuffer(threadId, tab) ?? ''); return { ...common, label: base(tab.path), icon: T.file, dirty: unsaved, tooltip: `${tab.line ? `${tab.path}:${tab.line}` : tab.path}${unsaved ? ' · unsaved' : ''}` } }
+      case 'file': { const buffer = fileTabBuffer(threadId, tab); const unsaved = dirty.has(buffer ?? ''); const status = buffer ? activity.get(buffer) : undefined; return { ...common, label: base(tab.path), icon: T.file, dirty: unsaved, ...(status ? { status } : {}), tooltip: `${tab.line ? `${tab.path}:${tab.line}` : tab.path}${unsaved ? ' · unsaved' : ''}` } }
       case 'diff': return tab.path ? { ...common, label: base(tab.path), icon: DOCK_ICONS.changes, tooltip: `Changes in ${tab.path}` } : { ...common, label: 'Changes', icon: DOCK_ICONS.changes }
       case 'terminal': {
         const unseen = terminalAttention.unseenFor(tab.id)
@@ -88,13 +91,14 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'mermaid': return { ...common, label: tab.title || 'Diagram', icon: ICONS.diagram }
       case 'svg': return { ...common, label: tab.title || 'Picture', icon: ICONS.image }
       case 'image': return { ...common, label: tab.label || base(tab.source), icon: ICONS.image, tooltip: tab.source }
+      case 'skill': return { ...common, label: tab.name, icon: G.skill, tooltip: `Skill · ${tab.name}` }
       case 'thread': {
         const child = children[tab.id] ?? threads.find((th) => th.id === tab.id) ?? getThreadOpen(tab.id)?.thread ?? undefined
         const phase = child ? subagentThreadPhase(child) : null
         return { ...common, label: child?.title || tab.title || 'Agent', mark: child?.provider.kind, ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
       }
     }
-  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, threadId, recording, attentionVersion])
+  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, activity, threadId, recording, attentionVersion])
 }
 
 /**

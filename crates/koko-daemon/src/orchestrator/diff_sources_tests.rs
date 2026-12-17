@@ -67,7 +67,7 @@ async fn diff_sources_compare_what_their_labels_say() {
 
     // The staged patch applies cleanly to the same base in a scratch checkout.
     let scratch = fixture.root.join("scratch");
-    diff_git(&fixture.root, &["clone", "-q", repo.to_str().unwrap(), scratch.to_str().unwrap()]);
+    diff_git(&fixture.root, &["clone", "-q", "-c", "core.autocrlf=false", repo.to_str().unwrap(), scratch.to_str().unwrap()]);
     diff_git(&scratch, &["checkout", "-q", "feature"]);
     let patch_file = fixture.root.join("staged.patch");
     // As copied: the daemon trims the patch's trailing newline, copy restores it.

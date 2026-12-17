@@ -28,6 +28,13 @@ expression: schema_for!(ThreadFileReadParams)
         "string",
         "null"
       ]
+    },
+    "encoding": {
+      "description": "See `FilesReadParams::encoding`.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
