@@ -33,6 +33,9 @@ mod mcp_skip_tests;
 pub(crate) mod permission;
 mod startup;
 mod turn;
+mod unrecognized;
+#[cfg(all(test, unix))]
+mod unrecognized_tests;
 #[cfg(all(test, unix))]
 mod watchdog_tests;
 pub(crate) mod wire;
@@ -370,6 +373,13 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// The agent's completion notice in an extension notification, if it is one.
     fn completion(&self, _method: &str, _params: &Value) -> Option<Self::Completion> {
         None
+    }
+    /// An extension notification this flavor recognizes as its own, even when
+    /// it is not a completion notice (setup phases, MCP status, background
+    /// tasks): recognized-but-ignored, so it is not captured as unrecognized
+    /// diagnostics. Anything else unclaimed is captured.
+    fn recognizes_notice(&self, _method: &str, _params: &Value) -> bool {
+        false
     }
     /// A turn's tokens and cost from the prompt answer's `_meta`.
     fn turn_usage(&self, _meta: Option<&Meta>) -> (Usage, Option<f64>) {
@@ -870,6 +880,9 @@ fn pipes<F: AcpFlavor>(
             }
             let text = String::from_utf8_lossy(&line);
             let raw = text.trim_end_matches(['\n', '\r']);
+            // An update kind the schema does not know fails typed
+            // deserialization before any handler runs; keep its evidence here.
+            unrecognized::capture_raw_line(F::KIND.as_str(), wire_in.generation(), raw);
             let out = if wire_in.passes_through() && !F::REWRITES_INCOMING && !wire::may_carry_prompt_usage(raw) {
                 vec![raw.to_owned()]
             } else {
@@ -1191,8 +1204,12 @@ impl<F: AcpFlavor> Connection<F> {
             async move |n: UntypedMessage, _cx| {
                 if let Some(complete) = flavor.completion(&n.method, &n.params) {
                     let _ = completions_tx.try_send(complete);
+                } else if !flavor.recognizes_notice(&n.method, &n.params) {
+                    // Not used, and not this flavor's own housekeeping either:
+                    // keep it as bounded, redacted diagnostics instead of
+                    // dropping it silently.
+                    unrecognized::capture_extension(F::KIND.as_str(), &n.method, &n.params);
                 }
-                // Other extension notices (setup phases, MCP status, background tasks) are not used yet.
                 Ok(())
             }
         };
@@ -1251,6 +1268,9 @@ impl<F: AcpFlavor> Connection<F> {
             let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |req: UntypedMessage, responder: Responder<Value>, cx: ConnectionTo<Agent>| {
                 let Some(extension) = flavor.extension_request(&req.method, &req.params) else {
+                    // Still answered method-not-found below; the capture only
+                    // keeps the evidence of what was asked.
+                    unrecognized::capture_extension(F::KIND.as_str(), &req.method, &req.params);
                     return Ok(Handled::No { message: (req, responder), retry: false });
                 };
                 match extension {
