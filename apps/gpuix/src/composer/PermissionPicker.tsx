@@ -98,6 +98,7 @@ export function PermissionPicker({
         <PickerChip
           bare
           truncate
+          motion="permissionPicker"
           open={open}
           chevron={showLabel}
           label={info.label}

@@ -384,6 +384,7 @@ function RegenerateAction({ threadId }: { threadId: ThreadId }) {
       testId="answer-regenerate"
       label="Regenerate"
       icon={T.rotateCcw}
+      motion="regenerate"
       glyph={13.5}
       size="sm"
       disabled={busy}
@@ -404,7 +405,7 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   const [choosing, setChoosing] = useState(false)
   return (
     <>
-      <IconButton testId="answer-fork" label="Fork from here" icon={T.fork} glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
+      <IconButton testId="answer-fork" label="Fork from here" icon={T.fork} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
       {choosing && <ForkFromTurnDialog threadId={threadId} turnId={turnId} onClose={() => setChoosing(false)} />}
     </>
   )

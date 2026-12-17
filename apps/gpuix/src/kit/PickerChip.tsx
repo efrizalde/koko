@@ -13,6 +13,7 @@ import { useState, type ReactNode } from 'react'
 import { Icon } from '../icons.tsx'
 import { SCALE } from '../motion/kit.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import { pressTransform } from '../motion/press.ts'
 import { N } from '../nav/glyphs.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
@@ -23,6 +24,8 @@ export interface PickerChipProps {
   children?: ReactNode
   /** Lead glyph (a kit icon name or an SVG source). */
   icon?: string
+  /** Bespoke lead-glyph micro-motion on hover/focus/open (`motion/iconMotion.ts`). */
+  motion?: IconMotion
   /** A provider mark (`claude-code`, `codex`, …) as the lead. */
   mark?: string
   /** A 7 px project dot as the lead. */
@@ -58,11 +61,12 @@ export interface PickerChipProps {
   style?: StyleDesc
 }
 
-export function PickerChip({ children, icon, mark, dot, lead, secondary, chevron = true, open = false, selected = false, neutral = false, quiet = false, bare = false, muted = false, size = 'md', square = false, disabled = false, truncate = false, maxWidth, onClick, onKeyboard, label, testId, style }: PickerChipProps) {
+export function PickerChip({ children, icon, motion, mark, dot, lead, secondary, chevron = true, open = false, selected = false, neutral = false, quiet = false, bare = false, muted = false, size = 'md', square = false, disabled = false, truncate = false, maxWidth, onClick, onKeyboard, label, testId, style }: PickerChipProps) {
   const t = useTheme()
   const c = useControls()
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   const lit = hover && !disabled
   const selectedBg = neutral || quiet ? c.ink(0.12) : c.chip.selBg
   const rest = selected ? selectedBg : open ? (quiet ? c.prop.hover : c.chip.open) : quiet || bare ? 'rgba(0, 0, 0, 0)' : c.chip.bg
@@ -85,6 +89,8 @@ export function PickerChip({ children, icon, mark, dot, lead, secondary, chevron
       onKeyDown={onClick ? (e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) (onKeyboard ?? onClick)() } : undefined}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       paintTransform={pressTransform(!disabled && !!onClick, SCALE.large)}
       style={{
         display: 'flex', alignItems: 'center', gap: size === 'sm' ? 5 : 6, height: g.height, ...(truncate ? { minWidth: 0, flexShrink: 1 } : { flexShrink: 0 }), ...(maxWidth ? { maxWidth, minWidth: 0 } : {}),
@@ -93,10 +99,10 @@ export function PickerChip({ children, icon, mark, dot, lead, secondary, chevron
         ...style,
       }}
     >
-      {icon && <Icon source={glyphSource(icon)} size={size === 'sm' ? 13 : 14} color={glyphColor} style={{ pointerEvents: 'none' }} />}
-      {mark && <ProviderMark kind={mark} size={size === 'sm' ? 12 : 14} />}
+      {icon && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={size === 'sm' ? 13 : 14} color={glyphColor} /></div>}
+      {mark && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><ProviderMark kind={mark} size={size === 'sm' ? 12 : 14} /></div>}
       {dot && <div style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot, flexShrink: 0, pointerEvents: 'none' }} />}
-      {lead}
+      {lead && <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || open || selected))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{lead}</div>}
       {text}
       {secondary && <Label color={disabled ? c.disabled.fg : t.textTertiary} size={g.font} lineHeight={g.line} weight={500} truncate={truncate || !!maxWidth}>{secondary}</Label>}
       {chevron && (

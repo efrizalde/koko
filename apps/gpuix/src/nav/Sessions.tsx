@@ -249,7 +249,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
           testId="sessions-agent"
           rootStyle={{ flexGrow: 0 }}
           trigger={(open) => (
-            <PickerChip open={open} icon={provider === 'all' ? 'clock' : undefined} mark={provider === 'all' ? undefined : provider}>
+            <PickerChip open={open} motion="resume" icon={provider === 'all' ? 'clock' : undefined} mark={provider === 'all' ? undefined : provider}>
               {provider === 'all' ? 'All agents' : providerDisplayName(provider)}
             </PickerChip>
           )}
@@ -282,7 +282,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
             testId="sessions-project"
             rootStyle={{ flexGrow: 0, minWidth: 0 }}
             trigger={(open) => (
-              <PickerChip open={open} icon="folder" truncate>
+              <PickerChip open={open} motion="folderPicker" icon="folder" truncate>
                 {projectId === null ? 'All projects' : projectName}
               </PickerChip>
             )}
@@ -295,6 +295,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
         <IconButton
           testId="sessions-refresh"
           icon={N.refresh}
+          motion="refreshSessions"
           label="Refresh sessions"
           disabled={source.loading || !!opening}
           onClick={() => {

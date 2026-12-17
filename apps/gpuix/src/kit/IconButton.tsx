@@ -89,7 +89,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
         ...style,
       }}
     >
-      {children ?? <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} /></div>}
+      <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children ?? <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} />}</div>
     </div>
   )
 }

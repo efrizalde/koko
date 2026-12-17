@@ -257,7 +257,7 @@ export function ModelPicker(props: ModelPickerProps) {
         }}
         style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}
       >
-        {props.trigger ? props.trigger(open) : <PickerChip bare truncate open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
+        {props.trigger ? props.trigger(open) : <PickerChip bare truncate motion="modelPicker" open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
           {props.label(t.text)}
         </PickerChip>}
       </div>
@@ -1649,7 +1649,7 @@ export function EffortSlider({
         </Tip>
         <div style={{ width: 1, height: 14, backgroundColor: t.border }} />
         <Tip label="Reset effort and model options" side="top" size={24} priority={tipPriority}>
-          <IconButton testId="effort-reset" label="Reset to defaults" size="sm" icon={G.reset} disabled={disabled || !onReset} onClick={onReset} />
+          <IconButton testId="effort-reset" label="Reset to defaults" size="sm" icon={G.reset} motion="resetDefaults" disabled={disabled || !onReset} onClick={onReset} />
         </Tip>
       </div>
 

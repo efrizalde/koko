@@ -798,7 +798,11 @@ highlight, frost classes, readability floors), not a blur filter.
 - **Icons.** Hugeicons, stroke 2.25 at a 24 viewBox, monochrome tinted
   by token. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
   at 80% opacity. Provider marks keep their brand colours; the twin-K
-  logo is the only other polychrome element.
+  logo is the only other polychrome element. One action owns one glyph
+  and one distinct transform-only micro-motion pose on hover/focus/active
+  (rest still, nothing loops, Reduce Motion rests): the same action keeps
+  its identity on every surface, and no two different actions share a
+  glyph or a pose (`motion/iconMotion.ts`).
 - **Accessibility.** Reduce Motion, Reduce Transparency, and Increase
   Contrast are polled live from the OS and change tokens, not layout
   branches: contrast forces Solid scope, real card borders, and

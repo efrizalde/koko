@@ -54,15 +54,16 @@ import { keyboardAnswer } from '../requests/Panel.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
-export function CopyAction({ text, testId }: { text: string; testId?: string }) {
+export function CopyAction({ text, testId, code = false }: { text: string; testId?: string; code?: boolean }) {
   const t = useTheme()
   const [copied, setCopied] = useState(false)
   useTranscriptRowLease(copied)
   return (
     <IconButton
       testId={testId}
-      label="Copy message"
-      icon={T.copy}
+      label={code ? 'Copy code' : 'Copy message'}
+      icon={code ? T.copySource : T.copy}
+      motion={code ? 'copyCode' : 'copyMessage'}
       size="sm"
       disabled={!text}
       onClick={() => {
@@ -72,7 +73,7 @@ export function CopyAction({ text, testId }: { text: string; testId?: string }) 
       }}
     >
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
-        <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <Icon source={copied ? T.check : code ? T.copySource : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
     </IconButton>
   )
@@ -83,7 +84,7 @@ export function SaveToNoteAction({ text, testId }: { text: string; testId?: stri
   const threadId = useApp((s) => s.selectedId)
   const title = useApp((s) => s.open.thread?.title ?? '')
   const enabled = !!text && !!threadId
-  return <IconButton testId={testId} label="Save to note" icon={T.note} glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
+  return <IconButton testId={testId} label="Save to note" icon={T.note} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
 }
 
 /** An inline image part (older messages) or one stored outside the event log (#298). */
@@ -362,6 +363,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   testId="user-edit"
                   label={edit.disabled ? 'Edit from here (available when this thread finishes)' : 'Edit from here'}
                   icon={T.pencil}
+                  motion="editFromHere"
                   glyph={13.5}
                   size="sm"
                   disabled={edit.disabled}

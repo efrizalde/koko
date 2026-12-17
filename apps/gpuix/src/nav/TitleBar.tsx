@@ -43,6 +43,7 @@ import { loadProviders } from './live.ts'
 import { useAddProject } from '../sidebar/rows.tsx'
 import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from '../shell/uiZoom.ts'
 import { IconButton } from '../kit/IconButton.tsx'
+import type { IconMotion } from '../motion/iconMotion.ts'
 import { callThread, getState, set, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
 import { ink, Label, LOGO_SVG, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { archiveThread, togglePin, updateThread } from './actions.ts'
@@ -80,6 +81,7 @@ export function usePanelOpen(): boolean {
 /** 28px square chrome control with a 16px glyph: the kit `IconButton`, with the tooltip and the dim that eases for a disabled one. */
 function ChromeIcon({
   icon,
+  motion,
   label,
   tooltip,
   onClick,
@@ -93,6 +95,7 @@ function ChromeIcon({
   size?: number
   decorative?: boolean
   icon: string
+  motion: IconMotion
   label: string
   tooltip?: string
   onClick?: () => void
@@ -105,7 +108,7 @@ function ChromeIcon({
   const dim = fadeTo(disabled ? 0.4 : 1)
   const button = (
     <div paintTransform={dim.paintTransform} style={{ display: 'flex', flexShrink: 0, ...dim.style }}>
-      <IconButton testId={testId} icon={icon} label={label} glyph={glyph} size={size === 28 ? 'md' : 'sm'} active={pressed} onClick={disabled ? undefined : onClick} style={{ pointerEvents: decorative || disabled ? 'none' : 'auto', cursor: disabled ? 'default' : 'pointer' }} />
+      <IconButton testId={testId} icon={icon} motion={motion} label={label} glyph={glyph} size={size === 28 ? 'md' : 'sm'} active={pressed} onClick={disabled ? undefined : onClick} style={{ pointerEvents: decorative || disabled ? 'none' : 'auto', cursor: disabled ? 'default' : 'pointer' }} />
     </div>
   )
   // A disabled control shows no tooltip, as a disabled button gets no pointer events on the web.
@@ -146,7 +149,7 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
     <div {...ISLAND} windowDrag testId="titlebar-drag" style={{ display: 'flex', width: '100%', height: TITLEBAR, flexShrink: 0, position: 'relative' }}>
       <div style={{ position: 'absolute', left: leading, top: 0, height: TITLEBAR, display: 'flex', alignItems: 'center' }}>
         {showNavigation && (
-          <ChromeIcon icon={N.layoutSidebar} label="Toggle thread sidebar" tooltip="Toggle sidebar (⌘B)" onClick={toggle} testId="sidebar-toggle" />
+          <ChromeIcon icon={N.layoutSidebar} motion="toggleSidebar" label="Toggle thread sidebar" tooltip="Toggle sidebar (⌘B)" onClick={toggle} testId="sidebar-toggle" />
         )}
         <AppMenu />
         {showDivider && (
@@ -156,11 +159,11 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
           <NavSwap panelOpen={panelOpen} instant={REDUCED_MOTION || instant}>
             {panelOpen ? (
               <>
-                <ChromeIcon icon={N.arrowLeft} label="Back" tooltip={`Back (${SHORTCUT.back})`} disabled={!canBack} onClick={() => goBack()} testId="nav-back" />
-                <ChromeIcon icon={N.arrowRight} label="Forward" tooltip={`Forward (${SHORTCUT.forward})`} disabled={!canForward} onClick={() => goForward()} testId="nav-forward" />
+                <ChromeIcon icon={N.arrowLeft} motion="back" label="Back" tooltip={`Back (${SHORTCUT.back})`} disabled={!canBack} onClick={() => goBack()} testId="nav-back" />
+                <ChromeIcon icon={N.arrowRight} motion="forward" label="Forward" tooltip={`Forward (${SHORTCUT.forward})`} disabled={!canForward} onClick={() => goForward()} testId="nav-forward" />
               </>
             ) : (
-              <ChromeIcon icon={N.newThread} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="titlebar-new-thread" />
+              <ChromeIcon icon={N.newThread} motion="newThread" label="New thread" tooltip="New thread" onClick={() => newThread()} testId="titlebar-new-thread" />
             )}
           </NavSwap>
         )}
@@ -222,9 +225,9 @@ function ZoomMenuItems() {
   const steps = availableSteps(display)
   return <>
     <MenuSeparator />
-    <MenuItem id="zoom-in" icon={N.zoomIn} label="Zoom in" shortcut="⌘+" keepOpen disabled={zoom >= steps[steps.length - 1]} onSelect={zoomIn} />
-    <MenuItem id="zoom-out" icon={N.zoomOut} label="Zoom out" shortcut="⌘−" keepOpen disabled={zoom <= UI_ZOOM_STEPS[0]} onSelect={zoomOut} />
-    <MenuItem id="actual-size" icon={N.actualSize} label="Actual size" shortcut="⌘0" disabled={zoom === 1} onSelect={resetZoom} />
+    <MenuItem id="zoom-in" icon={N.zoomIn} motion="zoomIn" label="Zoom in" shortcut="⌘+" keepOpen disabled={zoom >= steps[steps.length - 1]} onSelect={zoomIn} />
+    <MenuItem id="zoom-out" icon={N.zoomOut} motion="zoomOut" label="Zoom out" shortcut="⌘−" keepOpen disabled={zoom <= UI_ZOOM_STEPS[0]} onSelect={zoomOut} />
+    <MenuItem id="actual-size" icon={N.actualSize} motion="actualSize" label="Actual size" shortcut="⌘0" disabled={zoom === 1} onSelect={resetZoom} />
   </>
 }
 
@@ -255,21 +258,22 @@ function AppMenu() {
       testId="app-menu"
       rootStyle={{ width: APP_MENU_WIDTH, flexShrink: 0 }}
       trigger={() => (
-        <Button variant="ghost" size="md" icon={LOGO_SVG} chevron label="Koko menu" style={{ width: APP_MENU_WIDTH, gap: 4, paddingLeft: 4, paddingRight: 4 }}>
+        <Button variant="ghost" size="md" icon={LOGO_SVG} motion="appMenu" chevron label="Koko menu" style={{ width: APP_MENU_WIDTH, gap: 4, paddingLeft: 4, paddingRight: 4 }}>
           <Label color={t.text} size={17} weight={700} style={{ pointerEvents: 'none' }}>
             Koko
           </Label>
         </Button>
       )}
     >
-      <MenuItem id="add" icon={N.folderOpen} label="Add project" onSelect={() => void addProject()} />
-      <MenuItem id="settings" icon={N.settings} label="Settings" shortcut="⌘," onSelect={() => setNav({ settingsOpen: true })} />
-      <MenuItem id="commands" icon={N.command} label="Commands and shortcuts" shortcut="⌘K" onSelect={() => setNav({ paletteOpen: true })} />
+      <MenuItem id="add" icon={N.folderAdd} motion="folderAdd" label="Add project" onSelect={() => void addProject()} />
+      <MenuItem id="settings" icon={N.settings} motion="settings" label="Settings" shortcut="⌘," onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuItem id="commands" icon={N.command} motion="commands" label="Commands and shortcuts" shortcut="⌘K" onSelect={() => setNav({ paletteOpen: true })} />
       {/* macOS has these in the View menu of the menu bar (`ui_zoom.rs`). */}
       {!isMacKeys() && <ZoomMenuItems />}
       <MenuSeparator />
       <MenuItem
         id="reload"
+        motion="reloadAgents"
         iconNode={
           // `IconSwap`: refresh ↔ spinner ↔ check cross-swap in the menu's icon slot.
           <SwapOnChange kind="icon" active={check.state} style={{ width: 16, height: 16 }}>
@@ -281,9 +285,9 @@ function AppMenu() {
         detail={check.state === 'checking' ? 'Checking…' : check.state === 'done' ? (check.ready === 1 ? '1 ready' : `${check.ready} ready`) : undefined}
         onSelect={() => void reloadAgents()}
       />
-      <MenuItem id="agent-settings" icon={N.settings} label="Agent settings" onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuItem id="agent-settings" icon={N.agentSettings} motion="agentSettings" label="Agent settings" onSelect={() => setNav({ settingsOpen: true })} />
       <MenuSeparator />
-      <MenuItem id="about" icon={N.info} label="About Koko" detail={version ?? undefined} onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuItem id="about" icon={N.info} motion="about" label="About Koko" detail={version ?? undefined} onSelect={() => setNav({ settingsOpen: true })} />
     </Menu>
   )
 }
@@ -356,7 +360,7 @@ function ancestorsOf(thread: Thread): Thread[] {
 function RefreshContextItem({ thread }: { thread: Thread }) {
   const used = useApp((s) => (s.open.thread?.id === thread.id ? s.open.providerUsage?.context?.used_tokens : undefined))
   const rotating = useApp((s) => s.open.thread?.id === thread.id && (latestRotation(s.open.blocks, 64)?.pending ?? false))
-  return <MenuItem id="refresh-context" testId="header-refresh-context" icon={N.refresh} label={ROTATION_COPY.refreshMenu} detail={used ? formatTokens(used) : undefined} disabled={thread.status === 'running' || rotating} onSelect={() => void refreshContext(thread.id, (thread as StateThread).machineId)} />
+  return <MenuItem id="refresh-context" testId="header-refresh-context" icon={N.refresh} motion="refreshContext" label={ROTATION_COPY.refreshMenu} detail={used ? formatTokens(used) : undefined} disabled={thread.status === 'running' || rotating} onSelect={() => void refreshContext(thread.id, (thread as StateThread).machineId)} />
 }
 
 /** The width under which "Hand off" shows its glyph only (spec §6). */
@@ -479,7 +483,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             trigger={() => (
               // No `pointerEvents: 'auto'`: it would occlude the menu's own trigger, so the press never opened it (ADE-67).
               <Tip label="Hand off" side="bottom" disabled={!compactHandoff}>
-                <Button variant="ghost" icon="handoff" label="Hand off" size={size}>
+                <Button variant="ghost" icon="handoff" motion="handoff" label="Hand off" size={size}>
                   {compactHandoff ? undefined : 'Hand off'}
                 </Button>
               </Tip>
@@ -500,30 +504,30 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           align="end"
           minWidth={208}
           testId={paneId ? `pane-actions-${paneId}` : "thread-actions"}
-          trigger={(open) => <ChromeIcon decorative icon={N.ellipsis} label="Thread actions" pressed={open} size={box} />}
+          trigger={(open) => <ChromeIcon decorative icon={N.ellipsis} motion="threadActions" label="Thread actions" pressed={open} size={box} />}
         >
 
-          <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
-          <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
-          {paneId && <><MenuItem id="expand-pane" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={N.x} shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
+          <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} motion="splitRight" label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
+          <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} motion="splitDown" label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
+          {paneId && <><MenuItem id="expand-pane" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={N.x} motion="closePane" shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
           <MenuSeparator />
-          <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.clock} label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
-          <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.search} label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
+          <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.recap} motion="recap" label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
+          <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.find} motion="findInThread" label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
           {thread.subagent && (
             <>
               <MenuSeparator />
-              <MenuItem id="parent" icon={N.backToParent} label="Open parent" shortcut={SHORTCUT.openParent} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
+              <MenuItem id="parent" icon={N.backToParent} motion="openParent" label="Open parent" shortcut={SHORTCUT.openParent} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
               {subagentPhase(thread.subagent.status) === 'working' && thread.subagent.capabilities?.stop !== false && (
-                <MenuItem id="stop" icon={N.stop} label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+                <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
               )}
             </>
           )}
-          {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={N.worktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={N.worktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
           {thread.coordinator_project_id && !thread.subagent && <><MenuSeparator /><RefreshContextItem thread={thread} /></>}
-          {!thread.subagent && <MenuItem id="fork-turn" testId="header-fork-turn" icon={N.worktree} label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId: thread.id })} />}
-          {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
-          {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.laptop} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
-          <MenuItem id="export" testId="header-export" icon={N.download} label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />
+          {!thread.subagent && <MenuItem id="fork-turn" testId="header-fork-turn" icon={N.forkThread} motion="forkThread" label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId: thread.id })} />}
+          {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.continueMachine} motion="continueMachine" label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          <MenuItem id="export" testId="header-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />
           {/* A subagent thread is read-only: it cannot be renamed, pinned or archived. */}
           {!thread.subagent && (
             <>
@@ -531,12 +535,14 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               <MenuItem
                 id="rename"
                 icon={N.pencil}
+                motion="rename"
                 label="Rename thread"
                 onSelect={rename.begin}
               />
               <MenuItem
                 id="pin"
                 icon={thread.pinned ? N.pinFilled : N.pin}
+                motion="pin"
                 label={thread.pinned ? 'Unpin' : 'Pin'}
                 onSelect={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
@@ -544,6 +550,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
               <MenuItem
                 id="archive"
                 icon={N.archive}
+                motion="archive"
                 label="Archive"
                 destructive
                 testId="header-archive"
@@ -593,7 +600,7 @@ function PanelToggles() {
   return (
     <>
       {threadId && <EnvironmentTrigger key={threadId} threadId={threadId} />}
-      <ChromeIcon icon={N.panelRight} label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar (⌘J)`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
+      <ChromeIcon icon={N.panelRight} motion="toggleDock" label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar (⌘J)`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
     </>
   )
 }

@@ -34,6 +34,7 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, keyCaps, shortcutLabel, type KeyMods } from '../platform/keys.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { TOOLTIP_DELAY_MS, TOOLTIP_SKIP_MS } from '../kit/hoverController.ts'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { N } from './glyphs.ts'
 import { containsPoint, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
@@ -504,6 +505,7 @@ export function menuDescription(description?: string): string | undefined {
 export function MenuItem({
   id,
   icon,
+  motion,
   iconNode,
   label,
   description,
@@ -519,6 +521,8 @@ export function MenuItem({
 }: {
   id: string
   icon?: string
+  /** Bespoke glyph micro-motion while this row is the active one. */
+  motion?: IconMotion
   iconNode?: ReactNode
   label: string
   /** After the label and detail: a small status glyph. It keeps the pointer, so a `Tip` around it can say what it means. */
@@ -581,7 +585,7 @@ export function MenuItem({
         ...(active ? { backgroundColor: t.buttonSecondaryHover } : {}),
       }}
     >
-      {iconNode ?? (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, t.variant === 'dark' ? 0.8 : 0.8)} style={described ? { marginTop: 2 } : undefined} />)}
+      {iconNode ? <div paintTransform={iconMotionTransform(motion, active)} style={{ display: 'flex', flexShrink: 0 }}>{iconNode}</div> : (icon && <div paintTransform={iconMotionTransform(motion, active)} style={{ display: 'flex', flexShrink: 0, ...(described ? { marginTop: 2 } : {}) }}><Icon source={icon} size={16} color={destructive ? t.red : ink(t, 0.8)} /></div>)}
       {described ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
           <Label color={color} lineHeight={20} truncate>{label}</Label>
@@ -622,6 +626,7 @@ export function MenuSub({
   id,
   label,
   icon,
+  motion,
   hint,
   trailing,
   children,
@@ -633,6 +638,7 @@ export function MenuSub({
   id: string
   label: string
   icon?: string
+  motion?: IconMotion
   /** Muted text right after the label ("primary"). */
   hint?: string
   /** Before the chevron (a repository's branch in the composer's branch menu). */
@@ -757,7 +763,7 @@ export function MenuSub({
           ...(lit && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
         }}
       >
-        {icon && <Icon source={icon} size={16} color={ink(t, 0.8)} />}
+        {icon && <div paintTransform={iconMotionTransform(motion, lit && !disabled)} style={{ display: 'flex', flexShrink: 0 }}><Icon source={icon} size={16} color={ink(t, 0.8)} /></div>}
         <Label color={t.text} truncate style={{ flexGrow: hint ? 0 : 1, flexShrink: 1, pointerEvents: 'none' }}>
           {label}
         </Label>
@@ -807,6 +813,7 @@ export function MenuSub({
 export function MenuCheckboxItem({
   id,
   icon,
+  motion,
   label,
   checked,
   onCheckedChange,
@@ -815,13 +822,14 @@ export function MenuCheckboxItem({
 }: {
   id: string
   icon?: string
+  motion?: IconMotion
   label: string
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   disabled?: boolean
   testId?: string
 }) {
-  return <MenuItem id={id} icon={icon} label={label} checked={checked} keepOpen disabled={disabled} testId={testId} onSelect={() => onCheckedChange(!checked)} />
+  return <MenuItem id={id} icon={icon} motion={motion} label={label} checked={checked} keepOpen disabled={disabled} testId={testId} onSelect={() => onCheckedChange(!checked)} />
 }
 
 /** `MenuGroupLabel`. */

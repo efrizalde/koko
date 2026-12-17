@@ -56,6 +56,7 @@ export function InteractionPicker({
         <PickerChip
           bare
           truncate
+          motion="interactionPicker"
           open={open}
           chevron={showLabel}
           label={info.label}

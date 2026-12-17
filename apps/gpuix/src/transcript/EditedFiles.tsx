@@ -15,6 +15,7 @@ import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import type { IconMotion } from '../motion/iconMotion.ts'
 import { Collapse } from '../motion/kit.tsx'
 import { desktopDiffTheme } from '../native/diff.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
@@ -231,9 +232,10 @@ export function DiffStat({ additions, deletions, discarded }: { additions: numbe
   )
 }
 
-/** Stateless native-hover 24×24 action button (zero `useState(hover)`, zero resting `paintTransform`). */
+/** 24x24 row action: the kit IconButton, so the glyph carries its bespoke motion. */
 const RowActionButton = memo(function RowActionButton({
   icon,
+  motion,
   label,
   onClick,
   onFocus,
@@ -241,47 +243,26 @@ const RowActionButton = memo(function RowActionButton({
   testId,
 }: {
   icon: string
+  motion: IconMotion
   label: string
   onClick: () => void
   onFocus?: () => void
   onBlur?: () => void
   testId?: string
 }) {
-  const t = useTheme()
-  const c = useControls()
-  return (
-    <div
-      testId={testId}
-      role="button"
-      tabIndex={0}
-      aria-label={label}
-      onClick={onClick}
-      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
-      onFocus={onFocus}
-      onBlur={onBlur}
-      style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
-        width: 24, height: 24, borderRadius: 8, backgroundColor: 'rgba(0, 0, 0, 0)', cursor: 'pointer',
-        hover: { backgroundColor: c.ghost.hover },
-        active: { backgroundColor: c.ghost.press },
-        focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 },
-      }}
-    >
-      <Icon source={icon} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
-    </div>
-  )
+  return <IconButton testId={testId} size="sm" glyph={14} icon={icon} motion={motion} label={label} onClick={onClick} onFocus={onFocus} onBlur={onBlur} />
 })
 
 /** Defer mounting `<Menu>` (and its tree/keyboard hooks) until the trigger is activated. */
 const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath }: { threadId: ThreadId; filePath: string }) {
   const [menuOpen, setMenuOpen] = useState(false)
   useTranscriptRowLease(menuOpen)
-  const trigger = useCallback(() => <RowActionButton testId={menuOpen ? undefined : `edited-actions-${filePath}`} icon={N.ellipsis} label="File actions" onClick={() => setMenuOpen(true)} />, [menuOpen, filePath])
+  const trigger = useCallback(() => <RowActionButton testId={menuOpen ? undefined : `edited-actions-${filePath}`} icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => setMenuOpen(true)} />, [menuOpen, filePath])
   if (!menuOpen) return trigger()
   return (
-    <Menu open onOpenChange={setMenuOpen} testId={`edited-actions-${filePath}`} align="end" trigger={() => <RowActionButton icon={N.ellipsis} label="File actions" onClick={() => {}} />}>
-      <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
-      <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
+    <Menu open onOpenChange={setMenuOpen} testId={`edited-actions-${filePath}`} align="end" trigger={() => <RowActionButton icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => {}} />}>
+      <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
+      <MenuItem id="open" label="Open" icon={N.external} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
       <ShowInExplorerItem threadId={threadId} file={filePath} />
     </Menu>
   )
@@ -366,10 +347,10 @@ export const EditedFilesHeader = memo(function EditedFilesHeader({
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
         {canUndo && (
-          <Button variant="ghost" size="sm" testId="edited-undo" busy={reverting} iconAfter={T.undo} onClick={() => void undo()}>Undo</Button>
+          <Button variant="ghost" size="sm" testId="edited-undo" busy={reverting} iconAfter={T.undo} motion="undoEdited" onClick={() => void undo()}>Undo</Button>
         )}
         <Button testId="edited-review" size="sm" onClick={() => openTab(threadId, { kind: 'diff' })}>Review</Button>
-        <IconButton testId="edited-files-toggle" label={discarded ? (expanded ? 'Hide discarded files' : 'Show discarded files') : expanded ? 'Hide edited files' : 'Show edited files'} icon={T.chevronDown} size="sm" onClick={onToggleExpanded}>
+        <IconButton testId="edited-files-toggle" label={discarded ? (expanded ? 'Hide discarded files' : 'Show discarded files') : expanded ? 'Hide edited files' : 'Show edited files'} icon={T.chevronDown} motion="discardedToggle" size="sm" onClick={onToggleExpanded}>
           <Chevron open={expanded} color={muted(t, t.variant === 'dark' ? 0.5 : 0.7)} />
         </IconButton>
       </div>
@@ -684,13 +665,13 @@ export const EditedFileRow = memo(function EditedFileRow({
             {showQuickActions
               ? (
                 <div style={{ display: 'flex', width: 48, flexShrink: 0 }}>
-                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label="Open" icon={N.external} onClick={openFile} />
-                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label={osLabels().reveal} icon={N.folder} onClick={revealFile} />
+                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label="Open" icon={N.external} motion="openFileExternal" onClick={openFile} />
+                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label={osLabels().reveal} icon={N.folder} motion="revealFile" onClick={revealFile} />
                 </div>
               )
               : <div style={{ width: 48, height: 24, flexShrink: 0 }} />}
             <FileActionsMenu threadId={threadId} filePath={file.path} />
-            <RowActionButton testId={`edited-review-${file.path}`} label={`Open the changes in ${file.path} in a tab`} icon={T.panelRight} onClick={openInTab} />
+            <RowActionButton testId={`edited-review-${file.path}`} label={`Open the changes in ${file.path} in a tab`} icon={T.panelRight} motion="openChangesTab" onClick={openInTab} />
           </>
         )}
       </div>

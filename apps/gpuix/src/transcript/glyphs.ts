@@ -3,6 +3,11 @@
 import {
   AlertCircleIcon,
   ArrowExpand01Icon,
+  ClipboardIcon,
+  GitCompareIcon,
+  Image01Icon,
+  SourceCodeIcon,
+  Table01Icon,
   Cancel01Icon,
   RotateLeft01Icon,
   ArrowDown01Icon,
@@ -83,7 +88,11 @@ export const T = {
   arrowDown: glyph(ArrowDown01Icon), // ArrowDownIcon
   arrowLeft: glyph(ArrowLeft01Icon),
   arrowRight: glyph(ArrowRight01Icon),
-  changes: glyph(Edit03Icon), // ChangesIcon: the plain pencil, matching the Environment panel
+  changes: glyph(GitCompareIcon), // ChangesIcon: compare, distinct from the edit pencil
+  copyOutput: glyph(ClipboardIcon),
+  copySource: glyph(SourceCodeIcon),
+  copyImage: glyph(Image01Icon),
+  copyTable: glyph(Table01Icon),
   undo: glyph(ArrowTurnBackwardIcon), // Undo2Icon, BackToParentIcon
   question: glyph(HelpCircleIcon), // CircleQuestionIcon
   checkSquare: glyph(CheckmarkSquare04Icon), // CheckmarkSquare04Icon

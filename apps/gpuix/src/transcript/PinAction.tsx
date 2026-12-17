@@ -32,6 +32,7 @@ export function PinAction({ threadId, messageId, testId }: { threadId: string; m
       testId={testId}
       label={pinned ? 'Unpin message' : 'Pin message'}
       icon={pinned ? N.pinFilled : N.pin}
+      motion="pinMessage"
       glyph={13.5}
       size="sm"
       active={pinned}

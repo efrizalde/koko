@@ -64,7 +64,7 @@ export const ModelRail = memo(function ModelRail({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>{rest.map((tab, i) => row(tab, i + 1))}</div>
       </div>
       {divider}
-      <Button testId="model-add-provider" variant="ghost" icon="plus" block onClick={onAddProvider}
+      <Button testId="model-add-provider" variant="ghost" icon="plus" motion="addProvider" block onClick={onAddProvider}
         style={{ height: ROW_HEIGHT, justifyContent: 'flex-start', paddingLeft: 8, gap: 8, borderRadius: ROW_RADIUS }}>
         Add Provider
       </Button>

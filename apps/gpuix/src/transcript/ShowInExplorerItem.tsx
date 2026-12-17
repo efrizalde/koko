@@ -4,5 +4,5 @@ import { canShowThreadFile, showThreadFile } from './threadFiles.ts'
 
 /** "Show in Koko Explorer" for a file a reply or an edit names. A component of its own so the check runs only while the menu is open; disabled for files the Explorer cannot list. */
 export function ShowInExplorerItem({ threadId, file }: { threadId: string; file: string }) {
-  return <MenuItem id="explorer" label="Show in Koko Explorer" icon={DOCK_ICONS.explorer} disabled={!canShowThreadFile(threadId, file)} onSelect={() => showThreadFile(threadId, file)} />
+  return <MenuItem id="explorer" label="Show in Koko Explorer" icon={DOCK_ICONS.explorer} motion="showExplorer" disabled={!canShowThreadFile(threadId, file)} onSelect={() => showThreadFile(threadId, file)} />
 }

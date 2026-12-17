@@ -14,6 +14,7 @@ import { CodeChunk, lineChunks } from '../transcript/markdown.tsx'
 import { copyText } from '../transcript/store.ts'
 import { Icon } from '../icons.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import { G } from './glyphs.ts'
 import { T } from '../transcript/glyphs.ts'
 import { SwapOnChange } from '../transcript/motion.tsx'
 import { assetTextHead } from './store.ts'
@@ -26,7 +27,8 @@ function CopyPreview({ text }: { text: string }) {
     <IconButton
       testId="attachment-text-copy"
       label="Copy preview text"
-      icon={T.copy}
+      icon={G.copyPreview}
+      motion="copyPreview"
       size="sm"
       disabled={!text}
       onClick={() => {
@@ -36,7 +38,7 @@ function CopyPreview({ text }: { text: string }) {
       }}
     >
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
-        <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <Icon source={copied ? T.check : G.copyPreview} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
     </IconButton>
   )

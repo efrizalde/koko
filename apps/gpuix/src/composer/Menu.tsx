@@ -36,6 +36,7 @@ import { EXIT, exitsInstantly, nextPresenceGeneration, presenceTransform } from 
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
 import type { PaintTransformProps } from '@gpuix/native/host'
+import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
 import { G } from './glyphs.ts'
 import { WebLayer, useWebOcclusion } from '../native/web-occlusion.ts'
 
@@ -483,6 +484,8 @@ export function PickerMenu({
 /** A menu row: highlight on hover or keys, instant fill, dims when disabled. */
 export function PickerItem({
   id,
+  icon,
+  motion,
   onSelect,
   disabled = false,
   keepOpen = false,
@@ -491,6 +494,9 @@ export function PickerItem({
   testId,
 }: {
   id: string
+  /** Lead glyph source, drawn with its bespoke motion while the row is active. */
+  icon?: string
+  motion?: IconMotion
   onSelect: () => void
   disabled?: boolean
   keepOpen?: boolean
@@ -532,6 +538,7 @@ export function PickerItem({
         ...style,
       }}
     >
+      {icon && <div paintTransform={iconMotionTransform(motion, active)} style={{ display: 'flex', flexShrink: 0, opacity: 0.8, pointerEvents: 'none' }}><Icon source={icon} size={16} color={t.text} /></div>}
       {typeof children === 'function' ? children({ active }) : children}
     </div>
   )

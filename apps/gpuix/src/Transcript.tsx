@@ -18,6 +18,7 @@ import { motion, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
 import { calendarDateKey } from './shared/lib/format.ts'
 import { Icon } from './icons.tsx'
+import { iconMotionTransform } from './motion/iconMotion.ts'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { subscribe, threadSyncKey, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSyncingVisible } from './transcript/warm.ts'
@@ -1057,6 +1058,7 @@ const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning,
  *  mid-scroll, so nothing may re-lay out the window per frame. The exit is
  *  faster (150 ms). Reduce Motion fades only. */
 export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean; bottom: number; onClick: () => void }) {
+  const [hover, setHover] = useState(false)
   const t = useTheme()
   const g = useGlass()
   const hidden = { opacity: 0, translateY: -DISTANCE.micro, scale: 0.95, blur: BLUR.small }
@@ -1072,6 +1074,8 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
         role="button"
         tabIndex={visible ? 0 : -1}
         aria-label="Scroll to bottom"
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
         onClick={visible ? onClick : undefined}
         onKeyDown={visible ? (e) => {
           const k = e.key?.toLowerCase()
@@ -1100,7 +1104,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
         }}
       >
         <GlassEdge radius={16} color={g.frostHighlight} />
-        <Icon source={T.arrowDown} size={14} color={t.text} />
+        <div paintTransform={iconMotionTransform('scrollBottom', hover && visible)} style={{ display: 'flex', flexShrink: 0 }}><Icon source={T.arrowDown} size={14} color={t.text} /></div>
       </div>
     </Presence>
   )
