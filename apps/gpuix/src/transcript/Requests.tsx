@@ -86,6 +86,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const questions = useApp((s) => s.open.pendingQuestions ?? EMPTY)
   const running = useApp((s) => s.open.thread?.status === 'running' || s.open.thread?.status === 'awaiting-approval')
   const queued = useComposer((d) => d.queued[threadId] ?? EMPTY)
+  const queuedHold = useComposer((d) => d.queuedHolds[threadId] ?? null)
   // A model switch can hold or release a queued image message; re-read the
   // queue (and its blocked reasons) when the thread's model changes.
   const model = useApp((s) => s.open.thread?.id === threadId ? `${s.open.thread.provider.kind}:${s.open.thread.model ?? ''}` : '')
@@ -115,7 +116,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   useCardHoldEffects(arrived, held || collapsed)
   const activity = useRequestActivity(threadId)
   // Subagents, background tasks, helpers and queued follow-ups share one tray (`ComposerTray`) in this surface.
-  const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued }
+  const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued, queuedHold }
   const showTray = trayVisible(tray)
   const request = !!(approval || questions[0] || (proposal && !waiting))
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.

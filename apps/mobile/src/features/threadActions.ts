@@ -162,13 +162,13 @@ export function threadMenuItems(
   const items: MenuItem[] = [
     {
       title: thread.pinned ? "Unpin thread" : "Pin thread",
-      icon: thread.pinned ? "pin.fill" : "pin",
+      icon: thread.pinned ? "pin.slash" : "pin",
       onPress: () => void togglePinThread(thread).then(options.refresh).catch(fail),
     },
   ];
   if (!archived) items.push(...snoozeMenuItems(thread, options.refresh, fail));
   if (!archived && thread.older_at)
-    items.push({ title: "Reopen thread", icon: "arrow.up", onPress: () => update({ move_out_of_older: true }) });
+    items.push({ title: "Reopen thread", icon: "tray.and.arrow.up", onPress: () => update({ move_out_of_older: true }) });
   else if (
     !archived &&
     options.older &&
@@ -178,7 +178,7 @@ export function threadMenuItems(
   )
     items.push({
       title: "Settle thread",
-      icon: "checkmark.circle",
+      icon: "moon.zzz",
       onPress: () => {
         void rpc("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) })
           .then((updated) => {
@@ -190,7 +190,7 @@ export function threadMenuItems(
       },
     });
   if (!archived && thread.keep_out_of_older)
-    items.push({ title: "Allow auto-settling", icon: "clock", onPress: () => update({ keep_out_of_older: false }) });
+    items.push({ title: "Allow auto-settling", icon: "clock.badge.checkmark", onPress: () => update({ keep_out_of_older: false }) });
   else if (!archived && options.older && !thread.pinned && !thread.coordinator_project_id)
     items.push({ title: "Never auto-settle", icon: "clock.badge.xmark", onPress: () => update({ keep_out_of_older: true }) });
   if (!archived)
@@ -224,7 +224,7 @@ export function useThreadMachineItems(thread: Thread | null | undefined): MenuIt
     if (!offersMachineMoves(model, view.machines.length)) return [];
     const open = (mode: "fork" | "move") => router.push({ pathname: "/fork-machine", params: { threadId: thread.id, mode } });
     return [
-      { title: "Fork to another machine…", icon: "arrow.triangle.branch" as const, onPress: () => open("fork") },
+      { title: "Fork to another machine…", icon: "arrow.trianglehead.branch" as const, onPress: () => open("fork") },
       { title: "Continue on another machine…", icon: "arrow.triangle.swap" as const, onPress: () => open("move") },
     ];
   }, [thread, view]);

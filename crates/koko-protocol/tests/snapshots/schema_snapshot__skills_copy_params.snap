@@ -103,10 +103,33 @@ expression: schema_for!(SkillsCopyParams)
           "items": {
             "type": "string"
           }
+        },
+        "replaces_ordinary": {
+          "description": "Ordinary folders on this machine the user saw and chose to replace, by home and fingerprint.\nA folder that no longer matches, or has become a skill, is kept and the copy fails.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SkillOrdinaryReplace"
+          }
         }
       },
       "required": [
         "machine"
+      ]
+    },
+    "SkillOrdinaryReplace": {
+      "description": "The user's agreement to replace one ordinary folder: only the folder with this fingerprint, in\nthis home, may be set aside for the skill. Rechecked immediately before the write.",
+      "type": "object",
+      "properties": {
+        "home": {
+          "$ref": "#/$defs/SkillHome"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "home",
+        "fingerprint"
       ]
     }
   }

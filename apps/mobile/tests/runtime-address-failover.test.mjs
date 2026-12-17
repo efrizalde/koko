@@ -136,7 +136,7 @@ test("a stale saved address: the Machines page still renders, Home works through
 
   // Home: the Mac is away, kdi-vps answers, so Home is not the "Open connections" screen, and its spaces come from kdi-vps.
   const reach = homeReach(app.status, hub.view().machines);
-  assert.deepEqual(reach, { connected: false, reachable: true });
+  assert.deepEqual(reach, { connected: false, answering: true, reachable: true, reconnecting: false });
   spaces.loadSpacesThroughNetwork();
   await tick();
   assert.deepEqual(spaces.useSpaces().spaces.map((s) => s.name), ["Work"]);
@@ -156,5 +156,5 @@ test("a stale saved address: the Machines page still renders, Home works through
   await hub.set.flush();
   const saved = JSON.parse(globalThis.__secure.get("koko.ink.machines"));
   assert.deepEqual(saved.records.find((r) => r.machineId === "mac").routes.map((r) => r.url), [FRESH, STALE]);
-  assert.deepEqual(homeReach(runtime.getState().status, hub.view().machines), { connected: true, reachable: true });
+  assert.deepEqual(homeReach(runtime.getState().status, hub.view().machines), { connected: true, answering: true, reachable: true, reconnecting: false });
 });

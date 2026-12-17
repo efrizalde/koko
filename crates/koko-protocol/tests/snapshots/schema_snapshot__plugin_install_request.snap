@@ -19,6 +19,12 @@ expression: schema_for!(PluginInstallRequest)
         "string",
         "null"
       ]
+    },
+    "replaces_ordinary": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

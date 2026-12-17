@@ -4,6 +4,7 @@ import { PairingError, pairWithCode } from "../../../../packages/koko-client/src
 import { applyThreadList, hasListCursor, moreParams, refreshParams, type ThreadListState } from "../../../../packages/koko-client/src/threadListCursor";
 import { createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
 import { isSnoozed } from "../../../../packages/koko-client/src/snooze";
+import { createProviderFollowUp, followProviderRefresh } from "../../../../packages/koko-client/src/providerFollowUp";
 import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
 import {
   createTranscriptDisk,
@@ -89,6 +90,7 @@ import {
   type Project,
   type ProjectsChangedNotification,
   type ProviderStatus,
+  type QueueHold,
   type QueuedMessage,
   type ResultOf,
   type RuntimeTask,
@@ -120,6 +122,8 @@ interface State {
   providers: ProviderStatus[];
   approvals: ApprovalRequest[];
   queue: QueuedMessage[];
+  /** Paused queues as the daemon last reported them (`queue.list` holds). */
+  queueHolds: QueueHold[];
   activity: ThreadActivitySummary[];
   /** Settled threads per project the computer did not list yet ("Show more" pages them in). */
   omitted: Record<string, number>;
@@ -137,6 +141,7 @@ let state: State = {
   providers: [],
   approvals: [],
   queue: [],
+  queueHolds: [],
   activity: [],
   omitted: {},
 };
@@ -155,6 +160,8 @@ let refreshPromise: Promise<void> | null = null;
 /** A refresh asked for during a read: that read may predate the change, so one follow-up runs after it. */
 let refreshAgain = false;
 let providerRefreshPromise: Promise<void> | null = null;
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp();
 const snapshots = new ThreadCache<ThreadState>();
 const empty = emptyThreadState();
 const threadListeners = new Map<string, Set<() => void>>();
@@ -1340,6 +1347,7 @@ export function connect(id: string | null) {
     providers: [],
     approvals: [],
     queue: [],
+    queueHolds: [],
     activity: [],
     omitted: {},
   });
@@ -1451,6 +1459,13 @@ export function connect(id: string | null) {
       if (indexEvents) indexEvents.push(event);
       const nextIndex = applyIndexEvent(state, event);
       if (nextIndex !== state) publish(nextIndex);
+      // A settled turn may pause the queue, and emptying may clear the
+      // pause: re-read the daemon's hold for a thread with follow-ups.
+      if (
+        (event.kind === "turn_completed" || event.kind === "turn_failed" || event.kind === "message_removed") &&
+        state.queue.some((item) => item.thread_id === event.thread_id)
+      )
+        refreshQueue(event.thread_id);
       if (event.kind === "workspace_reverted") {
         snapshots.invalidate(event.thread_id);
         if (threadListeners.has(event.thread_id))
@@ -1581,6 +1596,23 @@ async function moveComputer(env: Environment, url: string) {
     env.token,
   );
 }
+/** Read the primary machine's provider list; a seeded answer (#478) re-reads until the fresh catalog lands. */
+function readProviders(epoch: number) {
+  if (providerRefreshPromise) return;
+  providerRefreshPromise = rpc("providers.list", {}).then((result) => {
+    if (epoch === generation) {
+      publish({ providers: result.providers });
+      followProviderRefresh(providerFollowUp, result.refreshing, () => {
+        if (epoch === generation) readProviders(epoch);
+      });
+    }
+  }).catch((e) => {
+    if (epoch === generation) publish({ error: errorText(e, "load your agents") });
+  }).finally(() => {
+    if (epoch === generation) providerRefreshPromise = null;
+  });
+}
+
 /**
  * Read the computer's lists again. With a machine id (a string: callers also
  * pass promise results here) read that other machine instead.
@@ -1599,15 +1631,7 @@ export async function refresh(machineId?: unknown): Promise<void> {
   refreshAgain = false;
   const epoch = generation;
   // Provider probing can start external processes; never gate the workspace on it.
-  if (!providerRefreshPromise) {
-    providerRefreshPromise = rpc("providers.list", {}).then((result) => {
-      if (epoch === generation) publish({ providers: result.providers });
-    }).catch((e) => {
-      if (epoch === generation) publish({ error: errorText(e, "load your agents") });
-    }).finally(() => {
-      if (epoch === generation) providerRefreshPromise = null;
-    });
-  }
+  readProviders(epoch);
   const events: ThreadEvent[] = [];
   indexEvents = events;
   const projectsSeen = projectChanges;
@@ -1632,6 +1656,7 @@ export async function refresh(machineId?: unknown): Promise<void> {
         approvals: [...approvals.approvals, ...remoteApprovalList()],
         // Other machines' queued prompts stay (`refreshRemoteQueue`): this computer lists only its own.
         queue: [...withBlocked(queue.messages, queue.blocked), ...state.queue.filter((item) => remoteOwner(item.thread_id))],
+        queueHolds: [...(queue.holds ?? []), ...state.queueHolds.filter((hold) => remoteOwner(hold.thread_id))],
         activity: list.activity,
         omitted: list.omitted,
         error: null,
@@ -1877,6 +1902,11 @@ function ensureRemoteEvents(machineId: MachineId) {
         // Queued prompts of this machine's threads follow its events.
         const queue = applyIndexEvent(state, event).queue;
         if (queue !== state.queue) publish({ queue });
+        if (
+          (event.kind === "turn_completed" || event.kind === "turn_failed" || event.kind === "message_removed") &&
+          state.queue.some((item) => item.thread_id === event.thread_id)
+        )
+          refreshQueue(event.thread_id);
         if (event.kind === "approval_requested" || event.kind === "user_input_requested" || event.kind === "approval_resolved")
           readRemoteApprovals(machineId, remoteApprovals.get(machineId)?.key ?? "", true);
         if (event.kind === "workspace_reverted") {
@@ -1988,7 +2018,10 @@ function refreshRemoteQueue(id: string) {
   void rpc("queue.list", { thread_id: id })
     .then((result) => {
       if (epoch !== generation) return;
-      publish({ queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)] });
+      publish({
+        queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)],
+        queueHolds: [...state.queueHolds.filter((hold) => hold.thread_id !== id), ...(result.holds ?? []).filter((hold) => hold.thread_id === id)],
+      });
     })
     .catch(() => {});
 }

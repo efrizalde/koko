@@ -51,6 +51,7 @@ import { followCursorUpdate } from './cursorUpdate.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { isWindowFocused } from '../shell/window.ts'
 import { reloadComposerCatalogs } from '../composer/store.ts'
+import { createProviderFollowUp, followProviderRefresh } from '../../../../packages/koko-client/src/providerFollowUp.ts'
 import { RemoteLive, activityMaps, withRemote } from './remoteLive.ts'
 import { liveProgress } from '../liveProgress.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
@@ -339,11 +340,17 @@ async function refreshActivity() {
   }
 }
 
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp()
+
 export async function loadProviders(forceRefresh = false) {
   const client = getClient()
   if (!client) return []
   const result = await client.call('providers.list', forceRefresh ? { force_refresh: true } : {})
-  if (getClient() === client) setNav({ providers: result.providers, providersLoaded: true })
+  if (getClient() === client) {
+    setNav({ providers: result.providers, providersLoaded: true })
+    followProviderRefresh(providerFollowUp, result.refreshing, () => void loadProviders().catch(() => {}))
+  }
   return result.providers
 }
 

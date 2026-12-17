@@ -239,6 +239,8 @@ export interface ThreadTargetState {
   target: SessionTarget;
   /** A manually chosen next-turn target is stored and differs from what the thread runs now. Absent on older daemons. */
   pending_next_turn?: boolean;
+  /** Identity of the armed harness switch (#218); closing the thread without sending lapses exactly this arm. Absent when nothing is armed and on older daemons. */
+  armed_switch_id?: string | null;
   native_session_id?: string | null;
   account_override: boolean;
   effective_permission_mode: PermissionMode;
@@ -2263,8 +2265,10 @@ export interface DaemonDrainReport {
 export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
 export interface ProvidersListResult {
+  checked_at?: string | null;
   coordinator_mcp_servers?: Partial<Record<ProviderKind, string[]>>;
   providers: ProviderStatus[];
+  refreshing?: boolean;
 }
 
 export interface ProjectsListResult {
@@ -2493,7 +2497,7 @@ export interface ProjectsInstructionsCreateResult {
 
 export const THREADS_WORKSPACE_PROGRESS_NOTIFICATION = "threads.workspace_progress";
 
-/** Transient progress while `threads.create` prepares worktrees (`total: 1` for single-repo threads). */
+/** Transient progress while a thread's worktrees are prepared (`total: 1` for single-repo threads). Keep only the newest per thread; clear it on `finished`. */
 export interface ThreadsWorkspaceProgress {
   thread_id: ThreadId;
   /** Repositories whose worktree exists. */
@@ -2503,6 +2507,20 @@ export interface ThreadsWorkspaceProgress {
   current?: string | null;
   /** A named setup step beyond creating worktrees (today: `"seeding"`). */
   step?: string | null;
+  /** Display name of the repository being prepared. */
+  name?: string | null;
+  /** `"preparing"`, `"fetching"`, `"checking-out"`, or `"seeding"`; absent at the end. */
+  phase?: string | null;
+  /** Percent of the current phase git has reported (0-100), when known. */
+  percent?: number | null;
+  /** Files or objects handled in the current phase, when git reports them. */
+  items_done?: number | null;
+  /** Files or objects the current phase will handle, when git reports them. */
+  items_total?: number | null;
+  /** Bytes transferred in the current phase, when git reports them. */
+  bytes_done?: number | null;
+  /** Preparation ended (success, failure, or cancellation): clear this thread's progress. */
+  finished?: boolean;
 }
 
 export interface ThreadsWorkspaceSkipParams {
@@ -3638,6 +3656,9 @@ export interface ThreadsDiffParams {
 export interface GitLogParams {
   thread_id: ThreadId;
   limit?: number;
+  offset?: number;
+  all_branches?: boolean;
+  query?: string;
 }
 
 export interface GitLogEntry {
@@ -3645,11 +3666,21 @@ export interface GitLogEntry {
   author: string;
   date: string;
   subject: string;
+  parents?: string[];
+  refs?: string[];
+  message?: string;
+  lane?: number;
+  incoming?: number[];
+  through?: number[];
+  outgoing?: number[];
+  lane_count?: number;
+  is_head?: boolean;
 }
 
 export interface GitLogResult {
   commits: GitLogEntry[];
   branch?: string | null;
+  has_more?: boolean;
 }
 
 /** How a rewind treated the provider conversation, for honest labeling. */
@@ -4670,6 +4701,8 @@ export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
+/** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
+export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -5843,6 +5876,20 @@ export interface QueueBlocked {
   reason: string;
 }
 
+/** Why a thread's queued follow-ups are paused. */
+export type QueueHoldReason = "stopped" | "failed" | "usage_limit";
+
+/** One thread's paused queue (`queue.list`'s `holds`): the latest turn
+ * stopped, failed, or hit a usage limit, and the queue waits until the
+ * person resumes it (`queue.resume`), sends manually, or empties it. The
+ * daemon derives it from the latest turn's settlement, so it survives
+ * reload; clients only render it. `turn_id` is the acknowledgement key. */
+export interface QueueHold {
+  thread_id: ThreadId;
+  turn_id: TurnId;
+  reason: QueueHoldReason;
+}
+
 /** A confirmed edit lock on one queued follow-up: the session that took
  * it and the queue version naming that row's incarnation on its machine.
  * The unlock resend after a dropped connection carries exactly this. */
@@ -6446,7 +6493,7 @@ export type PushDest =
   | { kind: "downloads" }
   | { kind: "project"; project: string; subdir?: string | null }
   /** A skill's folder in the target's skill homes (`skills.copy`). */
-  | { kind: "skill"; name: string; homes: SkillHome[]; hash: string; replaces?: string[] };
+  | { kind: "skill"; name: string; homes: SkillHome[]; hash: string; replaces?: string[]; replaces_ordinary?: SkillOrdinaryReplace[] };
 
 export interface FilesSendParams {
   project_id: ProjectId;
@@ -6509,7 +6556,11 @@ export interface SkillCopyInfo {
   problem?: string | null;
 }
 export interface MachineSkill { name: string; display_name?: string | null; description?: string | null; copies: SkillCopyInfo[] }
-export interface SkillInventory { homes: SkillHomeInfo[]; skills: MachineSkill[]; os?: string }
+/** A folder in a skill home with no SKILL.md: not a skill, but it occupies a name a copy could land on. */
+export interface SkillOccupied { name: string; home: SkillHome; path: string; fingerprint: string }
+/** The user's agreement to replace one ordinary folder, by home and the reviewed fingerprint. */
+export interface SkillOrdinaryReplace { home: SkillHome; fingerprint: string }
+export interface SkillInventory { homes: SkillHomeInfo[]; skills: MachineSkill[]; occupied?: SkillOccupied[]; os?: string }
 export type SkillsMachineState = "reported" | "offline" | "unsupported" | "unreachable";
 export interface SkillsMachineView {
   id: MachineId;
@@ -6520,7 +6571,7 @@ export interface SkillsMachineView {
   homes?: SkillHomeInfo[];
   detail?: string | null;
 }
-export interface SkillOnMachine { machine_id: MachineId; copies: SkillCopyInfo[] }
+export interface SkillOnMachine { machine_id: MachineId; copies: SkillCopyInfo[]; occupied?: SkillOccupied[] }
 export interface SkillPending { machine_id: MachineId; outbox_id: Uuid; from: MachineId }
 export interface SkillNetworkEntry {
   name: string;
@@ -6541,17 +6592,21 @@ export interface SkillCopyTarget {
   homes?: SkillHome[];
   /** Hashes of the versions on this machine the user agreed to replace. */
   replaces?: string[];
+  /** Ordinary folders on this machine the user agreed to replace, by home and fingerprint. */
+  replaces_ordinary?: SkillOrdinaryReplace[];
 }
 /** Plugin declarations cross machines; installed files and credentials never do. */
 export type PluginKind = "plugin" | "marketplace";
 export interface PluginContents { hooks: number; mcp_servers: number; commands: number; agents: number; skills: number; extensions: number; npm_packages: string[]; notes: string[] }
 export interface MachinePlugin { id: string; provider: ProviderKind; kind: PluginKind; name: string; marketplace: string | null; source: string | null; version: string | null; enabled: boolean | null; resources: Record<string, string[]>; contents: PluginContents; problem: string | null; fingerprint: string }
-export interface PluginInventory { plugins: MachinePlugin[]; warnings: string[]; jobs: PluginCopyJob[] }
+/** An ordinary folder where a plugin would land: no declaration, no plugin manifest. */
+export interface PluginOccupied { provider: ProviderKind; id: string; path: string; fingerprint: string }
+export interface PluginInventory { plugins: MachinePlugin[]; warnings: string[]; jobs: PluginCopyJob[]; occupied?: PluginOccupied[] }
 export interface PluginsMachineView { id: MachineId; name: string; is_self: boolean; state: SkillsMachineState; inventory: PluginInventory | null; detail: string | null }
 export interface PluginsNetworkView { machines: PluginsMachineView[] }
-export interface PluginCopyTarget { machine: MachineId; replaces: string | null }
+export interface PluginCopyTarget { machine: MachineId; replaces: string | null; replaces_ordinary?: string | null }
 export interface PluginsCopyParams { provider: ProviderKind; id: string; from: MachineId | null; to: PluginCopyTarget[]; confirmed: string }
-export interface PluginInstallRequest { operation_id: string; plugin: MachinePlugin; replaces: string | null }
+export interface PluginInstallRequest { operation_id: string; plugin: MachinePlugin; replaces: string | null; replaces_ordinary?: string | null }
 export type PluginInstallState = "installed" | "already_there" | "configured" | "failed";
 export interface PluginInstallResult { state: PluginInstallState; message: string; actual: MachinePlugin | null }
 export interface PluginCopyOutcome { machine: MachineId; name: string; outbox_id: string | null; result: PluginInstallResult | null; error: string | null }
@@ -6580,7 +6635,7 @@ export interface SkillsCopyResult {
   skipped?: string[];
   targets: SkillCopyOutcome[];
 }
-export interface SkillCopyPayload { name: string; from_home: SkillHome; homes: SkillHome[]; replaces?: string[] }
+export interface SkillCopyPayload { name: string; from_home: SkillHome; homes: SkillHome[]; replaces?: string[]; replaces_ordinary?: SkillOrdinaryReplace[] }
 
 /** `https`: also serve the forward as `https://localhost:<https_port>` with HTTP/2 (Fast mode) for Koko's web views. */
 export interface PortsForwardParams { machine: string; remote_port: number; local_port?: number | null; https?: boolean; origin?: PortForwardOrigin }
@@ -7063,7 +7118,7 @@ export interface Methods {
   "tasks.items.send": [TaskItemsSendParams, { task: TaskItem; thread_id: ThreadId }];
   "tasks.items.send_batch": [TaskItemsSendBatchParams, TaskItemsSendBatchResult];
   "tasks.items.followup": [TaskItemsFollowupParams, { task: TaskItem; sent_to?: ThreadId | null }];
-  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[]; blocked?: QueueBlocked[] }];
+  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[]; blocked?: QueueBlocked[]; holds?: QueueHold[] }];
   "queue.remove": [
     { thread_id: ThreadId; id: MessageId },
     Record<string, never>,
@@ -7085,6 +7140,8 @@ export interface Methods {
   ];
   /** Release one edit session; a stale receipt changes nothing and answers `released: false`. */
   "queue.edit_unlock": [QueueEditReceipt, { released: boolean }];
+  /** Resume a paused queue, acknowledging the settled turn that paused it; a stale turn id changes nothing. */
+  "queue.resume": [{ thread_id: ThreadId; turn_id: TurnId }, Record<string, never>];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
@@ -7142,6 +7199,7 @@ export interface Methods {
   "providers.accounts.catalog": [{ provider: ProviderInstance; project_id?: ProjectId | null; force_refresh?: boolean }, ProviderStatus];
   "threads.target.get": [{ thread_id: ThreadId }, ThreadTargetState];
   "threads.target.set": [{ thread_id: ThreadId; target: SessionTarget; inherit_account?: boolean }, ThreadTargetState];
+  "threads.target.lapse_armed": [{ thread_id: ThreadId; armed_switch_id: string }, ThreadTargetState];
   "threads.permissions.apply": [{ thread_id: ThreadId }, Thread];
   /** Without a `provider` the daemon uses its suggested account (`accounts.shared.v1`). */
   "threads.switch_continue": [{ thread_id: ThreadId; provider?: ProviderInstance | null; message_id: MessageId }, ThreadsSendResult];

@@ -197,3 +197,93 @@ async fn a_superseded_preparation_never_reports_its_summary() {
     assert_eq!(record, Some(None), "no summary from the superseded switch");
     assert!(fixture.store.meta_get(&format!("switch_handoff:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()));
 }
+
+#[tokio::test]
+async fn closing_without_sending_lapses_only_the_arm_it_saw() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    conversation(&fixture, &thread);
+    let before = fixture.store.events_for_thread(thread.id).unwrap().len();
+
+    // Arm, then close without sending: the arm lapses, nothing else moves.
+    let armed = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: switch_target(ProviderKind::Codex),
+            inherit_account: false,
+        })
+        .await
+        .unwrap();
+    let armed_id = armed.armed_switch_id.clone().expect("an armed switch carries its identity");
+    let lapsed = fixture
+        .orchestrator
+        .lapse_armed_switch(methods::ThreadTargetLapseParams { thread_id: thread.id, armed_switch_id: armed_id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(lapsed.target.provider, thread.provider, "closing lapses the arm");
+    assert_eq!(lapsed.armed_switch_id, None);
+    assert!(!lapsed.pending_next_turn && !lapsed.account_override, "lapse pins nothing");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider, thread.provider);
+    assert_eq!(fixture.store.events_for_thread(thread.id).unwrap().len(), before, "lapsing writes no record");
+
+    // A repeated close signal for the same arm is a no-op.
+    let again = fixture
+        .orchestrator
+        .lapse_armed_switch(methods::ThreadTargetLapseParams { thread_id: thread.id, armed_switch_id: armed_id })
+        .await
+        .unwrap();
+    assert_eq!(again.target.provider, thread.provider);
+
+    // Re-arming mints a new identity: the earlier close signal, arriving
+    // late, cannot cancel the pick made after reopening.
+    let rearmed = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: switch_target(ProviderKind::Codex),
+            inherit_account: false,
+        })
+        .await
+        .unwrap();
+    let rearmed_id = rearmed.armed_switch_id.clone().expect("re-armed identity");
+    assert_ne!(rearmed_id, armed.armed_switch_id.unwrap());
+    let stale = fixture
+        .orchestrator
+        .lapse_armed_switch(methods::ThreadTargetLapseParams {
+            thread_id: thread.id,
+            armed_switch_id: "an-earlier-arm".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(stale.target.provider.kind, ProviderKind::Codex, "a stale close signal leaves the new pick armed");
+    assert_eq!(stale.armed_switch_id.as_deref(), Some(rearmed_id.as_str()));
+}
+
+#[tokio::test]
+async fn closing_never_lapses_a_same_harness_pending_pick() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    conversation(&fixture, &thread);
+
+    // A same-harness model pick (#496) is pending, carries no arm identity,
+    // and survives closing exactly as before.
+    let pick = SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None };
+    let state = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick, inherit_account: true })
+        .await
+        .unwrap();
+    assert!(state.pending_next_turn, "the model pick is pending");
+    assert_eq!(state.armed_switch_id, None, "a same-harness pick is not an armed switch");
+    let after = fixture
+        .orchestrator
+        .lapse_armed_switch(methods::ThreadTargetLapseParams {
+            thread_id: thread.id,
+            armed_switch_id: "anything".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(after.target.model.as_deref(), Some("sonnet"), "closing leaves the pending pick stored");
+    assert!(after.pending_next_turn);
+}

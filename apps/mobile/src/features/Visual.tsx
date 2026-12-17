@@ -266,7 +266,7 @@ function Receipt({ block, threadId }: { block: VisualBlock; threadId: string }) 
   const done = block.answer!.status === "answered" || block.answer!.status === "replied";
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 28 }}>
-      <Icon name={done ? "checkmark.circle" : "clock"} size={14} color={done ? colors.positive : colors.muted} />
+      <Icon name={done ? "checkmark.circle.fill" : "clock"} size={14} color={done ? colors.positive : colors.muted} />
       <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
         {answerReceipt(block.answer!, kind, agentFor(threadId))}
       </T>

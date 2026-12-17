@@ -30,6 +30,23 @@ pub(crate) struct CursorAcpDriver;
 
 const MODEL_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
+const INSTALL_COMMAND_SHELL: &str = "curl https://cursor.com/install -fsS | bash";
+const INSTALL_COMMAND_POWERSHELL: &str = "irm 'https://cursor.com/install?win32=true' | iex";
+
+/// How to get the Cursor CLI when it is not installed, for this platform.
+fn install_hint() -> String {
+    install_hint_for(cfg!(windows))
+}
+
+fn install_hint_for(windows: bool) -> String {
+    if windows {
+        format!("Install in PowerShell with: {INSTALL_COMMAND_POWERSHELL}")
+    } else {
+        format!("Install with: {INSTALL_COMMAND_SHELL}")
+    }
+}
+
 fn parse_cursor_models(output: &[u8]) -> Vec<ProviderModel> {
     String::from_utf8_lossy(output)
         .lines()
@@ -94,7 +111,7 @@ impl CursorAcpDriver {
         let bin = match resolve(ProviderKind::Cursor, context.binary.as_ref()) {
             Ok(bin) => bin,
             Err(error) => {
-                status.unavailable_reason = Some(format!("{error}. See https://cursor.com/docs/cli for installation instructions"));
+                status.unavailable_reason = Some(format!("{error}. {}", install_hint()));
                 return status;
             }
         };
@@ -453,6 +470,12 @@ mod tests {
     use super::blocks;
     use agent_client_protocol::schema::v1::ContentBlock;
     use koko_protocol::{ContentPart, UserMessage};
+
+    #[test]
+    fn missing_binary_hint_names_the_vendor_install_command_for_the_platform() {
+        assert_eq!(super::install_hint_for(false), "Install with: curl https://cursor.com/install -fsS | bash");
+        assert_eq!(super::install_hint_for(true), "Install in PowerShell with: irm 'https://cursor.com/install?win32=true' | iex");
+    }
 
     #[test]
     fn cursor_uses_its_native_skill_command_syntax() {

@@ -147,8 +147,11 @@ pub async fn run(client: &Client, cmd: PluginsCmd, json_output: bool) -> Result<
                         }
                         let existing =
                             target.inventory.as_ref().and_then(|i| i.plugins.iter().find(|v| v.provider == p.provider && v.id == p.id));
+                        let occupied =
+                            target.inventory.as_ref().and_then(|i| i.occupied.iter().find(|v| v.provider == p.provider && v.id == p.id));
                         if missing
                             && (existing.is_some()
+                                || occupied.is_some()
                                 || target.inventory.as_ref().is_some_and(|i| i.warnings.iter().any(|w| w.starts_with(p.provider.as_str()))))
                         {
                             continue;
@@ -177,6 +180,7 @@ pub async fn run(client: &Client, cmd: PluginsCmd, json_output: bool) -> Result<
                             to: vec![PluginCopyTarget {
                                 machine: target.id.clone(),
                                 replaces: if replace { existing.map(|p| p.fingerprint.clone()) } else { None },
+                                replaces_ordinary: if replace { occupied.map(|v| v.fingerprint.clone()) } else { None },
                             }],
                             confirmed: p.fingerprint.clone(),
                         };
@@ -186,6 +190,17 @@ pub async fn run(client: &Client, cmd: PluginsCmd, json_output: bool) -> Result<
                             eprintln!("{} → {}: {}\n  {}", p.id, target.name, detail(p), p.contents.notes.join("; "));
                             if !p.resources.is_empty() {
                                 eprintln!("  Resource filters: {}", serde_json::to_string(&p.resources)?);
+                            }
+                            if let Some(occupied) = occupied {
+                                eprintln!(
+                                    "  A folder is where this plugin would go: {}\n  {}",
+                                    occupied.path,
+                                    if replace {
+                                        "Replace this reviewed folder; it is kept in Koko's data folder there"
+                                    } else {
+                                        "Add --replace to authorize replacing that folder"
+                                    }
+                                );
                             }
                             if let Some(existing) = existing.filter(|v| v.fingerprint != p.fingerprint) {
                                 eprintln!(

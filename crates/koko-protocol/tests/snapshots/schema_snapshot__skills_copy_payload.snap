@@ -26,6 +26,12 @@ expression: schema_for!(SkillCopyPayload)
       "items": {
         "type": "string"
       }
+    },
+    "replaces_ordinary": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SkillOrdinaryReplace"
+      }
     }
   },
   "required": [
@@ -72,6 +78,22 @@ expression: schema_for!(SkillCopyPayload)
           "type": "string",
           "const": "omp"
         }
+      ]
+    },
+    "SkillOrdinaryReplace": {
+      "description": "The user's agreement to replace one ordinary folder: only the folder with this fingerprint, in\nthis home, may be set aside for the skill. Rechecked immediately before the write.",
+      "type": "object",
+      "properties": {
+        "home": {
+          "$ref": "#/$defs/SkillHome"
+        },
+        "fingerprint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "home",
+        "fingerprint"
       ]
     }
   }

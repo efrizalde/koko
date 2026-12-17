@@ -22,8 +22,8 @@ export function projectMenuItems(
   const items: MenuItem[] = [];
   if (options.order)
     items.push(
-      { title: "Move up", icon: "arrow.up", disabled: !options.order.up, onPress: options.order.up },
-      { title: "Move down", icon: "arrow.down", disabled: !options.order.down, onPress: options.order.down },
+      { title: "Move up", icon: "arrow.up.circle.fill", disabled: !options.order.up, onPress: options.order.up },
+      { title: "Move down", icon: "arrow.down.circle.fill", disabled: !options.order.down, onPress: options.order.down },
     );
   if (options.spaces.supported && options.spaces.spaces.length > 1)
     items.push({
@@ -43,7 +43,7 @@ export function projectMenuItems(
   items.push(
     {
       title: "Rename…",
-      icon: "pencil",
+      icon: "pencil.line",
       onPress: () =>
         Alert.prompt(
           "Rename project",
