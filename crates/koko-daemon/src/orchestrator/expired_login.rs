@@ -120,6 +120,26 @@ impl Orchestrator {
             self.fail_login_recovery(thread_id, live, wait).await;
             return;
         }
+        let prompts: Vec<(String, UserMessage)> = if wait.user_messages.is_empty() {
+            vec![(Uuid::now_v7().to_string(), UserMessage::text(CONTINUATION))]
+        } else {
+            wait.user_messages.iter().map(|(id, _, provider)| (id.to_string(), provider.clone())).collect()
+        };
+        // The notice says the turn continued, so it is emitted only once the
+        // continuation actually went out. A send that fails partway queues
+        // only the held input that never reached the provider, so input the
+        // agent already received is not delivered again as a follow-up.
+        let mut sent = 0;
+        for (message_id, message) in prompts {
+            if let Err(error) = live.session.send_message(&message_id, &message).await {
+                tracing::warn!(%thread_id, %turn_id, %error, "the refreshed login's continuation could not be sent");
+                let mut wait = wait;
+                wait.user_messages.drain(..sent.min(wait.user_messages.len()));
+                self.fail_login_recovery(thread_id, live, wait).await;
+                return;
+            }
+            sent += 1;
+        }
         let _ = self.emit(
             thread_id,
             Some(turn_id),
@@ -130,16 +150,16 @@ impl Orchestrator {
                 problem: None,
             },
         );
-        let prompts: Vec<(String, UserMessage)> = if wait.user_messages.is_empty() {
-            vec![(Uuid::now_v7().to_string(), UserMessage::text(CONTINUATION))]
-        } else {
-            wait.user_messages.iter().map(|(id, _, provider)| (id.to_string(), provider.clone())).collect()
-        };
-        for (message_id, message) in prompts {
-            if let Err(error) = live.session.send_message(&message_id, &message).await {
-                tracing::warn!(%thread_id, %turn_id, %error, "the refreshed login's continuation could not be sent");
-                self.fail_login_recovery(thread_id, live, wait).await;
-                return;
+    }
+
+    /// Queue real input held during the wait for the next turn, so input
+    /// already acknowledged to the user is never lost when the recovery
+    /// does not continue this turn.
+    fn queue_held_input(&self, thread_id: ThreadId, wait: &LoginRecoveryWait) {
+        for (id, message, _) in &wait.user_messages {
+            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone() };
+            if let Err(error) = self.enqueue(queued) {
+                tracing::warn!(%thread_id, %error, "input held during the login refresh could not be queued");
             }
         }
     }
@@ -148,12 +168,7 @@ impl Orchestrator {
     /// queues for the next turn instead of being lost, and the retained
     /// failure ends this one (its accounting settles in the failure path).
     async fn fail_login_recovery(&self, thread_id: ThreadId, live: &Arc<LiveSession>, wait: LoginRecoveryWait) {
-        for (id, message, _) in &wait.user_messages {
-            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone() };
-            if let Err(error) = self.enqueue(queued) {
-                tracing::warn!(%thread_id, %error, "input held during the login refresh could not be queued");
-            }
-        }
+        self.queue_held_input(thread_id, &wait);
         let _ = self
             .process_driver_event(
                 thread_id,
@@ -204,6 +219,10 @@ impl Orchestrator {
     /// of reporting the exit as a new failure.
     pub(super) fn fail_retained_login_recovery(&self, thread_id: ThreadId, turn: &mut ActiveTurn) -> bool {
         let Some(wait) = turn.login_recovery.take() else { return false };
+        // Held input was already acknowledged to the user; like the other
+        // failure path it queues for the next turn instead of vanishing
+        // with the exited provider.
+        self.queue_held_input(thread_id, &wait);
         self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
         let _ = self.emit(thread_id, Some(turn.id), EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem });
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id) {

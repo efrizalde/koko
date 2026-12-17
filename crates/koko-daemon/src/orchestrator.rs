@@ -9865,6 +9865,10 @@ mod tests {
         target_changes: Arc<std::sync::Mutex<Vec<String>>>,
         /// Refuse live model and effort changes, as an older Claude Code would.
         reject_target: bool,
+        /// `send_message` fails once this many sends have succeeded, as a
+        /// provider that died between the login refresh and the continuation.
+        send_fails_after: Option<usize>,
+        sends: Arc<AtomicUsize>,
     }
 
     #[async_trait::async_trait]
@@ -9879,6 +9883,11 @@ mod tests {
         }
 
         async fn send_message(&self, _message_id: &str, message: &UserMessage) -> koko_drivers::Result<()> {
+            if let Some(after) = self.send_fails_after
+                && self.sends.fetch_add(1, Ordering::SeqCst) >= after
+            {
+                return Err(koko_drivers::DriverError::ProcessExited("fixture provider died".into()));
+            }
             self.messages.lock().await.push(message.clone());
             if let Some(notify) = &self.send_notify {
                 notify.notify_one();
@@ -11114,11 +11123,22 @@ mod tests {
             thread: &Thread,
             last_activity: Instant,
         ) -> (Arc<LiveSession>, Arc<AtomicUsize>, Arc<Mutex<Vec<UserMessage>>>) {
-            let closes = Arc::new(AtomicUsize::new(0));
-            let messages = Arc::new(Mutex::new(Vec::new()));
+            self.park_recording_session(thread, last_activity, TestSession::default()).await
+        }
+
+        /// `park_recording` around a session the caller shaped (for example
+        /// one whose sends start failing partway through a recovery).
+        async fn park_recording_session(
+            &self,
+            thread: &Thread,
+            last_activity: Instant,
+            session: TestSession,
+        ) -> (Arc<LiveSession>, Arc<AtomicUsize>, Arc<Mutex<Vec<UserMessage>>>) {
+            let closes = session.closes.clone();
+            let messages = session.messages.clone();
             let live = Arc::new(LiveSession {
                 session_instance_id: Uuid::now_v7(),
-                session: Box::new(TestSession { closes: closes.clone(), messages: messages.clone(), ..Default::default() }),
+                session: Box::new(session),
                 computer_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
