@@ -765,6 +765,7 @@ export const ThreadRow = memo(function ThreadRow({
   childrenOpen,
   nested,
   activityProject,
+  activityProjectName,
   settle,
   last = false,
   rails = 0,
@@ -781,6 +782,7 @@ export const ThreadRow = memo(function ThreadRow({
   childrenOpen: boolean
   nested: boolean
   activityProject?: Project | null
+  activityProjectName?: string
   settle?: 'settle' | 'reopen'
   last?: boolean
   rails?: number
@@ -857,7 +859,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
+          aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
           onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -955,7 +957,7 @@ export const ThreadRow = memo(function ThreadRow({
           {activityView && (
             <div style={{ position: 'absolute', left: labelInset, right: 8, top: 24, height: 18, display: 'flex', alignItems: 'center', gap: iconGap }}>
               {activityProject && <div style={{ ...markSlot, opacity: dim ? 0.55 : 1 }}><ProjectMark project={activityProject} open={false} sticky /></div>}
-              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProject?.name ?? 'Free chat'}</Label>
+              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProjectName ?? activityProject?.name ?? 'Free chat'}</Label>
               {machineName && (
                 <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
                   <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}

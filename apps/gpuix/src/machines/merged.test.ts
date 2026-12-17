@@ -195,3 +195,14 @@ test('a group whose folder is gone on the other machine stays in its row, and th
   const fine = new ListMerger().merge({ view: view({ projects: localProjects, threads: [] }, { projects: healthy, threads: [] }), localProjects, spaceOfForeign: space })
   expect(fine.goneOf.size).toBe(0)
 })
+
+test('a subfolder project listed under its repository keeps its own name on its threads', () => {
+  const localProjects = [project('p-mac', 'repo', 'r1')]
+  const remoteProjects = [project('p-vps-root', 'repo', 'r1'), project('p-vps-sub', 'packages-web', 'r1', { path: '/w/repo/packages/web' })]
+  const v = view({ projects: localProjects, threads: [] }, { projects: remoteProjects, threads: [thread('t-sub', 'p-vps-sub', '2026-10-03T00:00:00Z'), thread('t-root', 'p-vps-root', '2026-10-04T00:00:00Z')] })
+  const lists = new ListMerger().merge({ view: v, localProjects, spaceOfForeign: space })
+  const byId = new Map(lists.threads.map((t) => [t.id, t]))
+  expect([byId.get('t-sub')!.project_id, byId.get('t-sub')!.ownProjectName]).toEqual(['p-mac', 'packages-web'])
+  expect(byId.get('t-root')!.ownProjectName).toBeUndefined()
+  expect(lists.projects.map((p) => p.name)).toEqual(['repo'])
+})
