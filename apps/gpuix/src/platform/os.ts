@@ -715,6 +715,52 @@ export async function pickFolderDialog(ctx: OsContext = osContext()): Promise<st
     return null
   }
 }
+/**
+ * The outcome of a multi-folder pick (#997). `unsupported` means this machine has no picker that returns several folders at
+ * once (kdialog, the Windows fallback): the caller opens the in-app checkbox browser instead, and never keeps only the first.
+ */
+export type FolderPick = { kind: 'picked'; paths: string[] } | { kind: 'cancelled' } | { kind: 'unsupported' }
+/** Unit Separator: never in a path a dialog returns, so spaces, commas and newlines in folder names survive the split. */
+const PICK_SEPARATOR = '\u001f'
+/** Multi-folder pickers when the addon's `promptForPaths` is absent; empty when this platform has none (see `FolderPick`). */
+export function foldersPickerCommands(ctx: OsContext = osContext()): Cmd[] {
+  switch (osName(ctx.platform)) {
+    case 'macos': return [{ command: 'osascript', args: [
+      '-e', 'set picked to choose folder with prompt "Choose folders" with multiple selections allowed',
+      '-e', 'set out to ""',
+      '-e', `repeat with f in picked`,
+      '-e', `set out to out & (POSIX path of f) & (ASCII character 31)`,
+      '-e', 'end repeat',
+      '-e', 'return out',
+    ] }]
+    case 'linux': return [{ command: 'zenity', args: ['--file-selection', '--directory', '--multiple', `--separator=${PICK_SEPARATOR}`, '--title=Choose folders'] }]
+    case 'windows': return []
+  }
+}
+/** Split a multi-folder dialog's output; drops empty parts and a trailing slash (macOS), keeps every other character. */
+export function parsePickedFolders(out: string, ctx: OsContext = osContext()): string[] {
+  const macos = osName(ctx.platform) === 'macos'
+  return out.replace(/\r?\n$/, '').split(PICK_SEPARATOR).filter((part) => part.length > 0).map((part) => (macos && part.length > 1 ? part.replace(/\/$/, '') : part))
+}
+/** Ask for several existing folders at once with the system picker. Several folders from one Open, structured, never joined. */
+export async function pickFoldersDialog(ctx: OsContext = osContext()): Promise<FolderPick> {
+  const h = native(ctx)
+  if (h?.promptForPaths) {
+    const paths = await h.promptForPaths({ directories: true, files: false, multiple: true, prompt: 'Open' })
+    return paths?.length ? { kind: 'picked', paths } : { kind: 'cancelled' }
+  }
+  const commands = foldersPickerCommands(ctx)
+  if (!commands.length) return { kind: 'unsupported' }
+  requireDisplay(ctx, 'Choosing folders')
+  try {
+    const paths = parsePickedFolders((await runFirst(commands, { missing: 'no-multi-picker', stopOnExit: [1] })).stdout, ctx)
+    return paths.length ? { kind: 'picked', paths } : { kind: 'cancelled' }
+  } catch (error) {
+    // No zenity: kdialog has no multi-folder mode, so the in-app browser takes over rather than keeping one folder.
+    if (error instanceof MissingToolError) return { kind: 'unsupported' }
+    return { kind: 'cancelled' }
+  }
+}
 /** Ask where to save; null when dismissed. Prefers the addon's panel, which every platform has in the patched build. */
 export async function savePanelDialog(hostObject: object | null | undefined, directory: string, suggestedName: string | null | undefined, ctx: OsContext = osContext()): Promise<string | null> {
   const prompt = (hostObject as OsHost | null | undefined)?.promptForNewPath ?? host?.promptForNewPath

@@ -176,6 +176,8 @@ fn main() {
     method::<ProjectsMembersRetry>(&mut methods);
     method::<ProjectsMap>(&mut methods);
     method::<ProjectsInstructionsCreate>(&mut methods);
+    method::<ProjectsRootsPreview>(&mut methods);
+    method::<ProjectsRootsApply>(&mut methods);
     method::<SpacesList>(&mut methods);
     method::<SpacesCreate>(&mut methods);
     method::<SpacesUpdate>(&mut methods);

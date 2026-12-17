@@ -31,6 +31,8 @@ fn fixture(store: &Store) -> Thread {
         kind: Default::default(),
         members: Vec::new(),
         worktree_copy: Vec::new(),
+        roots: Vec::new(),
+        roots_revision: 0,
         worktree_seed: true,
         instructions_offer_dismissed: false,
     };

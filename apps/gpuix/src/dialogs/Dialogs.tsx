@@ -5,6 +5,7 @@ import { ReportProblem } from './ReportProblem.tsx'
 import { ProjectPicker } from './ProjectPicker.tsx'
 import { GroupProject } from './GroupProject.tsx'
 import { Repositories } from './Repositories.tsx'
+import { Folders } from './Folders.tsx'
 import { WorktreeCleanup } from './WorktreeCleanup.tsx'
 import { ExportThread } from './ExportThread.tsx'
 import { ForkSheet } from '../fork/ForkSheet.tsx'
@@ -23,6 +24,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'project') return <ProjectPicker key={key(dialog.group ? 'group' : 'single')} close={close} group={dialog.group} />
   if (dialog?.kind === 'group') return <GroupProject key={key(dialog.path)} path={dialog.path} close={close} />
   if (dialog?.kind === 'repositories') return <Repositories key={key(dialog.projectId)} projectId={dialog.projectId} close={close} />
+  if (dialog?.kind === 'folders') return <Folders key={key(`folders:${dialog.projectId}`)} projectId={dialog.projectId} close={close} />
   if (dialog?.kind === 'worktree') return <WorktreeCleanup key={key(dialog.threadId)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'export') return <ExportThread key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'fork') return <ForkSheet key={key(`${dialog.machineId ?? ''}:${dialog.threadId}`)} threadId={dialog.threadId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />

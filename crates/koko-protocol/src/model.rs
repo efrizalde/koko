@@ -489,8 +489,74 @@ pub struct Project {
     /// A group's members' identities, sorted. Empty for single projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoIdentity>,
+    /// Additional folders anywhere on this machine, in display order (#997). The main folder
+    /// (`path`) is never listed here and stays the project's identity, icon and default working
+    /// directory. Empty for a project without additions. Only `projects.roots.apply` changes it;
+    /// `projects.update` and an omitted field never do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<ProjectRoot>,
+    /// Bumped by every `projects.roots.apply`; an edit must name the revision it started from.
+    /// Absent means 0 (never edited).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub roots_revision: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+pub type ProjectRootId = Uuid;
+
+/// What an agent may do in an additional folder. New folders default to read-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RootAccess {
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+impl RootAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RootAccess::ReadOnly => "read_only",
+            RootAccess::ReadWrite => "read_write",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "read_only" => Some(RootAccess::ReadOnly),
+            "read_write" => Some(RootAccess::ReadWrite),
+            _ => None,
+        }
+    }
+}
+
+/// One additional folder of a project (#997): a Git checkout or a plain folder anywhere on the
+/// daemon's machine, attached to the main project by logical membership, never by moving files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectRoot {
+    /// Stable and opaque. A folder removed and added again gets a fresh id.
+    pub id: ProjectRootId,
+    /// Unique within the project, ignoring case; presentation only, never used to resolve a path.
+    pub alias: String,
+    /// The canonical absolute folder the user selected. A subfolder of a checkout keeps its own
+    /// scope: it is never widened to the checkout's top level.
+    pub path: String,
+    /// The folder is inside a Git work tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git: bool,
+    /// The Git top level when it differs from `path` (the folder is a subfolder of a checkout).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_top_level: Option<String>,
+    /// Default access for new threads.
+    #[serde(default)]
+    pub access: RootAccess,
+    /// `ok` or `missing` from the last probe; additional folders are never `not_git`.
+    pub status: MemberStatus,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

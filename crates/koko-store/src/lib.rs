@@ -18,6 +18,7 @@ mod pins;
 mod pricing;
 mod projection;
 mod reply_preview;
+mod roots;
 mod schedules;
 mod schema;
 mod search_fold;
@@ -46,6 +47,7 @@ pub use notes::{
 pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
 pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
+pub use roots::RootsApplyRefused;
 pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
 pub use spaces::SpaceError;
@@ -876,6 +878,7 @@ impl Store {
             let rows = st.query_map([FREE_CHAT_PROJECT_ID.to_string()], row_to_project)?;
             let mut projects = rows.collect::<Result<Vec<_>, _>>()?;
             groups::attach_members(c, &mut projects)?;
+            roots::attach_roots(c, &mut projects)?;
             Ok(projects)
         })
     }
@@ -3061,16 +3064,19 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
             .unwrap_or_default(),
         // NULL (rows from before the column) seeds, like a fresh project.
         worktree_seed: r.get::<_, Option<bool>>(15)?.unwrap_or(true),
+        roots: Vec::new(),
+        roots_revision: r.get::<_, i64>(16)?.max(0) as u64,
     })
 }
 
 const PROJECT_SELECT: &str = "SELECT id, name, path, is_git, worktrees_default, created_at, updated_at, task_prefix, brief_in_all_threads,
-    coordinator, space_id, kind, instructions_offer_dismissed, worktree_copy, repo_identity, worktree_seed FROM projects";
+    coordinator, space_id, kind, instructions_offer_dismissed, worktree_copy, repo_identity, worktree_seed, roots_revision FROM projects";
 
 fn with_members(c: &Connection, project: Option<Project>) -> Result<Option<Project>> {
     let Some(project) = project else { return Ok(None) };
     let mut one = [project];
     groups::attach_members(c, &mut one)?;
+    roots::attach_roots(c, &mut one)?;
     let [project] = one;
     Ok(Some(project))
 }
@@ -3829,6 +3835,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -3914,6 +3922,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -4017,6 +4027,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -4061,6 +4073,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -4212,6 +4226,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -5048,6 +5064,8 @@ mod orchestration_tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -5833,6 +5851,8 @@ mod coordinator_upgrade_tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };

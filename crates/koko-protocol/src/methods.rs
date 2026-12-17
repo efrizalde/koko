@@ -1496,6 +1496,147 @@ pub struct ProjectsRemoveParams {
 }
 method!(ProjectsRemove, "projects.remove", Some(Scope::OrchestrationOperate), ProjectsRemoveParams, Empty);
 
+// ---- additional folders (#997) ----
+//
+// Daemons listing [`crate::network::features::PROJECT_ROOTS_V1`] answer these. A client must not
+// offer the Folders editor to a daemon without it: an older daemon answers `method not found`
+// before anything is written.
+
+/// Check folders before they join a project: normalize each, say whether it is a Git checkout,
+/// and name any conflict. Writes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsRootsPreviewParams {
+    pub project_id: ProjectId,
+    /// Absolute directories on the daemon host, in the order the user picked them.
+    pub paths: Vec<String>,
+    /// The folders already in the draft (saved or not), so overlaps across batches are caught.
+    /// Absent means the project's saved folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RootProblemKind {
+    /// Not an absolute path on the daemon host.
+    NotAbsolute,
+    /// Nothing at that path, or it cannot be read.
+    NotFound,
+    /// A file, not a folder.
+    NotDirectory,
+    /// The project's main folder itself.
+    IsMain,
+    /// Inside the main folder, which the project already covers.
+    InsideMain,
+    /// Contains the main folder; granting it would widen access past the project.
+    ContainsMain,
+    /// The same folder (after resolving links and case) is already selected.
+    Duplicate,
+    /// Inside, or containing, another selected folder.
+    Overlaps,
+    /// The project would have more than [`PROJECT_ROOTS_MAX`] additional folders.
+    TooMany,
+    /// Two folders would share an alias, ignoring case.
+    AliasTaken,
+    /// The alias is empty, too long or has a path separator.
+    AliasInvalid,
+    /// A root id that is not one of the project's folders.
+    UnknownRoot,
+}
+
+/// Most additional folders a project may have; with the main folder that is 64 roots.
+pub const PROJECT_ROOTS_MAX: usize = 63;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootProblem {
+    pub kind: RootProblemKind,
+    /// A sentence the user can act on.
+    pub message: String,
+    /// The selected folder this one conflicts with, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootCandidate {
+    /// The path as sent.
+    pub path: String,
+    /// The canonical folder, when it resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
+    /// A suggested alias, unique among the project's folders and this batch.
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_top_level: Option<String>,
+    /// Current branch, or the short SHA when detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The suggested access: read and write for a Git checkout, read-only for a plain folder.
+    #[serde(default)]
+    pub access: RootAccess,
+    /// The saved folder this path already is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_root_id: Option<ProjectRootId>,
+    /// Why it cannot be added; absent when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<RootProblem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsRootsPreviewResult {
+    /// One per sent path, in the same order.
+    pub candidates: Vec<RootCandidate>,
+    /// The project's current `roots_revision`, to send back with `projects.roots.apply`.
+    pub revision: u64,
+}
+method!(
+    ProjectsRootsPreview,
+    "projects.roots.preview",
+    Some(Scope::OrchestrationRead),
+    ProjectsRootsPreviewParams,
+    ProjectsRootsPreviewResult
+);
+
+/// One folder of the list `projects.roots.apply` saves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootDraft {
+    /// A saved folder's id to keep it (its path must not change); absent for a new folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ProjectRootId>,
+    /// Absolute folder on the daemon host. Ignored for a kept folder.
+    pub path: String,
+    /// Absent picks one from the folder name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub access: RootAccess,
+}
+
+/// Replace a project's additional folders in one write. The list is complete: a saved folder left
+/// out is removed (its files are never touched, and its id is kept as a tombstone for history).
+/// The daemon validates the whole list again, and saves only when `expected_revision` is still the
+/// project's `roots_revision`; otherwise it answers `CONFLICT` with `data.revision`, and the editor
+/// reloads. A rejected list answers `INVALID_PARAMS` with `data.problems` (`RootIssue`) and saves nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsRootsApplyParams {
+    pub project_id: ProjectId,
+    pub expected_revision: u64,
+    pub roots: Vec<RootDraft>,
+}
+method!(ProjectsRootsApply, "projects.roots.apply", Some(Scope::OrchestrationOperate), ProjectsRootsApplyParams, Project);
+
+/// One entry of a rejected `projects.roots.apply`'s `data.problems`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootIssue {
+    /// Index into the sent `roots`.
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+    pub problem: RootProblem,
+}
+
 // ---- group projects ----
 
 /// A git repository found inside a folder, offered as a group member.
@@ -8105,6 +8246,8 @@ registry!(
     ProjectsMembersStatus,
     ProjectsMap,
     ProjectsInstructionsCreate,
+    ProjectsRootsPreview,
+    ProjectsRootsApply,
     SpacesList,
     SpacesCreate,
     SpacesUpdate,
