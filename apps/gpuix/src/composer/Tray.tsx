@@ -191,11 +191,13 @@ export function WorkspaceTrayChip({ useWorktree, isGit, checkoutHint, onChange }
 function BranchChip({ projectId, machineId, useWorktree }: { projectId: ProjectId; machineId?: MachineId | undefined; useWorktree: boolean }) {
   const branches = useComposer((d) => (d.branches?.projectId === projectId && d.branches.machineId === machineId ? d.branches.result : null))
   const fetching = useComposer((d) => d.branches?.projectId === projectId && d.branches.machineId === machineId && !!d.branches.fetching)
+  const failed = useComposer((d) => d.branches?.projectId === projectId && d.branches.machineId === machineId && !!d.branches.failed)
   const baseBranch = useComposer((d) => d.draft.baseBranch)
   return (
     <BranchTrayChip
       branches={branches}
       fetching={fetching}
+      failed={failed}
       baseBranch={baseBranch}
       useWorktree={useWorktree}
       onOpen={() => void loadBranches(projectId, machineId)}
@@ -214,6 +216,7 @@ const PAGE_SIZE = 32
 export function BranchTrayChip({
   branches,
   fetching = false,
+  failed = false,
   baseBranch,
   useWorktree,
   onOpen,
@@ -222,6 +225,8 @@ export function BranchTrayChip({
 }: {
   branches: GitBranchesResult | null
   fetching?: boolean
+  /** The branch query failed, as opposed to succeeding with no candidates. */
+  failed?: boolean
   baseBranch: string | null | undefined
   useWorktree: boolean
   onOpen: () => void
@@ -286,9 +291,14 @@ export function BranchTrayChip({
           <Label color={t.textSecondary}>Loading branches…</Label>
         </PickerItem>
       ) : branches.branches.length === 0 ? (
-        <PickerItem id="__empty" disabled onSelect={() => {}}>
-          <Label color={t.textSecondary}>No branches yet. Make a first commit.</Label>
-        </PickerItem>
+        <>
+          <PickerItem id="__empty" disabled onSelect={() => {}}>
+            <Label color={t.textSecondary}>{failed ? "Couldn't load branches." : 'No branches found.'}</Label>
+          </PickerItem>
+          <PickerItem id="__refresh" testId="tray-branch-refresh" keepOpen onSelect={onOpen}>
+            <Label color={t.text}>{failed ? 'Retry' : 'Refresh'}</Label>
+          </PickerItem>
+        </>
       ) : matches.length === 0 ? (
         <PickerItem id="__nomatch" disabled onSelect={() => {}}>
           <Label color={t.textSecondary} truncate>{`No branches match “${query.trim()}”`}</Label>

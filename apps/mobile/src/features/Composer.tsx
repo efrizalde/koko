@@ -92,6 +92,7 @@ import {
 } from "../state/attachmentUploads";
 import { UploadFailedError } from "../state/attachmentUploadsModel";
 import { Busy } from "../ui/Busy";
+import { EdgeFadeScroll } from "../ui/EdgeFadeScroll";
 import { useMachineTarget } from "../state/machineTarget";
 import {
   Button,
@@ -1650,7 +1651,7 @@ export const Composer = memo(function Composer({
             />
           </View>
           {stashEntries.length ? (
-            <ScrollView
+            <EdgeFadeScroll
               keyboardShouldPersistTaps="always"
               style={{ maxHeight: 240, flexGrow: 0 }}
             >
@@ -1706,7 +1707,7 @@ export const Composer = memo(function Composer({
                   </View>
                 );
               })}
-            </ScrollView>
+            </EdgeFadeScroll>
           ) : (
             <T variant="footnote" tone="secondary">
               No stashed prompts. Stash a draft from the + menu to set it aside.
@@ -1857,8 +1858,8 @@ export const Composer = memo(function Composer({
         )}
         {!departed && (attachments.length > 0 || uploads.length > 0 || foldedPastes.length > 0) && (
           <View>
-            <ScrollView
-              ref={attachmentScroll}
+            <EdgeFadeScroll
+              scrollRef={attachmentScroll}
               onContentSizeChange={() => {
                 if (pendingLanding.current) {
                   attachmentScroll.current?.scrollToEnd({ animated: false });
@@ -2128,7 +2129,7 @@ export const Composer = memo(function Composer({
                   </View>
                 </Animated.View>
               ))}
-            </ScrollView>
+            </EdgeFadeScroll>
             <T
               variant="caption"
               tone="muted"

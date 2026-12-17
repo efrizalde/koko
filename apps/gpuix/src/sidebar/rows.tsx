@@ -25,6 +25,7 @@ import { ProblemRow } from '../kit/Problem.tsx'
 import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
 import { dropFilesOnRow } from './fileDrop.ts'
+import { nameIsTruncated } from './projectNameTooltip.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
 // `lib/kit/sidebarRowStyles.ts`). Rows are 28px with an 8px radius, 14px text,
@@ -506,11 +507,24 @@ export const ProjectHeader = memo(function ProjectHeader({
   const g = useGlass()
   const renaming = useRenamingProject(project.id)
   useSidebarRowLease(renaming)
+  // A cut-off project name shows in full on hover or keyboard focus; a name that fits shows no
+  // tooltip. Measured against a hidden full-width copy when the heading is hovered or focused,
+  // before the tooltip delay elapses. The row's aria-label always carries the full name.
+  const nameBoxRef = useRef<PublicInstance | null>(null)
+  const nameFullRef = useRef<PublicInstance | null>(null)
+  const [nameTruncated, setNameTruncated] = useState(false)
+  const [namePressed, setNamePressed] = useState(false)
   const rowFocus = useRowFocus(kb, project.id, {
     active: !renaming,
     rename: () => startProjectRename(project.id),
     menu: () => { const b = headerRef.current ? renderer?.getElementBounds?.(headerRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
+  useEffect(() => {
+    if (!hover && !rowFocus.focused) return
+    const box = nameBoxRef.current ? renderer?.getElementBounds?.(nameBoxRef.current.id)?.width : undefined
+    const full = nameFullRef.current ? renderer?.getElementBounds?.(nameFullRef.current.id)?.width : undefined
+    setNameTruncated(nameIsTruncated(box, full))
+  }, [hover, rowFocus.focused, project.name, renderer])
   const group = isGroupProject(project)
   const [fileOver, setFileOver] = useState(false)
   const fill = ink(t, fileOver ? 0.16 : active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
@@ -595,9 +609,29 @@ export const ProjectHeader = memo(function ProjectHeader({
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
               />
             ) : (
-              <Label color={t.text} weight={600} truncate>
-                {project.name}
-              </Label>
+              <Tip
+                label={project.name}
+                side="right"
+                sideOffset={6}
+                disabled={!nameTruncated || namePressed}
+                open={rowFocus.focused && nameTruncated && !namePressed ? true : undefined}
+                rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+              >
+                <div
+                  ref={nameBoxRef}
+                  onMouseDown={() => setNamePressed(true)}
+                  onMouseUp={() => setNamePressed(false)}
+                  onMouseLeave={() => setNamePressed(false)}
+                  style={{ position: 'relative', flexGrow: 1, minWidth: 0, overflow: 'hidden' }}
+                >
+                  <Label color={t.text} weight={600} truncate>
+                    {project.name}
+                  </Label>
+                  <div ref={nameFullRef} aria-hidden style={{ position: 'absolute', left: 0, top: 0, opacity: 0, pointerEvents: 'none' }}>
+                    <Label color={t.text} weight={600}>{project.name}</Label>
+                  </div>
+                </div>
+              </Tip>
             )}
             {group && !renaming && <RepoBadge project={project} emphasized={active || hover} />}
             {hasDraft && !renaming && <DraftMarker />}
@@ -739,6 +773,7 @@ export const ThreadRow = memo(function ThreadRow({
   childrenOpen,
   nested,
   activityProject,
+  activityProjectName,
   settle,
   last = false,
   rails = 0,
@@ -755,6 +790,7 @@ export const ThreadRow = memo(function ThreadRow({
   childrenOpen: boolean
   nested: boolean
   activityProject?: Project | null
+  activityProjectName?: string
   settle?: 'settle' | 'reopen'
   last?: boolean
   rails?: number
@@ -832,7 +868,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
+          aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
           onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -936,7 +972,7 @@ export const ThreadRow = memo(function ThreadRow({
           {activityView && (
             <div style={{ position: 'absolute', left: labelInset, right: 8, top: 24, height: 18, display: 'flex', alignItems: 'center', gap: iconGap }}>
               {activityProject && <div style={{ ...markSlot, opacity: dim ? 0.55 : 1 }}><ProjectMark project={activityProject} open={false} sticky /></div>}
-              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProject?.name ?? 'Free chat'}</Label>
+              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProjectName ?? activityProject?.name ?? 'Free chat'}</Label>
               {machineName && (
                 <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
                   <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}

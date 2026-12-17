@@ -4,7 +4,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { KokoClient, RpcCallError } from "../src/client.ts";
-import { CONTROL_METHODS, FEDERATED_LISTS, SLOW_METHODS, SLOW_PREFIXES, busyDelay, laneFor } from "../src/callLanes.ts";
+import {
+  CONTROL_METHODS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  FEDERATED_LISTS,
+  SLOW_METHODS,
+  SLOW_PREFIXES,
+  TURN_START_TIMEOUT_MS,
+  busyDelay,
+  laneFor,
+  requestTimeoutFor,
+} from "../src/callLanes.ts";
 import { PROTOCOL_VERSION, codes } from "../src/types.ts";
 import { describeProblem } from "../src/problems.ts";
 import { trackClients } from "./clients.mjs";
@@ -215,4 +225,25 @@ test("the lane of a call follows its method and the parameters that make it slow
   assert.equal(laneFor("github.pr.list", {}), "slow");
   assert.equal(laneFor("providers.accounts.login.cancel", {}), "control");
   assert.equal(laneFor("threads.list", undefined), "standard");
+});
+
+test("turn-starting calls outwait the daemon's agent-update bound, others keep the normal timeout", () => {
+  assert.ok(TURN_START_TIMEOUT_MS > 10 * 60_000, "comfortably longer than the daemon's ten-minute wait");
+  for (const method of ["threads.send", "threads.steer", "threads.create"]) {
+    assert.equal(requestTimeoutFor(method), TURN_START_TIMEOUT_MS, method);
+    assert.equal(requestTimeoutFor(method, 30_000), TURN_START_TIMEOUT_MS, `${method} raises a shorter configured timeout`);
+    assert.equal(requestTimeoutFor(method, TURN_START_TIMEOUT_MS + 60_000), TURN_START_TIMEOUT_MS + 60_000, `${method} keeps a longer configured timeout`);
+  }
+  assert.equal(requestTimeoutFor("threads.get"), DEFAULT_REQUEST_TIMEOUT_MS);
+  assert.equal(requestTimeoutFor("threads.get", 30_000), 30_000);
+  assert.equal(requestTimeoutFor("threads.interrupt"), DEFAULT_REQUEST_TIMEOUT_MS, "stopping a turn cannot wait on an update");
+});
+
+test("a send answered after the normal timeout still resolves, a read does not", async () => {
+  const { client, answer } = await connected({ requestTimeoutMs: 30 });
+  const send = client.call("threads.send", { thread_id: "a" });
+  await assert.rejects(client.call("threads.get", { thread_id: "a" }), /did not answer/);
+  answer("threads.send", { result: { ok: true } });
+  assert.deepEqual(await send, { ok: true });
+  client.close();
 });
