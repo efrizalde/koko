@@ -84,7 +84,7 @@ export default function ArtifactPreview() {
               backgroundColor: colors.surface,
             }}
           >
-            <Icon name={code ? "doc.text" : "terminal"} size={16} />
+            <Icon name={code ? "doc.plaintext" : "terminal"} size={16} />
             <T variant="footnote">{code ? "Preview" : "Source"}</T>
           </Tap>
         </View>

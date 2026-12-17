@@ -349,7 +349,7 @@ export const Code = memo(function Code({
         </T>
         {runText && threadId ? (
           <IconButton
-            name="terminal"
+            name="play.fill"
             label="Run in terminal"
             disabled={running}
             onPress={run}

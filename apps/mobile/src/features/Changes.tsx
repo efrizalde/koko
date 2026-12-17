@@ -368,7 +368,7 @@ export function Changes({ threadId }: { threadId: string }) {
                 <ListRow
                   title="Commit changes"
                   subtitle={status.dirty_files ? count(status.dirty_files, "uncommitted file") : "Working tree is clean"}
-                  leading="checkmark.circle"
+                  leading="point.topleft.down.to.point.bottomright.curvepath"
                   disabled={!status.dirty_files}
                   onPress={() => setComposing((v) => !v)}
                 />
@@ -392,7 +392,7 @@ export function Changes({ threadId }: { threadId: string }) {
                   <ListRow
                     title="Create a draft pull request"
                     subtitle={status.remote_url ? "Commits, pushes this branch and opens a draft on GitHub" : "Add a GitHub remote on your computer first"}
-                    leading="arrow.triangle.pull"
+                    leading="arrow.up.doc"
                     disabled={!status.remote_url || busy}
                     onPress={() =>
                       confirm({
@@ -503,7 +503,7 @@ function GroupedChanges({
           <ListRow
             title="Commit changes"
             subtitle={dirty.length ? `Uncommitted: ${commitDetail(dirty.reduce((n, repo) => n + repo.dirty_files, 0), dirty.length)}` : "Every repository is clean"}
-            leading="checkmark.circle"
+            leading="point.topleft.down.to.point.bottomright.curvepath"
             disabled={!dirty.length}
             onPress={onCommit}
           />
@@ -511,7 +511,7 @@ function GroupedChanges({
             <ListRow
               title={prButtonLabel(plan.create.length)}
               subtitle={prCaption(plan.create, plan.unchanged, plan.noRemote)}
-              leading="arrow.triangle.pull"
+              leading="arrow.up.doc"
               onPress={() => onCreatePrs(plan.create.length)}
             />
           )}

@@ -52,7 +52,7 @@ export function useSpaceMenuItems(): MenuItem[] {
               onPress: () => setCurrentSpace(space.id),
             }))
           : []),
-        { title: SPACE_COPY.newSpaceMenu, icon: "plus", onPress: () => router.push("/space-edit") },
+        { title: SPACE_COPY.newSpaceMenu, icon: "square.stack.3d.up", onPress: () => router.push("/space-edit") },
         { title: "Manage spaces…", icon: "square.stack.3d.up", onPress: () => router.push("/spaces") },
       ],
     },

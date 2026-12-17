@@ -47,12 +47,12 @@ const PICKUP_ROWS = 3;
 const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] = [
   { icon: "hammer", title: "Build something new", prompt: "Help me build " },
   {
-    icon: "viewfinder",
+    icon: "safari",
     title: "Explore this project",
     prompt: "Explore this project and explain how it is organized.",
   },
   {
-    icon: "arrow.triangle.branch",
+    icon: "doc.badge.plus",
     title: "Review recent changes",
     prompt: "Review the recent changes in this project. Look for bugs and improvements.",
   },
@@ -424,7 +424,7 @@ function HomeScreen() {
                       ? router.push("/settings")
                       : router.push("/connect")
                   }
-                  icon="arrow.right"
+                  icon={app.activeId ? "wifi" : "laptopcomputer.and.iphone"}
                 >
                   {app.activeId ? "Open connections" : "Connect your computer"}
                 </Button>

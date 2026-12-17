@@ -137,13 +137,13 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
               subtitle={item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
               subtitleLines={item.blocked_reason ? 3 : undefined}
               onPress={relayed ? undefined : () => void startEdit(item)}
-              swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}
+              swipe={{ trailing: [{ title: "Remove", icon: "minus.circle", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}
               menu={[
                 ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => void startEdit(item) }]),
                 ...(previousId ? [{ title: "Merge with previous", icon: "arrow.triangle.merge" as const, disabled: !canMerge, onPress: () => merge(items, item) }] : []),
-                { title: "Move up", icon: "arrow.up" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
-                { title: "Move down", icon: "arrow.down" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
-                { title: "Remove from queue", icon: "trash" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing?.id === item.id }), onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) },
+                { title: "Move up", icon: "arrow.up.circle.fill" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
+                { title: "Move down", icon: "arrow.down.circle.fill" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
+                { title: "Remove from queue", icon: "minus.circle" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing?.id === item.id }), onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) },
               ]}
             />
           );

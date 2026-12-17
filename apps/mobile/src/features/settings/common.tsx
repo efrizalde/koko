@@ -88,7 +88,7 @@ export function WithSettings({ children }: { children: ReactNode }) {
       <Section first footer="Reconnect to change these settings.">
         <ListRow
           title="Connect your computer"
-          leading="laptopcomputer"
+          leading="laptopcomputer.and.iphone"
           chevron
           onPress={() => router.push("/connect")}
         />

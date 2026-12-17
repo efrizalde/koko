@@ -316,7 +316,7 @@ function UploadChip({
           ) : (
             <View style={styles.line}>
               <Icon
-                name={entry.state === "failed" ? "arrow.clockwise" : isText ? "doc.text" : "paperclip"}
+                name={entry.state === "failed" ? "exclamationmark.arrow.triangle.2.circlepath" : isText ? "doc.plaintext" : "paperclip"}
                 size={14}
                 color={entry.state === "failed" ? colors.negative : undefined}
               />
@@ -353,7 +353,7 @@ function UploadChip({
                 gap: 2,
               }}
             >
-              <Icon name="arrow.clockwise" size={16} color={colors.negative} />
+              <Icon name="exclamationmark.arrow.triangle.2.circlepath" size={16} color={colors.negative} />
             </View>
           )}
           {isImage && (
@@ -1536,7 +1536,7 @@ export const Composer = memo(function Composer({
       title: "Workspace",
       inline: true,
       children: [
-        { title: "Project files", icon: "folder", onPress: projectFiles },
+        { title: "Project files", icon: "folder.badge.gearshape", onPress: projectFiles },
         ...(thread
           ? [
               {
@@ -1561,7 +1561,7 @@ export const Composer = memo(function Composer({
               params: thread ? { threadId: thread.id, projectId: thread.project_id } : { projectId: draft.projectId },
             }),
         },
-        { title: "Skills and plugins", icon: "puzzlepiece.extension", onPress: () => openCapabilities("Skills") },
+        { title: "Skills and plugins", icon: "sparkles", onPress: () => openCapabilities("Skills") },
       ],
     },
     {
@@ -1570,13 +1570,13 @@ export const Composer = memo(function Composer({
       children: [
         {
           title: "Stash prompt",
-          icon: "archivebox",
+          icon: "tray.and.arrow.down",
           disabled: draftEmpty || busy || stashBusy,
           onPress: () => stashCurrent(),
         },
         {
           title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
-          icon: "tray.and.arrow.up",
+          icon: "tray.2",
           disabled: !stashEntries.length || busy || stashBusy,
           onPress: () => setStashOpen(true),
         },
@@ -1589,7 +1589,7 @@ export const Composer = memo(function Composer({
           {
             title: "Steer now",
             subtitle: "Guide the current turn",
-            icon: "arrow.up.right" as const,
+            icon: "location.north" as const,
             checked: promptMode === "steer",
             onPress: () => setPromptMode("steer"),
           },
@@ -2007,7 +2007,7 @@ export const Composer = memo(function Composer({
                                       : part.type === "skill"
                                         ? "sparkles"
                                         : part.type === "file_mention"
-                                          ? "doc.text"
+                                          ? "doc.plaintext"
                                           : "paperclip"
                               }
                               size={14}
@@ -2068,9 +2068,9 @@ export const Composer = memo(function Composer({
                         <Icon
                           name={
                             stale
-                              ? "arrow.clockwise"
+                              ? "exclamationmark.arrow.triangle.2.circlepath"
                               : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                                ? "doc.text"
+                                ? "doc.plaintext"
                                 : "xmark"
                           }
                           color={stale ? colors.negative : undefined}
@@ -2121,7 +2121,7 @@ export const Composer = memo(function Composer({
                       style={{ paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
                     >
                       <View style={styles.line}>
-                        <Icon name="doc.text" size={14} />
+                        <Icon name="doc.plaintext" size={14} />
                         <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
                           {paste.name}
                         </T>
@@ -2199,7 +2199,7 @@ export const Composer = memo(function Composer({
             }}
           >
             <View style={styles.line}>
-              <Icon name="doc.text" size={14} />
+              <Icon name="doc.plaintext" size={14} />
               <T variant="footnote" style={{ flexShrink: 1 }}>
                 {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
               </T>
