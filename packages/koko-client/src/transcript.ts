@@ -224,7 +224,7 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     providerCommands: res.provider_commands ?? [],
     providerUsage: res.provider_usage ?? {},
     thread: res.thread,
-    blocks: settleIdleCompactions(foldAccountNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b)))),
+    blocks: settleIdleCompactions(foldAccountNotices(foldRetryNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b))))),
     pendingApprovals: res.pending_approvals,
     pendingQuestions: res.pending_questions ?? [],
     checkpoints: prev?.checkpoints ?? [],
@@ -249,7 +249,7 @@ export function prependThreadHistory(base: ThreadState, page: ThreadsGetResult, 
   let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false, openingGap: openingGapFilled(gap, page.next_before_seq) ? null : gap ?? null }
   for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false, openingGap: next.openingGap }
   // A wait on the older page and its end on the newer one are one line.
-  next.blocks = foldAccountNotices(next.blocks)
+  next.blocks = foldRetryNotices(foldAccountNotices(next.blocks))
   const currentById = new Map(visible.blocks.map((block) => [key(block), block]))
   next.blocks = next.blocks.map((block) => {
     const current = currentById.get(key(block))
@@ -777,6 +777,11 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       blocks = [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId, at, seq: ev.seq, level: "info", text: "Session resumed. Earlier messages are shown above." }]
       break
     case "provider_notice": {
+      // A recovered stream clears its reconnect warning: no leftover row.
+      if (noticeKind(ev.data) === "stream_reconnect_cleared") {
+        blocks = blocks.filter((block) => !(block.kind === "notice" && noticeKind(block.data) === "stream_reconnect"))
+        break
+      }
       const idle = ev.level === "info" ? findIdleCompaction(blocks, turnId) : -1
       if (idle >= 0) {
         // The harness's own compaction notices fold into the idle compaction's row.
@@ -954,6 +959,13 @@ const HOOK_ROW_SCAN = 24
 /** Add a notice, folding a hook warning into the row before it: the same turn, and either the same call or nothing but that row
  * since. Claude Code sends one warning per hook, so eight failing hooks are one row of eight, not eight rows. */
 function appendNotice(blocks: Block[], block: NoticeBlock): Block[] {
+  // Retry and reconnect repeats merge into the row before them under their
+  // stable identity, showing the latest attempt; a changed reason is new.
+  const identity = retryIdentity(block.data)
+  const last = blocks[blocks.length - 1]
+  if (identity && last?.kind === "notice" && last.turnId === block.turnId && retryIdentity(last.data) === identity) {
+    return replaceAt(blocks, blocks.length - 1, { ...last, level: block.level, text: block.text, at: block.at, data: block.data })
+  }
   const hook = block.hooks?.length === 1 ? block.hooks[0]! : null
   const target = hook ? findHookRow(blocks, block.turnId, hook.toolUseId) : -1
   if (target < 0) return [...blocks, block]
@@ -975,6 +987,35 @@ export function foldHookNotices(blocks: readonly Block[]): Block[] {
       const hooks = [...(row.hooks ?? []), hook!]
       out[target] = { ...row, hooks, text: hookWarningTitle(hooks.length) }
     }
+  }
+  return out
+}
+
+function noticeKind(data: JsonValue | null | undefined): string | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null
+  const kind = (data as Record<string, JsonValue>).kind
+  return typeof kind === "string" ? kind : null
+}
+
+/** The stable identity a retry or reconnect warning merges under, when it carries one. */
+function retryIdentity(data: JsonValue | null | undefined): string | null {
+  const kind = noticeKind(data)
+  if (kind !== "provider_retry" && kind !== "stream_reconnect") return null
+  const key = (data as Record<string, JsonValue>).key
+  return typeof key === "string" ? `${kind}:${key}` : null
+}
+
+/** `appendNotice`'s retry merge over a list of rows, for a transcript read in
+ * one piece (a page boundary can split repeats the projection merged). */
+export function foldRetryNotices(blocks: readonly Block[]): Block[] {
+  if (!blocks.some((block) => block.kind === "notice" && retryIdentity(block.data))) return blocks as Block[]
+  const out: Block[] = []
+  for (const block of blocks) {
+    const identity = block.kind === "notice" ? retryIdentity(block.data) : null
+    const last = out[out.length - 1]
+    if (identity && block.kind === "notice" && last?.kind === "notice" && last.turnId === block.turnId && retryIdentity(last.data) === identity) {
+      out[out.length - 1] = { ...last, level: block.level, text: block.text, at: block.at, data: block.data }
+    } else out.push(block)
   }
   return out
 }
