@@ -98,6 +98,7 @@ mod subagent_messaging;
 pub(crate) mod subagents;
 mod tasks;
 mod thread_rename;
+mod tool_loop;
 mod visual_answer;
 mod worktree_create;
 mod worktrees;
@@ -1756,6 +1757,9 @@ struct ActiveTurn {
     /// This turn already recovered once from an expired login; a second
     /// authentication failure surfaces instead of looping.
     login_recovery_attempted: bool,
+    /// Watches this turn's tool calls for a stable loop (`tool_loop.rs`).
+    /// A new user turn builds a new `ActiveTurn`, so counting resets there.
+    tool_loop: tool_loop::ToolLoopGuard,
 }
 
 #[derive(Clone)]
@@ -5147,6 +5151,7 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                tool_loop: Default::default(),
             });
         }
         live.turn_ready.notify_one();
@@ -5420,6 +5425,25 @@ impl Orchestrator {
     }
 
     async fn interrupt_with_grace(&self, thread_id: ThreadId, grace: Duration) -> Result<()> {
+        self.interrupt_response_with_grace(thread_id, grace, None).await
+    }
+
+    /// Interrupt, but only the response named by `expected`: a guard that
+    /// decided to stop a turn (the tool-loop guard) must never land on the
+    /// next user turn if the looping one settled on its own meanwhile.
+    /// Boxed because the tool-loop guard spawns this from inside the event
+    /// pump, and a forced interrupt settles through that same pump: the
+    /// unboxed futures would form a cycle.
+    fn interrupt_response_with_grace<'a>(
+        &'a self,
+        thread_id: ThreadId,
+        grace: Duration,
+        expected: Option<Uuid>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(self.interrupt_response_inner(thread_id, grace, expected))
+    }
+
+    async fn interrupt_response_inner(&self, thread_id: ThreadId, grace: Duration, expected: Option<Uuid>) -> Result<()> {
         // A record thread's inert session never finishes interrupting on its own: close its turn
         // directly instead of waiting out the grace and force-closing it.
         if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
@@ -5427,12 +5451,14 @@ impl Orchestrator {
             return Ok(());
         }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
-        if self.stop_resend(thread_id) {
+        // A response-scoped interrupt skips these: they belong to a turn that
+        // already settled, not to the response it named.
+        if expected.is_none() && self.stop_resend(thread_id) {
             return Ok(());
         }
         // A turn waiting for its login to refresh (`expired_login.rs`) ends here too, settling the
         // failed attempt's retained usage and cost.
-        if self.stop_login_recovery(thread_id).await {
+        if expected.is_none() && self.stop_login_recovery(thread_id).await {
             return Ok(());
         }
         let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else {
@@ -5452,6 +5478,9 @@ impl Orchestrator {
             return Err(anyhow!("thread has no live session"));
         };
         let response_id = live.turn.lock().await.as_ref().map(|turn| turn.response_id);
+        if expected.is_some() && response_id != expected {
+            return Ok(());
+        }
         // A failed turn registers its resend while it holds `live.turn`: one that did while Stop waited for
         // the lock has no turn left here, and ends through the resend instead.
         if response_id.is_none() && self.stop_resend(thread_id) {
@@ -8743,6 +8772,12 @@ impl Orchestrator {
                     provider_thread_id: task.provider_thread_id.clone(),
                 });
                 self.emit(thread_id, turn_id, EventPayload::ToolCallStarted { call: call.clone(), origin })?;
+                if !internal
+                    && !launching_call_update
+                    && let Some(turn) = turn_guard.as_mut()
+                {
+                    turn.tool_loop.started(&call);
+                }
                 // The same call also belongs to the subagent that made it, and the
                 // prompt of a launching call becomes that subagent's first message.
                 if let Some(parent_id) = call.parent_id.as_deref() {
@@ -8819,6 +8854,29 @@ impl Orchestrator {
                         is_error,
                     },
                 )?;
+                // A stable loop of repeated calls ends the turn here, with
+                // the explanation in the thread before the interrupt lands.
+                // The interrupt runs beside the pump (this event holds the
+                // turn lock it needs) and names this response, so it can
+                // never stop a later user turn instead.
+                if !internal
+                    && let Some(turn) = turn_guard.as_mut()
+                    && let Some(report) = turn.tool_loop.completed(&tool_call_id, &output, is_error)
+                {
+                    let response_id = turn.response_id;
+                    tracing::warn!(%thread_id, period = report.period, cycles = report.cycles, calls = ?report.names, "stopping a turn that looped on repeated tool calls");
+                    self.emit(
+                        thread_id,
+                        turn_id,
+                        EventPayload::ProviderNotice { level: NoticeLevel::Warning, text: report.explanation(), data: None, problem: None },
+                    )?;
+                    let this = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = this.interrupt_response_with_grace(thread_id, Duration::from_secs(5), Some(response_id)).await {
+                            tracing::warn!(%thread_id, %error, "could not stop the looping turn");
+                        }
+                    });
+                }
                 let provider = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?.provider.kind;
                 if provider == ProviderKind::Cursor {
                     self.guard_tool_completed(thread_id, &tool_call_id, &output);
@@ -10364,6 +10422,7 @@ mod tests {
         messages: Arc<Mutex<Vec<UserMessage>>>,
         app_tool_responses: CapturedAppToolResponses,
         hang_interrupt: bool,
+        interrupts: Arc<AtomicUsize>,
         broken_interrupt: bool,
         /// `close()` fails, as one whose process could not be ended would.
         broken_close: bool,
@@ -10451,6 +10510,7 @@ mod tests {
         }
 
         async fn interrupt(&self) -> koko_drivers::Result<()> {
+            self.interrupts.fetch_add(1, Ordering::SeqCst);
             if self.broken_interrupt {
                 return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
             }
@@ -11244,6 +11304,7 @@ mod tests {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                tool_loop: Default::default(),
             })),
             continuation: Mutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -12737,6 +12798,66 @@ mod tests {
         drop((held, again));
         drop(fixture.orchestrator.checkpoint_lock(second.id));
         assert_eq!(count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_turn_looping_on_repeated_tool_calls_is_stopped_with_an_explanation() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let interrupts = Arc::new(AtomicUsize::new(0));
+        let live = fixture.active_session(&thread, TestSession { interrupts: interrupts.clone(), ..Default::default() }).await;
+        let read = |seq: usize| {
+            let id = format!("read-{seq}");
+            [
+                DriverEvent::ToolStarted(ToolCall {
+                    id: id.clone(),
+                    name: "Read".into(),
+                    input: json!({ "file_path": "src/main.rs" }),
+                    parent_id: None,
+                }),
+                DriverEvent::ToolCompleted { tool_call_id: id, output: json!("same contents"), is_error: false },
+            ]
+        };
+        for seq in 0..5 {
+            for event in read(seq) {
+                fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+            }
+        }
+        let notices: Vec<String> = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ProviderNotice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notices.iter().any(|text| text.contains("looped") && text.contains("Read") && text.contains("Send a message to continue")),
+            "{notices:?}"
+        );
+        // The interrupt is spawned beside the pump; wait for it to land.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while interrupts.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the looping turn is interrupted");
+        // The provider settles the interrupted turn, and the user can
+        // immediately continue: a new turn counts from zero.
+        fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Interrupted)).await.unwrap();
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+        fixture.orchestrator.send(thread.id, UserMessage::text("try a different approach")).await.unwrap();
+        live.turn_ready.notified().await;
+        for seq in 10..14 {
+            for event in read(seq) {
+                fixture.orchestrator.handle_driver_event(thread.id, &live, event).await.unwrap();
+            }
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(interrupts.load(Ordering::SeqCst), 1, "the new turn does not inherit the old count");
     }
 
     #[tokio::test]
@@ -15288,6 +15409,7 @@ mod tests {
             rotation_seed: None,
             login_recovery: None,
             login_recovery_attempted: false,
+            tool_loop: Default::default(),
         });
         fixture
             .orchestrator
@@ -15849,6 +15971,7 @@ mod tests {
             rotation_seed: None,
             login_recovery: None,
             login_recovery_attempted: false,
+            tool_loop: Default::default(),
         });
 
         let with_task = fixture.thread(ThreadStatus::Idle);
