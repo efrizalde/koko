@@ -12,10 +12,9 @@ import { insertQuoteIntoComposer } from '../composer/store.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { toast } from '../shell/toasts.tsx'
-import { CommentAdd01Icon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
-const COMMENT_ADD = glyph(CommentAdd01Icon)
+const COMMENT_ADD = glyph('comment-add-01')
 import { Label, useTheme } from '../ui.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 

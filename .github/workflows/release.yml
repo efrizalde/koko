@@ -37,6 +37,13 @@ jobs:
           node-version: 22
       - id: tag
         run: node scripts/release-tag.mjs validate
+      - name: Check release protections
+        # Stable and nightly tags publish only while branch, tag and environment protections are
+        # in place (#6). KOKO_RELEASE_PROTECTION_WAIVER may name one tag to publish without them.
+        if: steps.tag.outputs.channel != 'staging'
+        env:
+          KOKO_RELEASE_PROTECTION_WAIVER: ${{ vars.KOKO_RELEASE_PROTECTION_WAIVER }}
+        run: node scripts/check-release-protection.mjs
       - name: Install dist
         # we specify bash to get pipefail; it guards against the `curl` command
         # failing. otherwise `sh` won't catch that `curl` returned non-0

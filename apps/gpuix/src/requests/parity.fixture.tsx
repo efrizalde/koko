@@ -106,6 +106,7 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) { if (s
     case 'approvals.respond': responded = `${params.decision}${params.reason ? `:${params.reason}` : ''}`; if (mode !== 'sending') set({ open: { ...getState().open, pendingApprovals: getState().open.pendingApprovals.slice(1) } }); break
     case 'queue.add': queued = params.message?.parts?.[0]?.text ?? ''; break
     case 'threads.permissions.apply': mode = 'quiet'; result = parent(); break
+    case 'threads.update': if (params.permission_mode === parent().permission_mode) mode = 'quiet'; result = parent(); break
     case 'threads.switch_continue': mode = 'quiet'; break
   }
   ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))

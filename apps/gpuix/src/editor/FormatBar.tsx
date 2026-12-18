@@ -2,7 +2,6 @@
 // `views/notes/FormatBar.tsx`): Turn into, bold, italic, strike, code, link; and
 // Open / Edit / Remove while the caret is inside a link. The Notes page formats
 // from its toolbar, so there only the link bubble shows.
-import { ArrowLeft01Icon, ChevronDownIcon, Link01Icon, SourceCodeIcon, TextBoldIcon, TextItalicIcon, TextStrikethroughIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { glyph, Icon } from '../icons.tsx'
@@ -21,8 +20,8 @@ import { TextField } from '../kit/Field.tsx'
 import type { ControlSize } from '../kit/controls.ts'
 
 const ICONS = {
-  bold: glyph(TextBoldIcon), italic: glyph(TextItalicIcon), strike: glyph(TextStrikethroughIcon), code: glyph(SourceCodeIcon),
-  link: glyph(Link01Icon), back: glyph(ArrowLeft01Icon), check: glyph(Tick02Icon), chevron: glyph(ChevronDownIcon),
+  bold: glyph('text-bold'), italic: glyph('text-italic'), strike: glyph('text-strikethrough'), code: glyph('source-code'),
+  link: glyph('link-01'), back: glyph('arrow-left-01'), check: glyph('tick-02'), chevron: glyph('chevron-down'),
 }
 type Command = (command: Record<string, unknown>) => unknown
 

@@ -14,6 +14,7 @@ import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
+import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
 import { ProblemRow } from '../kit/Problem.tsx'
 import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
@@ -146,9 +147,15 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     if (!client) return
     let current = true
     setError(null)
-    void client.call('git.status', { thread_id: thread.id }).then(status => { if (current) setGit(status) }, e => { if (current) setError(e ?? new Error('Unknown failure')) })
+    // Latest successful commit wins (#1072): a status refresh that succeeds
+    // still lands when a newer one failed or is still pending.
+    const key = `diff:${thread.id}`
+    const unsubscribe = gitStatusRefreshes.subscribe<GitStatus>(key, (status) => setGit(status))
+    void gitStatusRefreshes.refresh(key, () => client.call('git.status', { thread_id: thread.id }), () => {}).then((result) => {
+      if ('error' in result && current && gitStatusRefreshes.committedSequence(key) < result.sequence) setError(result.error ?? new Error('Unknown failure'))
+    })
     // A commit or turn source with nothing picked yet waits for its picker data.
-    if ((source.kind === 'commit' && !source.commit) || (source.kind === 'turn' && !source.turn_id)) return () => { current = false }
+    if ((source.kind === 'commit' && !source.commit) || (source.kind === 'turn' && !source.turn_id)) return () => { current = false; unsubscribe() }
     void client.call('threads.diff', { thread_id: thread.id, source, include_patch: false }).then(changes => {
       if (!current) return
       setDiff(changes); setDiffSource(source); setLoaded(true)
@@ -159,7 +166,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       if (!/no checkpoints yet/i.test(errorMessage(e))) setError(e ?? new Error('Unknown failure'))
       setLoaded(true)
     })
-    return () => { current = false }
+    return () => { current = false; unsubscribe() }
   }, [thread.id, generation, onStats, live, source])
   useEffect(() => onOpenEvent((event) => {
     // A revert rewrites the workspace under an open diff: reload so thread/uncommitted sources show the

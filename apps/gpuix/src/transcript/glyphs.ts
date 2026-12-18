@@ -1,51 +1,4 @@
-// Transcript glyphs: the same Hugeicons the desktop transcript imports from
-// `lib/kit/icons.tsx` (names in the comments), serialized once at the kit stroke.
-import {
-  AlertCircleIcon,
-  ArrowExpand01Icon,
-  ClipboardIcon,
-  GitCompareIcon,
-  Image01Icon,
-  SourceCodeIcon,
-  Table01Icon,
-  Cancel01Icon,
-  RotateLeft01Icon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  ArrowTurnBackwardIcon,
-  Attachment01Icon,
-  BrainIcon,
-  BubbleChatIcon,
-  CheckListIcon,
-  CheckmarkSquare04Icon,
-  ChevronDownIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ComputerTerminal01Icon,
-  Copy01Icon,
-  CubeIcon,
-  Edit03Icon,
-  EyeIcon,
-  File01Icon,
-  GitForkIcon,
-  GithubIcon,
-  Globe02Icon,
-  HammerIcon,
-  HelpCircleIcon,
-  LaptopIcon,
-  Key01Icon,
-  MoreHorizontalIcon,
-  Note01Icon,
-  QuoteDownIcon,
-  Robot01Icon,
-  Search01Icon,
-  Share01Icon,
-  SidebarRightIcon,
-  TextWrapIcon,
-  Tick02Icon,
-  TrashIcon,
-} from '@hugeicons/core-free-icons'
+// Transcript glyphs by meaning (`icons/meanings.ts`).
 import { glyph } from '../icons.tsx'
 
 /** `McpIcon` is react-icons' VscMcp (a filled glyph on a 16×17 box). */
@@ -53,52 +6,51 @@ const MCP = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 17"><path f
 
 export const T = {
   /** `PanelExpandIcon` = ArrowExpand01 (visual replies). */
-  expand: glyph(ArrowExpand01Icon),
+  expand: glyph('arrow-expand-01'),
   /** `XIcon` = Cancel01. */
-  close: glyph(Cancel01Icon),
+  close: glyph('cancel-01'),
   /** `RotateCcwIcon` = RotateLeft01. */
-  rotateCcw: glyph(RotateLeft01Icon),
-  key: glyph(Key01Icon),
-  note: glyph(Note01Icon), // NoteIcon
-  listChecks: glyph(CheckListIcon), // ListChecksIcon
-  chatBubble: glyph(BubbleChatIcon), // ChatBubbleIcon
-  github: glyph(GithubIcon), // GitHubIcon
+  rotateCcw: glyph('rotate-left-01'),
+  key: glyph('key-01'),
+  note: glyph('note-01'), // NoteIcon
+  listChecks: glyph('check-list'), // ListChecksIcon
+  chatBubble: glyph('bubble-chat'), // ChatBubbleIcon
+  github: glyph('github'), // GitHubIcon
   /** Fork from here (#277): one conversation becoming two. */
-  fork: glyph(GitForkIcon),
-  globe: glyph(Globe02Icon), // GlobeIcon, WebSearchIcon
+  fork: glyph('git-fork'),
+  globe: glyph('globe-02'), // GlobeIcon, WebSearchIcon
   mcp: MCP, // McpIcon
-  laptop: glyph(LaptopIcon), // DeviceLaptopIcon
-  skill: glyph(CubeIcon), // SkillCubeIcon
-  terminal: glyph(ComputerTerminal01Icon), // ComputerTerminalIcon
-  pencil: glyph(Edit03Icon), // PencilIcon
-  trash: glyph(TrashIcon), // Trash2Icon
-  search: glyph(Search01Icon), // SearchIcon
-  eye: glyph(EyeIcon), // EyeIcon
-  robot: glyph(Robot01Icon), // RobotIcon
-  hammer: glyph(HammerIcon), // HammerIcon
-  alert: glyph(AlertCircleIcon), // CircleAlertIcon
-  brain: glyph(BrainIcon), // BrainIcon
-  check: glyph(Tick02Icon), // CheckIcon
-  copy: glyph(Copy01Icon), // CopyIcon
-  share: glyph(Share01Icon), // ShareIcon
-  quote: glyph(QuoteDownIcon),
-  chevronRight: glyph(ChevronRightIcon), // ChevronRightIcon (DisclosureChevron closed)
-  chevronDown: glyph(ChevronDownIcon), // DisclosureChevron open (rotate-90)
-  chevronLeft: glyph(ChevronLeftIcon),
-  arrowDown: glyph(ArrowDown01Icon), // ArrowDownIcon
-  arrowLeft: glyph(ArrowLeft01Icon),
-  arrowRight: glyph(ArrowRight01Icon),
-  changes: glyph(GitCompareIcon), // ChangesIcon: compare, distinct from the edit pencil
-  copyOutput: glyph(ClipboardIcon),
-  copySource: glyph(SourceCodeIcon),
-  copyImage: glyph(Image01Icon),
-  copyTable: glyph(Table01Icon),
-  undo: glyph(ArrowTurnBackwardIcon), // Undo2Icon, BackToParentIcon
-  question: glyph(HelpCircleIcon), // CircleQuestionIcon
-  checkSquare: glyph(CheckmarkSquare04Icon), // CheckmarkSquare04Icon
-  panelRight: glyph(SidebarRightIcon), // PanelRightCloseIcon
-  dots: glyph(MoreHorizontalIcon), // EllipsisIcon
-  textWrap: glyph(TextWrapIcon), // TextWrapIcon
-  file: glyph(File01Icon),
-  attachment: glyph(Attachment01Icon),
+  laptop: glyph('laptop'), // DeviceLaptopIcon
+  skill: glyph('cube'), // SkillCubeIcon
+  terminal: glyph('computer-terminal-01'), // ComputerTerminalIcon
+  pencil: glyph('edit-03'), // PencilIcon
+  trash: glyph('trash'), // Trash2Icon
+  search: glyph('search-01'), // SearchIcon
+  eye: glyph('eye'), // EyeIcon
+  robot: glyph('robot-01'), // RobotIcon
+  hammer: glyph('hammer'), // HammerIcon
+  alert: glyph('alert-circle'), // CircleAlertIcon
+  brain: glyph('brain'), // BrainIcon
+  check: glyph('tick-02'), // CheckIcon
+  copy: glyph('copy-01'), // CopyIcon
+  share: glyph('share-01'), // ShareIcon
+  quote: glyph('quote-down'),
+  chevronRight: glyph('chevron-right'), // ChevronRightIcon (DisclosureChevron closed)
+  chevronDown: glyph('chevron-down'), // DisclosureChevron open (rotate-90)
+  chevronLeft: glyph('chevron-left'),
+  arrowDown: glyph('arrow-down-01'), // ArrowDownIcon
+  arrowLeft: glyph('arrow-left-01'),
+  arrowRight: glyph('arrow-right-01'),
+  changes: glyph('git-compare'), // ChangesIcon: compare, distinct from the edit pencil
+  copyOutput: glyph('clipboard'),
+  copyImage: glyph('image-01'),
+  copyTable: glyph('table-01'),
+  undo: glyph('arrow-turn-backward'), // Undo2Icon, BackToParentIcon
+  question: glyph('help-circle'), // CircleQuestionIcon
+  checkSquare: glyph('checkmark-square-04'), // CheckmarkSquare04Icon
+  panelRight: glyph('sidebar-right'), // PanelRightCloseIcon
+  dots: glyph('more-horizontal'), // EllipsisIcon
+  textWrap: glyph('text-wrap'), // TextWrapIcon
+  file: glyph('file-01'),
+  attachment: glyph('attachment-01'),
 } as const

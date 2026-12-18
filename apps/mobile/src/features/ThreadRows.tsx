@@ -438,7 +438,7 @@ function ThreadListRowView({
             tone: "neutral",
             full: true,
             onPress: () => {
-              void archiveThread(thread.id, restoredSortTime(thread)).catch(fail);
+              void archiveThread(thread.id, restoredSortTime(thread), thread.last_seq).catch(fail);
             },
           },
         ],

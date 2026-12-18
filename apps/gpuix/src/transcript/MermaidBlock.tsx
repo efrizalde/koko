@@ -8,7 +8,6 @@
 import { readFileSync } from 'node:fs'
 import { memo, useEffect, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { ArrowShrink02Icon, FullScreenIcon, Image01Icon, MinusSignIcon, PlusSignIcon, SourceCodeIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { ZoomPane, useZoomController } from '../motion/ZoomSurface.tsx'
@@ -35,9 +34,9 @@ import { A } from '../motion/actionGlyphs.ts'
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
-const FULL_SCREEN = glyph(FullScreenIcon), EXIT_FULL = glyph(ArrowShrink02Icon)
-const PLUS = glyph(PlusSignIcon), MINUS = glyph(MinusSignIcon)
-const SOURCE = glyph(SourceCodeIcon), IMAGE = glyph(Image01Icon)
+const FULL_SCREEN = glyph('full-screen'), EXIT_FULL = glyph('arrow-shrink-02')
+const PLUS = glyph('plus-sign'), MINUS = glyph('minus-sign')
+const SOURCE = glyph('source-code'), IMAGE = glyph('image-01')
 
 /** Copy the diagram as a PNG in the theme it was rendered in: its SVG already carries that theme's
  * colours, and the raster's background is the same canvas colour the worker painted behind it. */
@@ -164,7 +163,7 @@ export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((e
     <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={A.zoomIn} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
     <div style={{ width: 1, height: 16, backgroundColor: t.borderLight, marginLeft: 2, marginRight: 2 }} />
     <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={A.diagramSource} motion="diagramSource" size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
-    <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copySource} motion="copySource" size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
+    <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copy} motion="copySource" size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
     <Tip label="Copy image" side="bottom" size={24}><IconButton testId="mermaid-tab-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>
     <Tip label={full ? 'Exit full screen' : 'Full screen'} side="bottom" size={24}><IconButton testId="mermaid-tab-fullscreen" label={full ? 'Exit full screen' : 'Full screen'} icon={full ? EXIT_FULL : FULL_SCREEN} motion={full ? 'exitFullscreen' : 'fullscreen'} size="sm" onClick={() => setFull(v => !v)} /></Tip>
   </>

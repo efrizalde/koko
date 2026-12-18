@@ -18,7 +18,7 @@ import {
   type PropsWithChildren,
   type ReactNode,
 } from "react";
-import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { searchSegments } from "../../../../packages/koko-client/src/searchText.ts";
 import Animated, {
   useAnimatedReaction,
@@ -33,6 +33,7 @@ import { ContextMenu, MenuButton } from "./ActionMenu";
 import { haptics } from "./haptics";
 import type { MenuItem } from "./menuModel";
 import { Icon, T, Tap, type IconName } from "./primitives";
+import { swipeDragOffsets } from "./swipeGesture";
 import { MONO, radius, space, useTheme } from "./theme";
 
 const LEAD = 28;
@@ -328,7 +329,8 @@ function SwipeActions({
 /**
  * Swipe actions on a row (gesture-handler's ReanimatedSwipeable). Release
  * velocity carries into the settle spring; Reduce Motion still reveals the
- * actions but without the rubber band.
+ * actions but without the rubber band. The activation distance comes from
+ * swipeGesture.ts so vertical scrolling wins over sideways drift on Android.
  */
 export function Swipeable({
   leading,
@@ -341,6 +343,7 @@ export function Swipeable({
   background: string;
 }>) {
   const ref = useRef<SwipeableMethods>(null);
+  const dragOffsets = swipeDragOffsets(Platform.OS);
   const [width, setWidth] = useState(0);
   const armed = useSharedValue(false);
   const close = () => ref.current?.close();
@@ -358,6 +361,8 @@ export function Swipeable({
     <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
       <ReanimatedSwipeable
         ref={ref}
+        dragOffsetFromLeft={dragOffsets.fromLeft}
+        dragOffsetFromRight={dragOffsets.fromRight}
         friction={1}
         overshootFriction={1}
         leftThreshold={ACTION_WIDTH / 2}

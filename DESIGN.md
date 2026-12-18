@@ -851,12 +851,27 @@ highlight, frost classes, readability floors), not a blur filter.
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
   approvals, questions, and errors always show.
-- **Icons.** Hugeicons duotone silhouettes at a 24 viewBox: a bold
-  stroke over a soft fill of every closed shape, monochrome tinted by
-  token, so each glyph reads as its own solid mass at sidebar sizes
-  instead of one more thin outline in the same family. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
-  at 80% opacity. Provider marks keep their brand colours; the twin-K
-  logo is the only other polychrome element. No single icon looks the
+- **Icons.** Pickable icon sets in Settings › Appearance › Icons, saved
+  per device and applied live. Six sets are predownloaded and work
+  offline: Anime (default), Kawaii, Kubai, Current, Line, and Clay.
+  Every other catalogue style (35 packs) downloads on demand from the
+  collapsed More icon packs list, so unchosen styles cost no bundle
+  bytes; downloads are sanitized, hash-verified against a pinned
+  manifest, installed atomically under a storage quota, and deletable,
+  with progress and size on the row. Every glyph is a meaning in
+  `icons/meanings.ts`; one meaning owns one shape per set, and a meaning
+  a set cannot draw falls back to Anime, then Current, never blank.
+  Colour artwork rides an image quad that bypasses the caller's tint
+  (quiet tints dim it instead), because the native SVG leaf paints a
+  monochrome alpha mask; tintable packs take the tint by substitution.
+  Current keeps the
+  duotone silhouettes, a bold stroke over a soft fill of every closed
+  shape, monochrome tinted by token. Contrast-critical glyphs on filled
+  discs, inline text chips, loaders, and identity marks (provider,
+  project, space, file-type, OS and forge marks) stay Current
+  monochrome in every set. Control glyphs 14–16px, chevrons 12px, badge
+  glyphs 12px at 80% opacity. Provider marks keep their brand colours;
+  the twin-K logo keeps its own. No single icon looks the
   same: one action owns one glyph shape and one distinct transform-only
   micro-motion pose on hover/focus/active (rest still, nothing loops
   except loaders, Reduce Motion rests). Distinct actions get distinct
@@ -962,28 +977,58 @@ anatomy where stock controls would break the language.
 - **Lists.** One row anatomy everywhere (see Components). Swipe
   actions are 74pt per action with a full-swipe commit; long-press
   opens native context menus on iOS and themed menus on Android.
+  On Android a swipe needs 16pt of sideways travel before it claims
+  the gesture (about twice the scroll touch slop), so a vertical
+  scroll with slight sideways drift stays with the list; other
+  platforms keep the 10pt default.
   Section headers are sentence case with an optional count and one
   trailing action.
 - **Touch.** 44pt minimum targets everywhere; small visuals grow their
   hit area instead of shrinking the target. Press feedback is a 0.96
   scale or a highlight fill, under 150ms. Haptics pair with a visual
   change in the same frame and are never the only feedback.
-- **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
-  name space (a missing Android mapping is a type error). Filled,
-  semibold silhouettes, monochrome token tints; status glyphs pair shape with colour
-  so meaning never rides on colour alone. One glyph, one meaning, on
-  every surface: distinct actions, destinations, and states get distinct
-  glyph shapes, never the same shape told apart by tint, motion, or the
-  label beside it; the same action keeps the same glyph everywhere, and
-  the same verb on a different object (Copy path, Copy code) is the same
-  action. `ui/iconMeanings.ts` registers the one meaning per glyph and
-  tests pin coverage and uniqueness, so a new meaning needs a new shape.
-  Material names are unique per icon name, so a state pair (pin /
-  pin.fill, star / star.fill) reads as two shapes on Android too.
-  Icon buttons answer the finger at the glyph: turning glyphs turn,
-  directional glyphs lean where they point, the rest rely on the target
-  scale alone; a glyph swap settles in once. No icon loops (loaders
-  excepted), and Reduce Motion stills all of it.
+- **Icons.** One meaning name space, icon packs picked in
+  Settings › Appearance. Six sets are predownloaded and work offline:
+  Anime (the default, cel colour with ink outlines), Kawaii (pastel
+  with tiny faces), Kubai (layered blue), Current (SF Symbols on iOS,
+  Material Symbols on Android, filled semibold silhouettes in
+  monochrome token tints), Line (precise outline), and Clay (soft
+  faux-3D). Their artwork ships in the app (`ui/iconArtwork/`, one
+  module per set, loaded only when chosen). Every other style from the
+  same catalogues is a downloadable pack, so unchosen styles cost no
+  bundle bytes: the picker shows its size and progress, downloads only
+  the glyphs the registry names from the pinned upstream package,
+  sanitizes and checksum-verifies them, and installs atomically, so a
+  failed or corrupt download keeps the current set. Installed packs
+  can be deleted; downloaded packs share a 32 MB local quota; only the
+  active pack is parsed into memory. A picker row never repeats an
+  "Installed" label: the footer states once that the six predownloaded
+  sets ship offline, a downloaded pack's size rides in its subtitle, and
+  the checkmark and delete control own the row's right edge alone, so
+  text and controls never compete or overlap. A meaning a set cannot
+  draw falls back to Anime, then to Current, never to a blank, and an
+  unreadable stored choice falls back to Anime. Multicolour artwork is not
+  recoloured by the caller's tint: muted and secondary tints dim it so
+  selected and primary glyphs still lead; outline sets follow the tint
+  like Current. Status meaning rides on contour (error octagon, warning triangle,
+  pending dashed circle, denied ban sign), never colour alone.
+  Contrast-critical glyphs (inverse or white on a filled disc, swipe
+  action, or camera chrome) and identity marks (the twin-K brand,
+  provider marks, space logos) keep their monochrome drawing in every
+  set. One glyph, one meaning, on every surface: distinct actions,
+  destinations, and states get distinct glyph shapes in each set, never
+  the same shape told apart by tint, motion, or the label beside it; the
+  same action keeps the same glyph everywhere, and the same verb on a
+  different object (Copy path, Copy code) is the same action.
+  `ui/iconMeanings.ts` registers the one meaning per glyph,
+  `ui/iconGlyphs.ts` the glyph per catalogue, `ui/iconPacks.ts` the pack
+  manifest, and tests pin coverage and uniqueness in every set, so a
+  new meaning needs a new shape. Material names are unique per icon name, so a state pair (pin / pin.fill, star
+  / star.fill) reads as two shapes on Android too. Icon buttons answer
+  the finger at the glyph: turning glyphs turn, directional glyphs lean
+  where they point, the rest rely on the target scale alone; a glyph or
+  set swap settles in once. No icon loops (loaders excepted), and Reduce
+  Motion stills all of it.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
@@ -1033,8 +1078,12 @@ the same values on both platforms.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
-commit button is a solid fill where desktop uses a tint; icon sets are
-platform-native (SF/Material vs Hugeicons); mobile type is the platform
+commit button is a solid fill where desktop uses a tint; icon sets
+share the Anime/Kawaii/Kubai/Current meanings on both platforms
+(Anime by default), with Current drawn as desktop duotone
+silhouettes and mobile SF/Material symbols, and mobile adding
+predownloaded Line and Clay plus downloadable packs where desktop
+bundles its four sets; mobile type is the platform
 reading scale where desktop is a dense 14px UI scale; desktop glass
 has no mobile equivalent beyond iOS chrome blur. The shared DNA is the
 carbon/bone neutrals, the ease curves (`cubic-bezier(0.23, 1, 0.32, 1)`

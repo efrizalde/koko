@@ -2628,6 +2628,14 @@ method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), Thre
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsArchiveParams {
     pub thread_id: ThreadId,
+    /// The `last_seq` of the row the person archived from. When set, the daemon
+    /// refuses (a conflict problem, subject `archive_new_activity`) if message
+    /// or turn activity landed after that row was drawn, so a stale list cannot
+    /// bury a reply nobody saw. Metadata changes (pin, rename, tags) and the
+    /// streaming progress of a turn the row already showed do not refuse.
+    /// Absent archives as it always has; an older daemon ignores the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_last_seq: Option<EventSeq>,
 }
 /// What one archive took with it: the finished child threads archived in the
 /// same batch (#457), so a confirmation or Undo toast can name the count.

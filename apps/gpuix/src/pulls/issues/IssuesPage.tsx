@@ -1,7 +1,6 @@
 // The Issues tab of the Pull requests page (#217): one repository's issues in the pull request list's column, filtered by state
 // (Open / Closed), search, labels and assignee on GitHub's side and paged ("Show more"); the selected issue, with its comments and
 // the action that starts a thread from it, beside it. An issue link in a chat opens here (`openIssue.ts`).
-import { Tag01Icon, Target01Icon, User02Icon } from '@hugeicons/core-free-icons'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { repoKey } from '../../../../../packages/koko-client/src/actions.ts'
@@ -40,9 +39,9 @@ import { publishSurfaceReference, stripUrlCredentials } from '../../nav/copySurf
 import { A } from '../../motion/actionGlyphs.ts'
 
 const REPO_KEY = 'pulls.issues.repo'
-const TAG = glyph(Tag01Icon)
-const PERSON = glyph(User02Icon)
-const ISSUE = glyph(Target01Icon)
+const TAG = glyph('tag-01')
+const PERSON = glyph('user-02')
+const ISSUE = glyph('target-01')
 /** How long typing waits before the search is asked of GitHub. */
 const SEARCH_DELAY = 350
 /** Issues one list holds at most (ten pages): a longer list is a filter away. */

@@ -1,7 +1,3 @@
-import {
-
-  NetworkIcon,
-} from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
@@ -12,7 +8,7 @@ import { N } from '../nav/glyphs.ts'
 import { projectClientOrNull, useProjectLive } from '../state.ts'
 import { ink, useTheme } from '../ui.tsx'
 
-export const coordinatorIcon = { source: glyph(NetworkIcon, 2), size: 14 } as const
+export const coordinatorIcon = { source: glyph('network',2), size: 14 } as const
 export const markSlot = { display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 } as const
 export const iconGap = 4
 export const rowIndent = (level: number) => 8 + level * 20

@@ -83,6 +83,84 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Icon artwork in the mobile app
+
+The mobile Anime, Kawaii, and Line icon sets bundle SVG artwork from `@withicons/static` 0.6.0, the Clay set bundles SVG artwork from `@withicons/static-plus` 0.6.0, and the Kubai set bundles SVG artwork from `kubai-icons-static` 0.28.1 (the colour set, with shadow and highlight filters stripped for the mobile SVG renderer). The artwork lives in `apps/mobile/src/ui/iconArtwork/`; only the glyphs Koko's meaning registry names are bundled.
+
+The remaining styles from those catalogues, the other Kubai variants, and the Hugeicons Stroke Rounded style from `@hugeicons/core-free-icons` 4.5.0 are downloadable icon packs: the app fetches only the registry glyphs from the pinned upstream packages, verifies them against the manifest in `apps/mobile/src/ui/iconPackManifest.ts`, and stores them on the device. All of these packages are MIT licensed:
+
+```text
+MIT License
+
+Copyright (c) 2026 with icons contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+```text
+MIT License
+
+Copyright (c) 2026 Kubai087 and the Kubai Icons contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+```text
+MIT License
+
+Copyright (c) 2025 Hugeicons
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Windows redistributable components
 
 The setup executable bundles Microsoft’s app-local VC runtime DLLs, including `vcruntime140.dll`, `vcruntime140_1.dll`, and the expected `msvcp140` variants. The build retrieves them from Visual Studio’s versioned x64 VC14x CRT redist folder. Their distribution follows the Visual Studio license and REDIST.TXT list.
@@ -223,3 +301,35 @@ The distribution also carries supporting Ubuntu 22.04 versions of ICU, libsoup 3
 | bubblewrap | LGPL 2 or later, as a separate sandbox executable |
 
 For WPE WebKit and the GNU-licensed components in this table, Koko offers the complete corresponding source for the exact shipped versions on physical media upon request, for no more than distribution cost, for three years after release. The packages keep the dynamically linked libraries as separate, replaceable files.
+
+## Icon artwork
+
+The desktop and mobile icon sets bundle only the glyphs named in their meaning registries, rendered from these MIT-licensed packages; the packages themselves are not runtime dependencies. Downloadable icon packs fetch the same registry glyphs from the pinned package versions below on demand and verify them against a bundled SHA-256 manifest before installing.
+
+- Anime, Kawaii, and Line artwork, and the downloadable with-icons styles: `@withicons/static` 0.6.0. Copyright (c) 2026 with icons contributors.
+- Clay artwork and the downloadable with-icons plus styles: `@withicons/static-plus` 0.6.0. Copyright (c) 2026 with icons contributors.
+- Kubai artwork and its downloadable variants: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
+- Downloadable Hugeicons artwork: `@hugeicons/core-free-icons` 4.5.0, Stroke Rounded style. Copyright (c) Hugeicons.
+- Current artwork: duotone silhouettes vendored from the previously bundled MIT-licensed glyph package, version 4.3.3.
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

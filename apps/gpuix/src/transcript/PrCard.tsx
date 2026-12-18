@@ -4,7 +4,6 @@
 // with `github.pr.detail` from the project that owns its repository, once per card mount, and kept per pull request so a
 // remounted row (virtual list, reload) draws at once. It reads again when a row mounts or the window shows after a minute,
 // on Try again, and after a merge.
-import { GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { assessPullRequest, checksBrief, checksDotLabel, PR_STATE_WORDS, resolvePrStateKind, type PrStateKind } from '../../../../packages/koko-client/src/pullRequests.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
@@ -35,9 +34,9 @@ import { openTabFromPane } from '../tabs/open.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { alpha, fg, muted, TEXT } from './kit.tsx'
 
-const EXTERNAL = glyph(LinkSquare02Icon)
-const BRANCH = glyph(GitBranchIcon)
-const STATE_GLYPHS: Record<PrStateKind, string> = { open: glyph(GitPullRequestIcon), draft: glyph(GitPullRequestDraftIcon), conflicts: G.conflict, merged: glyph(GitMergeIcon), closed: glyph(GitPullRequestClosedIcon) }
+const EXTERNAL = glyph('link-square-02')
+const BRANCH = glyph('git-branch')
+const STATE_GLYPHS: Record<PrStateKind, string> = { open: glyph('git-pull-request'), draft: glyph('git-pull-request-draft'), conflicts: G.conflict, merged: glyph('git-merge'), closed: glyph('git-pull-request-closed') }
 /** A card shows what it read up to this long ago before it reads again. */
 const FRESH_MS = 60_000
 const KEPT = 32

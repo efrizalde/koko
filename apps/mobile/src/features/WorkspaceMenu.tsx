@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, View } from "react-native";
 import { groupFilesByRepo, includedMembers, prButtonLabel } from "../../../../packages/koko-client/src/groups";
 import { shortBranch } from "../../../../packages/koko-client/src/delegations";
+import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
 import { useMenuSurface, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { openAgents } from "./AgentsSheet";
@@ -50,14 +51,28 @@ function useWorkspaceState(thread?: Thread | null) {
   const [diff, setDiff] = useState<Diff>();
   const threadId = thread?.id;
   const settled = thread?.status !== "running" && thread?.status !== "awaiting-approval";
+  // Overlapping reloads commit by latest success, not latest start (#1072).
+  useEffect(() => {
+    if (!threadId) return;
+    return gitStatusRefreshes.subscribe<{ git: GitStatus; diff: Diff }>(`workspace:${threadId}`, (snapshot) => {
+      setGit(snapshot.git);
+      setDiff(snapshot.diff);
+    });
+  }, [threadId]);
   const reload = useCallback(async () => {
     if (!threadId) return;
-    const [status, changes] = await Promise.all([
-      rpc("git.status", { thread_id: threadId }),
-      rpc("threads.diff", { thread_id: threadId }),
-    ]);
-    setGit(status);
-    setDiff(changes);
+    const result = await gitStatusRefreshes.refresh(
+      `workspace:${threadId}`,
+      async () => {
+        const [git, diff] = await Promise.all([
+          rpc("git.status", { thread_id: threadId }),
+          rpc("threads.diff", { thread_id: threadId }),
+        ]);
+        return { git, diff };
+      },
+      () => {},
+    );
+    if ("error" in result) throw result.error;
   }, [threadId]);
   useEffect(() => {
     setGit(undefined);

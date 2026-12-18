@@ -2,10 +2,6 @@
 // force pushes, review requests and state changes), filtered All / Comments / Reviews / Commits. Replaces the old
 // Comments / Reviews / Inline segmented switch. Selecting a comment, a review or an inline comment still feeds Send to agent.
 import { problemSentence } from '../../problems/sentence.ts'
-import {
-  CheckmarkCircle02Icon, Comment01Icon, File01Icon, GitCommitIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon,
-  GitPullRequestIcon, Message01Icon, MessageEdit01Icon, Refresh01Icon, UserAdd01Icon,
-} from '@hugeicons/core-free-icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
 import { toggleReviewFinding } from '@/state/prReviewModel'
@@ -36,9 +32,9 @@ import { withoutFootnotes } from '../markdown/footnotes.ts'
 import { A } from '../../motion/actionGlyphs.ts'
 
 const DOT = {
-  opened: glyph(GitPullRequestIcon), comment: glyph(Message01Icon), commented: glyph(Comment01Icon), approved: glyph(CheckmarkCircle02Icon), changes: glyph(MessageEdit01Icon),
-  commit: glyph(GitCommitIcon), force: glyph(Refresh01Icon), requested: glyph(UserAdd01Icon), draft: glyph(GitPullRequestDraftIcon), merged: glyph(GitMergeIcon),
-  closed: glyph(GitPullRequestClosedIcon), file: glyph(File01Icon),
+  opened: glyph('git-pull-request'), comment: glyph('message-01'), commented: glyph('comment-01'), approved: glyph('checkmark-circle-02'), changes: glyph('message-edit-01'),
+  commit: glyph('git-commit'), force: glyph('refresh-01'), requested: glyph('user-add-01'), draft: glyph('git-pull-request-draft'), merged: glyph('git-merge'),
+  closed: glyph('git-pull-request-closed'), file: glyph('file-01'),
 }
 const MAX_WIDTH = 780
 const COMMITS_SHOWN = 6

@@ -1,11 +1,12 @@
+import { stripAnsi } from "./terminalText.ts"
 import type { JsonValue } from "./types.ts"
 import type { CommandPreview } from "./toolPreviewTypes.ts"
 
 export function commandPreview(command: string, text: string, _output: JsonValue | null): CommandPreview | null {
   // Shell composition makes it impossible to associate the output with one command.
   if (/[;&|\n`<>]/.test(command) || /\$\(/.test(command)) return null
-  const clean = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-  const lines = clean.split(/\r?\n/)
+  const clean = stripAnsi(text)
+  const lines = clean.split("\n")
   const git = command
     .trim()
     .match(/^git\s+(?:(?:-C\s+(?:"[^"]*"|'[^']*'|\S+)|--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+)\s+)*(status|log)(?:\s|$)/)

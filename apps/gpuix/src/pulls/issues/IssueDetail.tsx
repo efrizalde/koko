@@ -2,7 +2,6 @@
 // "Start a thread"; the title, the description in Markdown and the comments as the pull request Timeline draws them; and the
 // sidebar with assignees, labels, milestone and the pull requests that close it. Below 832 px the sidebar leads the list.
 import { toastProblem } from '../../problems/toast.ts'
-import { CancelCircleIcon, CheckmarkCircle02Icon, GitMergeIcon, LinkSquare02Icon, SparklesIcon, Target01Icon } from '@hugeicons/core-free-icons'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { FILL_ISLAND } from '../../MatrixLoader.tsx'
@@ -38,7 +37,7 @@ import { usePullMachine } from '../client.ts'
 import { useIssue } from './useIssue.ts'
 import { A } from '../../motion/actionGlyphs.ts'
 
-const ICONS = { open: glyph(Target01Icon), done: glyph(CheckmarkCircle02Icon), muted: glyph(CancelCircleIcon), start: glyph(SparklesIcon), merge: glyph(GitMergeIcon), external: glyph(LinkSquare02Icon) }
+const ICONS = { open: glyph('target-01'), done: glyph('checkmark-circle-02'), muted: glyph('cancel-circle'), start: glyph('sparkles'), merge: glyph('git-merge'), external: glyph('link-square-02') }
 /** The reading width of the description and the comments (the Timeline's rows are 780 wide). */
 const COLUMN = 780
 const READING = 680

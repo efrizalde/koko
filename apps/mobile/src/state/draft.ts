@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { PermissionMode, ProviderKind, QuotedFrom } from "./protocol";
 import { emptyGroupDraft, type GroupDraft } from "./groups";
+import { DraftChoiceTracker } from "./draftDefaultsModel";
 /** Group choices (`GroupDraft`) apply only to the project they were made for. */
 export interface DraftOptions extends GroupDraft {
   projectId: string;
@@ -26,9 +27,30 @@ let draft: DraftOptions = {
   ...emptyGroupDraft,
 };
 const listeners = new Set<() => void>();
-export function setDraft(patch: Partial<DraftOptions>) {
+// Fields chosen for this unsent draft, so defaults arriving late on a
+// connection fill only the rest (`draftDefaultsModel.ts`).
+const choices = new DraftChoiceTracker<DraftOptions>();
+/**
+ * Patch the draft. A patch is a choice for this draft unless `choice` is
+ * false, which is for reconciliation the app does on its own (an unavailable
+ * agent giving way to an available one): that must not block the saved
+ * defaults still on their way.
+ */
+export function setDraft(patch: Partial<DraftOptions>, opts?: { choice?: boolean }) {
+  if (opts?.choice !== false) choices.mark(patch);
   draft = { ...draft, ...patch };
   listeners.forEach((fn) => fn());
+}
+/** Apply the computer's saved defaults to the fields nobody chose yet. */
+export function applyDraftDefaults(defaults: Partial<DraftOptions>) {
+  const next = choices.applyDefaults(draft, defaults);
+  if (next === draft) return;
+  draft = next;
+  listeners.forEach((fn) => fn());
+}
+/** The draft was sent: the next fresh draft receives defaults whole again. */
+export function resetDraftChoices() {
+  choices.reset();
 }
 export function getDraft() {
   return draft;

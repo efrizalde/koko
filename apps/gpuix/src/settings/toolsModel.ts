@@ -1,6 +1,6 @@
 // Settings › Tools (#202): the MCP gateway's servers (#201). Everything here is pure, so the page's order,
 // wording and form checks are tested without a window (`toolsModel.test.ts`).
-import type { McpGatewayOperation, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import type { McpGatewayOperation, McpGatewayProcess, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
 
 /** The harnesses that receive gateway tools. Pi lists only Koko's own tools and Antigravity uses one global entry. */
@@ -47,6 +47,14 @@ export function transportSummary(server: McpGatewayServer): string {
   return [transport.command, ...(transport.args ?? [])].join(' ')
 }
 
+/** How the server's processes run, for the row's second line. Only a command can run once per thread. */
+export function processSummary(view: McpGatewayServerView): string | null {
+  if (view.server.transport.kind !== 'stdio') return null
+  const chosen = view.server.process ?? 'auto'
+  const mode = view.per_thread ? 'One process per thread' : 'One shared process'
+  return chosen === 'auto' ? `${mode} (automatic)` : mode
+}
+
 /** Who may use it, in words. */
 export function scopeSummary(server: McpGatewayServer, projectName: (id: ProjectId) => string | undefined): string {
   const scope = server.scope ?? {}
@@ -76,9 +84,11 @@ export interface ServerForm {
   harnesses: ProviderKind[] | null
   /** Kept as they were: the page has no thread picker. */
   threads: string[] | null
+  /** One process for every thread, or one per thread; `auto` decides by whether the server drives a browser. */
+  process: McpGatewayProcess
 }
 
-export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null })
+export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null, process: 'auto' })
 
 export function formFromServer(server: McpGatewayServer): ServerForm {
   const transport = server.transport
@@ -95,6 +105,7 @@ export function formFromServer(server: McpGatewayServer): ServerForm {
     projects: server.scope?.projects ?? null,
     harnesses: server.scope?.harnesses ?? null,
     threads: server.scope?.threads ?? null,
+    process: server.process ?? 'auto',
   }
 }
 
@@ -136,7 +147,7 @@ export function serverFromForm(form: ServerForm): { server: McpGatewayServer } |
     if (!command) return { problem: 'Enter the command that starts the server.' }
     const cwd = form.cwd.trim()
     const args = form.args.split('\n').map((line) => line.trim()).filter(Boolean)
-    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope } }
+    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope, ...(form.process !== 'auto' ? { process: form.process } : {}) } }
   }
   const url = form.url.trim()
   if (!url) return { problem: 'Enter the server’s address.' }

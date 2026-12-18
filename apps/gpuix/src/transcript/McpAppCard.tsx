@@ -12,7 +12,6 @@
 // the full-window view (`McpAppFullscreen.tsx`), so it keeps its state, and comes back inline when focus leaves it.
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
-import { DashboardSquare01Icon } from '@hugeicons/core-free-icons'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import {
@@ -45,7 +44,7 @@ import { McpAppFullscreen } from './McpAppFullscreen.tsx'
 import { visualMode } from './visualFallback.ts'
 
 type ToolBlock = Extract<Block, { kind: 'tool' }>
-const APP = glyph(DashboardSquare01Icon)
+const APP = glyph('dashboard-square-01')
 const LIVE = visualMode(webHost.available) === 'live'
 /** Each app's last reported height, so a remount keeps the figure's size. */
 const heights = new Map<string, number>()

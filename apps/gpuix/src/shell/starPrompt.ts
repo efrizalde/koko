@@ -10,7 +10,6 @@
 // answers "not starred", so the toast shows and Star opens the repository page instead of `github.star`.
 //
 // `KOKO_STAR_PROMPT=force` uses the explicitly configured repository for screenshots and checks.
-import { StarIcon } from '@hugeicons/core-free-icons'
 import type { GithubStarredResult } from '../../../../packages/koko-client/src/types.ts'
 import { glyph } from '../icons.tsx'
 
@@ -138,4 +137,4 @@ export async function starKoko(canStar: boolean | null, url: string, deps: StarD
   }
 }
 
-export const STAR_GLYPH = glyph(StarIcon)
+export const STAR_GLYPH = glyph('star')

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { entropy, findSecret, insertedRange, looksRandom, scanInsert, toEnvName } from './secretCatcher.ts'
+import { entropy, findSecret, findSecrets, insertedRange, looksRandom, newHeldSecrets, relocateHeldSecrets, scanInsert, scanInsertedSecrets, toEnvName } from './secretCatcher.ts'
 
 // Fake keys, built from characters so no scanner mistakes this file for a leak.
 const rand = (length: number, seed = 7) => {
@@ -139,5 +139,63 @@ describe('helpers', () => {
     expect(entropy('abcd')).toBe(2)
     expect(looksRandom(rand(40))).toBe(true)
     expect(looksRandom('a'.repeat(40))).toBe(false)
+  })
+})
+
+describe('more than one key is held', () => {
+  const scanAll = (before: string, next: string) => scanInsertedSecrets(next, insertedRange(before, next))
+
+  test('a paste of two keys holds both and keeps the ordinary text around them', () => {
+    const text = `use ${anthropic} and ${github} please`
+    const hits = scanAll('', text)
+    expect(hits.map(hit => hit.name)).toEqual(['ANTHROPIC_API_KEY', 'GITHUB_TOKEN'])
+    expect(hits.map(hit => text.slice(hit.start, hit.end))).toEqual([anthropic, github])
+  })
+
+  test('an env file paste holds every assignment once, not the bare key inside it too', () => {
+    const text = `ANTHROPIC_API_KEY=${anthropic}\nGITHUB_TOKEN=${github}\n`
+    const hits = scanAll('', text)
+    expect(hits.map(hit => hit.name)).toEqual(['ANTHROPIC_API_KEY', 'GITHUB_TOKEN'])
+    expect(text.slice(hits[0]!.start, hits[0]!.end)).toBe(`ANTHROPIC_API_KEY=${anthropic}`)
+  })
+
+  test('a second paste while the first key is held holds the second too', () => {
+    const first = scanAll('', `here: ${anthropic}`)
+    expect(first).toHaveLength(1)
+    const before = `here: ${anthropic} and `
+    const second = newHeldSecrets(first, scanAll(before, `${before}${github}`), new Set())
+    expect(second.map(hit => hit.name)).toEqual(['GITHUB_TOKEN'])
+    // Resolving the first leaves the second held at its own range.
+    const held = [...first, ...second]
+    expect(relocateHeldSecrets(held.slice(1), `${before}${github}`)).toEqual(second)
+  })
+
+  test('resolving one key never releases another, and a deleted key drops alone', () => {
+    const text = `${anthropic} ${github}`
+    const held = findSecrets(text)
+    expect(relocateHeldSecrets(held, `prefix ${text}`).map(match => match?.name)).toEqual(['ANTHROPIC_API_KEY', 'GITHUB_TOKEN'])
+    expect(relocateHeldSecrets(held, `only ${github} left`).map(match => match?.name ?? null)).toEqual([null, 'GITHUB_TOKEN'])
+  })
+
+  test('two copies of one key are two held keys; keeping the first leaves the second at its range', () => {
+    const text = `${anthropic} then ${anthropic}`
+    const held = findSecrets(text)
+    expect(held).toHaveLength(2)
+    expect(relocateHeldSecrets(held.slice(1), text)[0]).toMatchObject({ start: held[1]!.start, end: held[1]!.end })
+  })
+
+  test('duplicate suggested names get their own suffix; a kept value is not flagged again', () => {
+    const other = `sk-ant-api03-${rand(88, 13)}`
+    const hits = scanAll('', `${anthropic} ${other}`)
+    const names = newHeldSecrets([], hits, new Set()).map(hit => hit.name)
+    expect(names).toEqual(['ANTHROPIC_API_KEY', `${names[0]}_2`])
+    expect(newHeldSecrets([], hits, new Set([anthropic])).map(hit => hit.value)).toEqual([other])
+    // Re-reading a run already held does not hold it twice.
+    expect(newHeldSecrets(hits, hits, new Set())).toEqual([])
+  })
+
+  test('a single-key paste behaves as before', () => {
+    expect(scanAll('', `here: ${anthropic}`)).toEqual([findSecret(`here: ${anthropic}`)!])
+    expect(scanAll('', 'no keys in this sentence at all')).toEqual([])
   })
 })

@@ -125,6 +125,17 @@ impl Orchestrator {
             .transpose()
     }
 
+    /// Clears a pending permission change stored for `provider` on `thread`, if any.
+    fn clear_pending_permission_for(&self, thread: &Thread, provider: &ProviderInstance) -> Result<()> {
+        if self.pending_permission_for(thread, provider)?.is_some() {
+            self.inner.store.meta_set_many(&[
+                (&format!("pending_permission:{}", thread.id), ""),
+                (&format!("pending_permission_target:{}", thread.id), ""),
+            ])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn stored_target(&self, thread: &Thread) -> Result<Option<SessionTarget>> {
         self.inner
             .store
@@ -925,25 +936,26 @@ impl Orchestrator {
             let _admission = gate.lock().await;
             let current = self.inner.store.thread_get(thread.id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let selected = self.thread_target(thread.id)?.target.provider;
-            let mut receiving = current.clone();
-            receiving.provider = selected.clone();
-            receiving.provider_session_id = self.compatible_native_session(&current, &selected)?;
-            self.validate_permission_recorded(&current, &receiving, mode)?;
-            if selected != current.provider || matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
-                self.inner.store.meta_set_many(&[
-                    (&format!("pending_permission:{}", thread.id), &serde_json::to_string(&mode)?),
-                    (&format!("pending_permission_target:{}", thread.id), &serde_json::to_string(&selected)?),
-                ])?;
+            if selected == current.provider && mode == current.permission_mode {
+                self.clear_pending_permission_for(&current, &selected)?;
             } else {
-                self.apply_permission_admitted(thread.id, mode).await?;
-                // The user's explicit choice replaces any earlier one still
-                // waiting for this harness: a stale pending Full access must not
-                // keep allowing requests (`allows_without_asking`) under a stricter mode.
-                if self.pending_permission_for(&current, &selected)?.is_some() {
+                let mut receiving = current.clone();
+                receiving.provider = selected.clone();
+                receiving.provider_session_id = self.compatible_native_session(&current, &selected)?;
+                self.validate_permission_recorded(&current, &receiving, mode)?;
+                if selected != current.provider && mode == current.permission_mode {
+                    self.clear_pending_permission_for(&current, &selected)?;
+                } else if selected != current.provider || matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                     self.inner.store.meta_set_many(&[
-                        (&format!("pending_permission:{}", thread.id), ""),
-                        (&format!("pending_permission_target:{}", thread.id), ""),
+                        (&format!("pending_permission:{}", thread.id), &serde_json::to_string(&mode)?),
+                        (&format!("pending_permission_target:{}", thread.id), &serde_json::to_string(&selected)?),
                     ])?;
+                } else {
+                    self.apply_permission_admitted(thread.id, mode).await?;
+                    // The user's explicit choice replaces any earlier one still
+                    // waiting for this harness: a stale pending Full access must not
+                    // keep allowing requests (`allows_without_asking`) under a stricter mode.
+                    self.clear_pending_permission_for(&current, &selected)?;
                 }
             }
         }

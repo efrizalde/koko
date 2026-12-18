@@ -2,6 +2,7 @@ import { motion, useGpuixRequired } from '@gpuix/react'
 import { memo, useMemo, useRef, useState } from 'react'
 import type { MotionTransition, StyleDesc } from '@gpuix/react'
 import { Icon } from '../icons.tsx'
+import { currentSvgFor } from '../icons/iconSets.ts'
 import { N } from '../nav/glyphs.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { TREE_BRANCH, TREE_ENTER, TREE_ROW_HEIGHT, treeMotionCapabilities, treeSpring, type TreeMotionStyle, type TreeWindow } from './fileTreeMotion.ts'
@@ -60,7 +61,7 @@ const FileTreeRow = memo(function FileTreeRow({ row, index, open, busy, selected
     {!search && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flexShrink: 0, pointerEvents: 'none' }}>
       {reading ? <Spinner size={12} color={alpha(t.text, 0.7)} />
       : reduce
-        ? <svg testId={`dock-chevron-${row.path}`} source={open && !capability.rotate ? N.chevronDown : N.chevronRight} {...({ rotate: capability.rotate && open ? 90 : 0 } as object)} style={{ width: 14, height: 14, color: alpha(t.text, 0.85), opacity: folder ? 0.75 : 0, pointerEvents: 'none' }} />
+        ? <div testId={`dock-chevron-${row.path}`} style={{ display: 'flex', opacity: folder ? 0.75 : 0, pointerEvents: 'none' }}><Icon source={open && !capability.rotate ? N.chevronDown : N.chevronRight} size={14} color={alpha(t.text, 0.85)} paintTransform={{ initial: false, animate: { rotate: capability.rotate && open ? 90 : 0 }, transition: { duration: 0 } }} /></div>
         : <TreeSvg testId={`dock-chevron-${row.path}`} source={open && !capability.rotate ? N.chevronDown : N.chevronRight} initial={false} animate={capability.rotate ? rotation : { opacity: folder ? 0.75 : 0 }} transition={treeSpring('swap', capability.physical)} style={{ width: 14, height: 14, color: alpha(t.text, 0.85), pointerEvents: 'none' }} />}
     </div>}
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flexShrink: 0, pointerEvents: 'none' }}>
@@ -105,5 +106,6 @@ function TreeSvg({ source, initial, animate, transition, style, onComplete, test
   const mountedInitial = useRef(initial).current
   const identity = JSON.stringify([mountedInitial, animate, transition])
   const generation = useMemo(() => ++svgGeneration, [identity])
-  return <svg testId={testId} source={source} {...({ motion: { generation, isExit: false, initial: mountedInitial, animate, transition } } as object)} onMotionComplete={event => { if (event.motionGeneration === generation) onComplete?.() }} style={style} />
+  const { color, ...box } = style as StyleDesc & { color?: string }
+  return <motion.div testId={testId} initial={mountedInitial} animate={animate} transition={transition} onMotionComplete={onComplete} style={{ ...box, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon source={source} size={14} color={color ?? '#000'} /></motion.div>
 }
