@@ -111,7 +111,7 @@ function UpdateAllButton({ disabled, onClick }: { disabled: boolean; onClick: ()
 
 /**
  * The app rail's update entry, above Settings, shown when a Koko release is ready or a harness has a newer version.
- * Updating Koko restarts it and the agents on this machine, so the badge opens a small card instead of installing on one
+ * Updating Koko restarts the app, so the badge opens a small card instead of installing on one
  * click; the card lists the Koko update first, then a row per harness (`harnessUpdates/Rows.tsx`).
  */
 export function RailUpdateButton() {
@@ -168,7 +168,7 @@ export function RailUpdateButton() {
       </div>}
       {app && <UpdateListRow testId="rail-update-app" label={`Koko v${short} is ready`} name="Koko"
         tile={<UpdateTile><svg source={LOGO_SVG} style={{ width: 18, height: 18, color: t.text, pointerEvents: 'none' }} /></UpdateTile>}
-        tip={manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : 'Restarts Koko and the agents running on this machine.'}
+        tip={manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : 'Restarts Koko. Running tasks continue.'}
         onOpen={() => { setOpen(false); openUpdateDetails() }}
         capsule={<UpdateCapsule testId="rail-update-install" label={label} busy={busy} onClick={() => void installAppUpdate()}>{capsuleText}</UpdateCapsule>}
         menu={<MenuItem id="details" testId="rail-update-details-menu" label="See What’s New" onSelect={() => { setOpen(false); openUpdateDetails() }} />} />}
@@ -192,6 +192,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
   const errorKind = useAppUpdate(s => s.errorKind)
   // Install and restart asks first, in this same card; the download may still be running behind it.
   const [confirming, setConfirming] = useState(false)
+  const waiting = useAppUpdate(s => s.waitingForIdle)
   const installing = phase === 'installing'
   const percent = progress === null ? null : Math.round(progress * 100)
   // The card enters and leaves by paint (`t-toast`: 16px, scale 0.97 and a 2px blur, 350 / 250 ms) with no layout per frame. Reduce
@@ -207,7 +208,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
         <Label color={muted(t, 1)} size={14} lineHeight={22} style={{ lineClamp: 3 }}>{release.summary}</Label>
         <Button testId="update-announcement-details" variant="ghost" iconAfter={ICON.arrowRight} onClick={openUpdateDetails} style={{ alignSelf: 'flex-start', marginTop: 8, marginLeft: -12 }}>See what’s new</Button>
         {(downloading || installing) && <div testId="update-announcement-progress" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-          <Label color={muted(t, 1)} size={12}>{installing && !downloading ? 'Installing…' : percent === null ? 'Downloading the update…' : percent >= 100 ? 'Verifying the download…' : `Downloading the update… ${percent}%`}</Label>
+          <Label color={muted(t, 1)} size={12}>{waiting ? 'Waiting for running work to finish…' : installing && !downloading ? 'Installing…' : percent === null ? 'Downloading the update…' : percent >= 100 ? 'Verifying the download…' : `Downloading the update… ${percent}%`}</Label>
           {progress !== null && <div style={{ height: 4, borderRadius: 2, backgroundColor: ink(t, 0.12), overflow: 'hidden' }}><div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 4, backgroundColor: t.text }} /></div>}
         </div>}
         {!downloading && !installing && downloaded && !manual && <Label color={muted(t, 1)} size={12} lineHeight={19}>Downloaded and verified. Install it whenever you can restart.</Label>}
@@ -215,7 +216,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
         {error && errorKind === 'install' && !installing && <Label color={t.red} size={12} lineHeight={19}>{error}</Label>}
         {confirming && !installing
           ? <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
-            <Label color={t.text} size={13} lineHeight={19}>Restart Koko and the agents running on this machine?</Label>
+            <Label color={t.text} size={13} lineHeight={19}>Restart Koko? If the update needs to stop any tasks, it will wait for them to finish.</Label>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               <Button testId="update-announcement-confirm" variant="primary" onClick={() => { setConfirming(false); void installAppUpdate() }}>Install and restart</Button>
               <Button testId="update-announcement-cancel" variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
@@ -279,7 +280,7 @@ function UpdateDetails({ version, notes }: { version: string; notes: string | nu
             {progress !== null && <div style={{ height: 4, borderRadius: 2, backgroundColor: ink(t, 0.12), overflow: 'hidden' }}><div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 4, backgroundColor: t.text }} /></div>}
           </div>
           : manual ? <Label color={muted(t, 1)} size={12} lineHeight={19} style={{ userSelect: 'text' }}>{manualUpdateText(manual)}</Label>
-          : <Label color={muted(t, 1)} size={12} lineHeight={19}>{downloaded ? 'Downloaded and verified. Installing restarts Koko and the agents running on this machine.' : 'Installing restarts Koko and the agents running on this machine.'}</Label>}
+          : <Label color={muted(t, 1)} size={12} lineHeight={19}>{downloaded ? 'Downloaded and verified. Installing restarts Koko. Running tasks continue.' : 'Installing restarts Koko. Running tasks continue.'}</Label>}
         {error && <Label color={t.red} size={12} lineHeight={19}>{error}</Label>}
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 16, paddingBottom: 20, flexShrink: 0 }}>

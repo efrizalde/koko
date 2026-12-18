@@ -15,6 +15,13 @@ function manifest(files) {
   return manifestAt(version, files)['latest.json']
 }
 
+test('only publish compatibility evidence for the target release', () => {
+  const proof = { version, protocol_version: 1, verified_versions: ['0.20.0'], min_daemon_version: '0.20.0' }
+  const files = { ...macFiles, 'daemon-compatibility.json': JSON.stringify(proof) }
+  assert.deepEqual(manifest(files).daemon_compatibility, proof)
+  assert.throws(() => manifest({ ...files, 'daemon-compatibility.json': '{"version":"9.0.0"}' }), /another release/)
+})
+
 test('without any signed GPUIX asset there is no manifest', () => {
   assert.throws(() => manifest({}))
   assert.throws(() => manifest({ [mac]: 'x' }))

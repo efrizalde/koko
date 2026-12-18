@@ -60,7 +60,11 @@ if (Object.keys(platforms).length === 0) {
 }
 
 const feed = release?.channel === 'release' ? 'latest.json' : 'latest-nightly.json'
+const compatibilityPath = join(dist, 'daemon-compatibility.json')
+const compatibility = existsSync(compatibilityPath) ? JSON.parse(readFileSync(compatibilityPath, 'utf8')) : null
+if (compatibility && compatibility.version !== version) throw Error('Daemon compatibility belongs to another release')
 const manifest = {
+  ...(compatibility && { daemon_compatibility: compatibility }),
   version,
   notes: releaseNotes ? `<!-- koko-release-tag: ${tag} -->\n${releaseNotes}` : `Release notes: https://github.com/${repo}/releases/tag/${tag}`,
   pub_date: new Date().toISOString(),

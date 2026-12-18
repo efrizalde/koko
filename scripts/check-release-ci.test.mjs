@@ -267,7 +267,12 @@ test('the Windows GPUIX beta is its own job, and its installer is checked before
 test('a Linux or Windows bundle failure only drops its latest.json entry: it cannot fail the desktop workflow that host waits for', async () => {
   const workflow = readWorkflow('desktop.yml')
   const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/).map(job => [job.match(/^  ([\w-]+):/)[1], job]))
-  assert.deepEqual(Object.keys(jobs), ['gpuix', 'gpuix-linux', 'gpuix-windows', 'collect'])
+  assert.deepEqual(Object.keys(jobs), ['compatibility', 'gpuix', 'gpuix-linux', 'gpuix-windows', 'collect'])
+  assert.match(jobs.compatibility, /bun scripts\/daemon-compatibility\.ts/)
+  for (const job of ['gpuix', 'gpuix-linux', 'gpuix-windows']) {
+    assert.match(jobs[job], /needs: compatibility/)
+    assert.match(jobs[job], /name: artifacts-daemon-compatibility\s+path: apps\/gpuix\/src\/shell/)
+  }
   const jobLevel = job => jobs[job].match(/^ {4}continue-on-error: (.*)$/m)?.[1]
   assert.match(releaseJobs().host, /needs:[\s\S]*- custom-desktop/)
   // A beta failure must not make the desktop workflow fail.
