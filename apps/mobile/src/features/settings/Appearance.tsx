@@ -157,22 +157,29 @@ export function AppearanceSettings() {
     const percent = progress && progress.bytesTotal > 0
       ? Math.round((progress.bytesDone / progress.bytesTotal) * 100)
       : 0;
+    // No "Installed" prefix and no size meta at the right edge: being in
+    // this group above "More icon packs" already says installed, the size
+    // rides in the subtitle, and an available update (the one transient
+    // fact) replaces the static coverage note so it truncates last.
+    const subtitle = progress
+      ? `Updating… ${percent}% · ${formatPackSize(progress.bytesDone)} of ${formatPackSize(progress.bytesTotal)}`
+      : update
+        ? `${pack.subtitle} · Update available, ${formatPackSize(pack.size)}`
+        : `${pack.subtitle}${coverageNote(pack)} · ${formatPackSize(installed?.size ?? pack.size)}`;
     return (
       <ListRow
         key={pack.id}
         title={pack.name}
-        subtitle={
-          progress
-            ? `Updating… ${percent}% · ${formatPackSize(progress.bytesDone)} of ${formatPackSize(progress.bytesTotal)}`
-            : `Installed · ${pack.subtitle}${coverageNote(pack)}${update ? ` · Update available, ${formatPackSize(pack.size)}` : ""}`
-        }
+        subtitle={subtitle}
         subtitleLines={2}
         leading={<PackPreview pack={pack} svg={installed?.preview ?? null} />}
-        meta={formatPackSize(installed?.size ?? pack.size)}
         checked={pack.id === iconSet}
         chips={progress ? progressBar(progress) : undefined}
         trailing={
-          <View style={{ flexDirection: "row", alignItems: "center" }}>
+          // The trailing controls own the right edge alone: the size rides
+          // in the subtitle, so no text competes with the checkmark or the
+          // delete target, and this cluster never shrinks into the text.
+          <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
             {pack.id === iconSet ? (
               <Icon name="checkmark" size={17} color={colors.accent} />
             ) : null}
@@ -230,7 +237,6 @@ export function AppearanceSettings() {
             title={pack.name}
             subtitle={`${pack.subtitle}${coverageNote(pack)}`}
             leading={<PackPreview pack={pack} svg={iconSetPreviews[pack.id] ?? null} />}
-            meta="Installed"
             checked={pack.id === iconSet}
             onPress={() => setIconSet(pack.id)}
           />
@@ -275,11 +281,11 @@ export function AppearanceSettings() {
                   }
                   trailing={
                     progress ? (
-                      <T variant="subhead" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
+                      <T variant="subhead" tone="secondary" numberOfLines={1} style={{ fontVariant: ["tabular-nums"], flexShrink: 0 }}>
                         {`${percent}%`}
                       </T>
                     ) : (
-                      <T variant="subhead" tone="accent" style={{ fontVariant: ["tabular-nums"] }}>
+                      <T variant="subhead" tone="accent" numberOfLines={1} style={{ fontVariant: ["tabular-nums"], flexShrink: 0 }}>
                         {`Download · ${formatPackSize(pack.size)}`}
                       </T>
                     )

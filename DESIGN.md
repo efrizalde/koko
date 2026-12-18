@@ -982,9 +982,13 @@ anatomy where stock controls would break the language.
   sanitizes and checksum-verifies them, and installs atomically, so a
   failed or corrupt download keeps the current set. Installed packs
   can be deleted; downloaded packs share a 32 MB local quota; only the
-  active pack is parsed into memory. A meaning a set cannot draw falls
-  back to Anime, then to Current, never to a blank, and an unreadable
-  stored choice falls back to Anime. Multicolour artwork is not
+  active pack is parsed into memory. A picker row never repeats an
+  "Installed" label: the footer states once that the six predownloaded
+  sets ship offline, a downloaded pack's size rides in its subtitle, and
+  the checkmark and delete control own the row's right edge alone, so
+  text and controls never compete or overlap. A meaning a set cannot
+  draw falls back to Anime, then to Current, never to a blank, and an
+  unreadable stored choice falls back to Anime. Multicolour artwork is not
   recoloured by the caller's tint: muted and secondary tints dim it so
   selected and primary glyphs still lead; outline sets follow the tint
   like Current. Status meaning rides on contour (error octagon, warning triangle,
