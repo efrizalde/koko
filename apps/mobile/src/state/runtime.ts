@@ -64,7 +64,7 @@ import {
   TERMINAL_VISIBILITY_FEATURE,
 } from "../../../../packages/koko-client/src/types";
 import type { MachineId } from "./protocol";
-import { setDraft } from "./draft";
+import { applyDraftDefaults } from "./draft";
 import { contextOf, prProblemModel, problemModel, sentenceOf, type PhoneContext, type ProblemModel } from "./problems";
 import { markListShown } from "./devTiming";
 import { applyIndexEvent } from "./indexProjection";
@@ -1489,7 +1489,9 @@ export function connect(id: string | null) {
           .call("settings.get", {})
           .then((settings) => {
             if (generation === thisGeneration)
-              setDraft({
+              // Defaults fill only what nobody chose while they loaded: a
+              // project or agent picked in the meantime stands.
+              applyDraftDefaults({
                 projectId: "",
                 provider: settings.default_provider,
                 instance: "default",
