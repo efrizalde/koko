@@ -711,11 +711,11 @@ export function useCompletion({
     }
   }
 
-  /** Keys the textarea forwards while the list is up; true when handled. `other` is ⌥ or ⌘. */
-  const onKey = (raw: string, shift: boolean, ctrl = false, other = false): boolean => {
+  /** Keys the textarea forwards while the list is up; true when handled. */
+  const onKey = (raw: string, shift: boolean, ctrl = false, alt = false, cmd = false): boolean => {
     if (!open) return false
     // ←/→ switch the picker's chips until a term is typed; after that, and with a modifier, they move the caret.
-    if (mention && chips.length > 1 && mentionArrowsSwitchChips(mention.query) && (raw === 'left' || raw === 'right') && !shift && !ctrl && !other) {
+    if (mention && chips.length > 1 && mentionArrowsSwitchChips(mention.query) && (raw === 'left' || raw === 'right') && !shift && !ctrl && !alt && !cmd) {
       const at = Math.max(0, chips.indexOf(filter))
       selectFilter(chips[(at + (raw === 'right' ? 1 : -1) + chips.length) % chips.length]!)
       return true
@@ -737,7 +737,10 @@ export function useCompletion({
       pick(index)
       return true
     }
-    if (key === 'tab') {
+    // Only plain Tab picks: a modified Tab belongs to the system or the app
+    // (switching windows or tabs, moving focus backwards), so it stands down
+    // unhandled, as modified arrows do, and leaves the draft alone.
+    if (key === 'tab' && !shift && !ctrl && !alt && !cmd) {
       // Native interception cancels the tab before it reaches the edit buffer.
       pick(index)
       return true
