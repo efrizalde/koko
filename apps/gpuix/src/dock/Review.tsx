@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { callThread, useApp } from '../state.ts'
+import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
 import { ProblemState } from '../kit/Problem.tsx'
 import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
@@ -19,8 +20,14 @@ export function ReviewPane({ thread, width }: { thread: Thread; width: number })
   useEffect(() => {
     let alive = true
     setError(null)
-    void callThread(thread.id, 'git.status', { thread_id: thread.id }).then(result => { if (alive) setGit(result) }, e => { if (alive) setError(e ?? new Error('Unknown failure')) })
-    return () => { alive = false }
+    // Latest successful commit wins (#1072): a status refresh that succeeds
+    // still lands when a newer one failed or is still pending.
+    const key = `review:${thread.id}`
+    const unsubscribe = gitStatusRefreshes.subscribe<GitStatus>(key, (result) => { setGit(result); setError(null) })
+    void gitStatusRefreshes.refresh(key, () => callThread(thread.id, 'git.status', { thread_id: thread.id }), () => {}).then((result) => {
+      if ('error' in result && alive && gitStatusRefreshes.committedSequence(key) < result.sequence) setError(result.error ?? new Error('Unknown failure'))
+    })
+    return () => { alive = false; unsubscribe() }
   }, [thread.id, thread.status, revision])
   // ⌘⇧C (#332): the linked pull request's URL is this surface's reference.
   useEffect(() => {
