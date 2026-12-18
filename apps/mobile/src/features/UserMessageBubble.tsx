@@ -33,6 +33,9 @@ import { isMessagePinned, setMessagePin } from "../state/pins";
 import type { ThreadState } from "../state/transcript";
 import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
+import { AttachmentPreviewPager } from "./AttachmentPreviewPager";
+import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { previewableAttachments } from "../state/attachmentPager";
 import { LongPressArea } from "./LongPressArea";
 import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
@@ -272,6 +275,41 @@ export function UserMessageBubble({
     if (view) parts.current.set(key, view);
     else parts.current.delete(key);
   };
+  // Several previewable attachments page together in message order; a
+  // single one keeps its existing preview exactly.
+  const attachmentPreview = () => {
+    if (viewing === null) return null;
+    const items = previewableAttachments(block.message.parts);
+    if (items.length > 1)
+      return (
+        <AttachmentPreviewPager
+          parts={block.message.parts}
+          initialPartIndex={viewing}
+          threadId={threadId}
+          localUriFor={(partIndex) => localUris.current.get(partIndex)}
+          onClose={() => setViewing(null)}
+        />
+      );
+    const part = block.message.parts[viewing]!;
+    if (part.type === "attachment" && items[0]?.kind === "text")
+      return (
+        <AttachmentTextPreview
+          assetId={part.asset_id}
+          name={part.name}
+          size={part.size}
+          owner={{ threadId }}
+          onClose={() => setViewing(null)}
+        />
+      );
+    return (
+      <Lightbox
+        source={imageSource(part, localUris.current.get(viewing), { threadId })}
+        thumbnailSource={thumbnailSource(part, { threadId })}
+        label="Attached image"
+        onClose={() => setViewing(null)}
+      />
+    );
+  };
   return (
     <>
       <Animated.View
@@ -395,6 +433,7 @@ export function UserMessageBubble({
                     part={entries[0]!.part}
                     localUri={localUris.current.get(entries[0]!.index)}
                     owner={{ threadId }}
+                    onOpenAttachment={() => setViewing(entries[0]!.index)}
                   />
                 )}
               </View>
@@ -464,14 +503,7 @@ export function UserMessageBubble({
           </T>
         )}
       </Animated.View>
-      {viewing !== null && (
-        <Lightbox
-          source={imageSource(block.message.parts[viewing]!, localUris.current.get(viewing), { threadId })}
-          thumbnailSource={thumbnailSource(block.message.parts[viewing]!, { threadId })}
-          label="Attached image"
-          onClose={() => setViewing(null)}
-        />
-      )}
+      {attachmentPreview()}
     </>
   );
 }
