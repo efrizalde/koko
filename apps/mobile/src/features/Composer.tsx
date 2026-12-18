@@ -55,6 +55,8 @@ import {
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { Alert } from "../ui/Alert";
+import { lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
@@ -178,6 +180,7 @@ const COMPOSER_REFLOW = LinearTransition.springify()
 const ATTACH_ENTER = FadeIn.duration(140);
 const ATTACH_EXIT = FadeOut.duration(120);
 const selectCommands = (state: ThreadState) => state.providerCommands;
+const selectBlocks = (state: ThreadState) => state.blocks;
 
 /** "Reply to Claude…": the agent's short name. */
 const agentName = (kind: Thread["provider"]["kind"]) => providerDisplayName(kind).replace(/ Code$/, "");
@@ -704,6 +707,7 @@ export const Composer = memo(function Composer({
   }, []);
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
+  const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
   const trigger = composerTrigger(text, selection);
   const triggerKey = trigger
     ? `${trigger.start}:${trigger.marker}:${trigger.query}`
@@ -961,9 +965,55 @@ export const Composer = memo(function Composer({
   }, [promptAttachments]);
   const running =
     thread?.status === "running" || thread?.status === "awaiting-approval";
+  // `/fork`: fork from the last reply, with the same environment choice as
+  // the desktop. A last reply that cannot be forked shows why and keeps the
+  // draft exactly as typed; it never falls back to an older reply.
+  function forkFromLastReply(consume: () => void) {
+    if (!thread) return;
+    const check = lastReplyFork(blocks, { subagent: !!thread.subagent });
+    if ("reason" in check) {
+      setError(`Can't fork from the last reply. ${check.reason}`);
+      return;
+    }
+    consume();
+    const project = projects.find((p) => p.id === thread.project_id);
+    const group = project?.kind === "group" || (thread.members?.length ?? 0) > 0;
+    const worktreeBlocked = !project?.is_git && !group;
+    const fork = (environment: "worktree" | "local") =>
+      void rpc("threads.fork", {
+        thread_id: thread.id,
+        turn_id: check.turnId,
+        environment,
+        side_chat: false,
+        operation_id: randomUUID(),
+      })
+        .then((result) =>
+          router.push({ pathname: "/thread/[id]", params: { id: result.thread.id } }),
+        )
+        .catch((e) =>
+          setError(problemFor(e, "fork this thread", { params: { thread_id: thread.id } })),
+        );
+    Alert.alert(
+      "Fork from here",
+      worktreeBlocked
+        ? "Starts a new thread with this conversation through the last reply. This project isn't a git repository, so the fork runs in the same folder; both threads write the same files, so edits can collide."
+        : "Starts a new thread with this conversation through the last reply. A new worktree starts from that reply's files on its own branch; the same folder shares this thread's files, so edits can collide.",
+      [
+        { text: "Cancel", style: "cancel" },
+        ...(worktreeBlocked
+          ? []
+          : [{ text: "New worktree", onPress: () => fork("worktree") }]),
+        { text: "Same folder", onPress: () => fork("local") },
+      ],
+    );
+  }
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
     if (stashBusy) return;
+    if (thread && text.trim() === "/fork" && !attachments.length && !quoteChips.length) {
+      forkFromLastReply(() => setText(""));
+      return;
+    }
     if (
       attachments.some(
         (entry) => entry.part.type === "attachment" && staleAssets.has(entry.part.asset_id),
@@ -1430,6 +1480,7 @@ export const Composer = memo(function Composer({
     ...(thread
       ? [
           { name: "new", description: "Start a new thread in this project" },
+          { name: "fork", description: "Fork from the last reply" },
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1458,6 +1509,17 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "fork") {
+      forkFromLastReply(() => {
+        if (trigger) {
+          const next = replaceComposerTrigger(text, trigger);
+          setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+          setText(next.text);
+          moveCaret(next.caret);
+        }
+      });
+      return;
+    }
     if (trigger) {
       const next = replaceComposerTrigger(text, trigger);
       setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));

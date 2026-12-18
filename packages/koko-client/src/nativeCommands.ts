@@ -1,7 +1,7 @@
 import type { ProviderCommand, ProviderKind, SkillInfo } from './types.ts';
 
-export const LOCAL_COMMAND_NAMES = ['resume', 'sessions', 'clear', 'new', 'stop', 'activity', 'agents', 'reconnect', 'attach', 'changes', 'terminal', 'files', 'environment', 'pr', 'archive', 'settings', 'usage'];
-const controls = new Set(['model', 'effort', 'fast', 'switch', 'new', 'resume', 'fork', 'clear', 'approvals']);
+export const LOCAL_COMMAND_NAMES = ['resume', 'sessions', 'clear', 'new', 'fork', 'stop', 'activity', 'agents', 'reconnect', 'attach', 'changes', 'terminal', 'files', 'environment', 'pr', 'archive', 'settings', 'usage'];
+const controls = new Set(['model', 'effort', 'fast', 'switch', 'new', 'resume', 'clear', 'approvals']);
 const ompTerminal = new Set(['stats', 'trace', 'browser', 'ssh', 'marketplace', 'share', 'computer', 'move', 'wt', 'fullscreen']);
 
 const shortNames: Partial<Record<ProviderKind, string>> = { 'claude-code': 'claude', antigravity: 'agy', 'grok-build': 'grok' };
