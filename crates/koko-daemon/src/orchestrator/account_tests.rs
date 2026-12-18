@@ -333,6 +333,66 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
 }
 
 #[tokio::test]
+async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_mode() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Running);
+    thread.permission_mode = PermissionMode::FullAccess;
+    fixture.store.thread_upsert(&thread).unwrap();
+    let result = fixture
+        .orchestrator
+        .update_session_fields(methods::ThreadsUpdateParams {
+            thread_id: thread.id,
+            title: None,
+            pinned: None,
+            permission_mode: Some(PermissionMode::Auto),
+            model: None,
+            effort: None,
+            keep_out_of_older: None,
+            diff_layout: None,
+            tags: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
+            move_out_of_older: false,
+            settle: false,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.permission_mode, PermissionMode::FullAccess);
+    assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().pending_permission_mode, Some(PermissionMode::Auto));
+
+    let canceled = fixture
+        .orchestrator
+        .update_session_fields(methods::ThreadsUpdateParams {
+            thread_id: thread.id,
+            title: None,
+            pinned: None,
+            permission_mode: Some(PermissionMode::FullAccess),
+            model: None,
+            effort: None,
+            keep_out_of_older: None,
+            diff_layout: None,
+            tags: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
+            move_out_of_older: false,
+            settle: false,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(canceled.permission_mode, PermissionMode::FullAccess);
+    assert!(fixture.orchestrator.thread_target(thread.id).unwrap().pending_permission_mode.is_none());
+    assert!(fixture.store.meta_get(&format!("pending_permission:{}", thread.id)).unwrap().as_deref().unwrap_or("").is_empty());
+    assert!(fixture.store.meta_get(&format!("pending_permission_target:{}", thread.id)).unwrap().as_deref().unwrap_or("").is_empty());
+
+    thread.status = ThreadStatus::Idle;
+    fixture.store.thread_upsert(&thread).unwrap();
+    let applied = fixture.orchestrator.apply_pending_permission(thread.id, false).await.unwrap();
+    assert_eq!(applied.permission_mode, PermissionMode::FullAccess);
+}
+
+#[tokio::test]
 async fn quota_continuation_retry_uses_existing_admission_receipt_without_switching_again() {
     let fixture = Fixture::new();
     let thread = fixture.thread(ThreadStatus::Running);

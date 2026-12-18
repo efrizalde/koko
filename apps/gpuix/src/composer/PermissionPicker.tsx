@@ -47,6 +47,7 @@ export function PermissionPicker({
   status,
   legacyCursor = false,
   locked,
+  allowReselect = false,
   refusals = NO_REFUSALS,
   onOpenChange,
   onChange,
@@ -58,6 +59,8 @@ export function PermissionPicker({
   status: ProviderStatus | undefined
   legacyCursor?: boolean
   locked?: boolean
+  /** Allow picking the already-current mode (cancels a pending mid-turn mode change). */
+  allowReselect?: boolean
   /** Modes this agent definitively refused (#337): hidden, or disabled while current. */
   refusals?: PickerRefusals
   onOpenChange?: (open: boolean) => void
@@ -120,7 +123,7 @@ export function PermissionPicker({
             testId={`mode-${m.mode}`}
             disabled={!supported(m.mode) || refused}
             onSelect={() => {
-              if (!checked) onChange(m.mode)
+              if (!checked || allowReselect) onChange(m.mode)
             }}
             style={{ minHeight: 44, paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5 }}
           >

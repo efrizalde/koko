@@ -227,6 +227,7 @@ import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
 import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch.ts'
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
+import { pendingPermissionMode } from './requests/Activity.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
 import { rootsChoiceFor, rootsCreateParams, supportsProjectRoots } from '../../../packages/koko-client/src/projectRoots.ts'
@@ -361,6 +362,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       sendDisabledReason={waitingChat ? waitingChatState?.held ? `Waiting for ${machineName(thread.machineId)} · keep Koko open to send its attachments. You can send again once it has the chat.` : `Waiting for ${machineName(thread.machineId)}. You can send again once it has the chat.` : undefined}
       canSteer={handoffSelected || canSteer(thread.provider)}
       mode={mode}
+      allowModeReselect={!!pendingPermissionMode(thread, target) && !targetChanged}
       onModeChange={(m) => void setThreadMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the permission mode', retry: () => void setThreadMode(threadId, m, thread.machineId).catch(() => {}) }))}
       interactionMode={thread.interaction_mode ?? 'default'}
       onInteractionModeChange={(m) => void setThreadInteractionMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the interaction mode', retry: () => void setThreadInteractionMode(threadId, m, thread.machineId).catch(() => {}) }))}
@@ -851,6 +853,7 @@ export interface ComposerViewProps {
   sendDisabledReason?: string
   readOnly?: boolean
   lockMode?: boolean
+  allowModeReselect?: boolean
   mode: PermissionMode
   onModeChange: (mode: PermissionMode) => void
   /** Interaction mode (#111) for an existing thread; absent hides the chip (a new chat picks it after creation). */
@@ -2614,6 +2617,7 @@ export function ComposerView(input: ComposerViewProps) {
           stashCount={stashEntries.length}
           stashOpen={stashOpen}
           lockMode={props.lockMode}
+          allowModeReselect={props.allowModeReselect}
           mode={mode}
           interactionMode={props.interactionMode}
           provider={provider}
@@ -2783,6 +2787,7 @@ const ComposerFooter = memo(function ComposerFooter({
   stashCount,
   stashOpen,
   lockMode,
+  allowModeReselect,
   mode,
   interactionMode,
   provider,
@@ -2828,6 +2833,7 @@ const ComposerFooter = memo(function ComposerFooter({
   stashCount: number
   stashOpen: boolean
   lockMode?: boolean
+  allowModeReselect?: boolean
   mode: PermissionMode
   interactionMode?: InteractionMode
   provider: ProviderInstance | null
@@ -2864,7 +2870,7 @@ const ComposerFooter = memo(function ComposerFooter({
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
-  const permission = <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
+  const permission = <PermissionPicker locked={lockMode} allowReselect={allowModeReselect} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
   const stash = (legacyControls || stashCount > 0) && (
     <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
       <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.stash} motion="stashList" active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
