@@ -17,6 +17,8 @@ import { openSaveToNote } from '../notes/store.ts'
 import { useApp, usePaneId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { Label } from '../ui.tsx'
+import { maskSensitiveText } from '../privacy/mask.ts'
+import { useMaskSensitive } from '../privacy/setting.ts'
 import { Button } from '../kit/Button.tsx'
 import { MessageAction } from './MessageAction.tsx'
 import { useControls } from '../kit/controls.ts'
@@ -161,6 +163,9 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
     return () => stops.forEach((stop) => stop())
   }, [flight, flightKey, renderer])
   const text = useMemo(() => messageText(parts), [parts])
+  // Masking paints over detected secrets in the sent message; copy actions keep the original.
+  const masking = useMaskSensitive()
+  const shown = (value: string) => masking ? maskSensitiveText(value) : value
   // Short one-line messages with `code` spans get chips like desktop's inline code.
   const chips = useMemo(() => {
     if (text.length > 70 || text.includes('\n') || !/`[^`]+`/.test(text)) return null
@@ -307,7 +312,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                       {hasFileQuote ? (
                         <div testId="file-quote-message" style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
                           {fileQuotes.map((segment, i) => segment.kind === 'text' ? (
-                            <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{segment.text}</text>
+                            <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{shown(segment.text)}</text>
                           ) : (
                             <div key={i} testId="file-quote-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
                               <div testId="file-quote-open" role="button" tabIndex={0} aria-label={`Open ${fileQuoteLabel(segment)}`}
@@ -327,11 +332,11 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
-                                <text style={{ color: t.text, fontSize: CODE.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_MONO, userSelect: 'text' }}>{seg.text}</text>
+                                <text style={{ color: t.text, fontSize: CODE.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_MONO, userSelect: 'text' }}>{shown(seg.text)}</text>
                               </div>
-                            : <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text' }}>{seg.text}</text>)}
+                            : <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text' }}>{shown(seg.text)}</text>)}
                         </div>
-                      ) : <text style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{text}</text>}
+                      ) : <text style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{shown(text)}</text>}
                     </div>
                   </div>
                   {shut && overflowing && !g.on && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 49, pointerEvents: 'none', background: { type: 'linear-gradient', angle: 180, stops: [{ color: clear(bubbleFill), position: 0 }, { color: bubbleFill, position: 1 }] } }} />}

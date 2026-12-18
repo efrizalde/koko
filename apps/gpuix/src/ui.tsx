@@ -23,6 +23,8 @@ import { reportIconVariant, savedIconSet } from './icons/iconSets.ts'
 import { ensureActivePackLoaded } from './icons/iconPackStore.ts'
 import { PROVIDER_IMAGES, PROVIDER_VECTORS } from './providerMarks.ts'
 import { EASE } from './motion/tokens.ts'
+import { maskSensitiveText } from './privacy/mask.ts'
+import { useMaskSensitive } from './privacy/setting.ts'
 
 function systemVariant(): 'dark' | 'light' {
   const forced = process.env.KOKO_APPEARANCE
@@ -113,9 +115,13 @@ export function Label({
   // text then follows its own direction (see `truncatedDirectionStyle`). A
   // caller's own alignment still wins; the ellipsis side does not, since
   // "ellipsis" for a right-to-left name means its logical end.
+  // Masking for sharing/recording (`privacy/setting.ts`): a plain string label paints its
+  // detected secrets, emails, and codes as bullets. Display only; the caller's text is untouched.
+  const masking = useMaskSensitive()
+  const shown = masking && typeof children === 'string' ? maskSensitiveText(children) : children
   const clipped = truncate || style?.lineClamp != null || style?.textOverflow === 'ellipsis'
   const direction = clipped
-    ? truncatedDirectionStyle(children, truncate || style?.lineClamp === 1 || (style?.textOverflow === 'ellipsis' && style?.lineClamp == null))
+    ? truncatedDirectionStyle(shown, truncate || style?.lineClamp === 1 || (style?.textOverflow === 'ellipsis' && style?.lineClamp == null))
     : {}
   return (
     <text ref={ref}
@@ -136,7 +142,7 @@ export function Label({
         ...(direction.textOverflow ? { textOverflow: direction.textOverflow } : {}),
       }}
     >
-      {children}
+      {shown}
     </text>
   )
 }
