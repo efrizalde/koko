@@ -2848,7 +2848,7 @@ pub struct ThreadsSteerParams {
 impl ThreadsSteerParams {
     /// The message alone, as the queue and the transcript record it.
     pub fn queued_message(&self) -> QueuedMessage {
-        QueuedMessage { id: self.id, thread_id: self.thread_id, message: self.message.clone() }
+        QueuedMessage { id: self.id, thread_id: self.thread_id, message: self.message.clone(), paused: false }
     }
 }
 method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), ThreadsSteerParams, ThreadsSendResult);
@@ -3087,6 +3087,14 @@ pub struct QueuedMessage {
     pub id: MessageId,
     pub thread_id: ThreadId,
     pub message: UserMessage,
+    /// Paused by the person (`queue.set_paused`): dispatch skips this
+    /// follow-up and later unpaused ones send in their relative order,
+    /// while this row stays queued. Absent means not paused, so rows
+    /// queued before this field existed, and clients that do not know it,
+    /// read exactly as before. Editing, moving, or merging never changes
+    /// it; only `queue.set_paused` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueListParams {
@@ -3170,7 +3178,9 @@ pub struct QueueMoveParams {
 /// settings, so two clients merging the same queue converge by refusal (a
 /// typed problem) instead of folding the wrong rows together. The merged
 /// message keeps the first row's id, position, and dispatch settings and
-/// stays editable; its parts are the two messages' parts in order.
+/// stays editable; its parts are the two messages' parts in order. Rows
+/// whose paused states differ refuse: a merge never unpauses a paused
+/// follow-up or pauses an unpaused one.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueMergeParams {
     pub thread_id: ThreadId,
@@ -3186,6 +3196,19 @@ method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRem
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
 method!(QueueResume, "queue.resume", Some(Scope::OrchestrationOperate), QueueResumeParams, Empty);
+
+/// Pause or resume one queued follow-up (`QueuedMessage::paused`).
+/// Idempotent: setting the state it already has changes nothing. A row
+/// already claimed for dispatch refuses, so a pause never lands after the
+/// send it meant to hold. Resuming wakes dispatch; pausing wakes it too,
+/// so later follow-ups can pass a row that was holding the head.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueSetPausedParams {
+    pub thread_id: ThreadId,
+    pub id: MessageId,
+    pub paused: bool,
+}
+method!(QueueSetPaused, "queue.set_paused", Some(Scope::OrchestrationOperate), QueueSetPausedParams, Empty);
 
 /// Take (or renew) an edit lock on one queued follow-up. Each edit session
 /// carries its own `session_id`; the daemon binds the lock to the calling
@@ -8619,6 +8642,7 @@ registry!(
     QueueMove,
     QueueMerge,
     QueueResume,
+    QueueSetPaused,
     QueueEditLock,
     QueueEditUnlock,
     ThreadsPinsSet,

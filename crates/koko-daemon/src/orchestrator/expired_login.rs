@@ -155,7 +155,7 @@ impl Orchestrator {
     /// does not continue this turn.
     fn queue_held_input(&self, thread_id: ThreadId, wait: &LoginRecoveryWait) {
         for (id, message, _) in &wait.user_messages {
-            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone() };
+            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone(), paused: false };
             if let Err(error) = self.enqueue(queued) {
                 tracing::warn!(%thread_id, %error, "input held during the login refresh could not be queued");
             }

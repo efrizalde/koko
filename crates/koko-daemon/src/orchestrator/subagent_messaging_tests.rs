@@ -8,7 +8,7 @@ async fn native_child_messages_acknowledge_once_in_the_child_and_keep_root_input
     let child = child_of(&fixture, root.id, "native-child");
     let root_seq = fixture.store.thread_get(root.id).unwrap().unwrap().last_seq;
     let input =
-        methods::QueuedMessage { id: Uuid::now_v7(), thread_id: child.id, message: UserMessage::text("Only the child should read this.") };
+        methods::QueuedMessage { id: Uuid::now_v7(), thread_id: child.id, message: UserMessage::text("Only the child should read this."), paused: false };
     let queued = o.send_subagent_message(input.clone()).await.unwrap();
     assert_eq!(queued.status, SubagentMessageStatus::Pending);
     assert_eq!(queued.session_instance_id, live.session_instance_id);
@@ -55,7 +55,7 @@ async fn finished_child_keeps_failed_input_and_explicit_parent_forward_is_idempo
     let o = &fixture.orchestrator;
     o.handle_driver_event(root.id, &live, DriverEvent::RuntimeTaskStarted(agent_task("child", Some("launch"), None))).await.unwrap();
     let child = child_of(&fixture, root.id, "child");
-    let input = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: child.id, message: UserMessage::text("Keep the original input.") };
+    let input = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: child.id, message: UserMessage::text("Keep the original input."), paused: false };
     o.send_subagent_message(input.clone()).await.unwrap();
     o.handle_driver_event(
         root.id,
@@ -99,6 +99,7 @@ async fn finished_at_admission_preserves_input_retries_and_explicit_forward_once
         id: Uuid::now_v7(),
         thread_id: child.id,
         message: UserMessage::text("Submitted just before this child finished."),
+        paused: false,
     };
     let failed = o.send_subagent_message(input.clone()).await.unwrap();
     assert_eq!(failed.status, SubagentMessageStatus::Failed);
@@ -155,6 +156,7 @@ async fn unavailable_original_owner_preserves_failure_without_binding_a_replacem
         id: Uuid::now_v7(),
         thread_id: child.id,
         message: UserMessage::text("Keep this input with the original child."),
+        paused: false,
     };
     let failed = o.send_subagent_message(input.clone()).await.unwrap();
     assert_eq!(failed.status, SubagentMessageStatus::Failed);
@@ -179,6 +181,7 @@ async fn replacement_session_cannot_receive_the_original_child_inbox() {
             id: Uuid::now_v7(),
             thread_id: child.id,
             message: UserMessage::text("Original account only."),
+            paused: false,
         })
         .await
         .unwrap();
@@ -189,6 +192,7 @@ async fn replacement_session_cannot_receive_the_original_child_inbox() {
             id: Uuid::now_v7(),
             thread_id: child.id,
             message: UserMessage::text("Never redirect."),
+            paused: false,
         })
         .await
         .unwrap();
@@ -214,6 +218,7 @@ async fn lifecycle_cleanup_settles_pending_beyond_the_ui_window_in_owner_scoped_
             id: Uuid::now_v7(),
             thread_id: child.id,
             message: UserMessage::text("Accepted before later failed sends."),
+            paused: false,
         })
         .await
         .unwrap();

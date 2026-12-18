@@ -106,6 +106,10 @@ pub mod features {
     /// after a stopped, failed, or usage-limited turn until resumed.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const QUEUE_HOLD_V1: &str = "queue.hold.v1";
+    /// `queue.set_paused` and `QueuedMessage::paused`: one queued
+    /// follow-up pauses on its own while later ones still send.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const QUEUE_PAUSE_V1: &str = "queue.pause.v1";
     /// `terminals.visibility`: per-connection visibility votes; the daemon
     /// pauses terminal polling only while every open connection is hidden.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

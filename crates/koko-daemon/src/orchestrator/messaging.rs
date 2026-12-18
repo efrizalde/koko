@@ -342,7 +342,7 @@ impl Orchestrator {
             _ => None,
         };
 
-        let queued = methods::QueuedMessage { id: record.id, thread_id: recipient.id, message };
+        let queued = methods::QueuedMessage { id: record.id, thread_id: recipient.id, message, paused: false };
         let delivered = async {
             // The queue worker only starts turns on idle threads and keeps a failed
             // thread's queue until a person sends again, so a failed recipient (for

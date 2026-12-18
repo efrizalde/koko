@@ -284,7 +284,7 @@ async fn queued_input_retains_the_account_selected_when_it_was_queued() {
     let id = Uuid::now_v7();
     fixture
         .orchestrator
-        .enqueue(methods::QueuedMessage { id, thread_id: thread.id, message: UserMessage::text("keep my target") })
+        .enqueue(methods::QueuedMessage { id, thread_id: thread.id, message: UserMessage::text("keep my target"), paused: false })
         .unwrap();
     fixture
         .orchestrator
@@ -714,6 +714,7 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                         id,
                         thread_id: thread.id,
                         message: UserMessage::text("explicit receiving authority"),
+                        paused: false,
                     })
                     .unwrap();
                 assert_eq!(
@@ -898,7 +899,7 @@ async fn handoff_steering_freezes_target_and_permissions_and_retries_after_admis
         .unwrap();
     let workspace = fixture.orchestrator.inner.workspace_ops.lock().await;
     let prompt =
-        methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("continue with the selected model") };
+        methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("continue with the selected model"), paused: false };
     let actor = fixture.orchestrator.clone();
     let admitted = prompt.clone();
     let steering = tokio::spawn(async move { actor.steer(admitted).await });

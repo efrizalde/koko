@@ -295,7 +295,7 @@ impl Orchestrator {
         facts.background_work = live_tasks
             || self.is_rotating(thread_id)
             || koko_store::project_runtime_tasks(&events).iter().any(|task| task.status.is_active())
-            || !self.inner.store.queue_list(Some(thread_id))?.is_empty()
+            || self.inner.store.queue_list(Some(thread_id))?.iter().any(|item| !item.paused)
             || self.inner.store.delegation_children(thread_id)?.iter().any(|child| {
                 child.status != ThreadStatus::Archived
                     && child.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running)

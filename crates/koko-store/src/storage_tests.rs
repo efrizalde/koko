@@ -194,7 +194,7 @@ fn prompt_images_are_stored_as_references_and_the_queue_keeps_them() {
     let data = png(50_000, 2);
     let message = UserMessage { parts: vec![ContentPart::Image { media_type: "image/png".into(), data: data.clone() }] };
     let id = Uuid::now_v7();
-    let queued = methods::QueuedMessage { id, thread_id: thread.id, message: message.clone() };
+    let queued = methods::QueuedMessage { id, thread_id: thread.id, message: message.clone(), paused: false };
     store.event_append(thread.id, None, EventPayload::MessageQueued { message: queued }).unwrap();
     let queued = store.queue_list(Some(thread.id)).unwrap();
     let mut stored = queued[0].message.clone();
@@ -212,9 +212,9 @@ fn queue_move_swaps_positions_and_keeps_payloads() {
     let (_dir, store) = on_disk();
     let thread = fixture(&store);
     let with_image = UserMessage { parts: vec![ContentPart::Image { media_type: "image/png".into(), data: png(1_000, 3) }] };
-    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
-    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: with_image };
-    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first"), paused: false };
+    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: with_image, paused: false };
+    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third"), paused: false };
     for item in [&first, &second, &third] {
         store.event_append(thread.id, None, EventPayload::MessageQueued { message: item.clone() }).unwrap();
     }
@@ -241,13 +241,14 @@ fn queue_move_swaps_positions_and_keeps_payloads() {
 fn queue_merge_keeps_the_first_position_and_absorbs_the_second() {
     let (_dir, store) = on_disk();
     let thread = fixture(&store);
-    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
-    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("second") };
-    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first"), paused: false };
+    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("second"), paused: false };
+    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third"), paused: false };
     for item in [&first, &second, &third] {
         store.event_append(thread.id, None, EventPayload::MessageQueued { message: item.clone() }).unwrap();
     }
-    let merged = methods::QueuedMessage { id: first.id, thread_id: thread.id, message: UserMessage::text("first\n\nsecond") };
+    let merged =
+        methods::QueuedMessage { id: first.id, thread_id: thread.id, message: UserMessage::text("first\n\nsecond"), paused: false };
     store.event_append(thread.id, None, EventPayload::MessageQueueMerged { message: merged, merged_id: second.id }).unwrap();
     let queue = store.queue_list(Some(thread.id)).unwrap();
     assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, third.id]);
@@ -781,7 +782,7 @@ fn uploads_referenced_by_messages_queues_and_logos_survive() {
     store.event_append(thread.id, None, EventPayload::ThreadArchived).unwrap();
 
     let queued = upload(&dir, &store, b"queued", DAY * 3);
-    let queued_message = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: attachment(queued) };
+    let queued_message = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: attachment(queued), paused: false };
     store
         .with(|c| {
             c.execute(

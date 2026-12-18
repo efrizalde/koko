@@ -778,7 +778,7 @@ async fn a_user_steer_that_switches_model_restarts_the_turn_but_keeps_the_childr
     let steered = t
         .fixture
         .orchestrator
-        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now") })
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now"), paused: false })
         .await
         .unwrap();
     assert!(t.fixture.store.turn_started_receipt(t.parent.id, steered.message_id).unwrap().is_some(), "the message started a new turn");
@@ -943,7 +943,7 @@ async fn cancel_stops_the_child_and_its_grandchild_and_drops_their_queues() {
     // Something is waiting in the grandchild's queue.
     t.fixture
         .orchestrator
-        .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: grandchild.id, message: UserMessage::text("later") })
+        .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: grandchild.id, message: UserMessage::text("later"), paused: false })
         .unwrap();
 
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": result["task_id"]})).await.unwrap();
@@ -1480,7 +1480,7 @@ async fn cancelling_drops_queues_only_for_descendants_that_were_running() {
     for thread in [&running, &finished] {
         t.fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued later") })
+            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued later"), paused: false })
             .unwrap();
     }
 
