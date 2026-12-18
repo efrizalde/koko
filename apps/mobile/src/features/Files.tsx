@@ -12,6 +12,9 @@ import { SearchField } from "../ui/Search";
 import { gutter, space } from "../ui/theme";
 import { Working } from "../ui/Working";
 import { FileTreeRow, flattenItems } from "../components/beui/FileTree";
+import { Segmented } from "../ui/Segmented";
+import { useFileSort } from "../state/fileSort";
+import { FILE_SORTS, hasChangeTimes, sortFileEntries } from "../state/fileSortModel";
 
 export function Files({
   project,
@@ -30,6 +33,7 @@ export function Files({
   const [loading, setLoading] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
   const { width } = useWindowDimensions();
+  const { fileSort, setFileSort } = useFileSort(project.id);
   async function load(path: string) {
     setLoading((s) => new Set(s).add(path));
     setError("");
@@ -78,15 +82,31 @@ export function Files({
       clearTimeout(timer);
     };
   }, [query, project.id]);
+  // Sorting runs on loaded entries only and never refetches; search results
+  // keep their relevance order. Expansion and selection are untouched.
+  const sortedFolders = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(folders).map(([path, entries]) => [
+          path,
+          sortFileEntries(entries, fileSort),
+        ]),
+      ),
+    [folders, fileSort],
+  );
   const rows = useMemo(
     () =>
       flattenItems(
-        query.trim() ? matches : (folders[""] ?? []),
+        query.trim() ? matches : (sortedFolders[""] ?? []),
         expanded,
-        folders,
+        sortedFolders,
       ),
-    [query, matches, folders, expanded],
+    [query, matches, sortedFolders, expanded],
   );
+  const noChangeTimes =
+    fileSort === "recent" &&
+    !!folders[""]?.length &&
+    !hasChangeTimes(folders[""]);
   return (
     <Animated.FlatList
       itemLayoutAnimation={LinearTransition.springify()
@@ -102,9 +122,25 @@ export function Files({
       ListHeaderComponent={
         <View style={{ gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.md }}>
           <SearchField placeholder="Find a file" value={query} onChangeText={setQuery} />
-          <T variant="code" tone="muted" numberOfLines={1} ellipsizeMode="middle">
-            {query.trim() ? `Matches in ${project.name}` : project.name}
-          </T>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <T variant="code" tone="muted" numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1 }}>
+              {query.trim() ? `Matches in ${project.name}` : project.name}
+            </T>
+            <View style={{ width: 196 }}>
+              <Segmented
+                compact
+                label="Sort files"
+                options={FILE_SORTS}
+                value={fileSort}
+                onChange={setFileSort}
+              />
+            </View>
+          </View>
+          {noChangeTimes && (
+            <T variant="footnote" tone="muted">
+              This computer doesn't report change times, so Recent sorts by name.
+            </T>
+          )}
           <ErrorBanner error={error} onRetry={() => void load("")} />
         </View>
       }

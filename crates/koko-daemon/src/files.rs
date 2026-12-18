@@ -26,6 +26,11 @@ const MAX_PANEL_SEARCHES: usize = 256;
 pub(crate) const SKIP_DIRS: &[&str] =
     &[".git", "node_modules", "target", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".cache"];
 
+/// An entry's change time as the wire carries it; unreadable times are absent, never epoch.
+fn modified_at(meta: &std::fs::Metadata) -> Option<chrono::DateTime<chrono::Utc>> {
+    meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from)
+}
+
 struct CachedIndex {
     loaded_at: Instant,
     files: Arc<Vec<String>>,
@@ -241,21 +246,22 @@ fn deliverable_entries(
         }
         let path = root.join(&entry.path);
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        let (is_dir, size) = if meta.file_type().is_symlink() {
+        let (is_dir, size, changed) = if meta.file_type().is_symlink() {
             let Ok(canon) = std::fs::canonicalize(&path) else { continue };
             if verify_path_refusal(Some(&canon_root), &canon, true).is_err() {
                 continue;
             }
             let Ok(target) = std::fs::metadata(&canon) else { continue };
-            (target.is_dir(), target.len())
+            (target.is_dir(), target.len(), modified_at(&target))
         } else {
-            (meta.is_dir(), meta.len())
+            (meta.is_dir(), meta.len(), modified_at(&meta))
         };
         if is_dir != (entry.kind == FileEntryKind::Directory) || (!is_dir && !meta.is_file() && !meta.file_type().is_symlink()) {
             continue;
         }
         let mut entry = entry.clone();
         entry.size = if is_dir { None } else { Some(size) };
+        entry.modified_at = changed;
         out.push(entry);
     }
     Ok(out)
@@ -894,7 +900,7 @@ fn list_verified_dir_entries(
             continue;
         }
         let mode_kind = st.st_mode & libc::S_IFMT;
-        let (is_dir, size) = if mode_kind == libc::S_IFLNK {
+        let (is_dir, size, changed) = if mode_kind == libc::S_IFLNK {
             let Ok(canon_entry) = std::fs::canonicalize(canon_dir.join(os_name)) else { continue };
             if !canon_entry.starts_with(canon_root) || verify_path_refusal(Some(canon_root), &canon_entry, true).is_err() {
                 continue;
@@ -937,11 +943,11 @@ fn list_verified_dir_entries(
             if !meta.is_dir() && !meta.is_file() {
                 continue;
             }
-            (meta.is_dir(), meta.len())
+            (meta.is_dir(), meta.len(), modified_at(&meta))
         } else if mode_kind == libc::S_IFDIR {
-            (true, st.st_size as u64)
+            (true, st.st_size as u64, chrono::DateTime::from_timestamp(st.st_mtime, st.st_mtime_nsec as u32))
         } else if mode_kind == libc::S_IFREG {
-            (false, st.st_size as u64)
+            (false, st.st_size as u64, chrono::DateTime::from_timestamp(st.st_mtime, st.st_mtime_nsec as u32))
         } else {
             continue;
         };
@@ -954,6 +960,7 @@ fn list_verified_dir_entries(
             path,
             kind: if is_dir { FileEntryKind::Directory } else { FileEntryKind::File },
             size: if is_dir { None } else { Some(size) },
+            modified_at: changed,
         });
     }
     Ok(out)
@@ -1004,6 +1011,7 @@ fn list_verified_dir_entries(
             path,
             kind: if is_dir { FileEntryKind::Directory } else { FileEntryKind::File },
             size: if is_dir { None } else { Some(meta.len()) },
+            modified_at: modified_at(&meta),
         });
     }
     #[cfg(windows)]
@@ -1894,6 +1902,23 @@ mod tests {
         assert!(top.iter().any(|name| name == ".env.example"), "{top:?}");
         assert_eq!(names(list_dir(dir, ".koko-artifacts").await.unwrap()), ["ade-74"]);
         refused(&list_dir(dir, ".git").await.unwrap_err().to_string(), "inside .git");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn listings_carry_size_and_change_time() {
+        let base = std::env::temp_dir().join(format!("koko-list-meta-test-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let entries = list_dir(&root, "").await.unwrap();
+        let file = entries.iter().find(|entry| entry.name == "notes.txt").unwrap();
+        assert_eq!(file.size, Some(5));
+        let changed = file.modified_at.expect("a change time from this machine");
+        assert!((chrono::Utc::now() - changed).num_seconds().abs() < 60);
+        let folder = entries.iter().find(|entry| entry.name == "src").unwrap();
+        assert_eq!(folder.size, None);
+        assert!(folder.modified_at.is_some());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
