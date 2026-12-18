@@ -12,6 +12,7 @@ import {
   SlidersHorizontalIcon,
   TaskAdd01Icon,
   TrashIcon,
+  FolderLibraryIcon,
 } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 

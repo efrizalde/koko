@@ -1,5 +1,6 @@
 import {
 
+  NetworkIcon,
 } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
