@@ -1,5 +1,27 @@
 # Versions and what shipped
 
+### Stable 0.3.3 · 2026-12-19
+
+Dock, terminal, icon, model-picker and transcript desktop polish, mobile attachment paging, file sorting and quote-chip persistence, queue pause and fork, Claude usage and Codex account-switch fixes, and permission, steering, loop and compaction reliability across 17 frozen updates.
+
+- [feat(dock): share the right panel width across threads](https://github.com/efrizalde/koko/pull/1132)
+- [feat(attachments): page through a message's attachments in the preview](https://github.com/efrizalde/koko/pull/1133)
+- [feat(queue): pause a single queued follow-up](https://github.com/efrizalde/koko/pull/1134)
+- [fix(permission): refuse Auto on CLI versions that cannot honor it](https://github.com/efrizalde/koko/pull/1135)
+- [feat(fork): fork from the last reply with /fork](https://github.com/efrizalde/koko/pull/1142)
+- [feat(terminal): expose visible output to screen readers](https://github.com/efrizalde/koko/pull/1143)
+- [feat(icons): default to Line, rename Current and add an animation switch](https://github.com/efrizalde/koko/pull/1144)
+- [feat(files): sort by name, size or recent with row meta](https://github.com/efrizalde/koko/pull/1145)
+- [fix(claude): show Claude limit reset times again, and Claude's own wording when unreadable](https://github.com/efrizalde/koko/pull/1146)
+- [feat(model-picker): tag the default model and compact model comparison](https://github.com/efrizalde/koko/pull/1147)
+- [fix(codex): keep account switches moving while background tasks run](https://github.com/efrizalde/koko/pull/1148)
+- [fix(composer): align compact tray Stop all button with section label](https://github.com/efrizalde/koko/pull/1149)
+- [Keep unsent quote chips and their comments across app restarts](https://github.com/efrizalde/koko/pull/1150)
+- [feat(transcript): draw thread events as wavy lines between turns](https://github.com/efrizalde/koko/pull/1151)
+- [feat(orchestrator): stop a turn that loops on repeated tool calls](https://github.com/efrizalde/koko/pull/1152)
+- [Enable mid-turn steering for Antigravity](https://github.com/efrizalde/koko/pull/1157)
+- [feat(compaction): break out of compactions that do not shrink the context](https://github.com/efrizalde/koko/pull/1158)
+
 ### Stable 0.3.2 · 2026-12-18
 
 Icon colour and downloaded-pack fixes, composer and image-viewer polish, rail usage redesign, update safety, mobile full-screen visuals, and privacy masking across 8 frozen updates.

@@ -1,5 +1,81 @@
 [
   {
+    "version": "0.3.3",
+    "channel": "Stable",
+    "date": "2026-12-19",
+    "summary": "Dock, terminal, icon, model-picker and transcript desktop polish, mobile attachment paging, file sorting and quote-chip persistence, queue pause and fork, Claude usage and Codex account-switch fixes, and permission, steering, loop and compaction reliability across 17 frozen updates.",
+    "links": [
+      {
+        "label": "feat(dock): share the right panel width across threads",
+        "url": "https://github.com/efrizalde/koko/pull/1132"
+      },
+      {
+        "label": "feat(attachments): page through a message's attachments in the preview",
+        "url": "https://github.com/efrizalde/koko/pull/1133"
+      },
+      {
+        "label": "feat(queue): pause a single queued follow-up",
+        "url": "https://github.com/efrizalde/koko/pull/1134"
+      },
+      {
+        "label": "fix(permission): refuse Auto on CLI versions that cannot honor it",
+        "url": "https://github.com/efrizalde/koko/pull/1135"
+      },
+      {
+        "label": "feat(fork): fork from the last reply with /fork",
+        "url": "https://github.com/efrizalde/koko/pull/1142"
+      },
+      {
+        "label": "feat(terminal): expose visible output to screen readers",
+        "url": "https://github.com/efrizalde/koko/pull/1143"
+      },
+      {
+        "label": "feat(icons): default to Line, rename Current and add an animation switch",
+        "url": "https://github.com/efrizalde/koko/pull/1144"
+      },
+      {
+        "label": "feat(files): sort by name, size or recent with row meta",
+        "url": "https://github.com/efrizalde/koko/pull/1145"
+      },
+      {
+        "label": "fix(claude): show Claude limit reset times again, and Claude's own wording when unreadable",
+        "url": "https://github.com/efrizalde/koko/pull/1146"
+      },
+      {
+        "label": "feat(model-picker): tag the default model and compact model comparison",
+        "url": "https://github.com/efrizalde/koko/pull/1147"
+      },
+      {
+        "label": "fix(codex): keep account switches moving while background tasks run",
+        "url": "https://github.com/efrizalde/koko/pull/1148"
+      },
+      {
+        "label": "fix(composer): align compact tray Stop all button with section label",
+        "url": "https://github.com/efrizalde/koko/pull/1149"
+      },
+      {
+        "label": "Keep unsent quote chips and their comments across app restarts",
+        "url": "https://github.com/efrizalde/koko/pull/1150"
+      },
+      {
+        "label": "feat(transcript): draw thread events as wavy lines between turns",
+        "url": "https://github.com/efrizalde/koko/pull/1151"
+      },
+      {
+        "label": "feat(orchestrator): stop a turn that loops on repeated tool calls",
+        "url": "https://github.com/efrizalde/koko/pull/1152"
+      },
+      {
+        "label": "Enable mid-turn steering for Antigravity",
+        "url": "https://github.com/efrizalde/koko/pull/1157"
+      },
+      {
+        "label": "feat(compaction): break out of compactions that do not shrink the context",
+        "url": "https://github.com/efrizalde/koko/pull/1158"
+      }
+    ]
+  },
+  {
     "version": "0.3.2",
     "channel": "Stable",
     "date": "2026-12-18",
