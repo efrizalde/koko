@@ -45,7 +45,7 @@ export async function archiveThread(threadId: string, updatedAt?: string, seenLa
   } catch (e) {
     if (!isArchiveNewActivity(e)) throw e;
     noteUnseenActivity(threadId);
-    await refresh(machineHub().machineOfThread(threadId)?.machineId).catch(() => {});
+    await refresh(machineHub().machineOfThread(threadId)).catch(() => {});
     showToast("Not archived: this thread has new activity");
     return false;
   }
