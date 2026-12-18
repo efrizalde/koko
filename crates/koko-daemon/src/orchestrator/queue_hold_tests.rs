@@ -210,9 +210,11 @@
             .collect()
     }
 
-    /// The dispatched turn completes normally, so no whole-queue hold
-    /// stands between the next drain and the queue.
-    fn complete_latest_turn(fixture: &Fixture, thread: &Thread) {
+    /// The dispatched turn settles (the fixture has no provider, so it
+    /// fails), then completes normally on the record, so neither a live
+    /// turn nor a whole-queue hold stands between the next drain and
+    /// the queue.
+    async fn complete_latest_turn(fixture: &Fixture, thread: &Thread) {
         let turn_id = fixture
             .store
             .events_for_thread(thread.id)
@@ -221,6 +223,16 @@
             .rev()
             .find_map(|event| matches!(event.payload, EventPayload::TurnStarted { .. }).then_some(event.turn_id).flatten())
             .unwrap();
+        for _ in 0..500 {
+            let settled = fixture.store.events_for_thread(thread.id).unwrap().into_iter().any(|event| {
+                event.turn_id == Some(turn_id)
+                    && matches!(event.payload, EventPayload::TurnFailed { .. } | EventPayload::TurnCompleted { .. })
+            });
+            if settled {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         fixture
             .orchestrator
             .emit(
@@ -257,7 +269,7 @@
 
         fixture.orchestrator.drain_queues().await.unwrap();
         assert_eq!(started_message_ids(&fixture, &thread), vec![first]);
-        complete_latest_turn(&fixture, &thread);
+        complete_latest_turn(&fixture, &thread).await;
         fixture.orchestrator.drain_queues().await.unwrap();
         assert_eq!(started_message_ids(&fixture, &thread), vec![first, third], "the third passed the paused middle");
         let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
@@ -265,7 +277,7 @@
         assert_eq!((queued[0].id, queued[0].paused), (middle, true), "the paused row stayed queued and labelled");
 
         // Nothing dispatchable remains: the worker does not poll it.
-        complete_latest_turn(&fixture, &thread);
+        complete_latest_turn(&fixture, &thread).await;
         assert!(!fixture.orchestrator.drain_queues().await.unwrap());
         assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
 
