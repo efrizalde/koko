@@ -179,6 +179,11 @@ impl Orchestrator {
     pub(crate) async fn queue_blocked(&self, messages: &[methods::QueuedMessage]) -> Vec<methods::QueueBlocked> {
         let mut blocked = Vec::new();
         for queued in messages {
+            // A paused row already says why it waits; a blocked reason
+            // beside it would repeat the wait in other words.
+            if queued.paused {
+                continue;
+            }
             let Some(thread) = self.inner.store.thread_get(queued.thread_id).ok().flatten() else { continue };
             let queued_target = self
                 .inner

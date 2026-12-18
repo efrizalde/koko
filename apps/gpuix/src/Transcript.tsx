@@ -21,7 +21,7 @@ import { motion, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
 import { calendarDateKey } from './shared/lib/format.ts'
 import { Icon } from './icons.tsx'
-import { iconMotionTransform } from './motion/iconMotion.ts'
+import { useIconMotion } from './motion/iconMotion.ts'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { subscribe, threadSyncKey, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSyncingVisible } from './transcript/warm.ts'
@@ -1073,6 +1073,7 @@ const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning,
 export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean; bottom: number; onClick: () => void }) {
   const [hover, setHover] = useState(false)
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const g = useGlass()
   const hidden = { opacity: 0, translateY: -DISTANCE.micro, scale: 0.95, blur: BLUR.small }
   return (
@@ -1117,7 +1118,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
         }}
       >
         <GlassEdge radius={16} color={g.frostHighlight} />
-        <Icon source={T.arrowDown} size={14} color={t.text} paintTransform={iconMotionTransform('scrollBottom', hover && visible)} />
+        <Icon source={T.arrowDown} size={14} color={t.text} paintTransform={iconMotionTransform?.('scrollBottom', hover && visible)} />
       </div>
     </Presence>
   )

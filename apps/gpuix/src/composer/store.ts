@@ -20,7 +20,7 @@ import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { NO_REFUSALS } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import type { PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
+import { QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
 // choices. Every RPC here is the one the desktop uses (`state/rpc.ts`,
@@ -895,6 +895,29 @@ export async function resumeQueued(threadId: ThreadId, hold: QueueHold) {
   } finally {
     if (threadClient(threadId) === client) await loadQueue(threadId)
   }
+}
+
+/** True when the daemon running this thread can pause one follow-up on
+ * its own (`queue.pause.v1`); an older daemon's rows get no Pause control
+ * instead of a control that would only fail. */
+export function supportsQueuePause(threadId: ThreadId): boolean {
+  try { return !!rpc(threadId).info?.features?.includes(QUEUE_PAUSE_FEATURE) } catch { return false }
+}
+
+/** Pause or resume one queued follow-up. The row shows its new state at
+ * once; the daemon owns the flag, and the queue re-reads either way so
+ * the tray never shows a pause the daemon refused (a row already
+ * sending). Later follow-ups keep sending around a paused row. */
+export async function setQueuedPaused(threadId: ThreadId, id: string, paused: boolean) {
+  const client = rpc(threadId)
+  patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).map((m) => m.id === id ? { ...m, paused } : m) } }))
+  try {
+    await client.call('queue.set_paused', { thread_id: threadId, id, paused })
+  } catch (e) {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+    throw e
+  }
+  if (threadClient(threadId) === client) await loadQueue(threadId)
 }
 
 export async function removeQueued(threadId: ThreadId, id: string) {

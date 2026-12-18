@@ -91,6 +91,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
+                    features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
@@ -1285,6 +1286,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueueResumeParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.resume_queue(p.thread_id, p.turn_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        QueueSetPaused::NAME => {
+            let p: QueueSetPausedParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.set_queued_paused(p.thread_id, p.id, p.paused).map_err(bad)?;
             ok(Empty {})
         }
         QueueEditLock::NAME => {

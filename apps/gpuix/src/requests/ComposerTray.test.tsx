@@ -10,9 +10,11 @@ const moveCalls: { thread_id: string; id: string; anchor_id: string }[] = []
 const mergeCalls: { thread_id: string; id: string; into_id: string }[] = []
 const resumeCalls: { thread_id: string; turn_id: string }[] = []
 const stopCalls: { thread_id: string; task_id?: string }[] = []
-let serverQueue: { id: string; thread_id: string; message: unknown }[] = []
+const pauseCalls: { thread_id: string; id: string; paused: boolean }[] = []
+let serverQueue: { id: string; thread_id: string; message: unknown; paused?: boolean }[] = []
 const client = {
   endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
+  info: { features: ['queue.pause.v1'] },
   call: (method: string, params: Record<string, string> = {}) => {
     if (method === 'queue.move') {
       moveCalls.push({ thread_id: params.thread_id, id: params.id, anchor_id: params.anchor_id })
@@ -28,6 +30,11 @@ const client = {
     if (method === 'queue.resume') { resumeCalls.push({ thread_id: params.thread_id, turn_id: params.turn_id }); return Promise.resolve({}) }
     if (method === 'tasks.stop') {
       stopCalls.push({ thread_id: params.thread_id, ...(params.task_id ? { task_id: params.task_id } : {}) })
+      return Promise.resolve({})
+    }
+    if (method === 'queue.set_paused') {
+      pauseCalls.push({ thread_id: params.thread_id, id: params.id, paused: params.paused as unknown as boolean })
+      serverQueue = serverQueue.map(q => q.id === params.id ? { ...q, paused: params.paused as unknown as boolean } : q)
       return Promise.resolve({})
     }
     if (method === 'queue.list') return Promise.resolve({ messages: serverQueue })
@@ -426,4 +433,25 @@ test('toggling closed via FooterActivity unmounts the tray body and Stop all tog
   h.fire(h.find('composer-tray-toggle'), 'keyDown', { key: 'enter' })
   expect(h.testIds()).not.toContain('composer-tray-body')
   expect(h.testIds()).not.toContain('subagents-stop-all')
+})
+
+test('Pause holds one follow-up, labels it, and Resume releases it', async () => {
+  pauseCalls.length = 0
+  const items = [queuedItem('q1', 'first'), queuedItem('q2', 'second')]
+  await seedQueue(items)
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
+  h.fire(h.find('queued-pause-q2')!, 'click')
+  await tick()
+  expect(pauseCalls).toEqual([{ thread_id: 'parent', id: 'q2', paused: true }])
+  // The paused row stays in place with its label and a Resume control;
+  // its neighbor keeps its own Pause.
+  const paused = { ...(items[1] as object), paused: true }
+  const again = harness()
+  again.render(<ThemeProvider><ComposerTray data={queueData([items[0], paused])} /></ThemeProvider>)
+  expect(again.testIds()).toContain('queued-pause-q2')
+  expect(again.testIds()).toContain('queued-pause-q1')
+  again.fire(again.find('queued-pause-q2')!, 'click')
+  await tick()
+  expect(pauseCalls[1]).toEqual({ thread_id: 'parent', id: 'q2', paused: false })
 })

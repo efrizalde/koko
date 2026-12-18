@@ -38,6 +38,7 @@ import { createInputStream, type InputStream } from './inputStream.ts'
 import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
+import { announcementText, newCompletedLines, visibleTerminalLines } from './screenReader.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
 import { observeElementBounds } from '../native/layout.ts'
@@ -458,6 +459,31 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   }, [focused, selection, model, version])
   useEffect(() => () => publishTerminalSelection(null), [])
   const cursorLine = (model.alternate || model.mouseTracking ? 0 : model.history.length) + model.y
+  // Screen readers get the visible lines as navigable text (the mirror below)
+  // plus a polite announcement of newly completed lines, coalesced so bulk
+  // output announces its tail once. The watermark starts past the replay, so
+  // opening or switching tabs never re-announces old output; focus never moves.
+  const [announcement, setAnnouncement] = useState('')
+  const announcedUpTo = useRef<number | null>(null)
+  const pendingAnnouncement = useRef<string[]>([])
+  const announcementTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    const completed = newCompletedLines(lines, cursorLine, announcedUpTo.current ?? Number.MAX_SAFE_INTEGER)
+    if (announcedUpTo.current === null) {
+      announcedUpTo.current = lines.reduce((max, line) => Math.max(max, line.id), 0)
+      return
+    }
+    announcedUpTo.current = completed.watermark
+    if (!completed.texts.length) return
+    pendingAnnouncement.current.push(...completed.texts)
+    clearTimeout(announcementTimer.current)
+    announcementTimer.current = setTimeout(() => {
+      setAnnouncement(announcementText(pendingAnnouncement.current))
+      pendingAnnouncement.current = []
+    }, 600)
+  }, [version])
+  useEffect(() => () => clearTimeout(announcementTimer.current), [])
+  const readableLines = visibleTerminalLines(lines.slice(start, end))
   const press = useCallback(() => { if (host.current) renderer?.focusElement?.(host.current.id) }, [renderer])
   // Re-opening this thread returns focus here when this terminal is the
   // surface on top, or held focus right before the sidebar press (#771).
@@ -536,6 +562,11 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       <TextField testId="terminal-search" autoFocus label="Search terminal scrollback" value={search} placeholder="Search scrollback…" onChange={v => { find(v, false, -1) }} onSubmit={() => find(search)} onKeyDown={e => { if (e.key === 'escape') { setSearch(null); if (host.current) renderer?.focusElement?.(host.current.id) } }} shell={{ flexGrow: 1 }} />
       <Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
     </div>}
+    {/* The readable mirror: visible lines in order for screen-reader navigation, and the live announcer. Visually hidden; the drawn grid below is hidden from readers so lines are not read twice. */}
+    <div testId="terminal-output" role="log" aria-label="Terminal output" style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }}>
+      {readableLines.map(line => <text key={line.id}>{line.text || ' '}</text>)}
+    </div>
+    <div testId="terminal-announcer" role="status" aria-live="polite" aria-label={announcement} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }} />
     <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal"
       onFocus={() => { if (!model.focused) noteTerminalFocus(true); noteTerminalFocused(info.id, threadId ?? null); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
       onBlur={() => { if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
@@ -554,7 +585,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         if (text !== null) { e.preventDefault() /* Tab belongs to the shell, not window focus navigation */; follow.current = true; setSelection(null); setRestart(n => n + 1); send(text) }
       }}
       style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingLeft: PAD_X, paddingRight: PAD_X, paddingTop: PAD_TOP, paddingBottom: PAD_BOTTOM, backgroundColor: t.content }}>
-      {model.mouseTracking ? <div testId="terminal-mouse-screen" style={{ display: 'flex', flexDirection: 'column', height: model.rows * ROW, flexShrink: 1, minHeight: 0, overflow: 'hidden' }}>{lines.map(renderLine)}</div> : <virtual-list ref={list} testId="terminal-lines" itemCount={lines.length} windowStart={start} estimatedItemHeight={ROW} overdraw={ROW * 4} onVisibleRange={e => { const a = e.startIndex ?? 0, b = e.endIndex ?? a + 40; setRange(old => old.start === Math.max(0, a - 4) && old.end === Math.min(lines.length, b + 4) ? old : { start: Math.max(0, a - 4), end: Math.min(lines.length, b + 4) }); follow.current = b >= lines.length - 1 }} style={{ height: model.rows * ROW, flexShrink: 1, minHeight: 0, width: '100%' }}>
+      {model.mouseTracking ? <div aria-hidden testId="terminal-mouse-screen" style={{ display: 'flex', flexDirection: 'column', height: model.rows * ROW, flexShrink: 1, minHeight: 0, overflow: 'hidden' }}>{lines.map(renderLine)}</div> : <virtual-list aria-hidden ref={list} testId="terminal-lines" itemCount={lines.length} windowStart={start} estimatedItemHeight={ROW} overdraw={ROW * 4} onVisibleRange={e => { const a = e.startIndex ?? 0, b = e.endIndex ?? a + 40; setRange(old => old.start === Math.max(0, a - 4) && old.end === Math.min(lines.length, b + 4) ? old : { start: Math.max(0, a - 4), end: Math.min(lines.length, b + 4) }); follow.current = b >= lines.length - 1 }} style={{ height: model.rows * ROW, flexShrink: 1, minHeight: 0, width: '100%' }}>
         {lines.slice(start, end).map((line, i) => renderLine(line, start + i))}
       </virtual-list>}
     </div>

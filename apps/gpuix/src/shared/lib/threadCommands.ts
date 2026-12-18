@@ -7,7 +7,7 @@ import type { ProviderKind } from "@/protocol"
 
 export type ThreadCommandId =
   | "resume" | "sessions" | "compact" | "clear" | "new" | "reconnect" | "stop" | "activity" | "agents" | "attach"
-  | "terminal" | "changes" | "files" | "environment" | "pr" | "archive" | "settings" | "usage"
+  | "fork" | "terminal" | "changes" | "files" | "environment" | "pr" | "archive" | "settings" | "usage"
 
 /** Names a harness may also define; its own short name prefixes collisions so both stay reachable. */
 export { LOCAL_COMMAND_NAMES }
@@ -35,6 +35,7 @@ export function threadCommandSpecs(options: { freeChat: boolean; canCompact: boo
       hint: `${PROVIDER_LABEL[providerKind ?? "codex"]} · ${command.description}`,
     })),
     local("new", freeChat ? "Start a new free chat" : "Start a new thread in this project"),
+    local("fork", "Fork from the last reply"),
     local("reconnect", "Release the idle agent; resume history on your next message"),
     local("stop", "Interrupt the running turn"),
     local("activity", "Show agents and background processes"),

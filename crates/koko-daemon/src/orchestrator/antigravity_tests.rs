@@ -79,7 +79,7 @@ async fn a_thread_in_its_mode_finishes_its_turns_and_archives_whatever_agy_was_l
     renamed.title = Some("Tidy".into());
     fixture.orchestrator.update_thread_fields(renamed).unwrap();
     // Its next message is admitted to the queue as well.
-    let later = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("and the docs") };
+    let later = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("and the docs"), paused: false };
     fixture.orchestrator.enqueue(later).unwrap();
 
     // A changed mode is still checked, and refused with the problem agy's state names.

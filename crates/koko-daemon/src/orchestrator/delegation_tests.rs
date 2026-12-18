@@ -778,7 +778,7 @@ async fn a_user_steer_that_switches_model_restarts_the_turn_but_keeps_the_childr
     let steered = t
         .fixture
         .orchestrator
-        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now") })
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now"), paused: false })
         .await
         .unwrap();
     assert!(t.fixture.store.turn_started_receipt(t.parent.id, steered.message_id).unwrap().is_some(), "the message started a new turn");
@@ -943,7 +943,7 @@ async fn cancel_stops_the_child_and_its_grandchild_and_drops_their_queues() {
     // Something is waiting in the grandchild's queue.
     t.fixture
         .orchestrator
-        .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: grandchild.id, message: UserMessage::text("later") })
+        .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: grandchild.id, message: UserMessage::text("later"), paused: false })
         .unwrap();
 
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": result["task_id"]})).await.unwrap();
@@ -1480,7 +1480,7 @@ async fn cancelling_drops_queues_only_for_descendants_that_were_running() {
     for thread in [&running, &finished] {
         t.fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued later") })
+            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued later"), paused: false })
             .unwrap();
     }
 
@@ -1680,7 +1680,7 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600), resets_text: None }],
     );
     let agent = t.agent("limited job").await;
     agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
@@ -1706,7 +1706,7 @@ async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value)
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600), resets_text: None }],
     );
     let agent = t.agent(task).await;
     agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
@@ -1793,7 +1793,7 @@ async fn a_quota_recovery_that_cannot_schedule_delivers_the_held_receipt_once() 
     // reading of the first window would keep its known reset.
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None }],
+        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None, resets_text: None }],
     );
     t.fixture.orchestrator.recover_limited_turn(child.id).await.unwrap();
     // A recovery pass spawned earlier may be the one that settles it.

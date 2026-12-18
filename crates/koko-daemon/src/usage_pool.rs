@@ -290,7 +290,7 @@ pub fn parse_quota_payload(
                     Some(reset.as_i64().filter(|reset| *reset >= 0).ok_or_else(|| format!("{at}.resets_at must be a Unix time"))?)
                 }
             };
-            limits.push(UsageLimit { name, used_percent, window_minutes, resets_at });
+            limits.push(UsageLimit { name, used_percent, window_minutes, resets_at, resets_text: None });
         }
         if !limits.is_empty() {
             bound.push((provider, instance, limits));
@@ -420,6 +420,7 @@ mod tests {
                 used_percent: used,
                 window_minutes: Some(10_080),
                 resets_at: Some(updated + 3600),
+                resets_text: None,
             }],
             updated_at: chrono::DateTime::from_timestamp(updated, 0),
             source: None,

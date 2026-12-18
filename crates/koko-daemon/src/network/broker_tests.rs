@@ -1432,10 +1432,10 @@ async fn binding_to_a_codex_login_that_cant_be_shared_is_refused_while_setting_u
 async fn a_borrowed_default_reads_its_limits_from_the_lender_with_the_lenders_time() {
     let Some(l) = lending().await else { return };
     let lent = ProviderInstance { kind: ProviderKind::Codex, instance: l.broker_account.clone() };
-    l.c.state
-        .orchestrator
-        .usage()
-        .observe_account(&lent, &[UsageLimit { name: "5-hour".into(), used_percent: 42.0, window_minutes: Some(300), resets_at: None }]);
+    l.c.state.orchestrator.usage().observe_account(
+        &lent,
+        &[UsageLimit { name: "5-hour".into(), used_percent: 42.0, window_minutes: Some(300), resets_at: None, resets_text: None }],
+    );
     let at_lender = l.c.state.orchestrator.usage().cached_limits(ProviderKind::Codex, std::slice::from_ref(&l.broker_account));
     assert_eq!(at_lender[&l.broker_account][0].used_percent, 42.0);
     // The PC's default is the borrowed account.

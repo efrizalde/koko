@@ -30,6 +30,7 @@ import {
   type ColorToken,
   type TypeRole,
   useIconSet,
+  useIconSetSetting,
   useTextScale,
   useTheme,
   useType,
@@ -107,15 +108,15 @@ import { SvgXml } from "react-native-svg";
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
 /**
  * One meaning, drawn by the chosen icon set (Settings › Appearance,
- * Anime by default). Colour sets are multicolour artwork: the caller's
+ * Line by default). Colour sets are multicolour artwork: the caller's
  * tint no longer recolours the glyph, it only quiets it (muted and
  * secondary tints dim, so selected and primary glyphs still lead) and
  * status meaning rides on the glyph's contour, never colour alone.
  * Outline sets (Line, Hugeicons, and friends) follow the tint instead,
- * like Current. A
+ * like Native. A
  * contrast-critical tint (inverse or white on a filled disc, swipe
  * action, or camera chrome) and `monochrome` identity marks (space
- * logos) keep the Current platform glyph in that tint, in every set.
+ * logos) keep the Native platform glyph in that tint, in every set.
  * `set` overrides the chosen set for the Appearance picker previews.
  */
 export function Icon({
@@ -335,8 +336,8 @@ export function IconButton({
   size?: number;
 }) {
   const { colors } = useTheme();
-  const iconSet = useIconSet();
-  const reduced = useReducedMotion();
+  const { iconSet, iconAnimation } = useIconSetSetting();
+  const reduced = useReducedMotion() || !iconAnimation;
   const [pressed, setPressed] = useState(false);
   // A set switch is a glyph swap too: it settles in once, like a name
   // change, and rests under Reduce Motion.
@@ -350,6 +351,7 @@ export function IconButton({
     <Tap
       label={label}
       onPress={onPress}
+      feedback={reduced ? "none" : "scale"}
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
       disabled={disabled}
@@ -367,7 +369,7 @@ export function IconButton({
         style={{
           transform: iconPressTransform(name, pressed && !disabled, reduced),
           transitionProperty: "transform",
-          transitionDuration: DURATION.press,
+          transitionDuration: reduced ? 0 : DURATION.press,
           transitionTimingFunction: CSS_EASE_OUT,
         }}
       >

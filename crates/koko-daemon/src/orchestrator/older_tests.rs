@@ -128,7 +128,7 @@ async fn settling_by_hand_sticks_until_reopened_and_refuses_work_that_needs_the_
     let settled = o.update_thread_fields(unpin_and_settle).unwrap();
     assert!(!settled.pinned && settled.older_at.is_some());
     let queued = idle_for_days(&fixture, 0);
-    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later") }).unwrap();
+    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later"), paused: false }).unwrap();
     assert!(o.update_thread_fields(settle_update(&queued)).is_err());
     assert!(fixture.store.thread_get(queued.id).unwrap().unwrap().older_at.is_none());
 }
@@ -145,7 +145,7 @@ async fn children_coordinators_and_waiting_threads_are_never_moved() {
     lead.coordinator_project_id = Some(fixture.project.id);
     fixture.store.thread_upsert(&lead).unwrap();
     let queued = idle_for_days(&fixture, 10);
-    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later") }).unwrap();
+    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later"), paused: false }).unwrap();
 
     o.apply_older(OLDER_WEEK, chrono::Utc::now()).unwrap();
     let older = |id| fixture.store.thread_get(id).unwrap().unwrap().older_at.is_some();

@@ -69,3 +69,10 @@ test("cancelling stays available under a stuck edit lock, and only there", () =>
   expect(canCancelQueued({ editLocked: true, steering: true })).toBe(false);
   expect(canCancelQueued({ sent: true })).toBe(false);
 });
+
+test("rows whose paused states differ never merge; agreeing rows do", () => {
+  const paused = { ...item("p"), paused: true };
+  expect(canMergeQueued([item("a"), paused], "p")).toBe(false);
+  expect(canMergeQueued([paused, item("b")], "b")).toBe(false);
+  expect(canMergeQueued([paused, { ...item("q"), paused: true }], "q")).toBe(true);
+});

@@ -3190,6 +3190,10 @@ expression: schema_for!(ThreadEvent)
         },
         "message": {
           "$ref": "#/$defs/UserMessage"
+        },
+        "paused": {
+          "description": "Paused by the person (`queue.set_paused`): dispatch skips this\nfollow-up and later unpaused ones send in their relative order,\nwhile this row stays queued. Absent means not paused, so rows\nqueued before this field existed, and clients that do not know it,\nread exactly as before. Editing, moving, or merging never changes\nit; only `queue.set_paused` does.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -5228,6 +5232,13 @@ expression: schema_for!(ThreadEvent)
             "null"
           ],
           "format": "int64"
+        },
+        "resets_text": {
+          "description": "The harness's own words for the reset when they could not be read as a\ntime, such as `Dec 19, 3:10am (Asia/Jakarta)`. Clients show it as is.\nAbsent whenever `resets_at` is known.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -135,6 +135,7 @@ expression: names
 - queue.move
 - queue.merge
 - queue.resume
+- queue.set_paused
 - queue.edit_lock
 - queue.edit_unlock
 - threads.pins.set

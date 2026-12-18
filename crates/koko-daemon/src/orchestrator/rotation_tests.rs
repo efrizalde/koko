@@ -322,7 +322,7 @@ async fn a_manual_refresh_needs_an_idle_lead_and_messages_sent_meanwhile_wait_fo
     let steer = lead
         .fixture
         .orchestrator
-        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: lead.thread.id, message: UserMessage::text("steer") })
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: lead.thread.id, message: UserMessage::text("steer"), paused: false })
         .await
         .unwrap_err()
         .to_string();

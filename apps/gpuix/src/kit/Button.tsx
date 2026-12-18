@@ -13,7 +13,7 @@ import type { StyleDesc } from '@gpuix/react'
 import { useState, type ReactNode } from 'react'
 import { Icon, ICONS, type IconName } from '../icons.tsx'
 import { SCALE, SwapOnChange } from '../motion/kit.tsx'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { pressTransform } from '../motion/press.ts'
 import { N } from '../nav/glyphs.ts'
 import { shortcutLabel } from '../platform/keys.ts'
@@ -67,6 +67,7 @@ export interface ButtonProps {
 
 export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const c = useControls()
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
@@ -120,11 +121,11 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...style,
       }}
     >
-      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon set={iconSet} source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
+      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon set={iconSet} source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform?.(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
       {labelNode}
       {kbd && <Label color={fg} size={g.font - 1} lineHeight={g.line} weight={500} style={{ opacity: 0.55, marginLeft: 2, pointerEvents: 'none' }}>{shortcutLabel(kbd)}</Label>}
       {trailing}
-      {iconAfter && <Icon set={iconSet} source={glyphSource(iconAfter)} size={13} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
+      {iconAfter && <Icon set={iconSet} source={glyphSource(iconAfter)} size={13} color={fg} paintTransform={iconMotionTransform?.(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
       {chevron && <Icon set={iconSet} source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
     </div>
   )

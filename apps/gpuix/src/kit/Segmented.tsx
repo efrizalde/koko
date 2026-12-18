@@ -14,7 +14,7 @@ import { observeElementBounds } from '../native/layout.ts'
 import { fillBoxes } from './segmentedGeometry.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { DURATION, EASE } from '../motion/kit.tsx'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Icon } from '../icons.tsx'
 import { glyphSource } from './Button.tsx'
@@ -60,6 +60,7 @@ const THUMB_SM = CONTROL.sm.radius - 2
 
 export function Segmented({ options, value, onChange, busy = false, 'aria-label': label, size = 'md', segmentPadX, fill = false, tone = 'accent', testId, style }: SegmentedProps) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const c = useControls()
   const neutral = tone === 'neutral'
   const thumb = neutral ? c.neutral.thumb : c.segmented.thumb
@@ -204,7 +205,7 @@ export function Segmented({ options, value, onChange, busy = false, 'aria-label'
             }}
           >
             {option.icon
-              ? <div paintTransform={iconMotionTransform(option.motion, !busy && !blocked && (hover === option.value || focused === option.value || selected), option.label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(option.icon)} size={14} color={color} /></div>
+              ? <div paintTransform={iconMotionTransform?.(option.motion, !busy && !blocked && (hover === option.value || focused === option.value || selected), option.label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}><Icon source={glyphSource(option.icon)} size={14} color={color} /></div>
               : <Label color={color} size={textSize} lineHeight={textSize + 4} weight={500} truncate={fill} style={{ pointerEvents: 'none' }}>{option.label}</Label>}
             {option.count != null && <Label color={t.textTertiary} size={textSize} lineHeight={textSize + 4} weight={500} style={{ pointerEvents: 'none' }}>{String(option.count)}</Label>}
           </div>

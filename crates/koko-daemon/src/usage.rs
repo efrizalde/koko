@@ -477,7 +477,7 @@ impl UsageMonitor {
                     match entry.limits.iter_mut().find(|old| window_key(old) == key) {
                         Some(old) => {
                             old.used_percent = limit.used_percent;
-                            old.resets_at = limit.resets_at.or(old.resets_at);
+                            old.take_reset_from(limit, Utc::now().timestamp());
                         }
                         None => entry.limits.push(limit.clone()),
                     }
@@ -747,7 +747,7 @@ impl UsageMonitor {
                 match entry.limits.iter_mut().find(|old| window_key(old) == key) {
                     Some(old) => {
                         old.used_percent = limit.used_percent;
-                        old.resets_at = limit.resets_at.or(old.resets_at);
+                        old.take_reset_from(limit, Utc::now().timestamp());
                     }
                     None => entry.limits.push(limit.clone()),
                 }
@@ -1287,7 +1287,7 @@ mod tests {
     }
 
     fn limit(name: &str, used_percent: f64, window_minutes: Option<u64>, resets_at: Option<i64>) -> UsageLimit {
-        UsageLimit { name: name.into(), used_percent, window_minutes, resets_at }
+        UsageLimit { name: name.into(), used_percent, window_minutes, resets_at, resets_text: None }
     }
 
     #[tokio::test]
@@ -1381,7 +1381,7 @@ mod account_tests {
         let monitor = super::tests::monitor();
         monitor.observe(
             ProviderKind::Codex,
-            &[UsageLimit { name: "5-hour".into(), used_percent: 99.0, window_minutes: Some(300), resets_at: None }],
+            &[UsageLimit { name: "5-hour".into(), used_percent: 99.0, window_minutes: Some(300), resets_at: None, resets_text: None }],
         );
         let mut settings = monitor.inner.settings.get();
         let provider = settings.providers.entry(ProviderKind::Codex).or_default();
@@ -1399,12 +1399,12 @@ mod account_tests {
         assert!(monitor.snapshot().providers.is_empty());
         monitor.observe_account(
             &ProviderInstance::default_for(ProviderKind::Codex),
-            &[UsageLimit { name: "5-hour".into(), used_percent: 99.0, window_minutes: Some(300), resets_at: None }],
+            &[UsageLimit { name: "5-hour".into(), used_percent: 99.0, window_minutes: Some(300), resets_at: None, resets_text: None }],
         );
         assert!(monitor.snapshot().providers.is_empty());
         monitor.observe_account(
             &ProviderInstance { kind: ProviderKind::Codex, instance: "work".into() },
-            &[UsageLimit { name: "5-hour".into(), used_percent: 10.0, window_minutes: Some(300), resets_at: None }],
+            &[UsageLimit { name: "5-hour".into(), used_percent: 10.0, window_minutes: Some(300), resets_at: None, resets_text: None }],
         );
         assert_eq!(monitor.snapshot().providers[0].limits[0].used_percent, 10.0);
     }
@@ -1434,7 +1434,8 @@ mod named_account_tests {
     async fn tracking_opt_out_skips_even_forced_reads_and_hides_cached_windows() {
         let monitor = with_accounts();
         let kind = ProviderKind::ClaudeCode;
-        let window = UsageLimit { name: "Weekly".into(), used_percent: 17.0, window_minutes: Some(10080), resets_at: None };
+        let window =
+            UsageLimit { name: "Weekly".into(), used_percent: 17.0, window_minutes: Some(10080), resets_at: None, resets_text: None };
         monitor.observe(kind, std::slice::from_ref(&window));
         monitor.observe_account(&ProviderInstance { kind, instance: "work".into() }, &[window]);
         let mut settings = monitor.inner.settings.get();
@@ -1478,7 +1479,7 @@ mod named_account_tests {
     #[test]
     fn an_account_that_became_the_default_is_reported_once() {
         let monitor = with_accounts();
-        let limit = UsageLimit { name: "5-hour".into(), used_percent: 30.0, window_minutes: Some(300), resets_at: None };
+        let limit = UsageLimit { name: "5-hour".into(), used_percent: 30.0, window_minutes: Some(300), resets_at: None, resets_text: None };
         let work = ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() };
         monitor.observe_account(&work, std::slice::from_ref(&limit));
         let mut settings = monitor.inner.settings.get();
@@ -1494,7 +1495,13 @@ mod named_account_tests {
     fn switching_the_default_swaps_limits_instead_of_dropping_them() {
         let monitor = with_accounts();
         monitor.settings_changed();
-        let five = |used: f64| UsageLimit { name: "5-hour".into(), used_percent: used, window_minutes: Some(300), resets_at: None };
+        let five = |used: f64| UsageLimit {
+            name: "5-hour".into(),
+            used_percent: used,
+            window_minutes: Some(300),
+            resets_at: None,
+            resets_text: None,
+        };
         monitor.observe(ProviderKind::ClaudeCode, &[five(70.0)]);
         monitor.observe_account(&ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() }, &[five(20.0)]);
         let mut settings = monitor.inner.settings.get();
@@ -1511,7 +1518,7 @@ mod named_account_tests {
     #[test]
     fn named_account_reports_appear_labeled_and_forget_clears_them() {
         let monitor = with_accounts();
-        let limit = UsageLimit { name: "5-hour".into(), used_percent: 30.0, window_minutes: Some(300), resets_at: None };
+        let limit = UsageLimit { name: "5-hour".into(), used_percent: 30.0, window_minutes: Some(300), resets_at: None, resets_text: None };
         monitor
             .observe_account(&ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() }, std::slice::from_ref(&limit));
         let snapshot = monitor.snapshot();
@@ -1544,7 +1551,7 @@ mod persistence_tests {
     }
 
     fn limit(name: &str, used_percent: f64, window_minutes: u64, resets_at: Option<i64>) -> UsageLimit {
-        UsageLimit { name: name.into(), used_percent, window_minutes: Some(window_minutes), resets_at }
+        UsageLimit { name: name.into(), used_percent, window_minutes: Some(window_minutes), resets_at, resets_text: None }
     }
 
     /// Start a monitor the way a client's first request would, without any live read.
@@ -1760,7 +1767,8 @@ mod persistence_tests {
         fine.stale = Some((LimitsStale::SignedOut, None));
         assert_eq!(fine.due_after(base), MAX_BACKOFF, "a signed-out account waits the longest");
         // A read that works starts over.
-        let limits = vec![UsageLimit { name: "5-hour".into(), used_percent: 1.0, window_minutes: Some(300), resets_at: None }];
+        let limits =
+            vec![UsageLimit { name: "5-hour".into(), used_percent: 1.0, window_minutes: Some(300), resets_at: None, resets_text: None }];
         apply_got(&mut entry, ProviderKind::ClaudeCode, Ok(Got::Here(AccountRead { limits, plan: None, reset_credits: None })));
         assert_eq!((entry.failures, entry.due_after(base)), (0, base));
     }
@@ -1782,7 +1790,13 @@ mod persistence_tests {
         let mut entry = Entry::default();
         let lent = ProviderLimits {
             provider: ProviderKind::ClaudeCode,
-            limits: vec![UsageLimit { name: "5-hour".into(), used_percent: 30.0, window_minutes: Some(300), resets_at: None }],
+            limits: vec![UsageLimit {
+                name: "5-hour".into(),
+                used_percent: 30.0,
+                window_minutes: Some(300),
+                resets_at: None,
+                resets_text: None,
+            }],
             updated_at: Some(then),
             source: Some(LimitsSource::Session),
             plan: Some("Max".into()),

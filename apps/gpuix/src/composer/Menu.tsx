@@ -39,7 +39,7 @@ import { EXIT, exitsInstantly, nextPresenceGeneration, presenceTransform } from 
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
 import type { PaintTransformProps } from '@gpuix/native/host'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { G } from './glyphs.ts'
 import { WebLayer, useWebOcclusion } from '../native/web-occlusion.ts'
 
@@ -547,6 +547,7 @@ export function PickerItem({
   testId?: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const menu = useContext(MenuContext)!
   const select = useRef(onSelect)
   select.current = onSelect
@@ -580,7 +581,7 @@ export function PickerItem({
         ...style,
       }}
     >
-      {icon && <Icon source={icon} size={16} color={t.text} paintTransform={iconMotionTransform(motion, active, id)} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
+      {icon && <Icon source={icon} size={16} color={t.text} paintTransform={iconMotionTransform?.(motion, active, id)} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
       {typeof children === 'function' ? children({ active }) : children}
     </div>
   )

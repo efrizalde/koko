@@ -721,7 +721,7 @@ impl Orchestrator {
         match route {
             Route::Saved(task) => Ok(TaskItemsFollowupResult { task: *task, sent_to: None }),
             Route::Queue(thread_id) => {
-                self.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id, message })?;
+                self.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id, message, paused: false })?;
                 self.task_with_sent_to(params.id, thread_id)
             }
             Route::Send(thread_id) => {

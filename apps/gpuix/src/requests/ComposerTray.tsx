@@ -26,8 +26,8 @@ import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
 import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, steerQueued, useComposer } from '../composer/store.ts'
-import { queueHoldLabel } from '../../../../packages/koko-client/src/queueHold.ts'
+import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, setQueuedPaused, steerQueued, supportsQueuePause, useComposer } from '../composer/store.ts'
+import { queueHoldLabel, queuedPausedCount } from '../../../../packages/koko-client/src/queueHold.ts'
 import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -83,6 +83,7 @@ export function trayCounts({ subagents, tasks, helpers, queued, queuedHold }: Om
     helpers: { total: helpers.length, working: helpers.filter(c => c.status === 'running').length, approval: helpers.filter(c => c.status === 'awaiting-approval').length },
     queued: queued.length,
     queuedPaused: !!queuedHold && queued.length > 0,
+    queuedPausedCount: queuedPausedCount(queued),
   }
 }
 
@@ -501,6 +502,9 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
   const thumb = preview.images[0]
   const outline = ink(t, 0.1)
   const remove = () => void removeQueued(threadId, item.id).catch(e => reportError('Unable to remove follow-up', e))
+  // Pausing holds only this row: later follow-ups still send around it,
+  // and the row stays here, labelled, until it is resumed.
+  const togglePaused = () => void setQueuedPaused(threadId, item.id, !item.paused).catch(e => reportError(item.paused ? 'Unable to resume follow-up' : 'Unable to pause follow-up', e))
   const steer = () => void steerQueued(threadId, item).catch(e => reportError('Couldn’t steer with this follow-up. If the turn just ended it was already sent; otherwise try again', e))
   // Editing loads the follow-up into the composer; saving keeps its place in the queue (`composer/promptDraft.ts`).
   const edit = () => { if (!requestQueuedEdit(threadId, item)) reportError('Unable to edit follow-up', new Error('The composer is not open for this chat.')) }
@@ -544,7 +548,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
     if (e.key === 'up' && canMoveUp) moveByKeyboard('up')
     else if (e.key === 'down' && canMoveDown) moveByKeyboard('down')
   }
-  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} upButton={upButton} downButton={downButton} />
+  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable && !item.paused} canPause={supportsQueuePause(threadId)} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} togglePaused={togglePaused} upButton={upButton} downButton={downButton} />
   return (<>
     <Row testId={`queued-${item.id}`} pinned={!canMoveDown && !canMoveUp && !preview.imageCount} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
@@ -554,9 +558,11 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
       actions={actions}
     >
       <Title testId="queued-preview">{preview.text}</Title>
-      {item.blocked_reason
-        ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
-        : preview.detail && <Meta shrink>{preview.detail}</Meta>}
+      {item.paused
+        ? <Meta shrink color={t.warning}>Paused</Meta>
+        : item.blocked_reason
+          ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
+          : preview.detail && <Meta shrink>{preview.detail}</Meta>}
     </Row>
     {confirming && confirmOrder && (
       <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>
@@ -581,7 +587,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
 /** The queued row's actions. A child component so `useRowFocus` runs inside the row's
  *  provider: calling it in QueuedRow's own body reads no provider and keyboard focus
  *  would never reveal the actions. */
-function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, move, markKeyboardMove, edit, merge, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
+function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canPause, move, markKeyboardMove, edit, merge, steer, remove, togglePaused, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; canPause: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; togglePaused: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
   return <>
     {(canMoveUp || canMoveDown) && <>
@@ -591,6 +597,7 @@ function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, move
     {!canMoveDown && !canMoveUp && <Kbd keys={['⌘', '⇧', 'E']} />}
     <IconButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} glyph={14} size="sm" onClick={edit} {...focus} />
     {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
+    {canPause && <Button testId={`queued-pause-${item.id}`} variant="ghost" size="sm" onClick={togglePaused} {...focus}>{item.paused ? 'Resume' : 'Pause'}</Button>}
     {steerable && <IconButton testId={`queued-steer-${item.id}`} icon={A.steerQueued} label="Steer now" glyph={14} size="sm" onClick={steer} {...focus} />}
     <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} size="sm" onClick={remove} {...focus} />
   </>

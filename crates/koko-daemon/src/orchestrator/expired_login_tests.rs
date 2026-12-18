@@ -79,6 +79,7 @@ async fn expired_login_fixture_failing_sends(refresh: bool, delay_secs: &str, se
         rotation_seed: None,
         login_recovery: None,
         login_recovery_attempted: false,
+                tool_loop: Default::default(),
     });
     *live.last_turn_id.lock().await = Some(turn_id);
     fixture
@@ -133,7 +134,7 @@ impl ExpiredLoginFixture {
     async fn steer(&self, text: &str) {
         self.fixture
             .orchestrator
-            .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: self.thread.id, message: UserMessage::text(text) })
+            .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: self.thread.id, message: UserMessage::text(text), paused: false })
             .await
             .unwrap();
     }
@@ -260,6 +261,7 @@ async fn real_input_during_the_wait_resumes_in_place_of_the_synthetic_prompt() {
             id: Uuid::now_v7(),
             thread_id: setup.thread.id,
             message: UserMessage::text("also check the tests"),
+            paused: false,
         })
         .await
         .unwrap();

@@ -35,10 +35,10 @@ const digest = async (text) => sha256(text);
 test("six sets ship with the app and every other style is downloadable", () => {
   assert.deepEqual(
     PREDOWNLOADED_PACKS.map((pack) => pack.id),
-    ["anime", "kawaii", "kubai", "current", "line", "clay"],
+    ["line", "anime", "kawaii", "kubai", "current", "clay"],
   );
   // 34 with-icons styles, 5 Kubai variants, 1 free Hugeicons style,
-  // and Current: 41 sets, 35 of them downloadable.
+  // and Native: 41 sets, 35 of them downloadable.
   assert.equal(ICON_PACKS.length, 41);
   assert.equal(DOWNLOADABLE_PACKS.length, 35);
   assert.equal(ICON_PACKS.filter((pack) => pack.source.startsWith("with")).length, 34);
@@ -272,9 +272,9 @@ test("install, update, and delete are atomic with rollback on failure", () => {
 });
 
 test("corrupt preferences, indexes, and payloads fall back safely", () => {
-  assert.equal(resolveIconPackPref("glass", { version: 1, packs: {} }), "anime");
-  assert.equal(resolveIconPackPref(null, { version: 1, packs: {} }), "anime");
-  assert.equal(resolveIconPackPref(42, { version: 1, packs: {} }), "anime");
+  assert.equal(resolveIconPackPref("glass", { version: 1, packs: {} }), "line");
+  assert.equal(resolveIconPackPref(null, { version: 1, packs: {} }), "line");
+  assert.equal(resolveIconPackPref(42, { version: 1, packs: {} }), "line");
   assert.equal(resolveIconPackPref("clay", { version: 1, packs: {} }), "clay");
   assert.deepEqual(parseInstalledIndex("not json"), { version: 1, packs: {} });
   assert.deepEqual(parseInstalledIndex(null), { version: 1, packs: {} });

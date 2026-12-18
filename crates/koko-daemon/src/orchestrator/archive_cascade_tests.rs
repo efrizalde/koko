@@ -117,7 +117,7 @@ async fn pinned_snoozed_running_waiting_and_other_project_children_stay_active()
     // other-project copy should exist.
     fixture.store.thread_delete(other_project_original).unwrap();
     let queued = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
-    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later") }).unwrap();
+    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later"), paused: false }).unwrap();
 
     let waiting_limit = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
     let wait = serde_json::json!({

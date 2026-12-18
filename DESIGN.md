@@ -593,7 +593,17 @@ or hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
 carries the notice and Resume), and no extra banner repeats it. Resuming,
-sending manually, or emptying the queue clears the pause.
+sending manually, or emptying the queue clears the pause. One follow-up
+can also pause on its own, from the same revealed actions on desktop
+(a quiet Pause/Resume beside Merge, no new glyph) and the long-press
+menu on mobile: dispatch skips it, later follow-ups send in their
+relative order, and the row stays in place with one Paused label in
+place of its detail line. The summary counts it ("3 queued · 1
+paused", or "3 queued · paused" when nothing can dispatch) instead of
+looking idle, and no banner repeats it. Resuming the whole queue never
+unpauses a row paused on its own; editing, moving, or merging never
+changes a row's pause, and rows whose pause states differ do not
+merge.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -666,7 +676,13 @@ line with a way back. Escape in a comment editor closes it like Save,
 keeping the comment on the chip. On mobile the long-press menu carries
 Quote and New chat for the whole message, including a reply still
 streaming; Quote holds the same citation chip above the composer, with
-its comment editor, remove, and a tap back to the source message.
+its comment editor, remove, and a tap back to the source message. Unsent
+mobile chips and their comments persist on the device with the rest of
+the draft state and restore into the same draft after a restart, without
+stealing the keyboard on launch; sending, removing, or clearing the draft
+deletes the persisted copy. A chip whose source thread is gone keeps its
+readable face, comment, and send, with the source line naming the source
+unavailable and no jump control pretending at one.
 **Diffs.** Layout is a per-review choice: the display menu in a thread
 offers Default (naming the current default), Unified, and Side by side,
 and picking one remembers it for that thread only, on the thread itself
@@ -853,23 +869,20 @@ highlight, frost classes, readability floors), not a blur filter.
   approvals, questions, and errors always show.
 - **Icons.** Pickable icon sets in Settings › Appearance › Icons, saved
   per device and applied live. Six sets are predownloaded and work
-  offline: Anime (default), Kawaii, Kubai, Current, Line, and Clay.
+  offline: Line (default), Anime, Kawaii, Kubai, Koko Duotone, and Clay.
   Every other catalogue style (35 packs) downloads on demand from the
   collapsed More icon packs list, so unchosen styles cost no bundle
   bytes; downloads are sanitized, hash-verified against a pinned
   manifest, installed atomically under a storage quota, and deletable,
   with progress and size on the row. Every glyph is a meaning in
   `icons/meanings.ts`; one meaning owns one shape per set, and a meaning
-  a set cannot draw falls back to Anime, then Current, never blank.
-  Colour artwork rides an image quad that bypasses the caller's tint
-  (quiet tints dim it instead), because the native SVG leaf paints a
-  monochrome alpha mask; tintable packs take the tint by substitution.
-  Current keeps the
-  duotone silhouettes, a bold stroke over a soft fill of every closed
-  shape, monochrome tinted by token. Contrast-critical glyphs on filled
-  discs, inline text chips, loaders, and identity marks (provider,
-  project, space, file-type, OS and forge marks) stay Current
-  monochrome in every set. Control glyphs 14–16px, chevrons 12px, badge
+  a set cannot draw falls back to Anime, then Koko Duotone.
+  Colour artwork keeps its own colours. Single-colour packs use the
+  native SVG mask to smooth thin strokes at the target size.
+  Koko Duotone combines a bold stroke with a soft fill. Contrast-critical
+  glyphs on filled discs, inline text chips, loaders, and identity marks
+  (provider, project, space, file-type, OS and forge marks) stay monochrome
+  in every set. Control glyphs 14–16px, chevrons 12px, badge
   glyphs 12px at 80% opacity. Provider marks keep their brand colours;
   the twin-K logo keeps its own. No single icon looks the
   same: one action owns one glyph shape and one distinct transform-only
@@ -989,10 +1002,10 @@ anatomy where stock controls would break the language.
   change in the same frame and are never the only feedback.
 - **Icons.** One meaning name space, icon packs picked in
   Settings › Appearance. Six sets are predownloaded and work offline:
-  Anime (the default, cel colour with ink outlines), Kawaii (pastel
-  with tiny faces), Kubai (layered blue), Current (SF Symbols on iOS,
+  Line (the default), Anime (cel colour with ink outlines), Kawaii
+  (pastel with tiny faces), Kubai (layered blue), Native (SF Symbols on iOS,
   Material Symbols on Android, filled semibold silhouettes in
-  monochrome token tints), Line (precise outline), and Clay (soft
+  monochrome token tints), and Clay (soft
   faux-3D). Their artwork ships in the app (`ui/iconArtwork/`, one
   module per set, loaded only when chosen). Every other style from the
   same catalogues is a downloadable pack, so unchosen styles cost no
@@ -1006,11 +1019,11 @@ anatomy where stock controls would break the language.
   sets ship offline, a downloaded pack's size rides in its subtitle, and
   the checkmark and delete control own the row's right edge alone, so
   text and controls never compete or overlap. A meaning a set cannot
-  draw falls back to Anime, then to Current, never to a blank, and an
-  unreadable stored choice falls back to Anime. Multicolour artwork is not
+  draw falls back to Anime, then to Native, and an
+  unreadable stored choice falls back to Line. Multicolour artwork is not
   recoloured by the caller's tint: muted and secondary tints dim it so
   selected and primary glyphs still lead; outline sets follow the tint
-  like Current. Status meaning rides on contour (error octagon, warning triangle,
+  like Native. Status meaning rides on contour (error octagon, warning triangle,
   pending dashed circle, denied ban sign), never colour alone.
   Contrast-critical glyphs (inverse or white on a filled disc, swipe
   action, or camera chrome) and identity marks (the twin-K brand,
@@ -1078,12 +1091,9 @@ the same values on both platforms.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
-commit button is a solid fill where desktop uses a tint; icon sets
-share the Anime/Kawaii/Kubai/Current meanings on both platforms
-(Anime by default), with Current drawn as desktop duotone
-silhouettes and mobile SF/Material symbols, and mobile adding
-predownloaded Line and Clay plus downloadable packs where desktop
-bundles its four sets; mobile type is the platform
+commit button is a solid fill where desktop uses a tint. Both platforms
+default to Line and keep the saved `current` ID for Koko Duotone on
+desktop and Native on mobile. Mobile type is the platform
 reading scale where desktop is a dense 14px UI scale; desktop glass
 has no mobile equivalent beyond iOS chrome blur. The shared DNA is the
 carbon/bone neutrals, the ease curves (`cubic-bezier(0.23, 1, 0.32, 1)`

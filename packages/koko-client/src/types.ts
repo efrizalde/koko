@@ -4745,6 +4745,8 @@ export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
 export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
+/** The daemon pauses one queued follow-up on its own (`queue.set_paused`, `QueuedMessage.paused`). */
+export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -5589,6 +5591,8 @@ export interface FileEntry {
   path: string;
   kind: FileEntryKind;
   size?: number | null;
+  /** When the entry last changed, on the machine that owns the files. Absent from older daemons. */
+  modified_at?: string | null;
 }
 
 export interface FilesListParams {
@@ -5918,6 +5922,8 @@ export interface QueuedMessage {
   id: MessageId;
   thread_id: ThreadId;
   message: UserMessage;
+  /** Paused by the person: dispatch skips it, later follow-ups still send. Absent means not paused. */
+  paused?: boolean;
   /** Held because its model cannot see images; attached by the client from `queue.list`'s `blocked`, never stored. */
   blocked_reason?: string;
 }
@@ -7206,6 +7212,8 @@ export interface Methods {
   "queue.edit_unlock": [QueueEditReceipt, { released: boolean }];
   /** Resume a paused queue, acknowledging the settled turn that paused it; a stale turn id changes nothing. */
   "queue.resume": [{ thread_id: ThreadId; turn_id: TurnId }, Record<string, never>];
+  /** Pause or resume one queued follow-up; idempotent, and a row already sending refuses. */
+  "queue.set_paused": [{ thread_id: ThreadId; id: MessageId; paused: boolean }, Record<string, never>];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
@@ -7881,7 +7889,8 @@ export interface ProviderCommand { name: string; description: string; aliases?: 
 
 export interface ProviderUsage {
   context?: { used_tokens: number; window_tokens: number };
-  limits?: { name: string; used_percent: number; window_minutes: number | null; resets_at: number | null }[];
+  /** `resets_text`: the harness's own words for a reset it could not read as a time, such as "Dec 19, 3:10am (Asia/Jakarta)". Absent whenever `resets_at` is known. */
+  limits?: { name: string; used_percent: number; window_minutes: number | null; resets_at: number | null; resets_text?: string | null }[];
   /** The prompt cache the latest turn's last request left. Absent when the harness reports nothing to estimate from. */
   prompt_cache?: PromptCache;
 }
