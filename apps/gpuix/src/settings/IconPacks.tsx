@@ -9,7 +9,7 @@ import { useEffect, useState } from 'react'
 import { Label, useTheme } from '../ui.tsx'
 import { glyph, Icon } from '../icons.tsx'
 import {
-  DEFAULT_ICON_SET, ICON_SETS, refreshIconAppearance, setIconSet, svgDataUri, useIconSet,
+  DEFAULT_ICON_SET, ICON_SETS, refreshIconAppearance, setIconSet, resolvePackSvg, useIconSet,
 } from '../icons/iconSets.ts'
 import {
   DOWNLOADABLE_PACKS, ICON_PACK_QUOTA_BYTES, formatPackSize, installedBytes,
@@ -40,9 +40,11 @@ function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
       <Icon source={glyph('home-01')} set="current" size={18} color={t.textSecondary} />
     </div>
   }
+  const preview = resolvePackSvg(svg, pack, t.text)
   return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, pointerEvents: 'none' }}>
-    <img src={svgDataUri(svg, pack.tintable, t.text)} alt="" objectFit="contain"
-      style={{ width: 20, height: 20, pointerEvents: 'none' }} />
+    {preview.kind === 'svg'
+      ? <Icon source={preview.source} size={20} color={t.text} />
+      : <img src={preview.src} alt="" objectFit="contain" style={{ width: 20, height: 20, opacity: preview.opacity, pointerEvents: 'none' }} />}
   </div>
 }
 

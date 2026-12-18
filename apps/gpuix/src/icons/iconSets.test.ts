@@ -2,12 +2,12 @@ import { expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  getInstalledIndex, parseInstalledIndex, registerDownloadedArtwork, registerInstalledIndex,
+  getInstalledIndex, iconPack, parseInstalledIndex, registerDownloadedArtwork, registerInstalledIndex,
 } from './iconPacks.ts'
 import { currentArtwork } from './current.ts'
 import {
   currentSvgFor, identityToken, iconToken, parseIconSet,
-  parseIconToken, resolveGlyph, tintOpacity,
+  parseIconToken, resolveGlyph, resolvePackSvg, tintOpacity,
 } from './iconSets.ts'
 import { iconMeanings, type MeaningId } from './meanings.ts'
 
@@ -124,12 +124,16 @@ test('rail and preview tints never switch the artwork to Current', () => {
         const sources = new Set<string>()
         for (const set of ['anime', 'kawaii', 'kubai', 'line', 'clay']) {
           const resolved = resolveGlyph(token, set, variant, color)
-          if (resolved.kind !== 'sprite') throw new Error(`${set} ${id} unexpectedly fell back to Current`)
-          sources.add(resolved.src)
           if (set === 'line') {
-            const svg = Buffer.from(resolved.src.split(',')[1]!, 'base64').toString()
-            expect(svg).toContain(color)
-            expect(svg).not.toContain('currentColor')
+            expect(resolved.kind).toBe('svg')
+            if (resolved.kind === 'svg') {
+              expect(resolved.source).toContain('currentColor')
+              expect(resolved.source).not.toBe(currentArtwork[id])
+              sources.add(resolved.source)
+            }
+          } else {
+            expect(resolved.kind).toBe('sprite')
+            if (resolved.kind === 'sprite') sources.add(resolved.src)
           }
         }
         expect(sources.size).toBe(iconMeanings[id].kubai === null ? 4 : 5)
@@ -158,5 +162,21 @@ test('a downloaded set needs both its index entry and verified artwork', () => {
   } finally {
     registerDownloadedArtwork('hugeicons', null)
     registerInstalledIndex(previous)
+  }
+})
+
+test('thin strokes use a stable native mask while multicolour fills stay intact', () => {
+  const stroke = '<svg viewBox="0 0 24 24"><path stroke="currentColor" stroke-width="1.3" stroke-opacity="0.5" d="M2 2L18 18"/></svg>'
+  for (const id of ['sketch', 'line', 'hugeicons', 'kubai-line', 'duo']) {
+    for (const color of ['#111111', 'rgba(255, 255, 255, 0.62)']) {
+      expect(resolvePackSvg(stroke, iconPack(id)!, color)).toEqual({ kind: 'svg', source: stroke })
+    }
+  }
+  const mixed = '<svg viewBox="0 0 24 24" fill="currentColor"><path fill="#FFFFFF" d="M2 2L18 18"/></svg>'
+  for (const id of ['pixel', 'clay']) {
+    const result = resolvePackSvg(mixed, iconPack(id)!, '#123456')
+    if (result.kind !== 'sprite') throw new Error(`${id} lost its fixed fills`)
+    const svg = Buffer.from(result.src.split(',')[1]!, 'base64').toString()
+    expect(svg).toBe(id === 'pixel' ? mixed.replace('currentColor', '#123456') : mixed)
   }
 })
