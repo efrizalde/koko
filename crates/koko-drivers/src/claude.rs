@@ -1656,6 +1656,7 @@ mod child_message_tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            model_generation: Default::default(),
             delete_scope: crate::catastrophic::DeleteScope {
                 cwd: "/home/ana/code/app".into(),
                 home: Some("/home/ana".into()),
