@@ -3,131 +3,11 @@
     "version": "0.3.1",
     "channel": "Stable",
     "date": "2026-12-18",
-    "summary": "Pickable animated icon sets with downloadable packs on desktop and mobile, smoother composer and transcript, safety and reliability fixes, and 31 frozen updates.",
+    "summary": "Pickable animated icon sets with downloadable packs on desktop and mobile, smoother composer and transcript, safety and reliability fixes, and 31 frozen updates.\n\n- [[desktop] fix(tools): render Koko tool results](https://github.com/efrizalde/koko/pull/1061)\n\n- [[desktop] Smooth composer, menu and dialog dismissal](https://github.com/efrizalde/koko/pull/1078)\n\n- [[desktop] fix(transcript): reduce flicker when scrolling long chats](https://github.com/efrizalde/koko/pull/1079)\n\n- [[docs] docs(security): record the credential lending policy](https://github.com/efrizalde/koko/pull/1086)\n\n- [[mobile] feat(icons): pickable Anime, Kawaii, Kubai and Current icon sets](https://github.com/efrizalde/koko/pull/1087)\n\n- [[client] fix(machines): carry the relay member token on the identity check](https://github.com/efrizalde/koko/pull/1088)\n\n- [[desktop] fix(composer): hold every pasted key, not just the first](https://github.com/efrizalde/koko/pull/1089)\n\n- [[drivers] feat(claude): show safeguard model switches and restore the selected model](https://github.com/efrizalde/koko/pull/1090)\n\n- [[desktop] feat(icons): pickable Anime, Kawaii, Kubai and Current icon sets](https://github.com/efrizalde/koko/pull/1091)\n\n- [[mobile] fix(draft): late defaults fill only unchosen new-chat fields](https://github.com/efrizalde/koko/pull/1092)\n\n- [[desktop] fix(composer): a modified Tab must not accept a completion item](https://github.com/efrizalde/koko/pull/1093)\n\n- [[client] fix(terminal): strip charset-designation escapes whole from cleaned text](https://github.com/efrizalde/koko/pull/1094)\n\n- [[desktop] feat(permissions): allow canceling pending mid-turn permission changes](https://github.com/efrizalde/koko/pull/1095)\n\n- [[mobile] fix(lists): keep vertical scrolling from opening swipe actions on Android](https://github.com/efrizalde/koko/pull/1096)\n\n- [[client] fix(git): commit an overlapping status refresh when the newer one fails](https://github.com/efrizalde/koko/pull/1097)\n\n- [[desktop] fix(composer): refuse an empty image at attach time](https://github.com/efrizalde/koko/pull/1098)\n\n- [[drivers] fix(usage): never run the usage probe while a login is due for refresh](https://github.com/efrizalde/koko/pull/1099)\n\n- [[mobile] feat(icons): downloadable icon packs with six predownloaded sets](https://github.com/efrizalde/koko/pull/1100)\n\n- [[desktop] feat(icons): downloadable icon packs with six predownloaded sets](https://github.com/efrizalde/koko/pull/1101)\n\n- [[drivers] fix(usage): never start Claude Code /usage while its login is due for refresh](https://github.com/efrizalde/koko/pull/1103)\n\n- [[daemon] fix(settings): set aside an unreadable agent account record instead of refusing the whole file](https://github.com/efrizalde/koko/pull/1104)\n\n- [[daemon] fix(sessions): recover a thread whose history holds an image the provider can't read](https://github.com/efrizalde/koko/pull/1105)\n\n- [[daemon] feat(mcp-gateway): run browser servers once per thread so chats never share a browser](https://github.com/efrizalde/koko/pull/1106)\n\n- [[daemon] fix(checkpoints): start a turn without its baseline when the snapshot runs past its budget](https://github.com/efrizalde/koko/pull/1107)\n\n- [[daemon] feat(computer): ignore answers to a computer use consent card for its first 750 ms](https://github.com/efrizalde/koko/pull/1108)\n\n- [[daemon] feat(safety): confirm catastrophic recursive deletes even in Full access](https://github.com/efrizalde/koko/pull/1109)\n\n- [[release] feat(release): gate publishing on branch, tag and environment protections](https://github.com/efrizalde/koko/pull/1110)\n\n- [[desktop] fix(transcript): use the copy glyph on code blocks](https://github.com/efrizalde/koko/pull/1112)\n\n- [[desktop] fix(chat): prevent message action overlap and reuse the Codex writer](https://github.com/efrizalde/koko/pull/1113)\n\n- [[release] feat(release): add Developer ID signing and notarization scripts](https://github.com/efrizalde/koko/pull/1120)",
     "links": [
-      {
-        "label": "[desktop] fix(tools): render Koko tool results",
-        "url": "https://github.com/efrizalde/koko/pull/1061"
-      },
-      {
-        "label": "[desktop] Smooth composer, menu and dialog dismissal",
-        "url": "https://github.com/efrizalde/koko/pull/1078"
-      },
-      {
-        "label": "[desktop] fix(transcript): reduce flicker when scrolling long chats",
-        "url": "https://github.com/efrizalde/koko/pull/1079"
-      },
-      {
-        "label": "[docs] docs(security): record the credential lending policy",
-        "url": "https://github.com/efrizalde/koko/pull/1086"
-      },
-      {
-        "label": "[mobile] feat(icons): pickable Anime, Kawaii, Kubai and Current icon sets",
-        "url": "https://github.com/efrizalde/koko/pull/1087"
-      },
-      {
-        "label": "[client] fix(machines): carry the relay member token on the identity check",
-        "url": "https://github.com/efrizalde/koko/pull/1088"
-      },
-      {
-        "label": "[desktop] fix(composer): hold every pasted key, not just the first",
-        "url": "https://github.com/efrizalde/koko/pull/1089"
-      },
-      {
-        "label": "[drivers] feat(claude): show safeguard model switches and restore the selected model",
-        "url": "https://github.com/efrizalde/koko/pull/1090"
-      },
-      {
-        "label": "[desktop] feat(icons): pickable Anime, Kawaii, Kubai and Current icon sets",
-        "url": "https://github.com/efrizalde/koko/pull/1091"
-      },
-      {
-        "label": "[mobile] fix(draft): late defaults fill only unchosen new-chat fields",
-        "url": "https://github.com/efrizalde/koko/pull/1092"
-      },
-      {
-        "label": "[desktop] fix(composer): a modified Tab must not accept a completion item",
-        "url": "https://github.com/efrizalde/koko/pull/1093"
-      },
-      {
-        "label": "[client] fix(terminal): strip charset-designation escapes whole from cleaned text",
-        "url": "https://github.com/efrizalde/koko/pull/1094"
-      },
-      {
-        "label": "[desktop] feat(permissions): allow canceling pending mid-turn permission changes",
-        "url": "https://github.com/efrizalde/koko/pull/1095"
-      },
-      {
-        "label": "[mobile] fix(lists): keep vertical scrolling from opening swipe actions on Android",
-        "url": "https://github.com/efrizalde/koko/pull/1096"
-      },
-      {
-        "label": "[client] fix(git): commit an overlapping status refresh when the newer one fails",
-        "url": "https://github.com/efrizalde/koko/pull/1097"
-      },
-      {
-        "label": "[desktop] fix(composer): refuse an empty image at attach time",
-        "url": "https://github.com/efrizalde/koko/pull/1098"
-      },
-      {
-        "label": "[drivers] fix(usage): never run the usage probe while a login is due for refresh",
-        "url": "https://github.com/efrizalde/koko/pull/1099"
-      },
-      {
-        "label": "[mobile] feat(icons): downloadable icon packs with six predownloaded sets",
-        "url": "https://github.com/efrizalde/koko/pull/1100"
-      },
-      {
-        "label": "[desktop] feat(icons): downloadable icon packs with six predownloaded sets",
-        "url": "https://github.com/efrizalde/koko/pull/1101"
-      },
       {
         "label": "Mobile: archiving from a stale list must not hide an unseen reply",
         "url": "https://github.com/efrizalde/koko/pull/1102"
-      },
-      {
-        "label": "[drivers] fix(usage): never start Claude Code /usage while its login is due for refresh",
-        "url": "https://github.com/efrizalde/koko/pull/1103"
-      },
-      {
-        "label": "[daemon] fix(settings): set aside an unreadable agent account record instead of refusing the whole file",
-        "url": "https://github.com/efrizalde/koko/pull/1104"
-      },
-      {
-        "label": "[daemon] fix(sessions): recover a thread whose history holds an image the provider can't read",
-        "url": "https://github.com/efrizalde/koko/pull/1105"
-      },
-      {
-        "label": "[daemon] feat(mcp-gateway): run browser servers once per thread so chats never share a browser",
-        "url": "https://github.com/efrizalde/koko/pull/1106"
-      },
-      {
-        "label": "[daemon] fix(checkpoints): start a turn without its baseline when the snapshot runs past its budget",
-        "url": "https://github.com/efrizalde/koko/pull/1107"
-      },
-      {
-        "label": "[daemon] feat(computer): ignore answers to a computer use consent card for its first 750 ms",
-        "url": "https://github.com/efrizalde/koko/pull/1108"
-      },
-      {
-        "label": "[daemon] feat(safety): confirm catastrophic recursive deletes even in Full access",
-        "url": "https://github.com/efrizalde/koko/pull/1109"
-      },
-      {
-        "label": "[release] feat(release): gate publishing on branch, tag and environment protections",
-        "url": "https://github.com/efrizalde/koko/pull/1110"
-      },
-      {
-        "label": "[desktop] fix(transcript): use the copy glyph on code blocks",
-        "url": "https://github.com/efrizalde/koko/pull/1112"
-      },
-      {
-        "label": "[desktop] fix(chat): prevent message action overlap and reuse the Codex writer",
-        "url": "https://github.com/efrizalde/koko/pull/1113"
-      },
-      {
-        "label": "[release] feat(release): add Developer ID signing and notarization scripts",
-        "url": "https://github.com/efrizalde/koko/pull/1120"
       }
     ]
   },
@@ -194,7 +74,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1028"
       },
       {
-        "label": "Diagram zoom: 50\u2013300% of fit, percentage resets, separate full-screen zoom",
+        "label": "Diagram zoom: 50–300% of fit, percentage resets, separate full-screen zoom",
         "url": "https://github.com/efrizalde/koko/pull/1029"
       },
       {
@@ -206,7 +86,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1031"
       },
       {
-        "label": "feat(projects): reach a project\u2019s folders from files, search, terminals and new chats",
+        "label": "feat(projects): reach a project’s folders from files, search, terminals and new chats",
         "url": "https://github.com/efrizalde/koko/pull/1032"
       },
       {
@@ -2375,7 +2255,7 @@
     "version": "0.1.3",
     "channel": "Stable",
     "date": null,
-    "summary": "The published files and release notes describe this build. Use the 0.1.2 \u2192 0.1.3 comparison to inspect the source changes.",
+    "summary": "The published files and release notes describe this build. Use the 0.1.2 → 0.1.3 comparison to inspect the source changes.",
     "links": []
   },
   {
