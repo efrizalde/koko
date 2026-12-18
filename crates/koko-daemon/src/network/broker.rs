@@ -2731,7 +2731,13 @@ mod tests {
     fn only_the_lent_accounts_limits_leave_the_lender_and_never_another_accounts() {
         let entry = |instance: Option<&str>, used: f64| ProviderLimits {
             provider: ProviderKind::ClaudeCode,
-            limits: vec![UsageLimit { name: "5-hour".into(), used_percent: used, window_minutes: Some(300), resets_at: None }],
+            limits: vec![UsageLimit {
+                name: "5-hour".into(),
+                used_percent: used,
+                window_minutes: Some(300),
+                resets_at: None,
+                resets_text: None,
+            }],
             updated_at: None,
             source: None,
             plan: None,

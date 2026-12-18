@@ -3249,6 +3249,7 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
                 used_percent,
                 window_minutes,
                 resets_at: window.get("resetsAt").and_then(Value::as_i64),
+                resets_text: None,
             })
         })
         .collect::<Vec<_>>();

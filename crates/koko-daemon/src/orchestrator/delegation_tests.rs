@@ -1680,7 +1680,7 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600), resets_text: None }],
     );
     let agent = t.agent("limited job").await;
     agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
@@ -1706,7 +1706,7 @@ async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value)
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600), resets_text: None }],
     );
     let agent = t.agent(task).await;
     agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
@@ -1793,7 +1793,7 @@ async fn a_quota_recovery_that_cannot_schedule_delivers_the_held_receipt_once() 
     // reading of the first window would keep its known reset.
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None }],
+        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None, resets_text: None }],
     );
     t.fixture.orchestrator.recover_limited_turn(child.id).await.unwrap();
     // A recovery pass spawned earlier may be the one that settles it.

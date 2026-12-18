@@ -7889,7 +7889,8 @@ export interface ProviderCommand { name: string; description: string; aliases?: 
 
 export interface ProviderUsage {
   context?: { used_tokens: number; window_tokens: number };
-  limits?: { name: string; used_percent: number; window_minutes: number | null; resets_at: number | null }[];
+  /** `resets_text`: the harness's own words for a reset it could not read as a time, such as "Dec 19, 3:10am (Asia/Jakarta)". Absent whenever `resets_at` is known. */
+  limits?: { name: string; used_percent: number; window_minutes: number | null; resets_at: number | null; resets_text?: string | null }[];
   /** The prompt cache the latest turn's last request left. Absent when the harness reports nothing to estimate from. */
   prompt_cache?: PromptCache;
 }

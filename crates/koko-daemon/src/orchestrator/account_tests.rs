@@ -23,6 +23,7 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
                 used_percent: 100.0,
                 window_minutes: Some(10080),
                 resets_at: Some(now + 60),
+                resets_text: None,
             }]),
             prompt_cache: None,
         },
@@ -137,7 +138,7 @@ async fn successful_quota_report_does_not_authorize_switch_continue() {
         EventPayload::ProviderUsageUpdated {
             usage: ProviderUsage {
                 context: None,
-                limits: Some(vec![UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: None }]),
+                limits: Some(vec![UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: None, resets_text: None }]),
                 prompt_cache: None,
             },
         },

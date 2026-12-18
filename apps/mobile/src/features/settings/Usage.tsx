@@ -144,7 +144,7 @@ export function UsageSettings() {
             {card.limits.map((limit) => {
               const percent = usedPercent(limit);
               const pace = limitPace(limit, now);
-              const subtitle = [resetsLabel(limit.resets_at, now), pace?.label].filter(Boolean).join(" · ");
+              const subtitle = [resetsLabel(limit.resets_at, now, limit.resets_text), pace?.label].filter(Boolean).join(" · ");
               return (
                 <ListRow
                   key={limit.name + limit.window_minutes}

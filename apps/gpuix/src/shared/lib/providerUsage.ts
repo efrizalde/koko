@@ -101,6 +101,14 @@ export function resetIn(seconds: number | null | undefined, now: number): string
   return `Resets ${date.toLocaleString(undefined, options)}`
 }
 
+/**
+ * A limit's reset line: `resetIn` when the agent gave a time, otherwise its own
+ * words ("Resets Dec 19, 3:10am (Asia/Jakarta)") when Koko could not read them.
+ */
+export function resetLabel(limit: Pick<Limit, "resets_at" | "resets_text">, now: number): string | null {
+  return resetIn(limit.resets_at, now) ?? (limit.resets_text?.trim() ? `Resets ${limit.resets_text.trim()}` : null)
+}
+
 /** Age of a provider's values: "just now", "4 min ago", "3 h ago". */
 export function updatedAgo(updatedAt: string | undefined, now: number): string | null {
   if (!updatedAt) return null

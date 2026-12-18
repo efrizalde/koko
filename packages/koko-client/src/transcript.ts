@@ -2068,12 +2068,25 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
 type Limit = NonNullable<ProviderUsage["limits"]>[number]
 const sameLimit = (old: Limit, next: Limit) => old.window_minutes != null && next.window_minutes != null ? old.window_minutes === next.window_minutes : old.name === next.name
 
+/**
+ * The daemon's `UsageLimit::take_reset_from`: a reported time wins, reported text
+ * replaces a time that passed but not one still ahead, and silence keeps what was known.
+ */
+function mergedReset(old: Limit | undefined, next: Limit, now = Date.now()): Pick<Limit, "resets_at" | "resets_text"> {
+  // Text rides along only when there is some, as it does on the wire.
+  const reset = (resets_at: number | null, resets_text?: string | null) => (resets_text ? { resets_at, resets_text } : { resets_at })
+  if (next.resets_at != null) return reset(next.resets_at)
+  if (next.resets_text) return old?.resets_at != null && old.resets_at * 1000 > now ? reset(old.resets_at) : reset(null, next.resets_text)
+  return reset(old?.resets_at ?? null, old?.resets_text)
+}
+
 function mergeProviderUsage(previous: ProviderUsage | undefined, next: ProviderUsage): ProviderUsage {
   const limits = [...(previous?.limits ?? [])]
-  for (const limit of next.limits ?? []) {
+  for (const reported of next.limits ?? []) {
+    const { resets_text: _, ...limit } = reported
     const index = limits.findIndex((old) => sameLimit(old, limit))
     const old = index >= 0 ? limits[index] : undefined
-    const merged = { ...limit, window_minutes: limit.window_minutes ?? old?.window_minutes ?? null, resets_at: limit.resets_at ?? old?.resets_at ?? null }
+    const merged = { ...limit, window_minutes: limit.window_minutes ?? old?.window_minutes ?? null, ...mergedReset(old, reported) }
     if (index >= 0) limits[index] = merged
     else limits.push(merged)
   }
