@@ -19,12 +19,13 @@ import {
   limitUsed,
   limitsStale,
   resetIn,
-  staleCaption,
+  resetSinceReading,
   staleFix,
+  staleReason,
   updatedAgo,
 } from '@/lib/providerUsage'
 import { useLimitFillMode } from '../usage/fillMode.ts'
-import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import type { ProviderKind, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import type { Theme } from '../theme.ts'
@@ -176,8 +177,7 @@ function TasksReviewDot() {
 
 // ---- plan usage rings ----
 
-/** The card is `w-80` with 16px padding. */
-const CARD_INNER = 320 - 32
+type Limit = ProviderLimits['limits'][number]
 
 const R = 10.25
 
@@ -298,7 +298,7 @@ function UsageRing({
           sideOffset={8}
           onMouseEnter={onCardEnter}
           onMouseLeave={onCardLeave}
-          style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: 320, padding: 16, gap: 12 }}
+          style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: 300, padding: 14, gap: 14 }}
         >
           <UsageCard rail={rail} view={view} />
         </PopupLayer>
@@ -315,10 +315,24 @@ function DefaultDot({ color }: { color?: string }) {
 /** A clickable row of the usage card: padded and pulled back by the same amount, so the text does not move and a held row has a body to darken. */
 const cardRow = { cursor: 'pointer', borderRadius: 6, paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2, marginLeft: -6, marginRight: -6, marginTop: -2, marginBottom: -2 } as const
 
-/** An agent's accounts and its default account's limits (`AccountsUsageCard`). Opening re-reads them. */
+const TABULAR = { fontVariantNumeric: 'tabular-nums' } as never
+
+/** Cells in a limit's meter: a segmented bar reads as an allowance being spent rather than a progress bar. */
+const SEGMENTS = 20
+
+/** When a limit refills, short enough to sit beside its name: "2h 14m", "Fri 3:00 PM", "Dec 24", "now". */
+function refillsAt(limit: Limit, now: number): string | null {
+  // A window that reset after its reading says so in place of its meter; the reset time would only repeat it.
+  if (resetSinceReading(limit, now)) return null
+  const text = resetIn(limit.resets_at, now)
+  if (!text) return null
+  return text.startsWith('Resets in ') ? text.slice('Resets in '.length) : text.startsWith('Resets ') ? text.slice('Resets '.length) : text
+}
+
+/** An agent's accounts and its default account's limits (`AccountsUsageCard`). Opening re-reads them.
+ *  Each limit says one thing big, how much is left, with when it refills beside its name; the header says how fresh that is. */
 function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
   const t = useTheme()
-  const fillMode = useLimitFillMode()
   const { entry, kind, account } = rail
   const refreshing = useNav((s) => s.limitsRefreshing.includes(kind))
   const now = Date.now()
@@ -327,7 +341,8 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
   }, [kind])
   useCardRefresh(kind, view)
   const name = PROVIDER_NAMES[kind] ?? kind
-  const caption = staleCaption(entry, now)
+  // The header carries the age; a stale card adds only why, below the limits.
+  const reason = refreshing ? null : staleReason(entry, now)
   // A sign-in that lapsed is fixed on the machine the limits were read from.
   const away = rail.machineId !== view.primaryId ? view.machines.find((m) => m.machineId === rail.machineId) : undefined
   const fix = refreshing ? undefined : staleFix(entry)
@@ -335,84 +350,109 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
     ? { testId: 'usage-card-sign-in', label: `Sign in on ${away.name}`, onClick: () => signInOn(account, { machineId: away.machineId, name: away.name }) }
     : fix ? resolveAction(fix, {}, 'usage-card-sign-in') : null
   const ago = updatedAgo(entry.updated_at, now)
-  const read = ago && away ? `${ago} on ${away.name}` : ago
-  const freshness = refreshing ? 'Updating…' : read ? (limitsStale(entry, now) ? `Last updated ${read}` : `Updated ${read}`) : ''
+  const stale = limitsStale(entry, now)
+  const freshness = refreshing ? 'Updating…' : ago ? (away ? `${ago} · ${away.name}` : ago) : null
   const small = muted(t, 1)
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <ProviderMark kind={kind} size={14} />
-        <Label color={t.text} size={14} weight={500} truncate style={{ flexGrow: 1 }}>
+        <Label color={t.text} size={14} weight={600} truncate style={{ flexShrink: 1, minWidth: 0 }}>
           {name}
         </Label>
-        <div testId="usage-card-details" onClick={() => { setNav({ usageTab: 'limits' }); goPage('usage') }} style={{ ...cardRow, ...pressRow(t, t.buttonSecondaryHover) }}>
-          <Label color={small}>Usage details</Label>
+        {freshness && (
+          // A live dot: green while the values are current, amber once they may be out of date.
+          <div testId="usage-card-freshness" aria-label={refreshing ? freshness : stale ? `Last updated ${freshness}` : `Updated ${freshness}`} style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0 }}>
+            <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: refreshing ? ink(t, 0.45) : stale ? t.warning : t.green }} />
+            <Label color={small} size={12} truncate>{freshness}</Label>
+          </div>
+        )}
+        <div style={{ flexGrow: 1 }} />
+        <div testId="usage-card-details" role="button" aria-label="Usage details" onClick={() => { setNav({ usageTab: 'limits' }); goPage('usage') }} style={{ ...cardRow, display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, ...pressRow(t, t.buttonSecondaryHover) }}>
+          <Label color={small} size={12}>Details</Label>
+          <Icon source={N.chevronRight} size={12} color={small} />
         </div>
       </div>
       <CardAccounts kind={kind} />
-      {entry.limits.map((limit) => {
-        const used = limitUsed(limit, now)
-        const fill = limitFillPercent(used, fillMode)
-        const pace = limitPace(limit, now)
-        const reset = resetIn(limit.resets_at, now)
-        const tone = limitTone(used)
-        return (
-          <div key={`${limit.window_minutes ?? ''}-${limit.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
-              <Label color={t.text} truncate>
-                {limitLabel(limit)}
-              </Label>
-              <Label color={small}>{limitUsageLabel(limit, now)}</Label>
-            </div>
-            {fill !== null && (
-              // `LimitMeter`: a 4px track filled by the chosen direction, and a tick where even spending would leave it.
-              <div role="meter" aria-label={limitLabel(limit)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
-                <div style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1), display: 'flex' }}>
-                  <div
-                    style={{
-                      width: `${fill}%`,
-                      height: 4,
-                      borderRadius: 2,
-                      backgroundColor: tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.65),
-                    }}
-                  />
-                </div>
-                {pace && <div style={{ position: 'absolute', top: 0, bottom: 0, left: (CARD_INNER * limitPaceTickPercent(pace.evenLeft, fillMode)) / 100, width: 1.5, marginLeft: -0.75, borderRadius: 1, backgroundColor: ink(t, 0.45) }} />}
-              </div>
-            )}
-            {reset !== null && (
-              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
-                <Label color={small} size={13} truncate>
-                  {reset}
-                </Label>
-                {pace && (
-                  <Label color={pace.short ? t.warning : small} size={13}>
-                    {pace.label}
-                  </Label>
-                )}
-              </div>
-            )}
-          </div>
-        )
-      })}
-      <Label color={small} size={13}>
-        {!refreshing && caption ? caption : freshness}
-      </Label>
+      {entry.limits.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {entry.limits.map((limit) => <LimitRow key={`${limit.window_minutes ?? ''}-${limit.name}`} limit={limit} now={now} />)}
+        </div>
+      )}
+      {reason && <Label color={small} size={12} lineHeight={17}>{reason}</Label>}
       {signIn && (
         <div testId={signIn.testId} onClick={signIn.onClick} style={{ ...cardRow, alignSelf: 'flex-start', ...pressRow(t, t.buttonSecondaryHover) }}>
           <Label color={t.text} size={13} weight={500}>{signIn.label}</Label>
         </div>
       )}
-      <div style={{ height: 1, marginLeft: -4, marginRight: -4, backgroundColor: ink(t, 0.07) }} />
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: -4, marginBottom: -4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 10, marginTop: -2, borderTopWidth: 1, borderColor: ink(t, 0.07) }}>
         <div testId="usage-card-accounts" onClick={() => openSettingsTab('accounts')} style={{ ...cardRow, ...pressRow(t, t.buttonSecondaryHover) }}>
-          <Label color={small}>Manage accounts…</Label>
+          <Label color={small} size={13}>Manage accounts…</Label>
         </div>
         <div testId="usage-card-add" onClick={() => showDialog({ kind: 'account', provider: kind })} style={{ ...cardRow, display: 'flex', alignItems: 'center', gap: 4, ...pressRow(t, t.buttonSecondaryHover) }}>
           <Icon source={N.plus} size={12} color={small} />
-          <Label color={small}>Add account</Label>
+          <Label color={small} size={13}>Add account</Label>
         </div>
       </div>
     </>
+  )
+}
+
+/** One limit on one left edge: its name and refill time, then what is left beside a segmented meter, and the pace only when there is one. */
+function LimitRow({ limit, now }: { limit: Limit; now: number }) {
+  const t = useTheme()
+  const fillMode = useLimitFillMode()
+  const used = limitUsed(limit, now)
+  const fill = limitFillPercent(used, fillMode)
+  const pace = used === null ? null : limitPace(limit, now)
+  const refill = refillsAt(limit, now)
+  const tone = limitTone(used)
+  const small = muted(t, 1)
+  const label = limitLabel(limit)
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <Label color={small} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
+        {refill && (
+          <div aria-label={resetIn(limit.resets_at, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <Icon source={N.refresh} size={11} color={small} />
+            <Label color={small} size={12} lineHeight={16} style={TABULAR}>{refill}</Label>
+          </div>
+        )}
+      </div>
+      {used === null ? (
+        <Label color={small} size={13} lineHeight={22}>{limitUsageLabel(limit, now)}</Label>
+      ) : (
+        // The figure keeps one width so every meter in the card starts at the same x.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, width: 76, flexShrink: 0 }}>
+            <Label color={tone === 'normal' ? t.text : toneColor(t, tone)} size={17} lineHeight={22} weight={600} style={TABULAR}>{`${Math.round(100 - used)}%`}</Label>
+            <Label color={small} size={12} lineHeight={22}>left</Label>
+          </div>
+          {fill !== null && (
+            <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+              <Segments fill={fill} color={tone === 'normal' ? ink(t, 0.7) : toneColor(t, tone)} pace={pace ? limitPaceTickPercent(pace.evenLeft, fillMode) : null} label={label} valueText={limitUsageScreenReaderText(limit, now)} />
+            </div>
+          )}
+        </div>
+      )}
+      {/* A spent limit already reads "0% left" in red; "Limit reached" would only repeat it. */}
+      {pace && used !== null && used < 100 && <Label color={pace.short ? t.warning : small} size={12} lineHeight={16}>{pace.label}</Label>}
+    </div>
+  )
+}
+
+/** The meter: `SEGMENTS` cells lit by the reader's fill direction, and a tick where even spending would leave it. */
+function Segments({ fill, color, pace, label, valueText }: { fill: number; color: string; pace: number | null; label: string; valueText: string }) {
+  const t = useTheme()
+  // Any spend lights a cell; only a full bar lights them all.
+  const lit = fill <= 0 ? 0 : fill >= 100 ? SEGMENTS : Math.min(SEGMENTS - 1, Math.max(1, Math.round((fill / 100) * SEGMENTS)))
+  return (
+    <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={valueText} style={{ position: 'relative', display: 'flex', gap: 2, height: 6 }}>
+      {Array.from({ length: SEGMENTS }, (_, i) => (
+        <div key={i} style={{ flexGrow: 1, flexBasis: 0, height: 6, borderRadius: 1.5, backgroundColor: i < lit ? color : ink(t, 0.1) }} />
+      ))}
+      {pace !== null && <div style={{ position: 'absolute', left: 0, top: -3, height: 12, width: `${pace}%`, borderRightWidth: 1.5, borderColor: ink(t, 0.55), pointerEvents: 'none' }} />}
+    </div>
   )
 }
