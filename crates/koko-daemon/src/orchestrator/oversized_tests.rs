@@ -5,6 +5,11 @@
 
 /// A thread whose last turn carried images and was refused for its size.
 fn oversized_thread(fixture: &Fixture) -> Thread {
+    refused_thread(fixture, "API Error: 413 {\"error\":{\"type\":\"request_too_large\",\"message\":\"Request too large\"}}")
+}
+
+/// A thread whose last turn carried images and failed with `error`.
+fn refused_thread(fixture: &Fixture, error: &str) -> Thread {
     let thread = fixture.thread(ThreadStatus::Failed);
     let turn = Uuid::now_v7();
     let message = UserMessage {
@@ -25,10 +30,7 @@ fn oversized_thread(fixture: &Fixture) -> Thread {
         .emit(
             thread.id,
             Some(turn),
-            EventPayload::TurnFailed {
-                error: "API Error: 413 {\"error\":{\"type\":\"request_too_large\",\"message\":\"Request too large\"}}".into(),
-                problem: None,
-            },
+            EventPayload::TurnFailed { error: error.into(), problem: None },
         )
         .unwrap();
     thread
@@ -83,6 +85,35 @@ async fn a_follow_up_after_a_size_refusal_continues_fresh_without_the_images() {
         "the thread says why a new session continues it"
     );
     assert_eq!(fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().as_deref(), Some(""), "the handoff is delivered once");
+}
+
+#[tokio::test]
+async fn a_follow_up_after_an_unreadable_image_continues_fresh_without_the_images() {
+    let (fixture, launches) = scripted_claude(None, false);
+    let thread = refused_thread(&fixture, "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\"}}");
+
+    fixture.orchestrator.send(thread.id, UserMessage::text("Ignore the pictures and just fix the header")).await.unwrap();
+    assert_eq!(settled(&fixture, &thread).await.status, ThreadStatus::Idle);
+    assert_eq!(launches.lock().unwrap()[0].config.resume_session_id, None, "the session holding the bad image is not resumed");
+    let sent = last_launch_messages(&launches);
+    assert_eq!(sent.len(), 1);
+    let text = sent[0].plain_text();
+    assert!(text.contains("Compare these screenshots and fix the layout"), "the original request rides the handoff: {text}");
+    assert!(!sent[0].parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Media { .. })), "no old image is resent");
+    assert!(!text.contains(".png"), "nor named as a file the agent could read back: {text}");
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.payload,
+            EventPayload::SessionTransitioned { native_resume: false, text, .. } if text.contains("couldn't read an image") && text.contains("still shown here")
+        )),
+        "the thread says what was left out and why"
+    );
+    let first = events.iter().find_map(|event| match &event.payload {
+        EventPayload::TurnStarted { message, .. } => Some(message),
+        _ => None,
+    });
+    assert!(first.unwrap().parts.iter().any(|part| matches!(part, ContentPart::Image { .. })), "the original message keeps its images");
 }
 
 #[tokio::test]
