@@ -22,6 +22,8 @@ export const N = {
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph('edit-03'),
   clock: glyph('clock-01'),
+  /** Thread events: an activity pulse, not another clock circle. */
+  events: glyph('activity-01'),
   folder: glyph('folder-01',2),
   folderOpen: glyph('folder-open',2),
   /** Add project: a folder with a plus. */
