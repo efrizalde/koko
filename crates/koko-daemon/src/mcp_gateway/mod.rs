@@ -98,6 +98,11 @@ struct GatewayFile {
 
 struct Running {
     fingerprint: String,
+    /// When this process was registered, so a thread's release stops only the processes that
+    /// session could have used, never one a newer session of the thread has just started.
+    started_at: Instant,
+    /// When a thread last started or called through it: an idle per-thread process is stopped.
+    last_used: std::sync::Mutex<Instant>,
     /// The configured transport alone, so a restart on resolved values alone can say so.
     template: String,
     connection: Connection,
@@ -113,6 +118,14 @@ struct Running {
 impl Running {
     fn tools(&self) -> Vec<ServerTool> {
         self.tools.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn touch(&self) {
+        *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed()
     }
 }
 
@@ -222,7 +235,7 @@ impl McpGateway {
         }
         status.missing_secrets = self.missing_secrets(server);
         status.missing_variables = missing_variables(server);
-        McpGatewayServerView { server: redacted(server), status }
+        McpGatewayServerView { server: redacted(server), status, per_thread: server.per_thread() }
     }
 
     fn missing_secrets(&self, server: &McpGatewayServer) -> Vec<String> {
@@ -374,7 +387,11 @@ impl McpGateway {
             // A manual check is the escape hatch from a cooldown: it always attempts a start.
             self.clear_backoff(name);
             self.stop(name).await;
-            let _ = self.ensure(&server, CHECK_TIMEOUT).await;
+            let _ = self.ensure(&server, None, CHECK_TIMEOUT).await;
+            // A per-thread server is started only to see that it works: no thread uses this process.
+            if server.per_thread() {
+                self.stop_slot(name).await;
+            }
         }
         Ok(self.server_view(&config, &server))
     }
@@ -424,9 +441,10 @@ impl McpGateway {
             return Vec::new();
         }
         let started = futures::future::join_all(servers.iter().map(|server| async move {
-            match self.ensure(server, SESSION_START_TIMEOUT).await {
+            let thread_id = server.per_thread().then_some(thread.id);
+            match self.ensure(server, thread_id, SESSION_START_TIMEOUT).await {
                 Ok(running) => Some(running),
-                Err(_) => self.ensure(server, SESSION_START_TIMEOUT).await.ok(),
+                Err(_) => self.ensure(server, thread_id, SESSION_START_TIMEOUT).await.ok(),
             }
         }))
         .await;
@@ -469,13 +487,15 @@ impl McpGateway {
             ),
         };
         let outcome = async {
-            let running = self.ensure(&server, CHECK_TIMEOUT).await?;
+            let thread_id = server.per_thread().then_some(thread.id);
+            let running = self.ensure(&server, thread_id, CHECK_TIMEOUT).await?;
             // Authorization is read again after the start (and any secret fetch inside it): a scope
             // revoked, a server removed or disabled, or a registration a stop already took away
             // while the server was starting blocks the call instead of sending it.
             let still_allowed =
                 self.servers_for(thread).iter().any(|s| s.name == server_name && self.fingerprint(s) == running.fingerprint);
-            let still_registered = self.inner.running.lock().await.get(server_name).is_some_and(|current| Arc::ptr_eq(current, &running));
+            let slot = slot_key(server_name, thread_id);
+            let still_registered = self.inner.running.lock().await.get(&slot).is_some_and(|current| Arc::ptr_eq(current, &running));
             if !still_allowed || !still_registered {
                 bail!("The {server_name} server is no longer available to this thread.");
             }
@@ -550,8 +570,12 @@ impl McpGateway {
         anyhow!("The {name} server was turned off, removed or changed while it was starting.")
     }
 
-    async fn ensure(&self, server: &McpGatewayServer, timeout: Duration) -> Result<Arc<Running>> {
-        let lock = self.start_lock(&server.name);
+    /// Start `server`, or reuse its running process: the one every thread shares, or with `thread_id` the one of
+    /// that thread (`McpGatewayServer::per_thread`). Status, cooldown and stops stay per server.
+    async fn ensure(&self, server: &McpGatewayServer, thread_id: Option<ThreadId>, timeout: Duration) -> Result<Arc<Running>> {
+        self.reap_idle_thread_processes().await;
+        let slot = slot_key(&server.name, thread_id);
+        let lock = self.start_lock(&slot);
         let _starting = lock.lock().await;
         let fingerprint = self.fingerprint(server);
         let template = template_fingerprint(server);
@@ -560,10 +584,11 @@ impl McpGateway {
         if !self.slot_current(&server.name, &fingerprint, generation) {
             return Err(Self::stale_start(&server.name));
         }
-        let existing = self.inner.running.lock().await.get(&server.name).cloned();
+        let existing = self.inner.running.lock().await.get(&slot).cloned();
         let mut credential_restart = false;
         if let Some(running) = existing {
             if running.fingerprint == fingerprint && running.connection.alive() {
+                running.touch();
                 self.refresh_tools(server, &running, timeout).await;
                 return Ok(running);
             }
@@ -575,7 +600,7 @@ impl McpGateway {
             let said = if died { running.connection.stderr_tail().await } else { String::new() };
             // Replacing a dead or changed registration is this start's own work, not a stop
             // asked for from outside, so it does not bump the generation.
-            self.stop_running(&server.name).await;
+            self.stop_slot(&slot).await;
             if died && self.slot_current(&server.name, &fingerprint, generation) {
                 let shared = format!("The {} server stopped unexpectedly. The details are in Settings, under Tools.", server.name);
                 self.record_failure(server, &fingerprint, shared);
@@ -603,7 +628,7 @@ impl McpGateway {
             bail!(problem);
         }
         let opened = async {
-            let endpoint = self.endpoint(server)?;
+            let endpoint = self.endpoint(server, thread_id.is_some())?;
             // Secrets are resolved by now; if the server was stopped meanwhile, do not spawn it.
             if !self.slot_current(&server.name, &fingerprint, generation) {
                 return Err(Self::stale_start(&server.name));
@@ -622,6 +647,8 @@ impl McpGateway {
                 let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
                 let running = Arc::new(Running {
                     fingerprint: fingerprint.clone(),
+                    started_at: Instant::now(),
+                    last_used: std::sync::Mutex::new(Instant::now()),
                     template: template.clone(),
                     connection,
                     tools: std::sync::RwLock::new(tools),
@@ -639,7 +666,7 @@ impl McpGateway {
                     running.connection.close().await;
                     return Err(Self::stale_start(&server.name));
                 }
-                map.insert(server.name.clone(), running.clone());
+                map.insert(slot.clone(), running.clone());
                 self.clear_backoff(&server.name);
                 self.set_status(
                     &server.name,
@@ -802,7 +829,9 @@ impl McpGateway {
     }
 
     /// Resolve a server's values: secrets from the store, `${NAME}` reads from this daemon's environment.
-    fn endpoint(&self, server: &McpGatewayServer) -> Result<Endpoint> {
+    /// With `isolated`, a browser server known to take `--isolated` gets it, so its process starts from a fresh
+    /// profile of its own instead of the one on disk every process would share.
+    fn endpoint(&self, server: &McpGatewayServer, isolated: bool) -> Result<Endpoint> {
         // Never resolve a reference to a variable that is not set (and has no default) into
         // empty text: a blank key or bearer token would start the server misconfigured.
         let missing_vars = missing_variables(server);
@@ -835,7 +864,14 @@ impl McpGateway {
                 let cwd = cwd.as_deref().map(expand);
                 // As with the address, the expanded folder is held to the save-time rule.
                 ensure!(cwd.as_ref().is_none_or(|cwd| Path::new(cwd).is_absolute()), "Give the working folder as a full path.");
-                Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd, env: resolved }
+                let mut args: Vec<String> = args.iter().map(|a| expand(a)).collect();
+                if isolated
+                    && takes_isolated_flag(server)
+                    && !args.iter().any(|arg| arg == ISOLATED_FLAG || arg.starts_with("--user-data-dir"))
+                {
+                    args.push(ISOLATED_FLAG.into());
+                }
+                Endpoint::Stdio { program, args, cwd, env: resolved }
             }
             McpGatewayTransport::Http { url, headers } => {
                 // A configuration stored before this check existed must fail here, at check or
@@ -858,9 +894,10 @@ impl McpGateway {
 
     async fn forget(&self, name: &str, running: &Arc<Running>, error: &anyhow::Error) {
         let mut map = self.inner.running.lock().await;
-        let was_current = map.get(name).is_some_and(|current| Arc::ptr_eq(current, running));
-        if was_current {
-            map.remove(name);
+        let slot = map.iter().find(|(_, current)| Arc::ptr_eq(current, running)).map(|(slot, _)| slot.clone());
+        let was_current = slot.is_some();
+        if let Some(slot) = slot {
+            map.remove(&slot);
         }
         drop(map);
         // What it wrote on its way out belongs to the problem card in Settings, nowhere else.
@@ -892,11 +929,44 @@ impl McpGateway {
         self.stop_running(name).await;
     }
 
+    /// Close every process of `name`: the shared one and each thread's.
     async fn stop_running(&self, name: &str) {
-        let running = self.inner.running.lock().await.remove(name);
+        let running: Vec<_> = {
+            let mut map = self.inner.running.lock().await;
+            let slots: Vec<String> = map.keys().filter(|slot| slot_server(slot) == name).cloned().collect();
+            slots.into_iter().filter_map(|slot| map.remove(&slot)).collect()
+        };
+        futures::future::join_all(running.iter().map(|running| running.connection.close())).await;
+    }
+
+    /// Close the one process registered at `slot`.
+    async fn stop_slot(&self, slot: &str) {
+        let running = self.inner.running.lock().await.remove(slot);
         if let Some(running) = running {
             running.connection.close().await;
         }
+    }
+
+    /// The thread's session ended at `released_at`: stop the processes it had of its own (#853). Shared processes
+    /// keep running, and so does a process a newer session of the thread registered after the release.
+    pub(crate) async fn release_thread(&self, thread_id: ThreadId, released_at: Instant) {
+        let suffix = format!("{SLOT_SEPARATOR}{thread_id}");
+        self.close_slots(|slot, running| slot.ends_with(&suffix) && running.started_at <= released_at).await;
+    }
+
+    /// Stop per-thread processes no thread has used for `THREAD_PROCESS_IDLE`, so they don't pile up behind
+    /// threads that went quiet without their session being released.
+    async fn reap_idle_thread_processes(&self) {
+        self.close_slots(|slot, running| slot.contains(SLOT_SEPARATOR) && running.idle_for() >= THREAD_PROCESS_IDLE).await;
+    }
+
+    async fn close_slots(&self, matches: impl Fn(&str, &Running) -> bool) {
+        let closing: Vec<_> = {
+            let mut map = self.inner.running.lock().await;
+            let slots: Vec<String> = map.iter().filter(|(slot, running)| matches(slot, running)).map(|(slot, _)| slot.clone()).collect();
+            slots.into_iter().filter_map(|slot| map.remove(&slot)).collect()
+        };
+        futures::future::join_all(closing.iter().map(|running| running.connection.close())).await;
     }
 
     async fn stop_all(&self) {
@@ -992,6 +1062,37 @@ fn shared_problem(name: &str, error: &anyhow::Error) -> String {
 
 fn shared_error(name: &str, error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<ServerFailure>().is_some() { anyhow!(shared_problem(name, &error)) } else { error }
+}
+
+/// How long a per-thread process may go unused before it is stopped.
+const THREAD_PROCESS_IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// Between a server's name and a thread id in a per-thread process's slot. Server names can't hold it.
+const SLOT_SEPARATOR: char = '#';
+
+/// The flag Playwright's and Chrome DevTools' servers take to run on a fresh profile of their own.
+const ISOLATED_FLAG: &str = "--isolated";
+
+/// Where a server's process is registered: under its name when shared, under its name and the thread otherwise.
+fn slot_key(name: &str, thread_id: Option<ThreadId>) -> String {
+    match thread_id {
+        Some(thread_id) => format!("{name}{SLOT_SEPARATOR}{thread_id}"),
+        None => name.to_owned(),
+    }
+}
+
+/// The server a slot belongs to.
+fn slot_server(slot: &str) -> &str {
+    slot.split(SLOT_SEPARATOR).next().unwrap_or(slot)
+}
+
+/// Whether a server is one of those known to take `--isolated` (Playwright's and Chrome DevTools' MCP servers).
+fn takes_isolated_flag(server: &McpGatewayServer) -> bool {
+    let McpGatewayTransport::Stdio { command, args, .. } = &server.transport else { return false };
+    std::iter::once(command).chain(args).any(|word| {
+        let word = word.to_lowercase();
+        ["@playwright/mcp", "chrome-devtools-mcp"].iter().any(|name| word == *name || word.starts_with(&format!("{name}@")))
+    })
 }
 
 fn is_stdio(server: &McpGatewayServer) -> bool {

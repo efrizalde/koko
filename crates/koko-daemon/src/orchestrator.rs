@@ -2401,6 +2401,13 @@ impl Orchestrator {
             self.inner.queue_wakeup.notify_one();
         }
         let _ = self.inner.events.send(ev.clone());
+        // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
+        if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (gateway, released_at) = (self.inner.mcp_gateway.clone(), std::time::Instant::now());
+            runtime.spawn(async move { gateway.release_thread(thread_id, released_at).await });
+        }
         // A move that waited for this thread's turn to end can go now.
         if let EventPayload::ThreadUpdated { thread } = &ev.payload {
             self.move_thread_idle(thread);
