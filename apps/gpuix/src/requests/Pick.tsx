@@ -14,7 +14,7 @@ import { isElementPick, pickOverlayLabel, pickTitle } from '../../../../packages
 import { Icon, ICONS } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { captureWindow, uploadImage, uploadImageFile, type UploadedImage } from './attach.ts'
-import { clipboardAttachments } from '../composer/clipboard.ts'
+import { clipboardAttachments, EMPTY_IMAGE_NOTICE } from '../composer/clipboard.ts'
 import { DropHighlight } from '../motion/DropHighlight.tsx'
 import { Button } from '../kit/Button.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
@@ -331,6 +331,8 @@ function ImagePick({ approval, input, badge }: { approval: ApprovalRequest; inpu
   const paste = () => {
     try {
       const clip = clipboardAttachments(renderer)
+      // Empty even after the one re-read: refused in place, nothing held.
+      if (clip.emptyImage) { setError(EMPTY_IMAGE_NOTICE); return true }
       if (clip.paths[0]) { void addPath(clip.paths[0]); return true }
       if (clip.image) { void hold(clip.image.name ?? 'pasted-image.png', clip.image.mediaType, clip.image.data); return true }
     } catch (e) { setError(problemSentence(e, { action: 'paste that' })) }

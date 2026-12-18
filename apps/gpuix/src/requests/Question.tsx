@@ -32,7 +32,9 @@ import { pressTransform } from '../motion/press.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import type { Theme } from '../theme.ts'
 import { githubSyntax, markdownTheme, syntaxProfile } from '../transcript/kit.tsx'
-import { captureWindow, uploadImage, uploadImageFile } from './attach.ts'
+import { captureWindow, imageType, uploadImage, uploadImageFile } from './attach.ts'
+import { emptyImageFileNotice } from '../composer/clipboard.ts'
+import { statSync } from 'node:fs'
 import { openScreenRecordingSettings, screenRecordingGranted } from '../pick/screenRecording.ts'
 import { CardShell, DigitKey, ExpandLink, HintText, Hints, Kbd, OptionList, OptionRow, RequestHeader, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { focusCard } from './ui.ts'
@@ -262,7 +264,11 @@ function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boo
   }
   const file = () => run(async () => {
     const path = (await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Attach' }))?.[0]
-    if (path) onAdd({ kind: 'file', name: basename(path), path })
+    if (!path) return
+    // An empty image picked as a plain file is refused like one picked as an
+    // image; other empty files attach as before.
+    if (imageType(path)?.startsWith('image/') && !statSync(path, { throwIfNoEntry: false })?.size) throw new Error(emptyImageFileNotice(basename(path)))
+    onAdd({ kind: 'file', name: basename(path), path })
   })
   const off = disabled || busy || full
   const label = full ? `Up to ${MAX_ATTACHMENTS} attachments` : 'Attach an image, window or file'

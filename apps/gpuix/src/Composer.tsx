@@ -1,5 +1,5 @@
 import { FooterActivity } from './composer/ActivitySlot.tsx'
-import { clipboardAttachments, type ClipboardImage } from './composer/clipboard.ts'
+import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type ClipboardImage } from './composer/clipboard.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
@@ -1502,6 +1502,10 @@ export function ComposerView(input: ComposerViewProps) {
   const pasteAttachments = (): boolean => {
     try {
       const payload = clipboardAttachments(renderer)
+      // An image with no bytes (the re-read in `clipboardAttachments` already
+      // failed) is refused here, while the clipboard still holds the moment:
+      // nothing attaches and the paste is consumed, like a valid image paste.
+      if (payload.emptyImage) { setError(EMPTY_IMAGE_NOTICE); return true }
       if (!payload.paths.length && !payload.image) return false
       if (payload.paths.length) void addFiles(payload.paths, true)
       else void addClipboardImage(payload.image!, true)
@@ -1844,6 +1848,9 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const addClipboardImage = async (image: ClipboardImage, paste = false, restoredLabel?: string) => {
+    // No empty image enters the composer by any path (paste, a restored
+    // prompt's inline bytes): it would only fail later, at send time.
+    if (!image.data.byteLength) { setError(EMPTY_IMAGE_NOTICE); focusEditor(); return }
     const hash = contentHash(image.data)
     const existing = attachmentsNow.current.find(a => a.hash === hash) ?? pendingUploads.current.get(hash)
     if (existing) {
@@ -2036,10 +2043,14 @@ export function ComposerView(input: ComposerViewProps) {
     const usage = budgetUsage(occupied())
     const within: { path: string; key: string; label: string }[] = []
     const refused: string[] = []
+    const emptyImages: string[] = []
     let refusal = ''
     for (const path of fresh) {
       const file = Bun.file(path)
       const name = path.split(/[\\/]/).pop() || path
+      // A zero-byte image is refused at attach time, by name; other empty
+      // files keep attaching as before.
+      if (!file.size && uploadMediaType(name, file.type).startsWith('image/')) { emptyImages.push(name); continue }
       const verdict = checkBudget(usage, { count: 1, bytes: file.size })
       if (!verdict.ok) { refused.push(name); refusal = verdict.reason; continue }
       usage.count++
@@ -2056,7 +2067,11 @@ export function ComposerView(input: ComposerViewProps) {
         return labels.get(key) ?? pendingUploads.current.get(key)?.label ?? []
       }))
     }
-    if (refused.length) setError(refusal + ' Not attached: ' + refused.join(', ') + '.')
+    const refusals = [
+      ...emptyImages.map(emptyImageFileNotice),
+      ...(refused.length ? [refusal + ' Not attached: ' + refused.join(', ') + '.'] : []),
+    ]
+    if (refusals.length) setError(refusals.join(' '))
     if (!within.length) { focusEditor(); return }
     setUploading(n => n + within.length)
     const machine = uploadTo
