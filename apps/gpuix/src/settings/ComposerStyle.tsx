@@ -1,5 +1,6 @@
 import { G } from '../composer/glyphs.ts'
-import { COMPOSER_JOINT, COMPOSER_SHAPES, useComposerShape, type ComposerShape } from '../composer/surface.ts'
+import { ComposerJoint, EditorTop, EditorBottom } from '../composer/ComposerJoint.tsx'
+import { COMPOSER_SHAPES, useComposerShape, type ComposerShape } from '../composer/surface.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -21,9 +22,11 @@ function Preview({ shape }: { shape: ComposerShape }) {
   const lock = <Icon source={G.lock} size={11} color={t.textSecondary} />
   return <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 236,
     ...(legacy && { backgroundColor: fill, borderRadius: 12, padding: 3 }) }}>
-    <div style={{ display: 'flex', alignItems: 'center', height: 30, gap: 7, paddingLeft: 7, paddingRight: 6,
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 30, gap: 7, paddingLeft: 7, paddingRight: 6,
       borderTopLeftRadius: 9, borderTopRightRadius: 9, borderBottomLeftRadius: 9, borderBottomRightRadius: attached ? 0 : 9,
+      ...(!legacy && !attached && { borderWidth: 1, borderColor: t.border }),
       backgroundColor: fill }}>
+      {attached && <EditorTop size={9} border={t.border} />}
       {!legacy && plus}
       <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 4 }}>
         <div style={{ width: '37%', height: 4, borderRadius: 2, backgroundColor: c.ink(0.32) }} />
@@ -31,15 +34,18 @@ function Preview({ shape }: { shape: ComposerShape }) {
       </div>
       {!legacy && send}
     </div>
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingLeft: 6, marginTop: legacy ? 8 : 0 }}>
-      <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-        {legacy && plus}
-        <Icon source={G.note} size={11} color={t.textSecondary} />
-        {legacy && lock}
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: attached ? 9 : 0, marginTop: legacy ? 8 : 0 }}>
+      <div style={{ position: 'relative', display: 'flex', alignSelf: 'stretch', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+        {attached && <EditorBottom size={9} border={t.border} />}
+        <div style={{ display: 'flex', paddingLeft: 6, gap: 5, alignItems: 'center' }}>
+          {legacy && plus}
+          <Icon source={G.note} size={11} color={t.textSecondary} />
+          {legacy && lock}
+        </div>
       </div>
       <div style={{ position: 'relative', display: 'flex', gap: 6, alignItems: 'center', height: 26, paddingLeft: 8, paddingRight: 6,
         backgroundColor: attached ? fill : undefined, borderBottomLeftRadius: 9, borderBottomRightRadius: 9 }}>
-        {attached && <svg source={COMPOSER_JOINT} style={{ position: 'absolute', top: 0, left: -9, width: 9, height: 9, color: fill }} />}
+        {attached && <ComposerJoint size={9} fill={fill} border={t.border} />}
         <div style={{ width: 8, height: 8, borderWidth: 1.5, borderColor: t.iconSecondary, borderRadius: 4 }} />
         {!legacy && lock}
         <div style={{ width: 28, height: 4, borderRadius: 2, backgroundColor: c.ink(0.4) }} />
