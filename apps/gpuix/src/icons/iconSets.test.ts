@@ -41,7 +41,7 @@ test('bundled artwork is unique per meaning and never blank', () => {
   }
 })
 
-test('fallback is set, then Anime, then Current, never blank', () => {
+test('fallback is set, then Anime, then Koko Duotone, never blank', () => {
   const kubaiGap = meanings.find(([, m]) => m.kubai === null && m.anime !== null)![0]
   const fromKubai = resolveGlyph(parseIconToken(iconToken(kubaiGap))!, 'kubai', 'dark', '#888888')
   expect(fromKubai.kind).toBe('sprite')
@@ -55,7 +55,7 @@ test('fallback is set, then Anime, then Current, never blank', () => {
   }
 })
 
-test('identity glyphs stay Current monochrome', () => {
+test('identity glyphs stay Koko Duotone monochrome', () => {
   const identityResolved = resolveGlyph(parseIconToken(identityToken('home-01'))!, 'anime', 'dark', '#888888')
   expect(identityResolved.kind).toBe('svg')
   expect(tintOpacity('rgba(0, 0, 0, 0)')).toBeCloseTo(0.45)
@@ -63,13 +63,16 @@ test('identity glyphs stay Current monochrome', () => {
 })
 
 test('tokens and stored values parse safely', () => {
+  expect(parseIconSet('anime')).toBe('anime')
+  expect(parseIconSet('current')).toBe('current')
+  expect(iconPack('current')?.name).toBe('Koko Duotone')
   expect(parseIconSet('kawaii')).toBe('kawaii')
   expect(parseIconSet('line')).toBe('line')
   expect(parseIconSet('clay')).toBe('clay')
   // A downloadable pack that is not installed cannot draw yet.
-  expect(parseIconSet('glass')).toBe('anime')
-  expect(parseIconSet('nope')).toBe('anime')
-  expect(parseIconSet(undefined)).toBe('anime')
+  expect(parseIconSet('glass')).toBe('line')
+  expect(parseIconSet('nope')).toBe('line')
+  expect(parseIconSet(undefined)).toBe('line')
   expect(parseIconToken(iconToken('home-01', 2))).toEqual({ meaning: 'home-01', stroke: '2', identity: false })
   expect(parseIconToken(identityToken('home-01'))?.identity).toBe(true)
   expect(parseIconToken('<svg></svg>')).toBeNull()
@@ -102,7 +105,7 @@ test('no legacy icon dependency references remain in desktop source', () => {
   const hits = files.filter((f) => !f.endsWith('iconPacks.ts')
     && readFileSync(f, 'utf8').toLowerCase().includes(legacy))
   expect(hits).toEqual([])
-})
+}, 15_000) // A cold scan of the full desktop source tree can exceed 5s on Windows.
 
 test('the desktop bundle includes each lazy artwork module', async () => {
   const build = await Bun.build({
@@ -116,7 +119,7 @@ test('the desktop bundle includes each lazy artwork module', async () => {
   }
 })
 
-test('rail and preview tints never switch the artwork to Current', () => {
+test('rail and preview tints never switch the artwork to Koko Duotone', () => {
   for (const variant of ['dark', 'light'] as const) {
     for (const color of ['rgba(255, 255, 255, 0.62)', '#ffffff', '#f5f5f5', '#121212']) {
       for (const id of ['home-01', 'feather', 'check-list', 'calendar-range', 'git-pull-request', 'chart-column-increasing'] as const) {
@@ -150,7 +153,7 @@ test('a downloaded set needs both its index entry and verified artwork', () => {
     registerInstalledIndex(parseInstalledIndex(JSON.stringify({
       packs: { hugeicons: { version: '4.5.0', sha256: 'test' } },
     })))
-    expect(parseIconSet('hugeicons')).toBe('anime')
+    expect(parseIconSet('hugeicons')).toBe('line')
     registerDownloadedArtwork('hugeicons', {
       'home-01': '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 3h18v18H3Z"/></svg>',
     })
@@ -158,7 +161,7 @@ test('a downloaded set needs both its index entry and verified artwork', () => {
     expect(resolveGlyph(home, 'hugeicons', 'dark', '#ffffff')).not.toEqual(fallback)
     registerDownloadedArtwork('hugeicons', null)
     expect(resolveGlyph(home, 'hugeicons', 'dark', '#ffffff')).toEqual(fallback)
-    expect(parseIconSet('hugeicons')).toBe('anime')
+    expect(parseIconSet('hugeicons')).toBe('line')
   } finally {
     registerDownloadedArtwork('hugeicons', null)
     registerInstalledIndex(previous)

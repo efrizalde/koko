@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
+import { Toggle } from "../../ui/Toggle";
 import { Icon, IconButton, T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
 import { iconSetPreviews } from "../../ui/iconArtwork/previews";
 import {
+  DEFAULT_ICON_PACK,
   DOWNLOADABLE_PACKS,
   ICON_PACK_QUOTA_BYTES,
   PREDOWNLOADED_PACKS,
@@ -44,7 +46,7 @@ const DIFF_PALETTE_LABELS: Record<DiffPalette, string> = {
   colorblind: "Colorblind-friendly",
 };
 
-/** House-glyph preview for one pack; Current and unfetched packs draw the platform house. */
+/** House-glyph preview for one pack; Native and unfetched packs draw the platform house. */
 function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
   const { colors } = useTheme();
   if (!svg) return <Icon name="house" size={24} set="current" color={colors.secondary} />;
@@ -67,7 +69,7 @@ export function AppearanceSettings() {
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
   const { mathEnabled, setMathEnabled } = useMathSetting();
-  const { iconSet, setIconSet, installedIndex, setInstalledIndex } = useIconSetSetting();
+  const { iconSet, setIconSet, installedIndex, setInstalledIndex, iconAnimation, setIconAnimation } = useIconSetSetting();
   const { density, setDensity } = useTranscriptDensity();
   const [moreOpen, setMoreOpen] = useState(false);
   const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress>>({});
@@ -129,7 +131,7 @@ export function AppearanceSettings() {
     try {
       const next = deleteInstalledPack(pack, installedIndex);
       setInstalledIndex(next);
-      if (iconSet === pack.id) setIconSet("anime", next);
+      if (iconSet === pack.id) setIconSet(DEFAULT_ICON_PACK, next);
       showToast(`${pack.name} icons deleted.`);
     } catch (error) {
       showToast(error instanceof Error ? error.message : `Could not delete ${pack.name}.`);
@@ -229,12 +231,26 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
-      <SectionHeader title="Icons" inset />
+      <SectionHeader
+        title="Icons"
+        inset
+        accessory={
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 1 }}>
+            <T variant="footnote" tone="secondary" style={{ flexShrink: 1 }}>Use Animation</T>
+            <Toggle
+              accessibilityLabel="Use Animation"
+              testID="settings-icon-animation"
+              value={iconAnimation}
+              onValueChange={setIconAnimation}
+            />
+          </View>
+        }
+      />
       <InsetGroup>
         {PREDOWNLOADED_PACKS.map((pack) => (
           <ListRow
             key={pack.id}
-            title={pack.name}
+            title={pack.id === DEFAULT_ICON_PACK ? `${pack.name} (Default)` : pack.name}
             subtitle={`${pack.subtitle}${coverageNote(pack)}`}
             leading={<PackPreview pack={pack} svg={iconSetPreviews[pack.id] ?? null} />}
             checked={pack.id === iconSet}

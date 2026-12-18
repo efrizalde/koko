@@ -8,9 +8,33 @@
 // glyphAudit.test.ts enforce it). A control without a pinned named pose
 // derives one from its action label, so silence never means static.
 import type { PaintTransformProps, PaintTransformValue } from '@gpuix/native/host'
+import { useSyncExternalStore } from 'react'
+import { readPref, writePref } from '../platform/prefs.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { REDUCED_MOTION } from '../platform/reducedMotion.ts'
 import { DURATION, EASE } from './tokens.ts'
+
+const KEY = 'motion.iconAnimation'
+const listeners = new Set<() => void>()
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+export function setIconAnimation(enabled: boolean) {
+  writePref(KEY, enabled)
+  for (const listener of listeners) listener()
+}
+
+// Keep the saved choice independent of the system's Reduce Motion override.
+export function useIconAnimation() {
+  return useSyncExternalStore(subscribe, () => readPref<unknown>(KEY, true) !== false)
+}
+
+// Subscribe once per control, including controls that render several glyphs.
+export function useIconMotion() {
+  return useIconAnimation() ? iconMotionTransform : undefined
+}
 
 export type IconMotion =
   'folderAdd' | 'filter' | 'newThread' | 'bell' | 'archive' | 'dismiss' |

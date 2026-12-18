@@ -36,7 +36,7 @@ export const SETTINGS_SECTIONS = [
   section('theme', 'appearance', 'Theme', 'light dark system appearance color scheme'),
   section('light-theme', 'appearance', 'Light theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
   section('dark-theme', 'appearance', 'Dark theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
-  section('icons', 'appearance', 'Icons', 'icon set anime kawaii kubai current glyphs'),
+  section('icons', 'appearance', 'Icons', 'icon set use animation motion line anime kawaii kubai koko duotone current clay glyphs'),
   section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
   section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
   section('composer-style', 'appearance', 'Composer style', 'composer shape chat input attached flat legacy'),

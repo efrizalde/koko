@@ -1,10 +1,10 @@
 // Desktop glyphs: every icon is a meaning (icons/meanings.ts) drawn by the
-// active icon set (icons/iconSets.ts: Anime by default, Kawaii, Kubai, or
-// the Current duotone silhouettes). glyph() hands out a meaning token, not
+// active icon set (icons/iconSets.ts: Line by default, Anime, Kawaii,
+// Kubai, Koko Duotone, Clay or a downloaded pack). glyph() hands out a meaning token, not
 // artwork, and the Icon primitive below resolves it against the set the
 // person picked in Settings › Appearance, so a switch repaints the whole
 // app live with no call-site changes. Colour artwork bypasses the caller
-// tint (quiet tints dim it); Current and identity marks stay monochrome
+// tint (quiet tints dim it); Koko Duotone and identity marks stay monochrome
 // and tint with style.color, as GPUIX paints an <svg> alpha mask.
 import type { StyleDesc } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
@@ -13,11 +13,11 @@ import type { MeaningId } from './icons/meanings.ts'
 
 export type { MeaningId }
 
-/** A glyph by meaning. `stroke` only weights the Current silhouette. */
+/** A glyph by meaning. `stroke` only weights the Koko Duotone silhouette. */
 export const glyph = (meaning: MeaningId, stroke?: number) => iconToken(meaning, stroke)
 
 /** An identity mark (provider, operating system, file type, space logo):
- * Current monochrome in every set, so recognition never changes. */
+ * Koko Duotone monochrome in every set, so recognition never changes. */
 export const identityGlyph = (meaning: MeaningId, stroke?: number) => identityToken(meaning, stroke)
 
 const FOLDER_STROKE = 2

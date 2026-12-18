@@ -1,11 +1,11 @@
 // Icon sets: which pack (iconPacks.ts) draws every meaning in
-// iconMeanings.ts. Anime is the default. Six sets are predownloaded and
-// work offline: Anime, Kawaii, Kubai, Current (the platform glyphs),
-// Line, and Clay. Their artwork modules are required only when that set
+// iconMeanings.ts. Line is the default. Six sets are predownloaded and
+// work offline: Line, Anime, Kawaii, Kubai, Native (the platform glyphs),
+// and Clay. Their artwork modules are required only when that set
 // is first drawn, so unchosen sets cost bundle bytes but no parse or
 // memory. Every other style is a downloadable pack: only the active
 // pack's artwork is kept in memory (registered by iconPackStore.ts),
-// and a meaning it cannot draw falls back to Anime, then to Current, so
+// and a meaning it cannot draw falls back to Anime, then to Native, so
 // a glyph is never blank. Brand and provider marks are identity, not
 // icon-set artwork, and never change with the set.
 import type { IconName } from "./icons";
@@ -32,7 +32,7 @@ export const ICON_SETS = PREDOWNLOADED_PACKS.map((pack) => ({
 /**
  * A stored value reads as itself only when that set can draw on this
  * phone (predownloaded, or a downloaded pack that is installed);
- * anything else falls back to Anime.
+ * anything else falls back to Line.
  */
 export function parseIconSet(
   value: unknown,
@@ -85,8 +85,8 @@ export function downloadedArtworkId(): string | null {
 }
 
 /**
- * The SVG for one meaning in one set, or null when Current should draw
- * it: the Current set itself, a pack that is not loaded yet, or a
+ * The SVG for one meaning in one set, or null when Native should draw
+ * it: the Native set itself, a pack that is not loaded yet, or a
  * meaning no artwork set carries.
  */
 export function iconArtwork(set: IconSetId, name: IconName): string | null {

@@ -34,7 +34,7 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, keyCaps, shortcutLabel, type KeyMods } from '../platform/keys.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { TOOLTIP_DELAY_MS, TOOLTIP_SKIP_MS } from '../kit/hoverController.ts'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { N } from './glyphs.ts'
 import { containsPoint, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
@@ -515,6 +515,7 @@ export function MenuItem({
   testId?: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const menu = useContext(MenuContext)!
   const select = useRef(onSelect)
   select.current = onSelect
@@ -560,7 +561,7 @@ export function MenuItem({
         ...(active ? { backgroundColor: t.buttonSecondaryHover } : {}),
       }}
     >
-      {iconNode ? <div paintTransform={iconMotionTransform(motion, active)} style={{ display: 'flex', flexShrink: 0 }}>{iconNode}</div> : (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, 0.8)} paintTransform={iconMotionTransform(motion, active)} style={described ? { marginTop: 2 } : undefined} />)}
+      {iconNode ? <div paintTransform={iconMotionTransform?.(motion, active)} style={{ display: 'flex', flexShrink: 0 }}>{iconNode}</div> : (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, active)} style={described ? { marginTop: 2 } : undefined} />)}
       {described ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
           <Label color={color} lineHeight={20} truncate>{label}</Label>
@@ -628,6 +629,7 @@ export function MenuSub({
   maxHeight?: number
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const parent = useContext(MenuContext)!
   // The root is closing with an exit: this panel leaves with it (together, not left on screen at full opacity).
   const parentLeaving = useContext(MenuLeaving)
@@ -740,7 +742,7 @@ export function MenuSub({
           ...(lit && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
         }}
       >
-        {icon && <Icon source={icon} size={16} color={ink(t, 0.8)} paintTransform={iconMotionTransform(motion, lit && !disabled)} />}
+        {icon && <Icon source={icon} size={16} color={ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, lit && !disabled)} />}
         <Label color={t.text} truncate style={{ flexGrow: hint ? 0 : 1, flexShrink: 1, pointerEvents: 'none' }}>
           {label}
         </Label>

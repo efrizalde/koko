@@ -173,7 +173,7 @@ import { usePendingSends } from './composer/pending.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
 
-import { iconMotionTransform, type IconMotion } from './motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
@@ -3054,6 +3054,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
   ariaLabel?: string
 }) {
   const c = useControls()
+  const iconMotionTransform = useIconMotion()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   // `surfaceMode === "split" && "!size-7"`: 28px in a split pane.
@@ -3071,7 +3072,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
       onFocus={() => { setFocused(true); onFocus?.() }}
       onBlur={() => { setFocused(false); onBlur?.() }}
       onKeyDown={onKeyDown}
-      paintTransform={hoverPressTransform(hover && !disabled, !disabled)}
+      paintTransform={iconMotionTransform && hoverPressTransform(hover && !disabled, !disabled)}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -3085,7 +3086,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}
     >
-      <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
+      <div paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
     </div>
   )
 }
