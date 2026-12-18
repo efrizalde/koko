@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::binary::{at_least, resolve, version_of};
+use crate::binary::{at_least, auto_mode_refusal, resolve, version_of};
 use crate::claude_catalog::{CatalogKey, CatalogModel, ModelCatalog};
 use crate::claude_config::ClaudeConfig;
 use crate::ndjson::NdjsonChild;
@@ -32,6 +32,9 @@ use crate::{
 };
 
 const MIN_VERSION: (u64, u64, u64) = (2, 1, 0);
+/// The first release whose Auto permission mode needs no extra enable flag
+/// Koko never passes; older ones refuse Auto instead of running another mode.
+const AUTO_MIN_VERSION: (u64, u64, u64) = (2, 1, 111);
 const ULTRACODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 284);
 const ULTRACODE_SUFFIX: &str = "[ultracode]";
 
@@ -296,6 +299,11 @@ impl AgentDriver for ClaudeDriver {
             cmd.arg("--allow-dangerously-skip-permissions");
         }
         let version = self.cli_version(&bin).await;
+        if config.permission_mode == PermissionMode::Auto
+            && let Some(refusal) = auto_mode_refusal(ProviderKind::ClaudeCode, version.as_deref(), AUTO_MIN_VERSION)
+        {
+            return Err(refusal);
+        }
         let supports_ultracode = version.as_deref().is_some_and(|v| at_least(v, ULTRACODE_MIN_VERSION));
         let mut ultracode = false;
         let mut settings = serde_json::Map::new();
@@ -3135,6 +3143,13 @@ impl AgentSession for SessionHandle {
     }
 
     async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        if mode == PermissionMode::Auto {
+            // Refuse before anything reaches the running session, so it stays usable as it was.
+            let version = self.0.state.lock().await.cli_version.clone();
+            if let Some(refusal) = auto_mode_refusal(ProviderKind::ClaudeCode, version.as_deref(), AUTO_MIN_VERSION) {
+                return Err(refusal);
+            }
+        }
         if mode == PermissionMode::FullAccess {
             // bypassPermissions can only be enabled at spawn time with the explicit flag.
             return Err(DriverError::Unsupported("switch to Full access requires restarting the session".into()));
@@ -4160,6 +4175,58 @@ mod tests {
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT_AUTO_OPEN"], "0");
             assert_eq!(seen["CLAUDE_CODE_ENTRYPOINT"], "koko");
         }
+    }
+
+    #[tokio::test]
+    async fn auto_refuses_an_old_claude_before_starting_and_live() {
+        use crate::{AgentDriver, SessionConfig};
+        use koko_protocol::PermissionMode;
+        let spawn = |version: &'static str, mode: PermissionMode| async move {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(crate::test_process::binary(), &binary).unwrap();
+            std::fs::write(binary.with_extension("version"), version).unwrap();
+            let result = super::ClaudeDriver::default()
+                .spawn(SessionConfig {
+                    cwd: root.path().into(),
+                    model: None,
+                    effort: None,
+                    permission_mode: mode,
+                    native_tool_bridge: None,
+                    resume_session_id: None,
+                    resume_lacks_instructions: false,
+                    fork: false,
+                    rewind: None,
+                    binary: Some(binary),
+                    env: Default::default(),
+                    compaction: Default::default(),
+                    additional_dirs: Vec::new(),
+                })
+                .await;
+            (root, result)
+        };
+        // Below the minimum Auto refuses before any session process starts.
+        let (root, result) = spawn("2.1.110 (Claude Code)", PermissionMode::Auto).await;
+        let error = result.err().expect("old Claude must refuse Auto").to_string();
+        assert!(error.contains("2.1.110") && error.contains("2.1.111"), "{error}");
+        assert!(!root.path().join("argv.json").exists(), "no session process started");
+        // At the minimum, unreadable, and other modes on an old binary all start.
+        for (version, mode) in [
+            ("2.1.111 (Claude Code)", PermissionMode::Auto),
+            ("custom build", PermissionMode::Auto),
+            ("2.1.110 (Claude Code)", PermissionMode::Supervised),
+            ("2.1.110 (Claude Code)", PermissionMode::AcceptEdits),
+            ("2.1.110 (Claude Code)", PermissionMode::FullAccess),
+        ] {
+            let (_root, result) = spawn(version, mode).await;
+            result.unwrap().session.close().await.unwrap();
+        }
+        // Switching a live old session to Auto refuses and leaves it usable.
+        let (_root, result) = spawn("2.1.110 (Claude Code)", PermissionMode::Supervised).await;
+        let spawned = result.unwrap();
+        let error = spawned.session.set_permission_mode(PermissionMode::Auto).await.unwrap_err().to_string();
+        assert!(error.contains("2.1.110") && error.contains("2.1.111"), "{error}");
+        spawned.session.close().await.unwrap();
     }
 
     /// Start the driver with a stand-in `claude` that reports `version` and return the arguments it was started with.
