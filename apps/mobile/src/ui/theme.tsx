@@ -20,9 +20,16 @@ import {
 } from "./textScale";
 import {
   DEFAULT_ICON_SET,
+  downloadedArtworkId,
   parseIconSet,
   type IconSetId,
 } from "./iconSets";
+import {
+  EMPTY_INSTALLED_INDEX,
+  iconPack,
+  type InstalledIndex,
+} from "./iconPacks.ts";
+import { loadInstalledIndex, loadInstalledPack } from "./iconPackStore";
 
 // Koko palette. `background` is a plain page, `grouped` a settings-style page
 // behind `surface` groups, `raised` a control fill (fields, chips, pressed rows).
@@ -213,36 +220,85 @@ export const useMathSetting = () => useContext(MathContext);
 
 // Which icon set draws the app on this phone (Settings › Appearance).
 // Anime until the reader picks another; stored on this device only,
-// never synced, and an unreadable value falls back to Anime.
+// never synced. A stored value that names no set, or a downloaded pack
+// that is no longer installed or no longer verifies, falls back to
+// Anime and the stored value is corrected. Downloaded packs draw Anime
+// artwork until their file is loaded and verified, never a blank.
 const ICON_SET_KEY = "koko.ink.iconSet";
 const IconSetContext = createContext({
   iconSet: DEFAULT_ICON_SET as IconSetId,
-  setIconSet: (_: IconSetId) => {},
+  setIconSet: (_: IconSetId, _index?: InstalledIndex) => {},
+  installedIndex: EMPTY_INSTALLED_INDEX as InstalledIndex,
+  setInstalledIndex: (_: InstalledIndex) => {},
+  // Bumps when downloaded artwork lands in memory, so icons redraw.
+  packRevision: 0,
 });
 function IconSetProvider({ children }: PropsWithChildren) {
   const [iconSet, updateIconSet] = useState<IconSetId>(DEFAULT_ICON_SET);
-  useEffect(() => {
+  const [installedIndex, updateInstalledIndex] =
+    useState<InstalledIndex>(EMPTY_INSTALLED_INDEX);
+  const [packRevision, setPackRevision] = useState(0);
+  const persist = (next: IconSetId) => {
     if (Platform.OS !== "web")
-      void SecureStore.getItemAsync(ICON_SET_KEY)
-        .then((value) => updateIconSet(parseIconSet(value)))
-        .catch(() => {});
+      void SecureStore.setItemAsync(ICON_SET_KEY, next).catch(() => {});
+  };
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const index = loadInstalledIndex();
+    updateInstalledIndex(index);
+    void SecureStore.getItemAsync(ICON_SET_KEY)
+      .then(async (value) => {
+        const resolved = parseIconSet(value, index);
+        const pack = iconPack(resolved);
+        if (pack && !pack.predownloaded) {
+          if (await loadInstalledPack(pack, index)) {
+            updateIconSet(resolved);
+            setPackRevision((revision) => revision + 1);
+          } else {
+            updateIconSet(DEFAULT_ICON_SET);
+            persist(DEFAULT_ICON_SET);
+          }
+        } else {
+          updateIconSet(resolved);
+          if (value !== null && value !== resolved) persist(resolved);
+        }
+      })
+      .catch(() => {});
+    // Runs once: the index and preference are read at launch only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const value = useMemo(
     () => ({
       iconSet,
-      setIconSet: (next: IconSetId) => {
-        updateIconSet(next);
-        if (Platform.OS !== "web")
-          void SecureStore.setItemAsync(ICON_SET_KEY, next).catch(() => {});
+      installedIndex,
+      packRevision,
+      setInstalledIndex: updateInstalledIndex,
+      setIconSet: (next: IconSetId, indexOverride?: InstalledIndex) => {
+        const index = indexOverride ?? installedIndex;
+        const resolved = parseIconSet(next, index);
+        updateIconSet(resolved);
+        persist(resolved);
+        const pack = iconPack(resolved);
+        if (pack && !pack.predownloaded && downloadedArtworkId() !== resolved) {
+          void loadInstalledPack(pack, index).then((loaded) => {
+            if (loaded) setPackRevision((revision) => revision + 1);
+            else {
+              updateIconSet(DEFAULT_ICON_SET);
+              persist(DEFAULT_ICON_SET);
+            }
+          });
+        }
       },
     }),
-    [iconSet],
+    // persist is stable in practice (SecureStore only).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [iconSet, installedIndex, packRevision],
   );
   return (
     <IconSetContext.Provider value={value}>{children}</IconSetContext.Provider>
   );
 }
-/** The chosen icon set and its setter, for Settings › Appearance. */
+/** The chosen icon set, installed packs, and setters, for Settings › Appearance. */
 export const useIconSetSetting = () => useContext(IconSetContext);
 /** The icon set every Icon draws from. */
 export const useIconSet = () => useContext(IconSetContext).iconSet;

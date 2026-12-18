@@ -2,8 +2,8 @@ import type { SFSymbol, SymbolViewProps } from "expo-symbols";
 
 // Every app icon is a meaning key. This file maps each meaning to the
 // Current set's native SF Symbol and bundled Material Symbol; the
-// bundled Anime, Kawaii, and Kubai sets map the same meanings in
-// iconGlyphs.ts, with artwork in iconArtwork/. Keys name the meaning
+// predownloaded and downloadable icon packs map the same meanings in
+// iconGlyphs.ts, with bundled artwork in iconArtwork/. Keys name the meaning
 // (iconMeanings.ts), not the glyph:
 // the glyph maps below are free to pick the most distinct silhouette for
 // that meaning on each platform. Glyphs are filled silhouettes at semibold

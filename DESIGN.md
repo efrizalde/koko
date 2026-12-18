@@ -972,17 +972,30 @@ anatomy where stock controls would break the language.
   hit area instead of shrinking the target. Press feedback is a 0.96
   scale or a highlight fill, under 150ms. Haptics pair with a visual
   change in the same frame and are never the only feedback.
-- **Icons.** One meaning name space, four icon sets picked in
-  Settings › Appearance: Anime (the default, cel colour with ink
-  outlines), Kawaii (pastel with tiny faces), Kubai (layered blue), and
-  Current (SF Symbols on iOS, Material Symbols on Android, filled
-  semibold silhouettes in monochrome token tints). Bundled sets ship
-  their SVG artwork in the app (`ui/iconArtwork/`, one module per set,
-  loaded only when chosen, so every set works offline); a meaning a set
-  cannot draw falls back to Anime, then to Current, never to a blank.
-  Multicolour artwork is not recoloured by the caller's tint: muted and
-  secondary tints dim it so selected and primary glyphs still lead, and
-  status meaning rides on contour (error octagon, warning triangle,
+- **Icons.** One meaning name space, icon packs picked in
+  Settings › Appearance. Six sets are predownloaded and work offline:
+  Anime (the default, cel colour with ink outlines), Kawaii (pastel
+  with tiny faces), Kubai (layered blue), Current (SF Symbols on iOS,
+  Material Symbols on Android, filled semibold silhouettes in
+  monochrome token tints), Line (precise outline), and Clay (soft
+  faux-3D). Their artwork ships in the app (`ui/iconArtwork/`, one
+  module per set, loaded only when chosen). Every other style from the
+  same catalogues is a downloadable pack, so unchosen styles cost no
+  bundle bytes: the picker shows its size and progress, downloads only
+  the glyphs the registry names from the pinned upstream package,
+  sanitizes and checksum-verifies them, and installs atomically, so a
+  failed or corrupt download keeps the current set. Installed packs
+  can be deleted; downloaded packs share a 32 MB local quota; only the
+  active pack is parsed into memory. A picker row never repeats an
+  "Installed" label: the footer states once that the six predownloaded
+  sets ship offline, a downloaded pack's size rides in its subtitle, and
+  the checkmark and delete control own the row's right edge alone, so
+  text and controls never compete or overlap. A meaning a set cannot
+  draw falls back to Anime, then to Current, never to a blank, and an
+  unreadable stored choice falls back to Anime. Multicolour artwork is not
+  recoloured by the caller's tint: muted and secondary tints dim it so
+  selected and primary glyphs still lead; outline sets follow the tint
+  like Current. Status meaning rides on contour (error octagon, warning triangle,
   pending dashed circle, denied ban sign), never colour alone.
   Contrast-critical glyphs (inverse or white on a filled disc, swipe
   action, or camera chrome) and identity marks (the twin-K brand,
@@ -993,9 +1006,9 @@ anatomy where stock controls would break the language.
   same action keeps the same glyph everywhere, and the same verb on a
   different object (Copy path, Copy code) is the same action.
   `ui/iconMeanings.ts` registers the one meaning per glyph,
-  `ui/iconGlyphs.ts` the glyph per set, and tests pin coverage and
-  uniqueness in every set, so a new meaning needs a new shape. Material
-  names are unique per icon name, so a state pair (pin / pin.fill, star
+  `ui/iconGlyphs.ts` the glyph per catalogue, `ui/iconPacks.ts` the pack
+  manifest, and tests pin coverage and uniqueness in every set, so a
+  new meaning needs a new shape. Material names are unique per icon name, so a state pair (pin / pin.fill, star
   / star.fill) reads as two shapes on Android too. Icon buttons answer
   the finger at the glyph: turning glyphs turn, directional glyphs lean
   where they point, the rest rely on the target scale alone; a glyph or

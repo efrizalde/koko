@@ -2,7 +2,7 @@
 // single action, destination, object, or state it may draw, on any mobile
 // surface. A new use that means something else needs a new glyph shape in
 // every icon set (a filled SF Symbol plus a distinct solid Material
-// Symbol in icons.ts, and distinct Anime, Kawaii, and Kubai glyphs in
+// Symbol in icons.ts, and distinct glyphs in every icon catalogue in
 // iconGlyphs.ts), never a second meaning for a glyph here. The same verb on a different
 // object (Copy path, Copy code; Delete note, Delete task) is the same
 // action and keeps its glyph. State pairs (pin / pin.fill, star /
