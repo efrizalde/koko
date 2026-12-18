@@ -32,6 +32,26 @@ test('native anchor changes dispose rich bodies, preserve selected/overlay owner
   selection=null;await move(1100,4);expect(mounted.has(700)).toBe(false);expect(mounted.has(900)).toBe(false);expect(mounted.has(1100)).toBe(true)
   expect(mounted.size).toBeLessThan(40);expect(observers.size).toBeLessThan(40)
   expect(hosts.size).toBeLessThan(100)
+  // A jump centers the budget. Repeated wheel packets must already have
+  // their next viewport mounted, including after reversing direction.
+  const centeredSize = mounted.size
+  let probes = 0
+  renderer.getSelectedText = () => { probes++; return selection }
+  await move(1101,5)
+  expect(probes).toBe(0)
+  await move(1107,6)
+  expect(mounted.has(1126)).toBe(true)
+  expect(mounted.size).toBeLessThanOrEqual(centeredSize)
+  await move(1113,7)
+  expect(mounted.has(1132)).toBe(true)
+  expect(mounted.has(1108)).toBe(true)
+  await move(1109,8)
+  const reversed = new Set(mounted)
+  await move(1113,9)
+  expect(mounted).toEqual(reversed)
+  await move(1102,10)
+  expect(mounted.has(1087)).toBe(true)
+  expect(mounted.size).toBeLessThanOrEqual(centeredSize)
  }finally{root.unmount()}
  expect(observers.size).toBe(0);expect(mounted.size).toBe(0);expect(hosts.size).toBe(0)
 })
