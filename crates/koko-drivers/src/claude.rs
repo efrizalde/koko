@@ -981,7 +981,8 @@ fn classify_usage_limit(label: &str) -> (String, Option<u64>) {
 /// if the date already passed.
 fn parse_reset_local(text: &str) -> Option<i64> {
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
-    let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ");
+    // Older releases write "Dec 19 at 3:10am"; 2.1.3xx writes "Dec 19, 3:10am".
+    let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ").replace(',', " ");
     let mut parts = cleaned.split_whitespace().peekable();
     let now = Local::now();
     // `/usage` omits the date for a window that resets today ("resets 3:20pm") and the minutes on the hour ("resets Dec 11 at 3pm").
@@ -3297,6 +3298,16 @@ mod tests {
             "Current session: 12% used · resets 3pm (Asia/Jakarta)\nThis week: 13% used · resets Dec 30 at 9:30am (Asia/Jakarta)\nSonnet only: 1% used · resets Dec 30 at 9am",
         );
         assert_eq!(limits.len(), 3);
+        assert!(limits.iter().all(|l| l.resets_at.is_some()), "{limits:?}");
+    }
+
+    #[test]
+    fn usage_output_reset_times_parse_the_comma_date_format() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 4% used · 19m of 5h · resets Dec 19, 3:10am (Asia/Jakarta)\nCurrent week (all models): 4% used · day 1 of 7 · resets Dec 25, 4pm (Asia/Jakarta)",
+        );
+        assert_eq!(limits.len(), 2);
+        assert_eq!((limits[0].used_percent, limits[1].window_minutes), (4.0, Some(10080)));
         assert!(limits.iter().all(|l| l.resets_at.is_some()), "{limits:?}");
     }
 
