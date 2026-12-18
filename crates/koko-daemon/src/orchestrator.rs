@@ -3717,7 +3717,7 @@ impl Orchestrator {
                         return Ok((Uuid::nil(), message_id, Admission::Queued));
                     }
                 }
-                self.enqueue(methods::QueuedMessage { id: message_id, thread_id, message })?;
+                self.enqueue(methods::QueuedMessage { id: message_id, thread_id, message, paused: false })?;
                 return Ok((Uuid::nil(), message_id, Admission::Queued));
             }
         }
@@ -3828,7 +3828,7 @@ impl Orchestrator {
                     "Koko is refreshing this Coordinator's context into a fresh session. Compact later if you still need to."
                 ));
             }
-            self.enqueue_admitted(methods::QueuedMessage { id: message_id, thread_id, message })?;
+            self.enqueue_admitted(methods::QueuedMessage { id: message_id, thread_id, message, paused: false })?;
             return Ok((Uuid::nil(), message_id, Admission::Queued));
         }
         if queued && thread.status != ThreadStatus::Idle {
@@ -3846,7 +3846,7 @@ impl Orchestrator {
                 .get(&thread_id)
                 .is_some_and(|claimed| *claimed != message_id)
         {
-            self.enqueue_admitted(methods::QueuedMessage { id: message_id, thread_id, message })?;
+            self.enqueue_admitted(methods::QueuedMessage { id: message_id, thread_id, message, paused: false })?;
             return Ok((Uuid::nil(), message_id, Admission::Queued));
         }
         if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
@@ -3985,7 +3985,13 @@ impl Orchestrator {
             return Err(anyhow!("This chat is archived. Start a new chat to keep working."));
         }
         if let Some(receipt) = self.inner.store.queue_receipt(message.id)? {
-            let shaped = methods::QueuedMessage { message: self.stored_shape(&message.message)?, ..message.clone() };
+            // The paused flag is not part of the message's identity: a
+            // retry of the same send (a failed bubble retried, a queue.add
+            // whose answer was lost) neither errors on a pause set since
+            // nor clears it. Only `queue.set_paused` changes the flag on
+            // a row that is still queued.
+            let shaped =
+                methods::QueuedMessage { message: self.stored_shape(&message.message)?, paused: receipt.paused, ..message.clone() };
             if serde_json::to_value(receipt)? != serde_json::to_value(&shaped)? {
                 return Err(anyhow!("message id already belongs to another request"));
             }
@@ -4029,12 +4035,39 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub fn update_queued(&self, message: methods::QueuedMessage) -> Result<()> {
+    pub fn update_queued(&self, mut message: methods::QueuedMessage) -> Result<()> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
-        if !self.inner.store.queue_list(Some(message.thread_id))?.iter().any(|item| item.id == message.id) {
+        let Some(existing) = self.inner.store.queue_list(Some(message.thread_id))?.into_iter().find(|item| item.id == message.id) else {
             return Err(anyhow!("This follow-up has already started or was removed. Send a new message instead."));
-        }
+        };
+        // An edit never pauses or unpauses: the row keeps the flag it had,
+        // whatever the editing client sent (an older client sends none).
+        message.paused = existing.paused;
         self.emit(message.thread_id, None, EventPayload::MessageQueueUpdated { message })?;
+        Ok(())
+    }
+
+    /// Pause or resume one queued follow-up. The flag rides on the row
+    /// itself, so it survives restart, moves with the row, and is the same
+    /// on every client reading the queue. Idempotent; a row already
+    /// claimed for dispatch refuses, so a pause cannot land after the
+    /// send it meant to hold. Either change wakes the queue worker:
+    /// resuming may dispatch this row, pausing may let later rows pass.
+    pub fn set_queued_paused(&self, thread_id: ThreadId, id: MessageId, paused: bool) -> Result<()> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        let Some(mut item) = self.inner.store.queue_list(Some(thread_id))?.into_iter().find(|item| item.id == id) else {
+            return Err(anyhow!("This follow-up has already started or was removed. Send a new message instead."));
+        };
+        if item.paused == paused {
+            return Ok(());
+        }
+        let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
+        if claimed == Some(id) {
+            return Err(anyhow!("This follow-up is already sending; it can no longer be paused."));
+        }
+        item.paused = paused;
+        self.emit(thread_id, None, EventPayload::MessageQueueUpdated { message: item })?;
+        self.inner.queue_wakeup.notify_one();
         Ok(())
     }
 
@@ -4093,7 +4126,10 @@ impl Orchestrator {
             return Err(QueueMergeRefused::Editing.into());
         }
         let (into, item) = (&queued[into_at], &queued[at]);
-        if !mergeable_source(&into.message) || !mergeable_source(&item.message) {
+        // A merge never unpauses a paused follow-up or pauses an
+        // unpaused one: rows that disagree refuse, and the person
+        // resumes (or pauses) first. Rows that agree keep that state.
+        if into.paused != item.paused || !mergeable_source(&into.message) || !mergeable_source(&item.message) {
             return Err(QueueMergeRefused::Incompatible.into());
         }
         // Dispatch settings recorded when each row queued; a row queued
@@ -4115,8 +4151,12 @@ impl Orchestrator {
         if target_of(into_id)? != target_of(id)? || permission_of(into_id)? != permission_of(id)? {
             return Err(QueueMergeRefused::Incompatible.into());
         }
-        let message =
-            methods::QueuedMessage { id: into_id, thread_id, message: UserMessage { parts: merged_parts(&into.message, &item.message) } };
+        let message = methods::QueuedMessage {
+            id: into_id,
+            thread_id,
+            message: UserMessage { parts: merged_parts(&into.message, &item.message) },
+            paused: into.paused,
+        };
         self.emit(thread_id, None, EventPayload::MessageQueueMerged { message, merged_id: id })?;
         Ok(())
     }
@@ -4187,13 +4227,15 @@ impl Orchestrator {
         released
     }
 
-    /// Claim a thread's queue head for dispatch: under the command gate, so
-    /// a reorder and a claim can never interleave. Returns the claimed id,
-    /// or `None` when the snapshot's candidate is no longer the head (the
-    /// queue changed; the next worker pass takes the new head).
+    /// Claim a thread's next dispatchable follow-up: under the command
+    /// gate, so a reorder and a claim can never interleave. Paused rows
+    /// are skipped, so later unpaused follow-ups send in their relative
+    /// order around them. Returns the claimed id, or `None` when the
+    /// snapshot's candidate is no longer next (the queue changed; the
+    /// next worker pass takes the new head).
     fn claim_queue_head(&self, thread_id: ThreadId, candidate: MessageId) -> Result<Option<MessageId>> {
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
-        let head = self.inner.store.queue_list(Some(thread_id))?.first().map(|item| item.id);
+        let head = self.inner.store.queue_list(Some(thread_id))?.into_iter().find(|item| !item.paused).map(|item| item.id);
         if head != Some(candidate) {
             return Ok(None);
         }
@@ -4901,6 +4943,13 @@ impl Orchestrator {
         // queue does not poll; resume, a manual send, or emptying wakes us.
         let mut holds: HashMap<ThreadId, queue_hold::QueueHoldState> = HashMap::new();
         for queued in self.inner.store.queue_list(None)? {
+            // A paused follow-up is skipped, never dropped and never
+            // polled: later unpaused rows dispatch around it, and
+            // resuming it wakes this worker. It does not count as
+            // waiting, so an all-paused queue does not spin the worker.
+            if queued.paused {
+                continue;
+            }
             let Some(mut thread) = self.inner.store.thread_get(queued.thread_id)? else { continue };
             if thread.status == ThreadStatus::Archived {
                 continue;
@@ -5628,6 +5677,7 @@ impl Orchestrator {
                                 id: message_id,
                                 thread_id: params.thread_id,
                                 message: message.clone(),
+                                paused: false,
                             })
                             .await?;
                         (!fallback.queued).then_some(fallback.turn_id)
@@ -5648,7 +5698,8 @@ impl Orchestrator {
                 };
                 let provider_message = self.provider_message_for(&thread, &message, &live).await;
                 let steer_id = message_id.to_string();
-                let queued = methods::QueuedMessage { id: message_id, thread_id: params.thread_id, message: message.clone() };
+                let queued =
+                    methods::QueuedMessage { id: message_id, thread_id: params.thread_id, message: message.clone(), paused: false };
                 let seq = live.steers.next_seq.fetch_add(1, Ordering::Relaxed);
                 live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner()).insert(
                     message_id,
@@ -9803,7 +9854,8 @@ mod tests {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         fixture.store.thread_upsert(&thread).unwrap();
-        let queued = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued before") };
+        let queued =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued before"), paused: false };
         fixture.orchestrator.enqueue(queued.clone()).unwrap();
 
         // The drain closes admission: a new send is refused retryably and
@@ -9939,7 +9991,10 @@ mod tests {
 
         // Queued: held at the head with a reason, then released by a model switch.
         let queued_id = Uuid::now_v7();
-        fixture.orchestrator.enqueue(methods::QueuedMessage { id: queued_id, thread_id: thread.id, message: image_message() }).unwrap();
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: queued_id, thread_id: thread.id, message: image_message(), paused: false })
+            .unwrap();
         assert!(fixture.orchestrator.drain_queues().await.unwrap(), "held head reports waiting");
         let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
         assert_eq!(queued.len(), 1);
@@ -10061,7 +10116,10 @@ mod tests {
 
         // Queued: held at the head with a reason, released by a model switch.
         let queued_id = Uuid::now_v7();
-        fixture.orchestrator.enqueue(methods::QueuedMessage { id: queued_id, thread_id: thread.id, message: audio_message() }).unwrap();
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: queued_id, thread_id: thread.id, message: audio_message(), paused: false })
+            .unwrap();
         assert!(fixture.orchestrator.drain_queues().await.unwrap(), "held head reports waiting");
         let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
         assert_eq!(queued.len(), 1);
@@ -10943,7 +11001,7 @@ mod tests {
         let first = Uuid::now_v7();
         fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: first, thread_id: thread.id, message: UserMessage::text("for codex") })
+            .enqueue(methods::QueuedMessage { id: first, thread_id: thread.id, message: UserMessage::text("for codex"), paused: false })
             .unwrap();
         aim_at_codex(first);
         let claude_gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
@@ -10956,7 +11014,12 @@ mod tests {
         let second = Uuid::now_v7();
         fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: second, thread_id: thread.id, message: UserMessage::text("also for codex") })
+            .enqueue(methods::QueuedMessage {
+                id: second,
+                thread_id: thread.id,
+                message: UserMessage::text("also for codex"),
+                paused: false,
+            })
             .unwrap();
         aim_at_codex(second);
         let mut codex_gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::Codex).await;
@@ -11312,8 +11375,12 @@ mod tests {
             orchestrator.send(thread.id, UserMessage::text("continue?")).await.is_err(),
             "manual input must not replace a running continuation"
         );
-        let queued =
-            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("after the continuation") };
+        let queued = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("after the continuation"),
+            paused: false,
+        };
         orchestrator.enqueue(queued.clone()).unwrap();
         assert!(orchestrator.drain_queues().await.unwrap());
         assert_eq!(store.queue_list(None).unwrap().len(), 1);
@@ -11411,7 +11478,8 @@ mod tests {
         assert_eq!(store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
 
         orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
-        let follow_up = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("next") };
+        let follow_up =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("next"), paused: false };
         orchestrator.enqueue(follow_up.clone()).unwrap();
         orchestrator.drain_queues().await.unwrap();
         assert!(store.queue_list(None).unwrap().is_empty());
@@ -13177,7 +13245,12 @@ mod tests {
         })
         .await
         .unwrap();
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer this turn") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Steer this turn"),
+            paused: false,
+        };
         let (first, retry) = tokio::join!(fixture.orchestrator.steer(prompt.clone()), fixture.orchestrator.steer(prompt.clone()));
         assert_eq!(first.unwrap().turn_id, turn_id);
         assert_eq!(retry.unwrap().message_id, prompt.id);
@@ -13193,7 +13266,12 @@ mod tests {
         assert!(
             fixture
                 .orchestrator
-                .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("late") })
+                .steer(methods::QueuedMessage {
+                    id: Uuid::now_v7(),
+                    thread_id: thread.id,
+                    message: UserMessage::text("late"),
+                    paused: false
+                })
                 .await
                 .is_err()
         );
@@ -13214,7 +13292,8 @@ mod tests {
         .await
         .unwrap();
         // A follow-up already waiting in line, sent before the steer below.
-        let queued = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued first") };
+        let queued =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued first"), paused: false };
         fixture.orchestrator.enqueue(queued.clone()).unwrap();
 
         let named = |id: MessageId, text: &str, expected_turn_id: TurnId| methods::ThreadsSteerParams {
@@ -13242,7 +13321,7 @@ mod tests {
         // The client queues the same id behind the waiting follow-up, in order.
         fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: refused_id, thread_id: thread.id, message: UserMessage::text("too late") })
+            .enqueue(methods::QueuedMessage { id: refused_id, thread_id: thread.id, message: UserMessage::text("too late"), paused: false })
             .unwrap();
         assert_eq!(
             fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|m| m.id).collect::<Vec<_>>(),
@@ -13275,7 +13354,7 @@ mod tests {
         // The same id can queue right after, as the client does on refusal.
         fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: late_id, thread_id: thread.id, message: UserMessage::text("too late") })
+            .enqueue(methods::QueuedMessage { id: late_id, thread_id: thread.id, message: UserMessage::text("too late"), paused: false })
             .unwrap();
         assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
 
@@ -13355,7 +13434,12 @@ mod tests {
         .await
         .unwrap();
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Follow up please") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Follow up please"),
+            paused: false,
+        };
         let first = fixture.orchestrator.steer(prompt.clone()).await.unwrap();
         assert!(first.queued, "declined steer must fall back to a queued follow-up");
         assert_eq!(first.message_id, prompt.id);
@@ -13373,7 +13457,12 @@ mod tests {
             fixture
                 .orchestrator
                 .steer_from(
-                    methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("internal") },
+                    methods::QueuedMessage {
+                        id: Uuid::now_v7(),
+                        thread_id: thread.id,
+                        message: UserMessage::text("internal"),
+                        paused: false
+                    },
                     super::SteerSource::Koko,
                     None,
                 )
@@ -13503,7 +13592,12 @@ mod tests {
         .await
         .unwrap();
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Check edge case") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Check edge case"),
+            paused: false,
+        };
         let accepted = fixture.orchestrator.steer(prompt.clone()).await.unwrap();
         assert!(!accepted.queued);
         assert_eq!(accepted.message_id, prompt.id);
@@ -13564,7 +13658,12 @@ mod tests {
         .await
         .unwrap();
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Run tests next") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Run tests next"),
+            paused: false,
+        };
         let accepted = fixture.orchestrator.steer(prompt.clone()).await.unwrap();
         assert!(!accepted.queued);
 
@@ -13620,7 +13719,12 @@ mod tests {
             )
             .await;
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("While streaming") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("While streaming"),
+            paused: false,
+        };
         let orchestrator = fixture.orchestrator.clone();
         let entered = steer_entered.notified();
         let steer_task = tokio::spawn({
@@ -13687,7 +13791,8 @@ mod tests {
             )
             .await;
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer Claude") };
+        let prompt =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer Claude"), paused: false };
         let entered = steer_entered.notified();
         let steer_task = tokio::spawn({
             let orchestrator = fixture.orchestrator.clone();
@@ -13800,8 +13905,10 @@ mod tests {
         .await
         .unwrap();
 
-        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("First steer") };
-        let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Second steer") };
+        let first =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("First steer"), paused: false };
+        let second =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Second steer"), paused: false };
         fixture.orchestrator.steer(first.clone()).await.unwrap();
         fixture.orchestrator.steer(second.clone()).await.unwrap();
 
@@ -13881,7 +13988,8 @@ mod tests {
                 .await;
             let active_turn = live.turn.lock().await.as_ref().unwrap().id;
 
-            let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("In flight") };
+            let prompt =
+                methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("In flight"), paused: false };
             let entered = steer_entered.notified();
             let steer_task = tokio::spawn({
                 let orchestrator = fixture.orchestrator.clone();
@@ -13930,8 +14038,14 @@ mod tests {
             .active_session(&thread, TestSession { steer_pending: true, settled_steers: settled.clone(), ..Default::default() })
             .await;
 
-        let delivered = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Already injected") };
-        let unsettled = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Never settled") };
+        let delivered = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Already injected"),
+            paused: false,
+        };
+        let unsettled =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Never settled"), paused: false };
         assert!(!fixture.orchestrator.steer(delivered.clone()).await.unwrap().queued);
         assert!(!fixture.orchestrator.steer(unsettled.clone()).await.unwrap().queued);
         // The host reported `delivered` before it closed; the event is still buffered.
@@ -14001,7 +14115,12 @@ mod tests {
             updated_at: now,
         };
         fixture.store.thread_message_insert(&record).unwrap();
-        let queued = methods::QueuedMessage { id: record.id, thread_id: thread.id, message: UserMessage::text("Also check the docs") };
+        let queued = methods::QueuedMessage {
+            id: record.id,
+            thread_id: thread.id,
+            message: UserMessage::text("Also check the docs"),
+            paused: false,
+        };
         let sent = fixture.orchestrator.steer_from(queued.clone(), super::SteerSource::Koko, None).await.unwrap();
         assert!(!sent.queued);
         // What `deliver_thread_message` records for a steer that returned as taken.
@@ -14050,8 +14169,18 @@ mod tests {
         .await
         .unwrap();
 
-        let delivered = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Already injected") };
-        let reverted = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Run after stop") };
+        let delivered = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Already injected"),
+            paused: false,
+        };
+        let reverted = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Run after stop"),
+            paused: false,
+        };
         fixture.orchestrator.steer(delivered.clone()).await.unwrap();
         fixture.orchestrator.steer(reverted.clone()).await.unwrap();
 
@@ -14130,7 +14259,12 @@ mod tests {
         .await
         .unwrap();
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Retry after revert") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Retry after revert"),
+            paused: false,
+        };
         let initial = fixture.orchestrator.steer(prompt.clone()).await.unwrap();
         assert!(!initial.queued);
 
@@ -14167,7 +14301,12 @@ mod tests {
         let thread = fixture.thread(ThreadStatus::Idle);
         let live = fixture.active_session(&thread, TestSession { steer_pending: true, ..Default::default() }).await;
 
-        let prompt = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Will fail enqueue") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Will fail enqueue"),
+            paused: false,
+        };
         fixture.orchestrator.steer(prompt.clone()).await.unwrap();
 
         // Archive the thread so `enqueue()` fails when the pending steer reverts.
@@ -14221,8 +14360,12 @@ mod tests {
         .await
         .unwrap();
 
-        let prompt =
-            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Late revert while idle") };
+        let prompt = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("Late revert while idle"),
+            paused: false,
+        };
         fixture.orchestrator.steer(prompt.clone()).await.unwrap();
 
         // Turn finishes FIRST, leaving the thread Idle before `SteerSettled` arrives.
@@ -14414,8 +14557,10 @@ mod tests {
         .await
         .unwrap();
 
-        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer one") };
-        let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer two") };
+        let first =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer one"), paused: false };
+        let second =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("Steer two"), paused: false };
         assert!(!fixture.orchestrator.steer(first.clone()).await.unwrap().queued);
         assert!(!fixture.orchestrator.steer(second.clone()).await.unwrap().queued);
 
@@ -14464,7 +14609,8 @@ mod tests {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
-        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("old prompt") };
+        let first =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("old prompt"), paused: false };
         let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
         fixture.orchestrator.enqueue(first.clone()).unwrap();
         fixture.orchestrator.enqueue(second.clone()).unwrap();
@@ -14495,7 +14641,7 @@ mod tests {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
-        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first"), paused: false };
         let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
         fixture.orchestrator.enqueue(first.clone()).unwrap();
         fixture.orchestrator.enqueue(second.clone()).unwrap();
@@ -14558,7 +14704,7 @@ mod tests {
     async fn removing_a_locked_follow_up_clears_its_edit_lock() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Running);
-        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+        let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first"), paused: false };
         let second = methods::QueuedMessage { id: Uuid::now_v7(), message: UserMessage::text("second"), ..first.clone() };
         fixture.orchestrator.enqueue(first.clone()).unwrap();
         fixture.orchestrator.enqueue(second.clone()).unwrap();
@@ -14577,7 +14723,12 @@ mod tests {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
         let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
-        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let queued = |text: &str| methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text(text),
+            paused: false,
+        };
         let (first, second, third) = (queued("first"), queued("second"), queued("third"));
         for item in [&first, &second, &third] {
             fixture.orchestrator.enqueue(item.clone()).unwrap();
@@ -14618,7 +14769,12 @@ mod tests {
         use super::QueueMoveRefused;
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Running);
-        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let queued = |text: &str| methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text(text),
+            paused: false,
+        };
         let (first, second, third) = (queued("first"), queued("second"), queued("third"));
         for item in [&first, &second, &third] {
             fixture.orchestrator.enqueue(item.clone()).unwrap();
@@ -14673,13 +14829,15 @@ mod tests {
             id: Uuid::now_v7(),
             thread_id: thread.id,
             message: UserMessage { parts: vec![ContentPart::Text { text: "look at this".into() }, attachment("a.png")] },
+            paused: false,
         };
         let second = methods::QueuedMessage {
             id: Uuid::now_v7(),
             thread_id: thread.id,
             message: UserMessage { parts: vec![attachment("b.png"), ContentPart::Text { text: "and this".into() }] },
+            paused: false,
         };
-        let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+        let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third"), paused: false };
         for item in [&first, &second, &third] {
             fixture.orchestrator.enqueue(item.clone()).unwrap();
         }
@@ -14710,7 +14868,12 @@ mod tests {
         use super::QueueMergeRefused;
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Running);
-        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let queued = |text: &str| methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text(text),
+            paused: false,
+        };
         let (first, second, third) = (queued("first"), queued("second"), queued("third"));
         for item in [&first, &second, &third] {
             fixture.orchestrator.enqueue(item.clone()).unwrap();
@@ -14757,6 +14920,7 @@ mod tests {
                     body: "relayed".into(),
                 }],
             },
+            paused: false,
         };
         fixture.orchestrator.enqueue(relayed.clone()).unwrap();
         assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, relayed.id, second.id)), QueueMergeRefused::Incompatible);
@@ -14784,7 +14948,8 @@ mod tests {
         // never start ahead of the message already waiting.
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
-        let waiting = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("waiting") };
+        let waiting =
+            methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("waiting"), paused: false };
         fixture.orchestrator.enqueue(waiting.clone()).unwrap();
         assert_eq!(fixture.orchestrator.claim_queue_head(thread.id, waiting.id).unwrap(), Some(waiting.id));
         let receipt = fixture
@@ -15869,7 +16034,12 @@ mod tests {
         let woken = tokio::spawn(async move { orchestrator.queue_changed().await });
         fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: failed.id, message: UserMessage::text("later") })
+            .enqueue(methods::QueuedMessage {
+                id: Uuid::now_v7(),
+                thread_id: failed.id,
+                message: UserMessage::text("later"),
+                paused: false,
+            })
             .unwrap();
         tokio::time::timeout(Duration::from_secs(1), woken).await.expect("enqueue wakes the queue worker").unwrap();
 
@@ -15877,7 +16047,12 @@ mod tests {
 
         fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: running.id, message: UserMessage::text("next") })
+            .enqueue(methods::QueuedMessage {
+                id: Uuid::now_v7(),
+                thread_id: running.id,
+                message: UserMessage::text("next"),
+                paused: false,
+            })
             .unwrap();
         assert!(fixture.orchestrator.drain_queues().await.unwrap(), "a busy thread's follow-up dispatches soon");
     }

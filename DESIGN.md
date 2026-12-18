@@ -593,7 +593,17 @@ or hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
 carries the notice and Resume), and no extra banner repeats it. Resuming,
-sending manually, or emptying the queue clears the pause.
+sending manually, or emptying the queue clears the pause. One follow-up
+can also pause on its own, from the same revealed actions on desktop
+(a quiet Pause/Resume beside Merge, no new glyph) and the long-press
+menu on mobile: dispatch skips it, later follow-ups send in their
+relative order, and the row stays in place with one Paused label in
+place of its detail line. The summary counts it ("3 queued · 1
+paused", or "3 queued · paused" when nothing can dispatch) instead of
+looking idle, and no banner repeats it. Resuming the whole queue never
+unpauses a row paused on its own; editing, moving, or merging never
+changes a row's pause, and rows whose pause states differ do not
+merge.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines

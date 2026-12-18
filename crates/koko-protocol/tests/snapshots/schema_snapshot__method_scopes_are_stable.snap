@@ -268,6 +268,8 @@ expression: scopes
   - "orchestration:operate"
 - - queue.resume
   - "orchestration:operate"
+- - queue.set_paused
+  - "orchestration:operate"
 - - queue.edit_lock
   - "orchestration:operate"
 - - queue.edit_unlock

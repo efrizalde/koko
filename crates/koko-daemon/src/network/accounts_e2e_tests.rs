@@ -1015,7 +1015,7 @@ async fn a_following_machine_updates_despite_a_stuck_queue_and_auto_update_off()
         })
         .await
         .unwrap();
-    let message = QueuedMessage { id: uuid::Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("hello") };
+    let message = QueuedMessage { id: uuid::Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("hello"), paused: false };
     b.state.orchestrator.emit(thread.id, None, EventPayload::MessageQueued { message }).unwrap();
     let moved: MoveInfo =
         serde_json::from_value(json!({"state": "departed", "peer": a.id(), "operation_id": uuid::Uuid::now_v7()})).unwrap();

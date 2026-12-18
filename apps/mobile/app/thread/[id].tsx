@@ -1272,7 +1272,7 @@ function ThreadScreenBody() {
                     />
                   )}
                   <View style={{ flex: 1 }} />
-                  {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} />}
+                  {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} pausedCount={queued.filter((q) => q.paused).length} />}
                 </View>
               )}
             </View>

@@ -621,6 +621,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
         id: Uuid::now_v7(),
         thread_id: inbound.id,
         message: UserMessage::text("should be rejected"),
+        paused: false,
     };
     let err = p.b.state.orchestrator.enqueue(new_msg).unwrap_err().to_string();
     assert!(err.contains("only records tool calls"), "{err}");
@@ -673,6 +674,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
         id: stuck_id,
         thread_id: inbound.id,
         message: UserMessage::text("stuck since Nov 10"),
+        paused: false,
     };
     p.b.state.orchestrator.emit(inbound.id, None, EventPayload::MessageQueued { message: stuck_queued }).unwrap();
     assert_eq!(p.b.state.store.queue_list(Some(inbound.id)).unwrap().len(), 1);
@@ -992,11 +994,11 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
     let error = orchestrator.send(thread.id, UserMessage::text("hello?")).await.unwrap_err();
     typed(&error);
     let error = orchestrator
-        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("steer") })
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("steer"), paused: false })
         .await
         .unwrap_err();
     typed(&error);
-    let error = orchestrator.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("later") }).unwrap_err();
+    let error = orchestrator.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("later"), paused: false }).unwrap_err();
     typed(&error);
 
     let after = fixture.store.thread_get(thread.id).unwrap().unwrap();

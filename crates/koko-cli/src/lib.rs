@@ -2488,6 +2488,7 @@ pub async fn run() -> Result<()> {
                     thread_id: thread.parse()?,
                     id: message_id.unwrap_or_else(uuid::Uuid::now_v7),
                     message: UserMessage::text(join_prompt(prompt)?),
+                    paused: false,
                 })
                 .await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -2540,7 +2541,12 @@ pub async fn run() -> Result<()> {
             QueueCmd::Add { thread, prompt } => {
                 let id = uuid::Uuid::now_v7();
                 client
-                    .call::<QueueAdd>(QueuedMessage { id, thread_id: thread.parse()?, message: UserMessage::text(prompt.join(" ")) })
+                    .call::<QueueAdd>(QueuedMessage {
+                        id,
+                        thread_id: thread.parse()?,
+                        message: UserMessage::text(prompt.join(" ")),
+                        paused: false,
+                    })
                     .await?;
                 println!("{id}");
             }

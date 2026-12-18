@@ -60,6 +60,7 @@ import {
 import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } from "./machineLists";
 import {
   QUEUE_EDIT_LOCK_FEATURE,
+  QUEUE_PAUSE_FEATURE,
   SESSION_CLEAR_FEATURE,
   TERMINAL_VISIBILITY_FEATURE,
 } from "../../../../packages/koko-client/src/types";
@@ -1015,6 +1016,12 @@ export function supportsQueueEditLock(threadId: string) {
   const target = hub?.routeFor({ thread_id: threadId });
   const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
   return !!owner?.info?.features?.includes(QUEUE_EDIT_LOCK_FEATURE);
+}
+/** True when the daemon that runs `threadId` can pause one follow-up on its own (`queue.pause.v1`). */
+export function supportsQueuePause(threadId: string) {
+  const target = hub?.routeFor({ thread_id: threadId });
+  const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
+  return !!owner?.info?.features?.includes(QUEUE_PAUSE_FEATURE);
 }
 /** True when the connected daemon understands group projects (0.15.0 and later). */
 export function supportsGroupProjects() {

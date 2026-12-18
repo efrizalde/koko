@@ -704,7 +704,7 @@ async fn compact_event_subscription_defers_large_tool_output_to_exact_rpc() {
 async fn queue_survives_restart_and_consumption_is_atomic_with_turn_started() {
     let host = Host::start().await;
     let thread = host.thread();
-    let queued = QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("follow-up") };
+    let queued = QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("follow-up"), paused: false };
     host.state.orchestrator.enqueue(queued.clone()).unwrap();
     host.state.orchestrator.enqueue(queued.clone()).unwrap();
     let reopened = koko_store::Store::open(&host.state.paths.db).unwrap();
@@ -1387,7 +1387,12 @@ async fn interrupted_host_recovery_ends_the_turn_as_interrupted_and_drains_follo
     host.state.store.thread_upsert(&thread).unwrap();
     host.state
         .orchestrator
-        .enqueue(QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("wait for the interrupted turn") })
+        .enqueue(QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("wait for the interrupted turn"),
+            paused: false,
+        })
         .unwrap();
     host.state.orchestrator.recover_after_restart().await.unwrap();
     // The cut-off turn is interrupted (not failed) and the thread is idle, so
