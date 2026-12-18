@@ -9,10 +9,10 @@
 //   and fade towards where it was. A close during the open retargets from the value on screen.
 // - Keyboard (Enter/Space open, Escape close): instant. Reduce Motion: a 150 ms cross-fade, no movement, the thumbnail stays.
 //
-// Zoom (`ZoomSurface.tsx`): once it has landed the image zooms and pans inside `lightboxArea`, the room the window leaves under the
-// toolbar. An image that fits in that room opens exactly where it always did; one much taller or wider than the room opens fitted
-// to its width (or height) and scrolls along its long axis, so it is no longer shown tiny. A close from a zoomed view fades
-// instead of morphing, because the thumbnail only matches the fitted picture.
+// Zoom (`ZoomSurface.tsx`): once it has landed the image zooms and pans inside `lightboxArea`, the whole window under the
+// toolbar, so a zoomed picture uses the screen rather than a box in its middle. Every picture opens whole, however wide or tall,
+// centred with `FIT_PAD` around it; the toolbar is pinned to the window's top and never rides over the zoomed picture. A close
+// from a zoomed view fades instead of morphing, because the thumbnail only matches the fitted picture.
 //
 // Paint-only: the image is one retained subtree under a `paintTransform` (translate + scale) whose inner scope clips it to
 // the moving crop with a screen-space radius (`clipTop/Right/Bottom/Left` + `clipRadius`, the addon's `paintClip`). No React
@@ -34,7 +34,6 @@ import { useTranscriptRowLease } from '../transcript/Window.tsx'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { useWebOcclusion } from '../native/web-occlusion.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
-import { limits } from './zoom.ts'
 import { useZoomController, useZoomSnapshot, ZoomHud, ZoomSurface } from './ZoomSurface.tsx'
 import type { ZoomController } from './zoomController.ts'
 
@@ -64,32 +63,32 @@ export function canClip(renderer: unknown): boolean {
   return clipSupport
 }
 
-/** Where the expanded image sits: as large as fits (at most 1000 px wide, never upscaled), centred under the toolbar. */
-export function lightboxRect(window: { width: number; height: number }, size: { width: number; height: number } | null): Rect {
-  const maxWidth = Math.max(160, Math.min(1000, window.width - 80))
-  const maxHeight = Math.max(120, window.height - 96 - BAR - GAP)
-  const ratio = size ? Math.min(maxWidth / size.width, maxHeight / size.height, 1) : 1
-  const width = Math.round(size ? size.width * ratio : maxWidth)
-  const height = Math.round(size ? size.height * ratio : maxHeight)
-  const top = Math.round((window.height - (height + BAR + GAP)) / 2)
-  return { x: Math.round((window.width - width) / 2), y: top + BAR + GAP, width, height }
-}
+/** The toolbar's distance from the window's top edge, and the most it spreads across a wide window. */
+export const EDGE = 16
+const BAR_MAX = 720
+/** Room kept clear around the fitted picture; a zoomed one runs to the window's edges. */
+export const FIT_PAD = 24
 
-/** The room the expanded image has to zoom in: as wide as fits (at most 1000 px), and as tall as the window leaves under the toolbar. */
+/** The room the expanded image zooms in: the whole window under the toolbar, edge to edge, so a zoomed picture uses the screen. */
 export function lightboxArea(window: { width: number; height: number }): Rect {
-  const width = Math.max(160, Math.min(1000, window.width - 80))
-  const height = Math.max(120, window.height - 96 - BAR - GAP)
-  return { x: Math.round((window.width - width) / 2), y: 48 + BAR + GAP, width, height }
+  const top = EDGE + BAR + GAP
+  return { x: 0, y: top, width: Math.max(160, window.width), height: Math.max(120, window.height - top) }
 }
 
-/**
- * Where the preview image sits when it opens: `rect` is the fitted picture (the morph's target and the toolbar's width), `area` the
- * room it zooms in. An image much taller or wider than the room fits its width (or height) and fills the room: `rect` is `area`.
- */
-export function lightboxLayout(window: { width: number; height: number }, size: { width: number; height: number } | null) {
+/** Where the expanded image sits at fit: all of it, as large as fits inside `FIT_PAD` (never upscaled), centred in the room. */
+export function lightboxRect(window: { width: number; height: number }, size: { width: number; height: number } | null): Rect {
   const area = lightboxArea(window)
-  const contain = !size || limits(size, area).axis === 'contain'
-  return { area, rect: contain ? lightboxRect(window, size) : area, long: !contain }
+  const room = { width: Math.max(1, area.width - 2 * FIT_PAD), height: Math.max(1, area.height - 2 * FIT_PAD) }
+  const ratio = size ? Math.min(room.width / size.width, room.height / size.height, 1) : 1
+  const width = Math.round(size ? size.width * ratio : room.width)
+  const height = Math.round(size ? size.height * ratio : room.height)
+  return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(area.y + (area.height - height) / 2), width, height }
+}
+
+/** The toolbar: pinned to the top of the window, centred, as wide as the picture but never cramped or sprawling. It stays put while the picture zooms. */
+export function lightboxBar(window: { width: number; height: number }, rect: Rect): Rect {
+  const width = Math.round(Math.min(window.width - 2 * EDGE, BAR_MAX, Math.max(rect.width, 440)))
+  return { x: Math.round((window.width - width) / 2), y: EDGE, width, height: BAR }
 }
 
 /**
@@ -191,10 +190,13 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
   // Follows window resizes.
   const window = useNativeWindowSize()
   const size = useMemo(() => imageSize(src), [src])
-  // `rect`: the fitted picture, which the open and close morph to and from. `area`: the room it zooms in (the toolbar sits over `rect`).
-  const { area, rect, long } = lightboxLayout(window, size)
+  // `rect`: the fitted picture, which the open and close morph to and from. `area`: the room it zooms in, the whole window
+  // under the toolbar. `bar`: the toolbar, fixed at the top while the picture zooms under it.
+  const area = lightboxArea(window)
+  const rect = lightboxRect(window, size)
+  const bar = lightboxBar(window, rect)
   const home = { x: rect.x + rect.width / 2 - area.x, y: rect.y + rect.height / 2 - area.y }
-  const zoom = useZoomController({ image: size, viewport: { width: area.width, height: area.height }, origin: { x: area.x, y: area.y }, scaleFactor: window.scaleFactor, home, reduced: REDUCED_MOTION })
+  const zoom = useZoomController({ image: size, viewport: { width: area.width, height: area.height }, origin: { x: area.x, y: area.y }, scaleFactor: window.scaleFactor, home, pad: FIT_PAD, reduced: REDUCED_MOTION })
   // Gallery navigation swaps the picture under the same preview: the new one opens fitted, never at the old zoom.
   const galleryIndex = gallery?.index
   const shownGalleryIndex = useRef(galleryIndex)
@@ -204,9 +206,9 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
     zoom.reset()
   }, [galleryIndex, zoom])
   const clip = canClip(renderer)
-  // A tall or wide image is shown as the top (or left) of itself, which no thumbnail matches: it fades in instead of morphing.
-  const morph = PATCHED_NATIVE && !!from && !REDUCED_MOTION && !long
-  const fadeIn = PATCHED_NATIVE && !!from && (REDUCED_MOTION || long)
+  // Every picture opens whole, so the thumbnail always matches it: a pointer open morphs (Reduce Motion fades).
+  const morph = PATCHED_NATIVE && !!from && !REDUCED_MOTION
+  const fadeIn = PATCHED_NATIVE && !!from && REDUCED_MOTION
   const web = useWebOcclusion(undefined, 0, 0.6)
   const root = useRef<PublicInstance | null>(null)
   const focus = useRef(finalFocus)
@@ -222,7 +224,7 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
     if (closing) return
     if (keyboard || !PATCHED_NATIVE) return finish()
     const generation = nextPresenceGeneration()
-    // Zoomed in (or a tall image), the picture on screen is not the one the thumbnail shows.
+    // Zoomed in, the picture on screen is not the one the thumbnail shows.
     if (!morph || !zoom.snapshot().fitted) return setClosing({ generation, to: { outer: { opacity: 0 }, inner: LANDED.inner }, timing: { duration: DURATION.quick, ease: bezier(EASE.out) } })
     const now = source()
     if (onScreen(now?.rect, window)) return setClosing({ generation, to: morphFrom(now!, rect, clip, area), timing: MORPH_CLOSE })
@@ -297,14 +299,14 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
       </div>
       {/* After the image: the zoom room spans the whole area under the toolbar's top, so a toolbar drawn before it sat under
         its backdrop, and every button press closed the preview. Later siblings paint and take the pointer first. */}
-      <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: onOpenInTab ? 148 : 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+      <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: onOpenInTab ? 148 : 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
         {gallery && gallery.count > 1 && <>
           <GalleryStep testId={`${testId}-previous`} label="Previous image" icon={N.arrowLeft} disabled={gallery.index <= 0} onStep={gallery.onPrevious} />
           <div testId={`${testId}-counter`} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textSecondary} size={12}>{`${gallery.index + 1} / ${gallery.count}`}</Label></div>
           <GalleryStep testId={`${testId}-next`} label="Next image" icon={N.arrowRight} disabled={gallery.index >= gallery.count - 1} onStep={gallery.onNext} />
         </>}
-        <ZoomHud controller={zoom} compact={rect.width < 520} testId={`${testId}-zoom`} />
+        <ZoomHud controller={zoom} compact={bar.width < 520} testId={`${testId}-zoom`} />
         <ImageActions source={src} label={label} />
         {onOpenInTab && <div testId={`${testId}-open-tab`} role="button" aria-label="Open in tab" tabIndex={0} onClick={() => { onOpenInTab(); close(true) }}
           onKeyDown={(e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') { onOpenInTab(); close(true) } }}

@@ -4,8 +4,8 @@
 // image itself never relayouts; the surface paints one node under a `paintTransform` computed from the view
 // (`ZoomSurface.tsx`). `null` stands for "fit": the view is derived from the viewport, so a window resize re-fits.
 //
-// - Fit contains the image in the viewport, never upscaled. An image much taller or wider than the viewport (aspect beyond
-//   `EXTREME` times its own) fits its width (or height) instead and scrolls along the long axis, opening at its start.
+// - Fit contains the whole image in the viewport (inside `pad`), never upscaled, whatever its shape: a preview never opens
+//   on part of a picture. Reading a tall sheet or a wide screenshot closer is a zoom (double click, ⌘-scroll, pinch, ⌘+).
 // - 100% is actual pixels at the device scale: one image pixel per device pixel (`1 / scaleFactor` points).
 // - The range runs from fit (or 100% when that is smaller) to 800%. Zoom keeps the point under the pointer still.
 // - A vector picture (a rendered diagram) instead reads 100% at fit, where its natural size is arbitrary, and
@@ -18,21 +18,16 @@ export interface View { z: number; x: number; y: number }
 /** The viewer's state: a free view, or null while fitted. */
 export type ZoomState = View | null
 
-/** How much larger an aspect ratio must be than the viewport's before the image fits its width (or height) instead. */
-export const EXTREME = 1.6
 /** The most it zooms, as a multiple of actual pixels. */
 export const MAX_ACTUAL = 8
 /** One ⌘+ / ⌘− step. */
 export const STEP = 1.25
 
-export type FitAxis = 'contain' | 'width' | 'height'
 /** A zoom range as multiples of fit (0.5–3 is 50–300% of the fitted size); the percentage reads against fit. */
 export interface FitRange { min: number; max: number }
 export interface Limits {
   /** Points per image pixel at fit. */
   fit: number
-  /** Which side fit was taken by. */
-  axis: FitAxis
   /** Points per image pixel at 100%. */
   actual: number
   min: number
@@ -51,16 +46,11 @@ const clamp = (value: number, low: number, high: number) => Math.min(Math.max(va
 export function limits(image: Size, viewport: Size, scaleFactor = 1, home: Point = { x: viewport.width / 2, y: viewport.height / 2 }, pad = 0, range?: FitRange): Limits {
   const actual = 1 / Math.max(scaleFactor, 1)
   const room = { width: Math.max(1, viewport.width - 2 * pad), height: Math.max(1, viewport.height - 2 * pad) }
-  const viewAspect = room.width / room.height, aspect = image.width / image.height
-  let axis: FitAxis = 'contain'
-  let fit = Math.min(room.width / image.width, room.height / image.height)
-  if (aspect < viewAspect / EXTREME) { axis = 'width'; fit = room.width / image.width }
-  else if (aspect > viewAspect * EXTREME) { axis = 'height'; fit = room.height / image.height }
-  // Never upscaled beyond one point per pixel (what the preview always did).
-  fit = Math.min(fit, 1)
+  // The whole picture, never upscaled beyond one point per pixel (what the preview always did).
+  const fit = Math.min(room.width / image.width, room.height / image.height, 1)
   return range
-    ? { fit, axis, actual, min: fit * range.min, max: fit * range.max, home, pad, basis: fit, range }
-    : { fit, axis, actual, min: Math.min(fit, actual), max: Math.max(fit, actual * MAX_ACTUAL), home, pad, basis: actual }
+    ? { fit, actual, min: fit * range.min, max: fit * range.max, home, pad, basis: fit, range }
+    : { fit, actual, min: Math.min(fit, actual), max: Math.max(fit, actual * MAX_ACTUAL), home, pad, basis: actual }
 }
 
 /** An offset on one axis: centred on `home` when the image is smaller than the viewport, otherwise kept inside its edges. */
@@ -73,7 +63,7 @@ export function clampView(view: View, image: Size, viewport: Size, lim: Limits):
   return { z, x: clampAxis(view.x, image.width * z, viewport.width, lim.home.x), y: clampAxis(view.y, image.height * z, viewport.height, lim.home.y) }
 }
 
-/** Fit: centred on a short axis, at the start of a long one. */
+/** Fit: the whole picture, centred on `home`. */
 export function fitView(image: Size, viewport: Size, lim: Limits): View {
   return clampView({ z: lim.fit, x: lim.pad, y: lim.pad }, image, viewport, lim)
 }
