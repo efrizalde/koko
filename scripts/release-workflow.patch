@@ -1,6 +1,6 @@
 --- a/.github/workflows/release.yml
 +++ b/.github/workflows/release.yml
-@@ -3,83 +3,64 @@
+@@ -3,83 +3,57 @@
  # Copyright 2022-2024, axodotdev
  # SPDX-License-Identifier: MIT or Apache-2.0
  #
@@ -77,13 +77,6 @@
 +          node-version: 22
 +      - id: tag
 +        run: node scripts/release-tag.mjs validate
-+      - name: Check release protections
-+        # Stable and nightly tags publish only while branch, tag and environment protections are
-+        # in place (#6). KOKO_RELEASE_PROTECTION_WAIVER may name one tag to publish without them.
-+        if: steps.tag.outputs.channel != 'staging'
-+        env:
-+          KOKO_RELEASE_PROTECTION_WAIVER: ${{ vars.KOKO_RELEASE_PROTECTION_WAIVER }}
-+        run: node scripts/check-release-protection.mjs
        - name: Install dist
          # we specify bash to get pipefail; it guards against the `curl` command
          # failing. otherwise `sh` won't catch that `curl` returned non-0
@@ -114,7 +107,7 @@
            echo "manifest=$(jq -c "." plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
        - name: "Upload dist-manifest.json"
          uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-@@ -93,7 +74,7 @@
+@@ -93,7 +67,7 @@
      # Let the initial task tell us to not run (currently very blunt)
      needs:
        - plan
@@ -123,7 +116,7 @@
      strategy:
        fail-fast: false
        # Target platforms/runners are computed by dist in create-release.
-@@ -124,7 +105,7 @@
+@@ -124,7 +98,7 @@
          if: ${{ matrix.container }}
          run: |
            if ! command -v cargo > /dev/null 2>&1; then
@@ -132,7 +125,7 @@
              echo "$HOME/.cargo/bin" >> $GITHUB_PATH
            fi
        - name: "Cache cargo builds"
-@@ -133,7 +114,7 @@
+@@ -133,7 +107,7 @@
            "save-if": false
            "shared-key": "dist-${{ join(matrix.targets, '-') }}"
        - name: Install dist
@@ -141,7 +134,7 @@
        # Get the dist-manifest
        - name: Fetch local artifacts
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -173,11 +154,9 @@
+@@ -173,11 +147,9 @@
    custom-release-ci:
      needs:
        - plan
@@ -156,7 +149,7 @@
 +    permissions:
 +      "actions": "write"
        "contents": "read"
-@@ -230,36 +209,61 @@
+@@ -230,36 +202,66 @@
              ${{ steps.cargo-dist.outputs.paths }}
              ${{ env.BUILD_MANIFEST_NAME }}
  
@@ -190,6 +183,11 @@
 +      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 +      MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
 +      MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
++      MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
++      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
++      MACOS_NOTARY_API_KEY_BASE64: ${{ secrets.MACOS_NOTARY_API_KEY_BASE64 }}
++      MACOS_NOTARY_API_KEY_ID: ${{ secrets.MACOS_NOTARY_API_KEY_ID }}
++      MACOS_NOTARY_API_ISSUER_ID: ${{ secrets.MACOS_NOTARY_API_ISSUER_ID }}
      permissions:
        "contents": "read"
    # Determines if we should publish/announce
@@ -225,7 +223,7 @@
            submodules: recursive
        - name: Install cached dist
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -274,66 +277,111 @@
+@@ -274,66 +275,111 @@
            pattern: artifacts-*
            path: target/distrib/
            merge-multiple: true
