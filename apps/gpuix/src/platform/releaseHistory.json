@@ -1,5 +1,45 @@
 [
   {
+    "version": "0.3.2",
+    "channel": "Stable",
+    "date": "2026-12-18",
+    "summary": "Icon colour and downloaded-pack fixes, composer and image-viewer polish, rail usage redesign, update safety, mobile full-screen visuals, and privacy masking across 8 frozen updates.",
+    "links": [
+      {
+        "label": "fix(composer): outline the Attached and Flat styles",
+        "url": "https://github.com/efrizalde/koko/pull/1123"
+      },
+      {
+        "label": "fix(icons): restore packaged artwork and downloaded icon sets",
+        "url": "https://github.com/efrizalde/koko/pull/1124"
+      },
+      {
+        "label": "fix(composer): keep the context account picker open on pointer leave",
+        "url": "https://github.com/efrizalde/koko/pull/1125"
+      },
+      {
+        "label": "feat(usage): redesign the rail usage card around what is left",
+        "url": "https://github.com/efrizalde/koko/pull/1126"
+      },
+      {
+        "label": "Preserve running tasks across verified updates and suppress stale crash dialogs",
+        "url": "https://github.com/efrizalde/koko/pull/1127"
+      },
+      {
+        "label": "fix(image-viewer): zoom across the whole window and open every image whole",
+        "url": "https://github.com/efrizalde/koko/pull/1128"
+      },
+      {
+        "label": "feat(visual): expand an inline visual to full screen",
+        "url": "https://github.com/efrizalde/koko/pull/1129"
+      },
+      {
+        "label": "feat(privacy): mask sensitive details while sharing or recording",
+        "url": "https://github.com/efrizalde/koko/pull/1130"
+      }
+    ]
+  },
+  {
     "version": "0.3.1",
     "channel": "Stable",
     "date": "2026-12-18",

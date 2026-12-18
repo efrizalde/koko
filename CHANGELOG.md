@@ -1,5 +1,18 @@
 # Versions and what shipped
 
+### Stable 0.3.2 · 2026-12-18
+
+Icon colour and downloaded-pack fixes, composer and image-viewer polish, rail usage redesign, update safety, mobile full-screen visuals, and privacy masking across 8 frozen updates.
+
+- [fix(composer): outline the Attached and Flat styles](https://github.com/efrizalde/koko/pull/1123)
+- [fix(icons): restore packaged artwork and downloaded icon sets](https://github.com/efrizalde/koko/pull/1124)
+- [fix(composer): keep the context account picker open on pointer leave](https://github.com/efrizalde/koko/pull/1125)
+- [feat(usage): redesign the rail usage card around what is left](https://github.com/efrizalde/koko/pull/1126)
+- [Preserve running tasks across verified updates and suppress stale crash dialogs](https://github.com/efrizalde/koko/pull/1127)
+- [fix(image-viewer): zoom across the whole window and open every image whole](https://github.com/efrizalde/koko/pull/1128)
+- [feat(visual): expand an inline visual to full screen](https://github.com/efrizalde/koko/pull/1129)
+- [feat(privacy): mask sensitive details while sharing or recording](https://github.com/efrizalde/koko/pull/1130)
+
 ### Stable 0.3.1 · 2026-12-18
 
 Pickable animated icon sets with downloadable packs on desktop and mobile, smoother composer and transcript, safety and reliability fixes, and 31 frozen updates.
