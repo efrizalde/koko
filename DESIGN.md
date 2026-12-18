@@ -962,6 +962,10 @@ anatomy where stock controls would break the language.
 - **Lists.** One row anatomy everywhere (see Components). Swipe
   actions are 74pt per action with a full-swipe commit; long-press
   opens native context menus on iOS and themed menus on Android.
+  On Android a swipe needs 16pt of sideways travel before it claims
+  the gesture (about twice the scroll touch slop), so a vertical
+  scroll with slight sideways drift stays with the list; other
+  platforms keep the 10pt default.
   Section headers are sentence case with an optional count and one
   trailing action.
 - **Touch.** 44pt minimum targets everywhere; small visuals grow their
