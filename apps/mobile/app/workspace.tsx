@@ -259,7 +259,7 @@ export default function Workspace() {
                   <ListRow
                     key={limit.name}
                     title={limit.name}
-                    subtitle={limit.resets_at ? `Resets ${new Date(limit.resets_at * 1000).toLocaleString()}` : undefined}
+                    subtitle={limit.resets_at ? `Resets ${new Date(limit.resets_at * 1000).toLocaleString()}` : limit.resets_text ? `Resets ${limit.resets_text}` : undefined}
                     meta={`${Math.round(limit.used_percent)}% used`}
                   />
                 ))}

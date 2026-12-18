@@ -18,7 +18,7 @@ import {
   limitUsageScreenReaderText,
   limitUsed,
   limitsStale,
-  resetIn,
+  resetLabel,
   resetSinceReading,
   staleFix,
   staleReason,
@@ -324,7 +324,7 @@ const SEGMENTS = 20
 function refillsAt(limit: Limit, now: number): string | null {
   // A window that reset after its reading says so in place of its meter; the reset time would only repeat it.
   if (resetSinceReading(limit, now)) return null
-  const text = resetIn(limit.resets_at, now)
+  const text = resetLabel(limit, now)
   if (!text) return null
   return text.startsWith('Resets in ') ? text.slice('Resets in '.length) : text.startsWith('Resets ') ? text.slice('Resets '.length) : text
 }
@@ -414,9 +414,10 @@ function LimitRow({ limit, now }: { limit: Limit; now: number }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <Label color={small} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
         {refill && (
-          <div aria-label={resetIn(limit.resets_at, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          // The agent's own wording, when Koko could not read it as a time, may be long: it gives way to the name.
+          <div aria-label={resetLabel(limit, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: limit.resets_at == null ? 1 : 0, minWidth: 0 }}>
             <Icon source={N.refresh} size={11} color={small} />
-            <Label color={small} size={12} lineHeight={16} style={TABULAR}>{refill}</Label>
+            <Label color={small} size={12} lineHeight={16} truncate style={TABULAR}>{refill}</Label>
           </div>
         )}
       </div>

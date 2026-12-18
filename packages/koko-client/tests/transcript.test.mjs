@@ -419,6 +419,20 @@ test("sparse quota updates retain a known window and reset time", () => {
   assert.deepEqual(state.providerUsage.limits, [{ name: "Primary", used_percent: 30, window_minutes: 300, resets_at: 1900000000 }])
 })
 
+test("reset wording the daemon could not read fills in only where no reset time is ahead", () => {
+  const usage = (seq, resets_at, resets_text) => ({ seq, thread_id: "thread", at: AT, kind: "provider_usage_updated", usage: { limits: [{ name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at, ...(resets_text ? { resets_text } : {}) }] } })
+  const ahead = Math.floor(Date.now() / 1000) + 3600
+  let state = applyEvent(emptyThreadState(), usage(1, ahead))
+  state = applyEvent(state, usage(2, null, "Dec 25, 4pm"))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: ahead }, "a time still ahead beats text")
+  state = applyEvent(emptyThreadState(), usage(1, 1000))
+  state = applyEvent(state, usage(2, null, "Dec 25, 4pm"))
+  state = applyEvent(state, usage(3, null))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: null, resets_text: "Dec 25, 4pm" }, "text replaces a passed time and survives silence")
+  state = applyEvent(state, usage(4, ahead))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: ahead }, "a reported time clears the text")
+})
+
 
 test("native command catalogs survive unrelated events and reload", () => {
   const thread = { id: "thread-1", last_seq: 0 }

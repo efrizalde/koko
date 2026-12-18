@@ -955,10 +955,29 @@ fn parse_usage_limits(text: &str) -> Vec<koko_protocol::UsageLimit> {
             continue;
         };
         let (name, window_minutes) = classify_usage_limit(label.trim());
-        let resets_at = rest.to_ascii_lowercase().split_once("resets").and_then(|(_, after)| parse_reset_local(after));
-        out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at });
+        let (resets_at, resets_text) = match reset_phrase(rest) {
+            Some(phrase) => match parse_reset_local(phrase) {
+                Some(at) => (Some(at), None),
+                // A wording this parser does not know yet: keep Claude's own words so the reset still shows.
+                None => {
+                    crate::diagnostics::record_unrecognized("claude-code", "usage_reset_format", &json!({ "line": line }));
+                    (None, Some(phrase.to_string()))
+                }
+            },
+            None => (None, None),
+        };
+        out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at, resets_text });
     }
     out
+}
+
+/// The words after "resets" in one `/usage` row, up to the next `·` segment,
+/// in their original case: `Dec 19, 3:10am (Asia/Jakarta)`.
+fn reset_phrase(rest: &str) -> Option<&str> {
+    // ASCII lowercasing keeps byte offsets, so the index points into `rest` too.
+    let start = rest.to_ascii_lowercase().find("resets")? + "resets".len();
+    let phrase = rest[start..].split('·').next()?.trim();
+    (!phrase.is_empty()).then_some(phrase)
 }
 
 /// Map a `/usage` row label to a stable name + window so it lines up with the
@@ -2033,6 +2052,7 @@ impl ClaudeSession {
                     used_percent: utilization * 100.0,
                     window_minutes,
                     resets_at: info.get("resetsAt").and_then(Value::as_i64),
+                    resets_text: None,
                 }]),
                 prompt_cache: None,
             }))
@@ -3308,7 +3328,18 @@ mod tests {
         );
         assert_eq!(limits.len(), 2);
         assert_eq!((limits[0].used_percent, limits[1].window_minutes), (4.0, Some(10080)));
-        assert!(limits.iter().all(|l| l.resets_at.is_some()), "{limits:?}");
+        assert!(limits.iter().all(|l| l.resets_at.is_some() && l.resets_text.is_none()), "{limits:?}");
+    }
+
+    #[test]
+    fn usage_output_keeps_reset_wording_it_cannot_read() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 4% used · Resets in about 2 hours · 19m of 5h\nCurrent week (all models): 4% used · resets tomorrow at noon (Asia/Jakarta)\nSonnet only: 1% used",
+        );
+        let reset = |i: usize| (limits[i].resets_at, limits[i].resets_text.as_deref());
+        assert_eq!(reset(0), (None, Some("in about 2 hours")), "stops at the next segment");
+        assert_eq!(reset(1), (None, Some("tomorrow at noon (Asia/Jakarta)")));
+        assert_eq!(reset(2), (None, None), "a row without a reset says nothing");
     }
 
     #[test]

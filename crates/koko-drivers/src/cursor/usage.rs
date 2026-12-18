@@ -166,6 +166,7 @@ fn parse_period_usage(value: &Value) -> Vec<UsageLimit> {
         used_percent: used_percent.clamp(0.0, 100.0),
         window_minutes,
         resets_at,
+        resets_text: None,
     };
     let auto = percent("autoPercentUsed");
     let api = percent("apiPercentUsed");

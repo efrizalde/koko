@@ -1525,7 +1525,7 @@ pub fn project_provider_usage(events: &[ThreadEvent]) -> ProviderUsage {
                         old.name = limit.name.clone();
                         old.used_percent = limit.used_percent;
                         old.window_minutes = limit.window_minutes.or(old.window_minutes);
-                        old.resets_at = limit.resets_at.or(old.resets_at);
+                        old.take_reset_from(limit, event.at.timestamp());
                     } else {
                         current.push(limit.clone());
                     }
@@ -2822,7 +2822,13 @@ mod rotation_tests {
     fn a_rotation_resets_the_context_meter_but_keeps_plan_limits() {
         let usage = |used| ProviderUsage {
             context: Some(ContextUsage { used_tokens: used, window_tokens: 1_000 }),
-            limits: Some(vec![UsageLimit { name: "5h".into(), used_percent: 10.0, window_minutes: Some(300), resets_at: None }]),
+            limits: Some(vec![UsageLimit {
+                name: "5h".into(),
+                used_percent: 10.0,
+                window_minutes: Some(300),
+                resets_at: None,
+                resets_text: None,
+            }]),
             prompt_cache: None,
         };
         let rotated = |seq, session_kept| {

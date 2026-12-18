@@ -925,7 +925,7 @@ mod tests {
     use super::*;
 
     fn limit(window: u64, used: f64, resets_at: Option<i64>) -> UsageLimit {
-        UsageLimit { name: format!("{window}"), used_percent: used, window_minutes: Some(window), resets_at }
+        UsageLimit { name: format!("{window}"), used_percent: used, window_minutes: Some(window), resets_at, resets_text: None }
     }
 
     fn candidate(instance: &str, limits: Vec<UsageLimit>) -> Candidate {

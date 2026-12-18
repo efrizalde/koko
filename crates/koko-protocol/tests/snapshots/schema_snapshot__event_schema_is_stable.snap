@@ -5228,6 +5228,13 @@ expression: schema_for!(ThreadEvent)
             "null"
           ],
           "format": "int64"
+        },
+        "resets_text": {
+          "description": "The harness's own words for the reset when they could not be read as a\ntime, such as `Dec 19, 3:10am (Asia/Jakarta)`. Clients show it as is.\nAbsent whenever `resets_at` is known.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

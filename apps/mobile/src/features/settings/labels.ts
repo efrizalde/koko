@@ -133,8 +133,9 @@ export {
   type LimitFillMode,
 } from "../../../../../packages/koko-client/src/limitFill.ts";
 
-/** "Resets in 2h 10m", "Resets in 3d 4h"; null without a reset time. */
-export function resetsLabel(resetsAt: number | null, now: number): string | null {
+/** "Resets in 2h 10m", "Resets in 3d 4h"; the agent's own words when Koko could not read them as a time; null without either. */
+export function resetsLabel(resetsAt: number | null, now: number, text?: string | null): string | null {
+  if (resetsAt == null && text?.trim()) return `Resets ${text.trim()}`;
   if (resetsAt == null) return null;
   const minutes = Math.round((resetsAt * 1000 - now) / 60_000);
   if (minutes <= 0) return "Resets soon";

@@ -48,11 +48,12 @@ fn five_hours(used: f64, resets_in: i64) -> UsageLimit {
         used_percent: used,
         window_minutes: Some(300),
         resets_at: Some(chrono::Utc::now().timestamp() + resets_in),
+        resets_text: None,
     }
 }
 
 fn weekly(used: f64) -> UsageLimit {
-    UsageLimit { name: "Weekly".into(), used_percent: used, window_minutes: Some(10080), resets_at: Some(chrono::Utc::now().timestamp() + 86_400) }
+    UsageLimit { name: "Weekly".into(), used_percent: used, window_minutes: Some(10080), resets_at: Some(chrono::Utc::now().timestamp() + 86_400), resets_text: None }
 }
 
 fn set_limits(fixture: &Fixture, instance: &str, limits: Vec<UsageLimit>) {
