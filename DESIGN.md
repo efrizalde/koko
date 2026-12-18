@@ -970,28 +970,45 @@ anatomy where stock controls would break the language.
 - **Lists.** One row anatomy everywhere (see Components). Swipe
   actions are 74pt per action with a full-swipe commit; long-press
   opens native context menus on iOS and themed menus on Android.
+  On Android a swipe needs 16pt of sideways travel before it claims
+  the gesture (about twice the scroll touch slop), so a vertical
+  scroll with slight sideways drift stays with the list; other
+  platforms keep the 10pt default.
   Section headers are sentence case with an optional count and one
   trailing action.
 - **Touch.** 44pt minimum targets everywhere; small visuals grow their
   hit area instead of shrinking the target. Press feedback is a 0.96
   scale or a highlight fill, under 150ms. Haptics pair with a visual
   change in the same frame and are never the only feedback.
-- **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
-  name space (a missing Android mapping is a type error). Filled,
-  semibold silhouettes, monochrome token tints; status glyphs pair shape with colour
-  so meaning never rides on colour alone. One glyph, one meaning, on
-  every surface: distinct actions, destinations, and states get distinct
-  glyph shapes, never the same shape told apart by tint, motion, or the
-  label beside it; the same action keeps the same glyph everywhere, and
-  the same verb on a different object (Copy path, Copy code) is the same
-  action. `ui/iconMeanings.ts` registers the one meaning per glyph and
-  tests pin coverage and uniqueness, so a new meaning needs a new shape.
-  Material names are unique per icon name, so a state pair (pin /
-  pin.fill, star / star.fill) reads as two shapes on Android too.
-  Icon buttons answer the finger at the glyph: turning glyphs turn,
-  directional glyphs lean where they point, the rest rely on the target
-  scale alone; a glyph swap settles in once. No icon loops (loaders
-  excepted), and Reduce Motion stills all of it.
+- **Icons.** One meaning name space, four icon sets picked in
+  Settings › Appearance: Anime (the default, cel colour with ink
+  outlines), Kawaii (pastel with tiny faces), Kubai (layered blue), and
+  Current (SF Symbols on iOS, Material Symbols on Android, filled
+  semibold silhouettes in monochrome token tints). Bundled sets ship
+  their SVG artwork in the app (`ui/iconArtwork/`, one module per set,
+  loaded only when chosen, so every set works offline); a meaning a set
+  cannot draw falls back to Anime, then to Current, never to a blank.
+  Multicolour artwork is not recoloured by the caller's tint: muted and
+  secondary tints dim it so selected and primary glyphs still lead, and
+  status meaning rides on contour (error octagon, warning triangle,
+  pending dashed circle, denied ban sign), never colour alone.
+  Contrast-critical glyphs (inverse or white on a filled disc, swipe
+  action, or camera chrome) and identity marks (the twin-K brand,
+  provider marks, space logos) keep their monochrome drawing in every
+  set. One glyph, one meaning, on every surface: distinct actions,
+  destinations, and states get distinct glyph shapes in each set, never
+  the same shape told apart by tint, motion, or the label beside it; the
+  same action keeps the same glyph everywhere, and the same verb on a
+  different object (Copy path, Copy code) is the same action.
+  `ui/iconMeanings.ts` registers the one meaning per glyph,
+  `ui/iconGlyphs.ts` the glyph per set, and tests pin coverage and
+  uniqueness in every set, so a new meaning needs a new shape. Material
+  names are unique per icon name, so a state pair (pin / pin.fill, star
+  / star.fill) reads as two shapes on Android too. Icon buttons answer
+  the finger at the glyph: turning glyphs turn, directional glyphs lean
+  where they point, the rest rely on the target scale alone; a glyph or
+  set swap settles in once. No icon loops (loaders excepted), and Reduce
+  Motion stills all of it.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
@@ -1041,7 +1058,11 @@ the same values on both platforms.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
-commit button is a solid fill where desktop uses a tint; icon sets share the Anime/Kawaii/Kubai/Current meanings on both platforms; mobile type is the platform
+commit button is a solid fill where desktop uses a tint; icon sets
+share the Anime/Kawaii/Kubai/Current meanings on both platforms
+(Anime by default, bundled artwork), with Current drawn as desktop
+duotone silhouettes and mobile SF/Material symbols; mobile type is
+the platform
 reading scale where desktop is a dense 14px UI scale; desktop glass
 has no mobile equivalent beyond iOS chrome blur. The shared DNA is the
 carbon/bone neutrals, the ease curves (`cubic-bezier(0.23, 1, 0.32, 1)`

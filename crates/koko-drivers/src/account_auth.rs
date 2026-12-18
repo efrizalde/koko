@@ -412,11 +412,21 @@ pub fn sign_out_args(kind: ProviderKind, upstream: Option<&str>) -> Option<Vec<S
 
 // ---- Output parsing ----
 
-/// Remove ANSI escape sequences (CSI and OSC) from terminal output.
+/// Remove ANSI escape sequences from terminal output and normalize line
+/// endings to `\n`: CSI (colours, cursor), OSC (titles, links),
+/// charset-designation and other intermediate sequences (`ESC ( B`), and
+/// lone two-byte escapes. Ordinary text, parentheses included, is untouched.
 pub fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+            continue;
+        }
         if c != '\u{1b}' {
             out.push(c);
             continue;
@@ -438,6 +448,17 @@ pub fn strip_ansi(text: &str) -> String {
                         chars.next();
                         break;
                     }
+                }
+            }
+            Some(c) if (' '..='/').contains(&c) => {
+                // Intermediate bytes, then one final byte: a charset
+                // designation such as `ESC ( B` is a single unit, so its
+                // final letter never survives as stray text.
+                while chars.peek().is_some_and(|next| (' '..='/').contains(next)) {
+                    chars.next();
+                }
+                if chars.peek().is_some_and(|next| ('0'..='~').contains(next)) {
+                    chars.next();
                 }
             }
             _ => {}
@@ -720,6 +741,19 @@ mod tests {
         let (url, code) = parse_device_code(device);
         assert_eq!(url.as_deref(), Some("https://auth.openai.com/codex/device"));
         assert_eq!(code.as_deref(), Some("KE4S-OF0CW"));
+    }
+
+    #[test]
+    fn strip_ansi_removes_charset_designations_whole() {
+        // Charset designations and friends: intermediate bytes plus a final
+        // byte, removed as one unit with no stray final letter left behind.
+        assert_eq!(strip_ansi("\u{1b}(Bhello\u{1b})0 world\u{1b}*B!\u{1b}#8\u{1b}%G"), "hello world!");
+        // Colour, cursor, and title sequences strip exactly as before.
+        assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m\u{1b}[2K\u{1b}]0;title\u{7}plain"), "redplain");
+        // Text that merely resembles a sequence, without the escape byte, is untouched.
+        assert_eq!(strip_ansi("(B) and )0 stay"), "(B) and )0 stay");
+        // Mixed line endings normalize to one form.
+        assert_eq!(strip_ansi("one\r\ntwo\rthree\n"), "one\ntwo\nthree\n");
     }
 
     #[test]

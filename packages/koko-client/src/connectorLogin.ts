@@ -1,3 +1,5 @@
+import { stripAnsi } from "./terminalText.ts";
+
 /** Read only complete HTTPS links from a sign-in terminal's bounded output.
  * The caller opens a link only after an explicit user action. */
 export function connectorLoginOutput() {
@@ -15,10 +17,8 @@ export function connectorLoginOutput() {
     } catch {
       return null;
     }
-    // Remove terminal color/OSC sequences before extracting line-delimited URLs.
-    const plain = text
-      .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-      .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "");
+    // Remove terminal escape sequences before extracting line-delimited URLs.
+    const plain = stripAnsi(text);
     const matches = plain.match(/https:\/\/[^\s<>"']+(?=\s)/g) ?? [];
     for (const match of matches.reverse()) {
       try {

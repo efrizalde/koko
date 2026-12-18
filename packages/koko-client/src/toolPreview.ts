@@ -3,6 +3,8 @@ import type { ToolPreview } from "./toolPreviewTypes.ts"
 import { imageSafeOutput, imageSafeValue } from "./responseImages.ts"
 import { toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
 import { commandPreview } from "./commandPreview.ts"
+import { nativePreview } from "./nativeToolPreview.ts"
+import { dynamicResult, nativeName, nativeResult } from "./nativeToolResult.ts"
 
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -11,6 +13,15 @@ const safeText = (s: string) => s.replace(/data:image\/[^\s"']+/gi, "[Image show
 
 /** Raw output remains available without embedding image bytes. */
 export function rawToolOutput(output: JsonValue | null, stream: string): string {
+  // Serialized image blocks bypass JSON.stringify's image replacer.
+  const items = Array.isArray(output) ? output : record(output)?.contentItems
+  if (Array.isArray(items) && items.some(item => typeof item?.text === "string" && item.text.includes("_koko_content"))) {
+    const safe = items.map(item => {
+      const result = dynamicResult([item])
+      return Array.isArray(record(result)?.content) ? { ...item, text: JSON.stringify(result, imageSafeValue) } : item
+    })
+    output = Array.isArray(output) ? safe : { ...record(output), contentItems: safe }
+  }
   const value = output == null ? "" : safeText(typeof output === "string" ? output : JSON.stringify(output, imageSafeValue, 2))
   const safeStream = safeText(stream)
   return value && safeStream && value !== safeStream && !value.includes(safeStream)
@@ -113,6 +124,9 @@ export function toolPreview(
   isError: boolean,
   complete: boolean,
 ): ToolPreview {
+  const native = complete && nativePreview(call, output, isError)
+  if (native) return native
+  output = nativeName(call.name) ? nativeResult(output) : dynamicResult(output)
   const activity = toolLine(call, complete)
   const target = toolTarget(call, activity)
   const rawCommand = field(call.input, ["command", "cmd"])

@@ -1,9 +1,10 @@
 import { Text, View } from "react-native";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
-import { T } from "../../ui/primitives";
+import { Icon, T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
-import { space, useMathSetting, useTextScale, useTheme, type Appearance } from "../../ui/theme";
+import { ICON_SETS } from "../../ui/iconSets";
+import { space, useIconSetSetting, useMathSetting, useTextScale, useTheme, type Appearance } from "../../ui/theme";
 import { useTranscriptDensity } from "../../state/transcriptDensity";
 import {
   DENSITY_DESCRIPTIONS,
@@ -30,6 +31,7 @@ export function AppearanceSettings() {
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
   const { mathEnabled, setMathEnabled } = useMathSetting();
+  const { iconSet, setIconSet } = useIconSetSetting();
   const { density, setDensity } = useTranscriptDensity();
   // The end marks stay one size, so the control itself never moves under the finger.
   const mark = (fontSize: number) => (
@@ -53,6 +55,22 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
+      <SectionHeader title="Icons" inset />
+      <InsetGroup>
+        {ICON_SETS.map((set) => (
+          <ListRow
+            key={set.id}
+            title={set.label}
+            subtitle={set.subtitle}
+            leading={<Icon name="house" size={24} set={set.id} />}
+            checked={set.id === iconSet}
+            onPress={() => setIconSet(set.id)}
+          />
+        ))}
+      </InsetGroup>
+      <SectionFooter inset>
+        Applies everywhere on this phone as soon as you pick it. The Koko mark, provider marks and space logos stay as they are.
+      </SectionFooter>
       <SectionHeader title="Text size" inset />
       <InsetGroup>
         <View style={{ padding: space.lg, gap: space.md }}>

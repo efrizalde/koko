@@ -135,7 +135,7 @@ import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
 import { MachineBadge } from './sidebar/MachineBadge.tsx'
 import { ThreadMachine } from './machines/ThreadMachine.tsx'
 import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
-import { findSecret, insertedRange, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
+import { insertedRange, newHeldSecrets, relocateHeldSecrets, scanInsertedSecrets, type SecretMatch } from './composer/secretCatcher.ts'
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
 import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
@@ -1001,10 +1001,18 @@ export function ComposerView(input: ComposerViewProps) {
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
   const machines = useMachines()
-  // The pasted-secret catcher (`composer/SecretCatch.tsx`): while it holds a key, nothing is saved as a draft or sent.
-  const [secretCatch, setSecretCatch] = useState<{ match: SecretMatch; phase: 'detected' | 'name' } | null>(null)
-  const secretCatchRef = useRef(secretCatch)
-  secretCatchRef.current = secretCatch
+  // The pasted-secret catcher (`composer/SecretCatch.tsx`): every recognized key in a paste queues here and
+  // resolves one at a time from the head; while any key is held, nothing is saved as a draft or sent. The ref
+  // moves with the state so a second paste landing before the next render still queues behind the first.
+  type HeldSecret = { match: SecretMatch; phase: 'detected' | 'name' }
+  const [secretQueue, setSecretQueueState] = useState<HeldSecret[]>([])
+  const secretCatchRef = useRef<HeldSecret[]>([])
+  const setSecretQueue = (next: HeldSecret[]) => { secretCatchRef.current = next; setSecretQueueState(next) }
+  const secretCatch = secretQueue[0] ?? null
+  const setHeadPhase = (phase: HeldSecret['phase']) => {
+    const queue = secretCatchRef.current
+    if (queue.length) setSecretQueue([{ ...queue[0]!, phase }, ...queue.slice(1)])
+  }
   // A large paste attached as a text file (`composer/largePaste.ts`): its `@pastedN` chip stands in the draft; the notice
   // stays until the person keeps the file or puts the text back inline. A cancelled hash keeps a late upload from re-attaching.
   type Notice = { paste: LargePaste; name: string; hash: string; edit: PasteTokenEdit }
@@ -1112,14 +1120,16 @@ export function ComposerView(input: ComposerViewProps) {
     })
   }, [attachments])
 
-  // The caught text left the draft (deleted, or edited into something else): the strip goes with it.
+  // Held keys track the text: one that was deleted or edited into something else drops alone, the rest stay
+  // held at their new ranges.
   useEffect(() => {
     textNow.current = text
-    const current = secretCatchRef.current
-    if (!current) return
-    const again = findSecret(text)
-    if (!again || again.value !== current.match.value) setSecretCatch(null)
-    else if (again.start !== current.match.start || again.end !== current.match.end) setSecretCatch({ ...current, match: { ...current.match, start: again.start, end: again.end } })
+    const queue = secretCatchRef.current
+    if (!queue.length) return
+    const relocated = relocateHeldSecrets(queue.map(entry => entry.match), text)
+    const next = queue.flatMap((entry, index) => relocated[index] ? [{ ...entry, match: relocated[index]! }] : [])
+    if (next.length !== queue.length || next.some((entry, index) => entry.match !== queue[index]!.match)) setSecretQueue(next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text])
 
   const secretWorkspace = useMemo<SecretWorkspace | null>(
@@ -1127,27 +1137,31 @@ export function ComposerView(input: ComposerViewProps) {
     [props.currentThreadId, props.projectId],
   )
   const keepSecret = (send: boolean) => {
-    const current = secretCatchRef.current
+    const queue = secretCatchRef.current
+    const current = queue[0]
     if (!current) return
     keptSecrets.add(current.match.value)
-    setSecretCatch(null)
-    if (send) setTimeout(() => void submitLatest.current(), 0)
+    const rest = queue.slice(1)
+    setSecretQueue(rest)
+    // Keeping one key never releases another: the send waits until the last held key is resolved.
+    if (send && !rest.length) setTimeout(() => void submitLatest.current(), 0)
   }
   /** The key is in the file: its run in the text becomes a `$NAME` chip, which is all the agent receives. */
   const secretStored = (stored: StoredSecret) => {
-    const current = secretCatchRef.current
+    const queue = secretCatchRef.current
+    const current = queue[0]
     // Left the form (cancelled, kept as text, switched thread): the late store
     // must not rewrite whatever draft is here now at the old offsets.
     if (!current || current.phase !== 'name') return
-    const located = findSecret(textNow.current)
-    if (!located || located.value !== current.match.value) { setSecretCatch(null); return }
+    const located = relocateHeldSecrets(queue.map(entry => entry.match), textNow.current)[0]
+    if (!located) { setSecretQueue(queue.slice(1)); return }
     const match = located
     const source = textNow.current
     const token = `$${stored.name}`
     const reference = completion.addChip(secretMentionPart({ key: stored.name, file: stored.file }), token)
     const lead = match.start > 0 && !/\s/.test(source[match.start - 1]!) ? ' ' : ''
     const trail = /\s/.test(source[match.end] ?? '') ? '' : ' '
-    setSecretCatch(null)
+    setSecretQueue(queue.slice(1))
     if (!edit(match.start, match.end, `${lead}${token}${trail}`, [reference])) {
       setText(`${source.slice(0, match.start)}${lead}${token}${trail}${source.slice(match.end)}`)
       focusEditor()
@@ -1171,7 +1185,7 @@ export function ComposerView(input: ComposerViewProps) {
   useEffect(() => { props.onEmptyChange?.(empty) }, [empty])
   useEffect(() => { setComposerEmpty(props.draftKey, empty); return () => setComposerEmpty(props.draftKey, true) }, [props.draftKey, empty])
   const permissionUnsupported = provider?.kind !== 'cursor' && !!providers.find(p => p.kind === provider?.kind && !p.supported_permission_modes.includes(mode))
-  const disabledReason = secretCatch ? 'Choose what to do with the key first.' : !connected ? 'Reconnect to send a message.' : props.readOnly ? 'This conversation is read-only.' : props.sendDisabled ? props.sendDisabledReason ?? 'Sending is unavailable.' : permissionUnsupported ? 'Choose a permission mode supported by this agent.' : sending ? 'Sending…' : uploading > 0 ? 'Wait for attachments to finish uploading.' : attachments.some((a) => a.stale) ? 'Re-attach or remove the highlighted file first.' : empty && !props.allowEmptySend ? 'Write a message or attach a file.' : null
+  const disabledReason = secretCatch ? secretQueue.length > 1 ? 'Choose what to do with the keys first.' : 'Choose what to do with the key first.' : !connected ? 'Reconnect to send a message.' : props.readOnly ? 'This conversation is read-only.' : props.sendDisabled ? props.sendDisabledReason ?? 'Sending is unavailable.' : permissionUnsupported ? 'Choose a permission mode supported by this agent.' : sending ? 'Sending…' : uploading > 0 ? 'Wait for attachments to finish uploading.' : attachments.some((a) => a.stale) ? 'Re-attach or remove the highlighted file first.' : empty && !props.allowEmptySend ? 'Write a message or attach a file.' : null
   const canSend = !disabledReason
 
   const focusEditor = () => {
@@ -1298,6 +1312,8 @@ export function ComposerView(input: ComposerViewProps) {
 
   /** Stashes the current draft and clears the composer. False when there is nothing to stash or the stash is full. */
   const stashCurrent = (): boolean => {
+    // A held key is never written anywhere, the stash included, until the person chooses.
+    if (secretCatchRef.current.length) { setFeedback(secretCatchRef.current.length > 1 ? 'Choose what to do with the keys first' : 'Choose what to do with the key first'); return false }
     if (empty) { setFeedback('Nothing to stash yet'); return false }
     if (uploading > 0) { setFeedback('Wait for attachments to finish uploading, then stash'); return false }
     if (quotes.some(quote => quote.side)) { setFeedback('Remove the side chat before stashing this prompt.'); return false }
@@ -1348,7 +1364,7 @@ export function ComposerView(input: ComposerViewProps) {
    */
   const recallStep = (direction: 'up' | 'down'): boolean => {
     const threadId = props.currentThreadId
-    if (!threadId || props.readOnly || secretCatchRef.current || editingQueuedRef.current) return false
+    if (!threadId || props.readOnly || secretCatchRef.current.length || editingQueuedRef.current) return false
     // Freeze the history for one walk. Streaming blocks and pending sends can change between arrow presses.
     let history = recall.history
     const starting = !history
@@ -1473,7 +1489,7 @@ export function ComposerView(input: ComposerViewProps) {
     const m = e.modifiers
     if (e.key !== 'escape' || m?.cmd || m?.alt || m?.ctrl || m?.shift) return false
     // An open `@ $ /` menu takes Esc first: it closes the menu, not the composer.
-    if (completionRef.current.open || pane.frozen || secretCatchRef.current || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
+    if (completionRef.current.open || pane.frozen || secretCatchRef.current.length || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
     const approval = pane.get().open.pendingApprovals[0]
     if (approval) return approval.thread_id === props.currentThreadId && openHeldCard(approval)
     const id = scheduleHoldId(pane.id, props.currentThreadId ?? '')
@@ -1547,7 +1563,7 @@ export function ComposerView(input: ComposerViewProps) {
       editableFocused: editableHasFocus(),
       cardFocused: cardHasFocus(),
       fullscreenOpen: fullscreenLayerOpen(),
-      secretCatch: !!secretCatchRef.current,
+      secretCatch: secretCatchRef.current.length > 0,
       completionOpen: completion.open,
       selectionActive: !!getQuoteSelection() || !!((renderer as { getSelectedText?: () => string | null }).getSelectedText?.() ?? '').trim(),
     }, paste ? 'paste' : 'type')
@@ -1578,7 +1594,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
-    if (!canSend || secretCatchRef.current || tokenEditor.current?.selection().composing) return
+    if (!canSend || secretCatchRef.current.length || tokenEditor.current?.selection().composing) return
     if (quotes.some(quote => quote.side && (!fitsDraft(quote) || machineOfThreadId(quote.side.hostId) !== quote.side.machineId))) {
       setError('This side chat belongs to another machine. Remove it before sending.')
       return
@@ -2319,7 +2335,7 @@ export function ComposerView(input: ComposerViewProps) {
     const find = getFind(pane.id)
     const action = composerEscapeAction({
       composing: selection.composing,
-      secretCaught: !!secretCatchRef.current,
+      secretCaught: secretCatchRef.current.length > 0,
       editingQueued: !!editingQueuedRef.current,
       completionOpen: completion.menuOpen,
       stashOpen: stashOpen && stashEntries.length > 0,
@@ -2357,8 +2373,8 @@ export function ComposerView(input: ComposerViewProps) {
       <PanelPresence show={!!secretCatch}>
         <PanelEnter>
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
-            ? <SecretDetected match={secretCatch.match} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setSecretCatch({ ...secretCatch, phase: 'name' })} />
-            : <SecretNameForm key={secretCatch.match.value.length} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setSecretCatch({ ...secretCatch, phase: 'detected' }); focusEditor() }} onStored={secretStored} />)}
+            ? <SecretDetected match={secretCatch.match} heldCount={secretQueue.length} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setHeadPhase('name')} />
+            : <SecretNameForm key={secretCatch.match.name} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setHeadPhase('detected'); focusEditor() }} onStored={secretStored} />)}
         </PanelEnter>
       </PanelPresence>
       <PanelPresence show={stashOpen && stashEntries.length > 0}>
@@ -2453,7 +2469,7 @@ export function ComposerView(input: ComposerViewProps) {
                 <TokenTextarea
                   editorRef={tokenEditor}
                   onEditorError={setError}
-                  wash={secretCatch?.phase === 'detected' ? { start: secretCatch.match.start, end: secretCatch.match.end } : null}
+                  wash={secretCatch?.phase === 'detected' ? secretQueue.map(entry => ({ start: entry.match.start, end: entry.match.end })) : null}
                   references={tokenReferences}
                   nativeRef={(el) => {
                     editor.current = el
@@ -2477,11 +2493,17 @@ export function ComposerView(input: ComposerViewProps) {
                       const next = e.value ?? ''
                       // Every way text arrives (⌘V, the menu, a drop) comes through here, so the scan reads what was inserted.
                       const inserted = props.readOnly ? null : insertedRange(textNow.current, next)
-                      const hit = secretCatchRef.current ? null : scanInsert(next, inserted)
-                      if (hit && !keptSecrets.has(hit.value)) setSecretCatch({ match: hit, phase: 'detected' })
+                      // Every recognized key in the insert is held, including a second paste while earlier keys
+                      // still wait for a choice; none of them is left as ordinary draft text.
+                      const hits = scanInsertedSecrets(next, inserted)
+                      if (hits.length) {
+                        const queue = secretCatchRef.current
+                        const fresh = newHeldSecrets(queue.map(entry => entry.match), hits, keptSecrets)
+                        if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ match, phase: 'detected' as const }))])
+                      }
                       // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
                       // when both apply, and IME composition text is never converted.
-                      const large = !hit && !selection?.composing ? scanLargePaste(next, inserted) : null
+                      const large = !hits.length && !selection?.composing ? scanLargePaste(next, inserted) : null
                       if (large) {
                         setFeedback(null)
                         void addPastedText(next, large)
@@ -2524,11 +2546,11 @@ export function ComposerView(input: ComposerViewProps) {
                     if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return
                     // A caught key: ↵ goes to the name form (the message is not sent: a key must not go out by habit), ⌘↵ keeps it
                     // as text and sends, Esc keeps it as text.
-                    const caught = secretCatchRef.current
+                    const caught = secretCatchRef.current[0]
                     if (caught && e.key === 'enter' && isPrimary(e.modifiers)) { e.preventDefault(); keepSecret(true); return }
                     if (caught?.phase === 'detected' && e.key === 'enter' && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl) {
                       e.preventDefault()
-                      if (secretWorkspace) setSecretCatch({ ...caught, phase: 'name' })
+                      if (secretWorkspace) setHeadPhase('name')
                       return
                     }
                     if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
@@ -2557,7 +2579,7 @@ export function ComposerView(input: ComposerViewProps) {
                       return
                     }
                     if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
-                    if (completion.onKey(e.key ?? '', !!e.modifiers?.shift, !!e.modifiers?.ctrl, !!(e.modifiers?.alt || e.modifiers?.cmd))) {
+                    if (completion.onKey(e.key ?? '', !!e.modifiers?.shift, !!e.modifiers?.ctrl, !!e.modifiers?.alt, !!e.modifiers?.cmd)) {
                       e.preventDefault()
                       return
                     }

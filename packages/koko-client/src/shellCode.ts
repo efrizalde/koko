@@ -1,3 +1,5 @@
+import { stripAnsi } from './terminalText.ts'
+
 // Shell fenced code blocks that may run in a thread terminal (#254), shared by desktop and mobile.
 //
 // Only POSIX-style shell tags qualify. `console` is excluded on purpose: those blocks mix prompts and
@@ -17,9 +19,6 @@ export function terminalInputText(text: string): string {
   return text.endsWith('\n') ? text : `${text}\n`
 }
 
-/** ANSI escape sequences (CSI, OSC, and two-character escapes) a model reply may carry. */
-const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[@-Z\\-_])/g
-
 /**
  * A suggested command safe to type at a prompt without running it (#104): one
  * editable line, or null when there is nothing safe to insert. Multi-line text
@@ -31,7 +30,7 @@ const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\\\
 export function suggestedCommandText(text: string): string | null {
   const line = text.replace(/\r\n|\r/g, '\n').replace(/\n+$/, '')
   if (!line.trim() || line.includes('\n')) return null
-  const clean = line.replace(ANSI_ESCAPE, '').replace(/\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim()
+  const clean = stripAnsi(line).replace(/\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim()
   return clean || null
 }
 

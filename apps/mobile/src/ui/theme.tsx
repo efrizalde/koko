@@ -18,6 +18,11 @@ import {
   scaleTypeTable,
   type TextScale,
 } from "./textScale";
+import {
+  DEFAULT_ICON_SET,
+  parseIconSet,
+  type IconSetId,
+} from "./iconSets";
 
 // Koko palette. `background` is a plain page, `grouped` a settings-style page
 // behind `surface` groups, `raised` a control fill (fields, chips, pressed rows).
@@ -127,7 +132,9 @@ export function ThemeProvider({ children }: PropsWithChildren) {
       }}
     >
       <TextScaleProvider>
-        <MathProvider>{children}</MathProvider>
+        <MathProvider>
+          <IconSetProvider>{children}</IconSetProvider>
+        </MathProvider>
       </TextScaleProvider>
     </ThemeContext.Provider>
   );
@@ -203,6 +210,42 @@ function MathProvider({ children }: PropsWithChildren) {
 }
 /** The per-device math switch and its setter, for Settings › Appearance. */
 export const useMathSetting = () => useContext(MathContext);
+
+// Which icon set draws the app on this phone (Settings › Appearance).
+// Anime until the reader picks another; stored on this device only,
+// never synced, and an unreadable value falls back to Anime.
+const ICON_SET_KEY = "koko.ink.iconSet";
+const IconSetContext = createContext({
+  iconSet: DEFAULT_ICON_SET as IconSetId,
+  setIconSet: (_: IconSetId) => {},
+});
+function IconSetProvider({ children }: PropsWithChildren) {
+  const [iconSet, updateIconSet] = useState<IconSetId>(DEFAULT_ICON_SET);
+  useEffect(() => {
+    if (Platform.OS !== "web")
+      void SecureStore.getItemAsync(ICON_SET_KEY)
+        .then((value) => updateIconSet(parseIconSet(value)))
+        .catch(() => {});
+  }, []);
+  const value = useMemo(
+    () => ({
+      iconSet,
+      setIconSet: (next: IconSetId) => {
+        updateIconSet(next);
+        if (Platform.OS !== "web")
+          void SecureStore.setItemAsync(ICON_SET_KEY, next).catch(() => {});
+      },
+    }),
+    [iconSet],
+  );
+  return (
+    <IconSetContext.Provider value={value}>{children}</IconSetContext.Provider>
+  );
+}
+/** The chosen icon set and its setter, for Settings › Appearance. */
+export const useIconSetSetting = () => useContext(IconSetContext);
+/** The icon set every Icon draws from. */
+export const useIconSet = () => useContext(IconSetContext).iconSet;
 /** Whether formulas typeset on this phone. */
 export const useMathEnabled = () => useContext(MathContext).mathEnabled;
 

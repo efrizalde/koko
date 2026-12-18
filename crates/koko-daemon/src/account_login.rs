@@ -783,7 +783,7 @@ impl AccountLogins {
                                     let _ = terminal.write(b"\x1b[1;1R");
                                 }
                             }
-                            buffer.push_str(&auth::strip_ansi(&text).replace('\r', "\n"));
+                            buffer.push_str(&auth::strip_ansi(&text));
                             if buffer.len() > BUFFER_CAP {
                                 let mut cut = buffer.len() - BUFFER_CAP;
                                 while !buffer.is_char_boundary(cut) { cut += 1; }

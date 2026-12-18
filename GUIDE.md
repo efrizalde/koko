@@ -264,7 +264,7 @@ Claude Code signs in on every machine on its own. A Claude subscription login is
 
 Only Codex and omp sign-ins can be lent; Claude Code sign-ins are not. Prefer separate native logins. Cross-machine logins and secrets depend on peer scopes and lender provider opt-in, and picking a lender does not re-enable a disabled permission. A loan lasts at most eight hours and renewal checks account, peer, generation, and revocation. Use `login.broker.status` to inspect a lease or `login.broker.revoke` to end it. Pushed secrets cannot replace a local secret, plaintext settings entry, or another peer’s pushed value.
 
-The borrowing host keeps active credentials in memory and can supply them to the native child. A same-user process or host diagnostic may still inspect that environment. Only lend to a host you trust. A default native account sign-out requires a local bootstrap client.
+The borrowing host keeps active credentials in memory and can supply them to the native child. A same-user process or host diagnostic may still inspect that environment. Only lend to a host you trust. A default native account sign-out requires a local bootstrap client. Revoking a loan stops Koko renewing it but does not invalidate a copy the borrower already holds at the provider; to recover from a compromised borrower, also sign out and back in on the lender. The full policy is in [credential lending](CREDENTIAL-LENDING.md).
 
 <a id="reviews-and-visual-replies"></a>
 

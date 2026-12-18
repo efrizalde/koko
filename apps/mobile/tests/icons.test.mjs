@@ -205,3 +205,115 @@ test("no glyph serves two distinct titled actions in source", () => {
     assert.equal((titlesByIcon.get(icon)?.size ?? 0) > 1, true, `${icon} no longer has multiple titles; drop it from the reviewed list`);
   }
 });
+
+// Icon sets (Anime default, Kawaii, Kubai, Current). The registry pins
+// one distinct glyph per meaning per bundled set; artwork modules carry
+// exactly the meanings the registry promises, so the runtime fallback
+// (set, then Anime, then Current) can never draw a blank.
+import { createHash } from "node:crypto";
+import { iconGlyphs } from "../src/ui/iconGlyphs.ts";
+import { DEFAULT_ICON_SET, ICON_SETS, parseIconSet } from "../src/ui/iconSets.ts";
+import { artwork as animeArtwork } from "../src/ui/iconArtwork/anime.ts";
+import { artwork as kawaiiArtwork } from "../src/ui/iconArtwork/kawaii.ts";
+import { artwork as kubaiArtwork } from "../src/ui/iconArtwork/kubai.ts";
+
+const BUNDLED = { anime: animeArtwork, kawaii: kawaiiArtwork, kubai: kubaiArtwork };
+
+test("Anime is the default set and unknown stored values fall back to it", () => {
+  assert.equal(DEFAULT_ICON_SET, "anime");
+  assert.deepEqual(ICON_SETS.map((set) => set.id), ["anime", "kawaii", "kubai", "current"]);
+  assert.equal(parseIconSet("kawaii"), "kawaii");
+  assert.equal(parseIconSet("kubai"), "kubai");
+  assert.equal(parseIconSet("current"), "current");
+  assert.equal(parseIconSet("anime"), "anime");
+  assert.equal(parseIconSet(undefined), "anime");
+  assert.equal(parseIconSet("sparkly"), "anime");
+});
+
+test("the glyph registry covers every meaning with a distinct glyph per set", () => {
+  assert.deepEqual(Object.keys(iconGlyphs).sort(), Object.keys(androidIcons).sort());
+  for (const set of Object.keys(BUNDLED)) {
+    const seen = new Map();
+    for (const [meaning, glyphs] of Object.entries(iconGlyphs)) {
+      const glyph = glyphs[set];
+      if (glyph === null) continue; // Falls back to Anime artwork.
+      assert.equal(seen.has(glyph), false, `${set}: ${meaning} and ${seen.get(glyph)} both draw ${glyph}`);
+      seen.set(glyph, meaning);
+    }
+  }
+  // Only Kubai may fall back, and only for the reviewed gaps.
+  const fallbacks = Object.entries(iconGlyphs)
+    .filter(([, glyphs]) => glyphs.kubai === null)
+    .map(([meaning]) => meaning)
+    .sort();
+  assert.deepEqual(fallbacks, [
+    "arrow.up.doc",
+    "checkmark",
+    "chevron.down.circle",
+    "chevron.up.circle",
+    "keyboard.chevron.compact.down",
+    "play.circle",
+    "sidebar.leading",
+    "sidebar.right",
+    "sidebar.trailing",
+    "xmark.circle",
+  ]);
+  for (const glyphs of Object.values(iconGlyphs)) {
+    assert.notEqual(glyphs.anime, null);
+    assert.notEqual(glyphs.kawaii, null);
+  }
+});
+
+test("bundled artwork matches the registry and no two meanings share artwork", () => {
+  for (const [set, artwork] of Object.entries(BUNDLED)) {
+    const promised = Object.entries(iconGlyphs)
+      .filter(([, glyphs]) => glyphs[set] !== null)
+      .map(([meaning]) => meaning)
+      .sort();
+    assert.deepEqual(Object.keys(artwork).sort(), promised, set);
+    const hashes = new Map();
+    for (const [meaning, svg] of Object.entries(artwork)) {
+      assert.match(svg, /^<svg /, `${set} ${meaning}`);
+      assert.match(svg, /viewBox=/, `${set} ${meaning}`);
+      // No scripts, links, or external references in bundled artwork.
+      assert.doesNotMatch(svg, /<script|<a |href=|https?:\/\/(?!www\.w3\.org)/, `${set} ${meaning}`);
+      const hash = createHash("sha256").update(svg).digest("hex");
+      assert.equal(hashes.has(hash), false, `${set}: ${meaning} and ${hashes.get(hash)} share artwork`);
+      hashes.set(hash, meaning);
+    }
+  }
+  // Every Kubai gap is covered by Anime, so the fallback chain is total.
+  for (const [meaning, glyphs] of Object.entries(iconGlyphs)) {
+    if (glyphs.kubai === null) assert.equal(typeof animeArtwork[meaning], "string", meaning);
+  }
+});
+
+test("status meanings keep distinct contours in every bundled set", () => {
+  // Error is an octagon, warning a triangle, success a double check,
+  // pending a dashed circle or hourglass, denied a ban sign: shape
+  // carries the state even where the set's colours do not.
+  const status = ["exclamationmark.circle", "exclamationmark.triangle", "checkmark.circle.fill", "circle.dotted", "xmark.circle.fill", "octagon"];
+  for (const set of Object.keys(BUNDLED)) {
+    const glyphs = status.map((meaning) => iconGlyphs[meaning][set]);
+    assert.equal(new Set(glyphs).size, status.length, `${set}: ${glyphs.join(", ")}`);
+  }
+  assert.equal(iconGlyphs["exclamationmark.circle"].anime, "octagon-alert");
+  assert.equal(iconGlyphs["exclamationmark.triangle"].anime, "alert-triangle");
+  assert.equal(iconGlyphs["circle.dotted"].anime, "circle-dashed");
+  assert.equal(iconGlyphs["xmark.circle.fill"].anime, "ban");
+});
+
+test("no legacy direct symbol rendering outside the Icon primitive", () => {
+  const mobileRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const offenders = [];
+  for (const file of [...sourceFiles(join(mobileRoot, "src")), ...sourceFiles(join(mobileRoot, "app"))]) {
+    if (file.endsWith(join("ui", "primitives.tsx"))) continue;
+    const source = readFileSync(file, "utf8");
+    if (/SymbolView|from "expo-symbols"|@expo\/vector-icons/.test(source)) offenders.push(file);
+  }
+  // icons.ts and iconWeight*.ts only name the Current glyphs; they draw nothing.
+  assert.deepEqual(
+    offenders.map((file) => file.slice(mobileRoot.length + 1)).sort(),
+    ["src/ui/iconWeight.android.ts", "src/ui/iconWeight.ts", "src/ui/iconWeight.web.ts", "src/ui/icons.ts"],
+  );
+});

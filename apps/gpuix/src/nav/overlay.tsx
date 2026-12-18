@@ -9,7 +9,7 @@
 // fading in and drifting 4px from the trigger in place of the desktop's 0.97
 // scale and blur); tooltips wait like Base UI's, then fade in over 150 ms
 // (`POPUP.tooltip`), at once when a neighbour's just closed (`data-instant`).
-// Dialogs fade their backdrop and card in over 250 ms. Everything closes at once.
+// Dialogs fade their backdrop and card in over 250 ms. Their exit takes 150 ms.
 //
 // The tween runs on the `<anchored>` surface itself (the composer's `PopupLayer`):
 // GPUIX paints an opaque #1A1A1A backing under every anchored layer, so fading
@@ -110,15 +110,6 @@ interface MenuContextValue {
 export const MenuContext = createContext<MenuContextValue | null>(null)
 /** The root menu is leaving (its exit plays): its submenus leave with it instead of staying on screen at full opacity. */
 const MenuLeaving = createContext(false)
-
-/**
- * Whether the last input on a popup came from the keyboard (a key press) rather than the pointer (a press). A keyboard close (Escape, Enter on
- * an item) unmounts at once; a pointer close plays the exit. Updated by the handlers of the popup's panel and trigger.
- */
-function useInputKind() {
-  const key = useRef(false)
-  return { key, byKey: () => { key.current = true }, byPointer: () => { key.current = false } }
-}
 
 function useMenuTree(close: () => void): MenuTree {
   const { renderer } = useGpuix()
@@ -316,21 +307,14 @@ export function Menu({
   const { renderer } = useGpuix()
   const [ownOpen, setOwnOpen] = useState(false)
   const open = openProp ?? ownOpen
-  // The popup stays mounted through its exit (`leaving`) after a pointer close; a keyboard close unmounts it at once.
-  const input = useInputKind()
   const [present, setPresent] = useState(open)
-  const instantClose = useRef(false)
-  if (open) {
-    if (!present) setPresent(true)
-    instantClose.current = false
-  } else if (present && instantClose.current) setPresent(false)
+  if (open && !present) setPresent(true)
   const leaving = !open && present
   const triggerRef = useRef<PublicInstance | null>(null)
   const pressedWhileOpen = useRef(false)
   const dismissedByOutside = useRef(false)
   const setOpen = useCallback(
     (next: boolean) => {
-      if (!next) instantClose.current = input.key.current
       if (openProp === undefined) setOwnOpen(next)
       onOpenChange?.(next)
       if (!next && triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
@@ -372,7 +356,6 @@ export function Menu({
         testId={testId}
         tabIndex={0}
         onMouseDown={() => {
-          input.byPointer()
           pressedWhileOpen.current = open
         }}
         onClick={() => {
@@ -388,7 +371,6 @@ export function Menu({
           setOpen(!open)
         }}
         onKeyDown={(e) => {
-          input.byKey()
           if (e.key === 'enter' || e.key === 'space' || e.key === 'down') setOpen(true)
         }}
         style={{ display: 'flex', minWidth: 0, flexShrink: 1, flexGrow: 1 }}
@@ -411,17 +393,16 @@ export function Menu({
           onMouseDownOutside={(e) => {
             // A press inside a submenu panel is outside this one's element but inside the tree.
             if (e.x !== undefined && e.y !== undefined && tree.contains({ x: e.x, y: e.y })) return
-            input.byPointer()
             dismissedByOutside.current = true
             queueMicrotask(() => {
               dismissedByOutside.current = false
             })
             setOpen(false)
           }}
-          onKeyDown={(e) => { input.byKey(); menu.route(e) }}
+          onKeyDown={menu.route}
           onMouseMove={tree.note}
           onMouseLeave={(e) => tree.left(0, e)}
-          onMouseDown={() => { input.byPointer(); pointerNav() }}
+          onMouseDown={pointerNav}
           style={panel ? { ...panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width), ...panel } : panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={leaving}>
@@ -449,13 +430,8 @@ export function ContextMenu({
 }) {
   const t = useTheme()
   const { renderer } = useGpuix()
-  // A pointer close (a pick, a press outside) plays the exit and then calls `onClose`; a keyboard close calls it at once.
-  const input = useInputKind()
   const [leaving, setLeaving] = useState(false)
-  const close = useCallback(() => {
-    if (input.key.current) onClose()
-    else setLeaving(true)
-  }, [onClose, input.key])
+  const close = useCallback(() => setLeaving(true), [])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
   useEffect(() => noteMenuOpen(), [])
@@ -474,13 +450,12 @@ export function ContextMenu({
       onLeft={onClose}
       onMouseDownOutside={(e) => {
         if (e.x !== undefined && e.y !== undefined && tree.contains({ x: e.x, y: e.y })) return
-        input.byPointer()
         close()
       }}
-      onKeyDown={(e) => { input.byKey(); menu.route(e) }}
+      onKeyDown={menu.route}
       onMouseMove={tree.note}
       onMouseLeave={(e) => tree.left(0, e)}
-      onMouseDown={() => { input.byPointer(); pointerNav() }}
+      onMouseDown={pointerNav}
       style={panelStyle(t, undefined, width, renderer?.getWindowSize?.()?.width)}
     >
       <MenuLeaving.Provider value={leaving}>
@@ -1016,17 +991,16 @@ export function Tip({
  * lift shadow. Escape and a click outside close. The scrim fades in over
  * `--duration-fast` smooth-out and the card grows from 0.96 with a 2 px blur
  * (`dialog.tsx:27,55`), both paint-only; the exit is 150 ms (the card to 0.98).
- * A pointer close (the X, a press outside) plays the exit and then calls
- * `onClose`; Escape, and `instant` (opened by a shortcut) close at once, and
- * `useDialogClose()` gives the dialog's own buttons the same pointer exit. A
+ * Escape, the X and an outside press play the exit before calling
+ * `onClose`; `instant` skips both transitions, and
+ * `useDialogClose()` gives the dialog's own buttons the same exit. A
  * caller that unmounts the dialog itself (an action button's `setOpen(false)`)
  * closes at once. `palette` is the command dialog (`rounded-2xl`, raised by
  * `sm:pb-[15vh]`).
  */
 const DialogClose = createContext<((after?: () => void) => void) | null>(null)
 /**
- * Close the enclosing `Dialog` the way its X button does: the exit plays, then `after` (default: the dialog's `onClose`) runs. A
- * keyboard close should call the plain handler instead. `null` outside a `Dialog`.
+ * Close the enclosing `Dialog` the way its X button does: the exit plays, then `after` (default: the dialog's `onClose`) runs. `null` outside a `Dialog`.
  */
 export function useDialogClose(): ((after?: () => void) => void) | null {
   return useContext(DialogClose)
@@ -1080,11 +1054,12 @@ export function Dialog({
   const closeNow = useRef(onClose)
   closeNow.current = onClose
   const after = useRef<(() => void) | null>(null)
-  /** A pointer close: play the exit, then `after` or `onClose` (the card's `onLeft`). */
+  /** Play the exit, then `after` or `onClose` (the card's `onLeft`). */
   const closeWithExit = useCallback((then?: () => void) => {
-    after.current = then ?? null
-    if (still) (then ?? closeNow.current)()
-    else setLeaving(true)
+    if (still) return (then ?? closeNow.current)()
+    if (after.current) return
+    after.current = then ?? (() => closeNow.current())
+    setLeaving(true)
   }, [still])
   // The scrim is the content's own fill (black at `dim`), not the anchored surface's `backing`: it fades with the transform at its
   // true alpha, with no layout tween over the window. The card sits on another layer, its left-centre point placed so the card is
@@ -1111,7 +1086,13 @@ export function Dialog({
         appear="dialog"
         materialize={{ origin: [0.5, 0.5] }}
         leaving={leaving}
-        onLeft={() => (after.current ?? closeNow.current)()}
+        onLeft={() => {
+          // A busy dialog may decline to close. Restore it if the owner keeps it mounted.
+          const finish = after.current
+          after.current = null
+          setLeaving(false)
+          finish?.()
+        }}
         position={{ x: Math.round((size.width - cardWidth) / 2), y: pinTop !== undefined ? pinTop : Math.round((top + size.height - bottom) / 2) }}
         anchor={pinTop !== undefined ? 'topLeft' : 'leftCenter'}
         priority={4}
@@ -1124,7 +1105,7 @@ export function Dialog({
           if (!kitOverlayOpen()) closeWithExit()
         }}
         onKeyDown={(e) => {
-          if (e.key === 'escape' && !kitOverlayOpen()) closeNow.current()
+          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); closeWithExit() }
         }}
         style={{
           display: 'flex',
