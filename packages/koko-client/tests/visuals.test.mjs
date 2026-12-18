@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
-import { visualHeight, visualLink, visualFileName, visualThemeFragment, visualMeasuredHeight, visualFrameHeight, readVisualHeights, clampVisualHeight } from "../src/visuals.ts"
+import { visualHeight, visualLink, visualFileName, visualThemeFragment, visualMeasuredHeight, visualFrameHeight, readVisualHeights, clampVisualHeight, visualInlineCap } from "../src/visuals.ts"
 import { applyEvent, emptyThreadState, seedFromGet, createTurnGrouper } from "../src/transcript.ts"
 const visual = { id: "visual-1", title: "Comparison chart", height: 400 }
 const event = (seq, kind, payload = {}, turn_id = "turn-1") => ({ seq, kind, thread_id: "thread-1", turn_id, at: "2026-10-07T00:00:00Z", ...payload })
@@ -178,4 +178,11 @@ test("a framed page announces readiness once and a top-level page stays silent",
   assert.equal(ready.length,1)
   assert.ok(framed.some(message => message.kind === "koko-visual-size"))
   assert.ok(!bootstrap(null).some(message => message.kind === "koko-visual-ready"))
+})
+
+test("the inline cap keeps a tall visual from taking the whole phone screen", () => {
+  assert.equal(visualInlineCap(900), 560)
+  assert.equal(visualInlineCap(700), 504)
+  assert.equal(visualInlineCap(390), 281)
+  assert.equal(visualInlineCap(200), 240)
 })

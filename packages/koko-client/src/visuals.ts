@@ -7,6 +7,10 @@ export const VISUAL_MAX_HEIGHT = 20_000;
 /** The reply column (46rem) at the default chat width; picks the measured height when a client cannot know its width. */
 export const VISUAL_COLUMN_WIDTH = 736;
 const MAX_MEASURED_HEIGHTS = 24;
+/** The tallest an inline visual grows on a phone before the rest is read full screen. */
+export function visualInlineCap(viewportHeight: number): number {
+  return Math.min(560, Math.max(240, Math.round(viewportHeight * 0.72)));
+}
 export function clampVisualHeight(height: number): number {
   return Math.min(VISUAL_MAX_HEIGHT, Math.max(VISUAL_MIN_HEIGHT, Math.round(height)));
 }
