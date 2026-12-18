@@ -1,5 +1,5 @@
 // The pull request page's status glyphs: 16 px duotone silhouettes, one shape per state,, drawn for the design (`.koko-artifacts/ade-85/mockups`)
-// because Hugeicons has no skipped, queued or auto-merge mark. Same serialization as `icons.tsx`: a black stroke the `<svg>` tints.
+// because no icon set has a skipped, queued or auto-merge mark. A black stroke the `<svg>` tints, monochrome in every set.
 const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`
 
 export const G = {

@@ -1,5 +1,6 @@
 import { useTranslucentComposer, setTranslucentComposer, setComposerShape } from '../composer/surface.ts'
 import { ComposerStyle } from './ComposerStyle.tsx'
+import { IconSetPicker } from './IconPacks.tsx'
 // Settings › Appearance (desktop `SettingsScreen.tsx` `Appearance`): the three theme cards, then the window
 // material of each theme variant (`platform/translucency.ts`): Solid or Translucent, Sidebar only, and an Advanced
 // section with Contrast, Sidebar opacity, Content opacity, Surface opacity and Blur. The variant in use comes first. Everything
@@ -9,7 +10,7 @@ import { problemSentence } from '../problems/sentence.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { Icon } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { enterTransform } from '../motion/kit.tsx'
@@ -378,6 +379,7 @@ export function Appearance() {
     {/* Keep both theme sections together directly below the theme selector. */}
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}
+    <IconSetPicker />
     <InterfaceSize />
     <PanelMotionSetting />
     <ComposerStyle onSelect={value => run(() => setComposerShape(value))} />

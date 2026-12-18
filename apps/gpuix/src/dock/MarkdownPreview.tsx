@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import path from 'node:path'
-import { ListCollapseIcon, ListChevronsDownUpIcon, PanelRightCloseIcon, TextAlignLeftIcon } from '@hugeicons/core-free-icons'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { collectReferenceDefinitions, FencedMarkdown, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages } from '../transcript/markdown.tsx'
 import { ThreadImage } from '../transcript/ThreadImage.tsx'
@@ -20,10 +19,10 @@ import { canToggleTasks, splitTaskSegments, toggleTask, type TaskItem } from './
 import { N } from '../nav/glyphs.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
-const OUTLINE_ICON = glyph(TextAlignLeftIcon)
-const HIDE_ICON = glyph(PanelRightCloseIcon)
-const COLLAPSE_ICON = glyph(ListCollapseIcon)
-const EXPAND_ICON = glyph(ListChevronsDownUpIcon)
+const OUTLINE_ICON = glyph('text-align-left')
+const HIDE_ICON = glyph('panel-right-close')
+const COLLAPSE_ICON = glyph('list-collapse')
+const EXPAND_ICON = glyph('list-chevrons-down-up')
 /** Below this preview width the outline rail would squeeze the document, so it hides until there is room again. */
 const OUTLINE_MIN_WIDTH = 500
 const OUTLINE_WIDTH = 184

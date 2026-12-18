@@ -11,10 +11,9 @@ import { machineSetup, useMachineSetup } from './setupRuntime.ts'
 import { setupBusy, type SetupRow, type SetupState } from './setup.ts'
 import { MachineSymbol, SETUP_ICONS, SetupStatus } from './SetupVisuals.tsx'
 import { Icon } from '../icons.tsx'
-import { RefreshCcwIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { A } from '../motion/actionGlyphs.ts'
-const RETRY_ICON = glyph(RefreshCcwIcon)
+const RETRY_ICON = glyph('refresh-ccw')
 
 export function MachineSetupSection() {
   const state = useMachineSetup()

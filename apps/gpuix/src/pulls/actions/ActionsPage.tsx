@@ -4,7 +4,6 @@
 // (as you type); the selected run, or the form that starts a workflow, beside it. Lists refresh every 10 s while a run in them is in progress, every 60 s otherwise, and not at
 // all while the window is hidden (`refreshDelay`). Every list read also feeds the finished-run notices (`watch.ts`).
 import { asError } from '../../../../../packages/koko-client/src/problem.ts'
-import { PlayIcon } from '@hugeicons/core-free-icons'
 import { useGpuix } from '@gpuix/react'
 import { Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { isActive, isGitLabRun, refreshDelay, repoKey, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
@@ -48,7 +47,7 @@ const PAGE = 100
 /** Runs one list shows at most (three pages); older ones are a filter away. */
 const MAX_RUNS = 300
 const REPO_KEY = 'pulls.actions.repo'
-const PLAY = glyph(PlayIcon)
+const PLAY = glyph('play')
 /** The triangle fills less of its box than the folder and refresh glyphs beside it; 18 pt matches their visual weight. */
 const PLAY_SIZE = 18
 /** A triangle's visual centre sits left of its box: 1 pt toward its point. */

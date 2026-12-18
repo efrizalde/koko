@@ -21,7 +21,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { PaintTransformProps, PaintTransformValue } from '@gpuix/native/host'
 import { glyph, Icon } from '../icons.tsx'
-import { SquareArrowExpand01Icon } from '@hugeicons/core-free-icons'
 import { N } from '../nav/glyphs.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
@@ -178,7 +177,7 @@ export interface ImageViewerProps {
 }
 
 /** The open preview: scrim, toolbar and the morphing image, on its own top layer. */
-const OPEN_TAB = glyph(SquareArrowExpand01Icon)
+const OPEN_TAB = glyph('square-arrow-expand-01')
 
 export function ImageViewer({ src, label, gallery, from, source, onClose, finalFocus, onOpenInTab, testId = 'image-viewer' }: ImageViewerProps) {
   useEffect(() => {

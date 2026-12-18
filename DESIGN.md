@@ -851,12 +851,27 @@ highlight, frost classes, readability floors), not a blur filter.
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
   approvals, questions, and errors always show.
-- **Icons.** Hugeicons duotone silhouettes at a 24 viewBox: a bold
-  stroke over a soft fill of every closed shape, monochrome tinted by
-  token, so each glyph reads as its own solid mass at sidebar sizes
-  instead of one more thin outline in the same family. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
-  at 80% opacity. Provider marks keep their brand colours; the twin-K
-  logo is the only other polychrome element. No single icon looks the
+- **Icons.** Pickable icon sets in Settings › Appearance › Icons, saved
+  per device and applied live. Six sets are predownloaded and work
+  offline: Anime (default), Kawaii, Kubai, Current, Line, and Clay.
+  Every other catalogue style (35 packs) downloads on demand from the
+  collapsed More icon packs list, so unchosen styles cost no bundle
+  bytes; downloads are sanitized, hash-verified against a pinned
+  manifest, installed atomically under a storage quota, and deletable,
+  with progress and size on the row. Every glyph is a meaning in
+  `icons/meanings.ts`; one meaning owns one shape per set, and a meaning
+  a set cannot draw falls back to Anime, then Current, never blank.
+  Colour artwork rides an image quad that bypasses the caller's tint
+  (quiet tints dim it instead), because the native SVG leaf paints a
+  monochrome alpha mask; tintable packs take the tint by substitution.
+  Current keeps the
+  duotone silhouettes, a bold stroke over a soft fill of every closed
+  shape, monochrome tinted by token. Contrast-critical glyphs on filled
+  discs, inline text chips, loaders, and identity marks (provider,
+  project, space, file-type, OS and forge marks) stay Current
+  monochrome in every set. Control glyphs 14–16px, chevrons 12px, badge
+  glyphs 12px at 80% opacity. Provider marks keep their brand colours;
+  the twin-K logo keeps its own. No single icon looks the
   same: one action owns one glyph shape and one distinct transform-only
   micro-motion pose on hover/focus/active (rest still, nothing loops
   except loaders, Reduce Motion rests). Distinct actions get distinct
@@ -1063,9 +1078,12 @@ the same values on both platforms.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
-commit button is a solid fill where desktop uses a tint; mobile icon
-sets are reader-picked bundled artwork (Anime by default) where desktop
-draws Hugeicons; mobile type is the platform
+commit button is a solid fill where desktop uses a tint; icon sets
+share the Anime/Kawaii/Kubai/Current meanings on both platforms
+(Anime by default), with Current drawn as desktop duotone
+silhouettes and mobile SF/Material symbols, and mobile adding
+predownloaded Line and Clay plus downloadable packs where desktop
+bundles its four sets; mobile type is the platform
 reading scale where desktop is a dense 14px UI scale; desktop glass
 has no mobile equivalent beyond iOS chrome blur. The shared DNA is the
 carbon/bone neutrals, the ease curves (`cubic-bezier(0.23, 1, 0.32, 1)`

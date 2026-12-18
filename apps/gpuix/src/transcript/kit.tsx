@@ -6,6 +6,7 @@ import { transcriptMarkdownStyle } from '../native/markdown.ts'
 
 import type { StyleDesc } from '@gpuix/react'
 import { Icon } from '../icons.tsx'
+import { currentSvgFor } from '../icons/iconSets.ts'
 import { FONT_MONO, FONT_UI, type Theme } from '../theme.ts'
 import { ink, Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
@@ -135,7 +136,7 @@ export function githubSyntax(variant: 'dark' | 'light', profile?: string) {
 }
 
 /** An icon source (`#000` strokes, tinted by the mask elsewhere) with its real colour, for icons drawn as images. */
-export const tinted = (svg: string, color: string) => svg.replace(/(fill|stroke)=(['"])(?!none\2|transparent\2)[^'"]+\2/g, (_match, attr, quote) => `${attr}=${quote}${color}${quote}`)
+export const tinted = (svg: string, color: string) => currentSvgFor(svg).replace(/(fill|stroke)=(['"])(?!none\2|transparent\2)[^'"]+\2/g, (_match, attr, quote) => `${attr}=${quote}${color}${quote}`)
 /** `koko://note/…` and `koko://task/…` links read as the desktop's chips: an icon before the label. */
 function kokoLinkIcons(t: Theme) {
   const chip = t.v('--color-accent-blue')

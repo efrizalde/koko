@@ -26,13 +26,6 @@ import { NOTIFICATION_INSET } from './toastPlacement.ts'
 // `paintTransform` on the card (no render per frame), and it retargets if a toast is dismissed
 // mid-entrance. Under Reduce Motion a toast only fades, 120 ms. A toast is dismissed with its hover
 // close button, not by swiping.
-import {
-  AlertCircleIcon,
-  Alert02Icon,
-  Cancel01Icon,
-  CheckmarkCircle02Icon,
-  InformationCircleIcon,
-} from '@hugeicons/core-free-icons'
 import { useGpuixRequired, useWindowSize, type PublicInstance } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -242,12 +235,12 @@ const subscribe = (l: () => void) => {
 
 const ICONS: Record<ToastKind, string | null> = {
   default: null,
-  success: glyph(CheckmarkCircle02Icon),
-  info: glyph(InformationCircleIcon),
-  warning: glyph(Alert02Icon),
-  error: glyph(AlertCircleIcon),
+  success: glyph('checkmark-circle-02'),
+  info: glyph('information-circle'),
+  warning: glyph('alert-02'),
+  error: glyph('alert-circle'),
 }
-const CLOSE = glyph(Cancel01Icon)
+const CLOSE = glyph('cancel-01')
 
 /** Mount once, near the end of the window's tree. Renders nothing, and runs nothing, while no toast shows. */
 export function Toaster() {

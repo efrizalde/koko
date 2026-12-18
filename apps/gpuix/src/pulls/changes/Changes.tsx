@@ -1,7 +1,6 @@
 // The pull request's Changes tab: a file tree (or flat list) and the selected file's diff. The list fills the
 // pane; pages of files load in the background (`useFiles.ts`), and closed folders persist per pull request
 // (`model.ts`, `folders.ts`).
-import { FolderTreeIcon, LinkSquare02Icon, ListViewIcon, TextWrapIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../../icons.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Tip } from '../../nav/overlay.tsx'
@@ -116,8 +115,8 @@ export function Changes({ projectId, number, repo, review, compact = false, view
           <div style={{ ...column, gap: 8, paddingLeft: 6, paddingRight: 6, flexShrink: 0 }}>
             <div style={{ ...row, gap: 6, height: 24 }}>
               <Label color={t.text} size={12.5} lineHeight={16} weight={600} style={num({ flexGrow: 1 })}>{`${fmt(total)} ${total === 1 ? 'file' : 'files'}`}</Label>
-              <Tip label="File tree" side="bottom" size={24}><IconButton testId="pr-mode-tree" icon={glyph(FolderTreeIcon)} motion="treeView" size="sm" glyph={14} active={mode === 'tree'} label="Show as a tree" onClick={() => setModeSaved('tree')} /></Tip>
-              <Tip label="Flat list" side="bottom" size={24}><IconButton testId="pr-mode-list" icon={glyph(ListViewIcon)} motion="listView" size="sm" glyph={14} active={mode === 'list'} label="Show as a list" onClick={() => setModeSaved('list')} /></Tip>
+              <Tip label="File tree" side="bottom" size={24}><IconButton testId="pr-mode-tree" icon={glyph('folder-tree')} motion="treeView" size="sm" glyph={14} active={mode === 'tree'} label="Show as a tree" onClick={() => setModeSaved('tree')} /></Tip>
+              <Tip label="Flat list" side="bottom" size={24}><IconButton testId="pr-mode-list" icon={glyph('list-view')} motion="listView" size="sm" glyph={14} active={mode === 'list'} label="Show as a list" onClick={() => setModeSaved('list')} /></Tip>
             </div>
             <SearchField testId="pr-files-filter" label="Filter files" placeholder="Filter files" value={query} onChange={setQuery} />
           </div>
@@ -138,7 +137,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
           {!selected ? (list.done ? <Label color={t.textSecondary} size={13}>No changed files.</Label> : list.paused ? <Label color={t.textSecondary} size={13}>Load more files to find the selected file.</Label> : <div style={{ padding: 16 }}><PrLoading label="Loading selected file…" rows={7} /></div>) : <>
             <div style={{ ...row, gap: 0, height: 37, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border, backgroundColor: t.v('--background') }}>
               <div style={{ flexGrow: 1, minWidth: 0 }}><NativeDiffHeader file={{ ...selected, oldPath: selected.old_path }} showStats={!gitlab || !!(selected.additions || selected.deletions)} /></div>
-              <Tip label="Wrap lines" side="bottom" size={24}><IconButton testId="pr-diff-wrap" icon={glyph(TextWrapIcon)} motion="wrapLines" size="sm" glyph={14} active={wrap} label="Wrap lines" onClick={toggleWrap} /></Tip>
+              <Tip label="Wrap lines" side="bottom" size={24}><IconButton testId="pr-diff-wrap" icon={glyph('text-wrap')} motion="wrapLines" size="sm" glyph={14} active={wrap} label="Wrap lines" onClick={toggleWrap} /></Tip>
               <IconButton icon={A.openFileForge} motion="openFileForge" size="sm" glyph={14} label={`Open file on ${forge}`} onClick={openFile} />
             </div>
             {patchOf.loading ? <div style={{ padding: 16 }}><PrLoading label="Loading patch…" rows={5} /></div> : file?.patch ? <diff ref={diffScroll} key={file.path} {...PR_SCROLL_LAYOUT} testId="pr-native-diff" patch={patch} scroll softWrap={wrap} theme={diffTheme} maxLines={visibleLines} onShowMore={() => setVisibleLines(n => n + 600)} onLineClick={e => {

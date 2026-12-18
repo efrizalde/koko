@@ -688,6 +688,8 @@ struct Inner {
     /// Shell calls a harness held for confirmation because they recursively delete a root, system, home or workspace
     /// folder (#746), by tool call id, with the resolved target: Full access does not answer their permission request.
     catastrophic_calls: std::sync::Mutex<HashMap<String, String>>,
+    /// How long a computer use consent card ignores answers (milliseconds, `computer::ANSWER_FLOOR`). Tests shrink it.
+    computer_answer_floor_ms: std::sync::atomic::AtomicU64,
     /// How long a turn's "before" snapshot may take before the turn starts
     /// without one (milliseconds, `CHECKPOINT_BASELINE_BUDGET`). Tests shrink it.
     checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64,
@@ -1899,6 +1901,7 @@ impl Orchestrator {
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 catastrophic_calls: std::sync::Mutex::new(HashMap::new()),
+                computer_answer_floor_ms: std::sync::atomic::AtomicU64::new(crate::computer::ANSWER_FLOOR.as_millis() as u64),
                 checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64::new(CHECKPOINT_BASELINE_BUDGET.as_millis() as u64),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 recent_removed_turns: std::sync::Mutex::new(Default::default()),
@@ -5810,6 +5813,7 @@ impl Orchestrator {
         if resolved {
             return Ok(ApprovalOutcome::AlreadySettled);
         }
+        self.check_answer_floor(&approval)?;
         let live =
             self.inner.sessions.lock().await.get(&approval.thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
         if self.approval_claimed_elsewhere(&live, approval_id).await {
@@ -6033,6 +6037,25 @@ impl Orchestrator {
         {
             t.status = ThreadStatus::Running;
             self.update_thread(t)?;
+        }
+        Ok(())
+    }
+
+    /// Refuse an answer to a computer use consent card that arrives inside its answer floor (#219): the card stays
+    /// open, and the error says when it can be answered. Every answerer is held to it, whatever the decision.
+    fn check_answer_floor(&self, approval: &ApprovalRequest) -> Result<()> {
+        if approval.tool_name != crate::computer::APPROVAL_TOOL {
+            return Ok(());
+        }
+        let floor = chrono::Duration::milliseconds(self.inner.computer_answer_floor_ms.load(Ordering::Relaxed) as i64);
+        let answerable_at = approval.created_at + floor;
+        let early = answerable_at - Utc::now();
+        if early > chrono::Duration::zero() {
+            return Err(anyhow!(
+                "This card can't be answered yet: computer use cards ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
+                floor.num_milliseconds(),
+                early.num_milliseconds().max(1)
+            ));
         }
         Ok(())
     }
@@ -11671,6 +11694,7 @@ mod tests {
     async fn computer_consent_resolves_in_the_daemon_and_is_reused_on_retry() {
         use crate::computer::{ConsentAnswer, ConsentRequest, Mode};
         let fixture = Fixture::new();
+        fixture.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
         let thread = fixture.thread(ThreadStatus::Idle);
         let (live, _) = fixture.active_app_tool_session(&thread).await;
         let turn_id = live.turn.lock().await.as_ref().unwrap().id;
@@ -11711,6 +11735,44 @@ mod tests {
         );
         fixture.orchestrator.resolve_finished_requests(thread.id, turn_id, &live).await.unwrap();
         assert!(live.daemon_approvals.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_computer_consent_card_ignores_answers_inside_its_answer_floor() {
+        use crate::computer::{ConsentAnswer, ConsentRequest, Mode};
+        let fixture = Fixture::new();
+        fixture.orchestrator.inner.computer_answer_floor_ms.store(60_000, Ordering::Relaxed);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let asking = {
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move {
+                let request = ConsentRequest { app: "Notes".into(), app_id: None, mode: Mode::Foreground, first_action: "click @2".into() };
+                orchestrator.ask_computer_consent(thread_id, turn_id, &live, request).await
+            })
+        };
+        let approval_id = loop {
+            if let Some(id) = live.daemon_approvals.lock().await.keys().next().copied() {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        };
+        // A click landing as the card appears is refused, whatever it chooses, and nothing is queued.
+        for decision in [ApprovalDecision::AllowOnce, ApprovalDecision::Deny { reason: None }] {
+            let error = fixture.orchestrator.respond_approval(approval_id, decision).await.unwrap_err().to_string();
+            assert!(error.contains("can't be answered yet") && error.contains("60000 ms"), "{error}");
+        }
+        assert!(!asking.is_finished());
+        assert_eq!(fixture.store.approvals_pending(Some(thread.id)).unwrap().len(), 1, "the card stays open");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::AwaitingApproval);
+        // Once the floor has passed, the same answer settles it.
+        fixture.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
+        assert_eq!(
+            fixture.orchestrator.respond_approval(approval_id, ApprovalDecision::AllowOnce).await.unwrap(),
+            ApprovalOutcome::Settled
+        );
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
     }
 
     impl Fixture {

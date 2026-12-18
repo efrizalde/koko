@@ -5,7 +5,6 @@
 // action) so the pre-update and post-update surfaces read as one story.
 import { useEffect, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
-import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { useUiZoom } from '../shell/uiZoom.ts'
@@ -23,7 +22,7 @@ import { dismissWhatsNew, maybeShowWhatsNew, useWhatsNew } from './whatsNew.ts'
 import { formatReleaseDate, RELEASE_HISTORY, type ReleaseEntry } from './releaseHistory.ts'
 import { useAppUpdate } from './update.ts'
 
-const ICON = { arrowUpRight: glyph(ArrowUpRight01Icon) }
+const ICON = { arrowUpRight: glyph('arrow-up-right-01') }
 
 /** Eyebrow copy: `What's new · v0.1.12 · Dec 20, 2026` (date omitted when the entry has none). */
 export const whatsNewEyebrow = (entry: ReleaseEntry) =>

@@ -1,12 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { Edit02Icon, LockKeyholeIcon, LockOpenIcon } from '@hugeicons/core-free-icons'
 import { attentionDotColor, glyph, ICONS } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { G } from './glyphs.ts'
 
 describe('Changes glyph', () => {
   test('composer and transcript share one compare glyph, distinct from the edit pencil', () => {
-    const underlined = glyph(Edit02Icon)
+    const underlined = glyph('edit-02')
     expect(G.changes).toBe(T.changes)
     expect(G.changes).not.toBe(G.pencil)
     expect(T.changes).not.toBe(T.pencil)
@@ -17,8 +16,8 @@ describe('Changes glyph', () => {
 
 describe('attention language', () => {
   test('permission modes pair the closed padlock with the open one', () => {
-    expect(G.lock).toBe(glyph(LockKeyholeIcon))
-    expect(G.lockOpen).toBe(glyph(LockOpenIcon))
+    expect(G.lock).toBe(glyph('lock-keyhole'))
+    expect(G.lockOpen).toBe(glyph('lock-open'))
     expect(G.lock).not.toBe(G.lockOpen)
   })
 

@@ -18,7 +18,7 @@ import { useApp, usePaneId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { Label } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { MessageAction } from './MessageAction.tsx'
 import { useControls } from '../kit/controls.ts'
 import { raisedFill, useGlass } from '../platform/glass.ts'
 import { T } from './glyphs.ts'
@@ -55,7 +55,6 @@ import { EDGE_FADE } from '../native/local-build.ts'
 import { clear } from '../notes/kit.tsx'
 import { keyboardAnswer } from '../requests/Panel.tsx'
 import { A } from '../motion/actionGlyphs.ts'
-import { Tip } from '../nav/overlay.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
@@ -64,8 +63,8 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
   const [copied, setCopied] = useState(false)
   useTranscriptRowLease(copied)
   return (
-    <Tip label={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'} side="top" size={24}>
-    <IconButton
+    <MessageAction
+      tipLabel={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       testId={testId}
       label={code ? 'Copy code' : 'Copy message'}
       icon={T.copy}
@@ -81,8 +80,7 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
         <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
-    </IconButton>
-    </Tip>
+    </MessageAction>
   )
 }
 
@@ -91,7 +89,7 @@ export function SaveToNoteAction({ text, testId }: { text: string; testId?: stri
   const threadId = useApp((s) => s.selectedId)
   const title = useApp((s) => s.open.thread?.title ?? '')
   const enabled = !!text && !!threadId
-  return <IconButton testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
+  return <MessageAction testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
 }
 
 /** An inline image part (older messages) or one stored outside the event log (#298). */
@@ -249,7 +247,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
             testId="user-bubble"
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
-            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT, marginBottom: -FOOTER_HEIGHT }}
+            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT }}
           >
             {inline.cards.length > 0 && <AttachmentStrip sent items={inline.cards.map(({ label, imagePart, filePart, attachment, open }) => ({
               label, name: filePart?.name ?? attachment?.name ?? (imagePart?.type === 'attachment' ? imagePart.name : label),
@@ -346,9 +344,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               </div>
             )}
 
-            {/* Hover footer below the bubble (`absolute top-full right-0 pt-1`). The owner's own bounds
-                reach down over it (`FOOTER_HEIGHT` padding, cancelled by the margin), so the pointer keeps
-                hover while it travels onto Copy; hidden, it takes no pointer so it shows no hand. */}
+            {/* Reserve the footer inside the hover area so it never covers the next row. */}
             <div
               testId="user-footer"
               onFocus={handleFocusIn}
@@ -376,7 +372,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 {clockTime(at)}
               </Label>
               {edit && (
-                <IconButton
+                <MessageAction
                   testId="user-edit"
                   label={edit.disabled ? 'Edit from here (available when this thread finishes)' : 'Edit from here'}
                   icon={A.editFromHere}

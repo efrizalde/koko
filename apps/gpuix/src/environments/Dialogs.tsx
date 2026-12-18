@@ -39,7 +39,6 @@ import {
   tailscaleSummaryHint,
 } from './pairingAccess.ts'
 import { pairingQrSvg } from './qr.ts'
-import { ArrowUpRight01Icon, Delete02Icon, Shield01Icon, SmartPhone01Icon, SquareArrowExpand01Icon, Wifi01Icon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { listSshHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
@@ -191,11 +190,11 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
 
 export { isLoopbackAddress, suggestedAddress }
 
-const ARROW_UP_RIGHT = glyph(ArrowUpRight01Icon)
-const PHONE = glyph(SmartPhone01Icon)
-const SHIELD = glyph(Shield01Icon)
-const WIFI = glyph(Wifi01Icon)
-const EXPAND = glyph(SquareArrowExpand01Icon)
+const ARROW_UP_RIGHT = glyph('arrow-up-right-01')
+const PHONE = glyph('smart-phone-01')
+const SHIELD = glyph('shield-01')
+const WIFI = glyph('wifi-01')
+const EXPAND = glyph('square-arrow-expand-01')
 
 /** What each pairing role may do, from `ClientRole::scopes` (`koko-protocol/src/auth.rs`). */
 const ROLES: { value: ClientRole; label: string; hint: string }[] = [

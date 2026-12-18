@@ -188,6 +188,22 @@ async fn switching_to_full_access_mid_turn_allows_waiting_and_later_permissions(
 }
 
 #[tokio::test]
+async fn canceling_pending_full_access_mid_turn_asks_again() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::Supervised).await;
+
+    fixture.orchestrator.update_session_fields(set_mode(&thread, PermissionMode::FullAccess)).await.unwrap();
+    assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().pending_permission_mode, Some(PermissionMode::FullAccess));
+
+    fixture.orchestrator.update_session_fields(set_mode(&thread, PermissionMode::Supervised)).await.unwrap();
+    assert!(fixture.orchestrator.thread_target(thread.id).unwrap().pending_permission_mode.is_none());
+
+    fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("after-cancel", "Bash")).await.unwrap();
+    assert!(responses.lock().await.is_empty());
+    assert_eq!(live.pending.lock().await.len(), 1);
+}
+
+#[tokio::test]
 async fn a_stricter_mode_applied_after_a_stale_full_access_choice_asks_again() {
     let fixture = Fixture::new();
     let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::Codex, PermissionMode::Supervised).await;

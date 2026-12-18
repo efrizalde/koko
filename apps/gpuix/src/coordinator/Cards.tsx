@@ -1,7 +1,6 @@
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { useEffect, useState } from 'react'
 import { problemSentence } from '../problems/sentence.ts'
-import { AiMagicIcon } from '@hugeicons/core-free-icons'
 import type { ApprovalDecision, ApprovalRequest, TidyOffer } from '../../../../packages/koko-client/src/types.ts'
 import { briefProposalInput, settingsProposalInput, noteChangesProposalInput, noteChangesTitle, tidyOfferTitle, leadGitCardInput, COORDINATOR_CARD_COPY as COPY, gitCardCopy, cardPartsText, checksLabel, mergeMethodLabel } from '../../../../packages/koko-client/src/coordinatorCards.ts'
 import { settingValueLabel } from '../../../../packages/koko-client/src/coordinatorSettings.ts'
@@ -22,7 +21,7 @@ import { requireProjectClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { isPrimary } from '../platform/keys.ts'
 
-const MAGIC = glyph(AiMagicIcon)
+const MAGIC = glyph('ai-magic')
 const categoryLabel = (value: string | null | undefined) => NOTE_CATEGORIES.find((c) => c.value === value)?.label ?? ''
 
 export function CoordinatorCard({ approval, count }: { approval: ApprovalRequest; count: number }) {

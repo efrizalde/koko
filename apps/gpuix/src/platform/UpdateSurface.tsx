@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
-import { ArrowRight01Icon, ArrowUpRight01Icon, Cancel01Icon, Download04Icon } from '@hugeicons/core-free-icons'
 import { releasePresentation } from '@/lib/releaseNotes'
 import { glyph, Icon } from '../icons.tsx'
 import { Dialog, Tip, muted } from '../nav/overlay.tsx'
@@ -35,7 +34,7 @@ import { writeClipboardText } from './os.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { NOTIFICATION_INSET } from '../shell/toastPlacement.ts'
 
-const ICON = { download: glyph(Download04Icon), arrowRight: glyph(ArrowRight01Icon), arrowUpRight: glyph(ArrowUpRight01Icon), x: glyph(Cancel01Icon) }
+const ICON = { download: glyph('download-04'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), x: glyph('cancel-01') }
 
 /**
  * `release-background.png` (AGENTS.md: the branded artwork), from the desktop's public folder or the app's Resources.
