@@ -61,7 +61,9 @@ import {
   loadThread,
   problemFor,
   rpc,
+  selectThreads,
   supportsSessionClear,
+  useAppValue,
   useThreadValue,
 } from "../state/runtime";
 import type { ErrorValue } from "../ui/Problem";
@@ -159,6 +161,8 @@ import {
   type MenuOrigin,
 } from "../components/liquid/MorphingMenu";
 import {
+  clearQuoteChips,
+  quoteChipJumpAvailable,
   quoteChipLabel,
   quoteChipPreview,
   quoteChipsFor,
@@ -170,6 +174,7 @@ import {
   takeQuoteChips,
   type QuoteChip,
 } from "../state/quoteChipsModel";
+import { ensureQuoteChipsPersistence } from "../state/quoteChips";
 import { requestPinJump } from "../state/pinsModel";
 
 const COMPOSER_REFLOW = LinearTransition.springify()
@@ -407,18 +412,23 @@ function UploadChip({
  * whose message it came from. Tapping the face jumps back to the source
  * passage; the pencil opens the comment editor (the comment lives in the
  * draft store as it is typed, so closing the editor never discards it);
- * the x removes the chip.
+ * the x removes the chip. Chips and comments persist on the device across
+ * restarts; a chip whose source thread is gone keeps its face, comment,
+ * and send, with no jump control and the source line saying so.
  */
 function QuoteChipRow({
   chip,
   draftKey,
   currentThreadId,
+  sourceAvailable,
   editing,
   onEdit,
 }: {
   chip: QuoteChip;
   draftKey: string;
   currentThreadId?: string;
+  /** False when the source thread is gone: the chip still sends, only the jump back goes away. */
+  sourceAvailable: boolean;
   editing: boolean;
   onEdit: () => void;
 }) {
@@ -448,18 +458,31 @@ function QuoteChipRow({
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name="text.bubble" size={14} color={colors.muted} />
-        <Tap
-          label="Jump to the quoted message"
-          onPress={jump}
-          style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
-        >
-          <T variant="footnote" numberOfLines={1}>
-            {quoteChipPreview(chip.text)}
-          </T>
-          <T variant="caption" tone="muted" numberOfLines={1}>
-            {quoteChipLabel(chip)}
-          </T>
-        </Tap>
+        {sourceAvailable ? (
+          <Tap
+            label="Jump to the quoted message"
+            onPress={jump}
+            style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
+          >
+            <T variant="footnote" numberOfLines={1}>
+              {quoteChipPreview(chip.text)}
+            </T>
+            <T variant="caption" tone="muted" numberOfLines={1}>
+              {quoteChipLabel(chip)}
+            </T>
+          </Tap>
+        ) : (
+          // No jump to offer, so no control pretending at one: the face
+          // stays plain readable text (a disabled Tap would dim the quote).
+          <View style={{ flex: 1, minHeight: 36, justifyContent: "center" }}>
+            <T variant="footnote" numberOfLines={1}>
+              {quoteChipPreview(chip.text)}
+            </T>
+            <T variant="caption" tone="muted" numberOfLines={1}>
+              {quoteChipLabel(chip, false)}
+            </T>
+          </View>
+        )}
         <Tap
           label={chip.comment ? "Edit comment on this quote" : "Add a comment on this quote"}
           onPress={onEdit}
@@ -901,8 +924,12 @@ export const Composer = memo(function Composer({
     input.current?.focus();
   }, [seed, thread?.id]);
   // Citation chips from long-pressed messages (#39): held in the draft
-  // store, so they survive this composer remounting; a fresh chip takes
-  // the keyboard like the seeded text used to.
+  // store, so they survive this composer remounting, and persisted on the
+  // device, so they survive the app restarting; the restore is synchronous
+  // at import, before this composer seeds anything, and restored chips are
+  // already counted below, so they never steal the keyboard on launch. A
+  // fresh chip takes the keyboard like the seeded text used to.
+  ensureQuoteChipsPersistence();
   const quoteKey = thread?.id ?? "new";
   const quoteChips = useSyncExternalStore(
     subscribeQuoteChips,
@@ -910,6 +937,16 @@ export const Composer = memo(function Composer({
     () => quoteChipsFor(quoteKey),
   );
   const [editingQuote, setEditingQuote] = useState<string | null>(null);
+  // Whether each chip's source thread still exists, for its jump back. The
+  // thread list may lag or page settled threads out; the model keeps the
+  // jump in both unknowns and only drops it for a source proven gone.
+  const listedThreads = useAppValue(selectThreads);
+  const listsReady = useAppValue((state) => state.ready);
+  const omittedByProject = useAppValue((state) => state.omitted);
+  const listedThreadIds = useMemo(
+    () => new Set(listedThreads.map((listed) => listed.id)),
+    [listedThreads],
+  );
   const heldQuotes = useRef(quoteChips.length);
   useEffect(() => {
     if (quoteChips.length > heldQuotes.current) input.current?.focus();
@@ -1237,11 +1274,13 @@ export const Composer = memo(function Composer({
     !attachments.length &&
     !uploads.length &&
     !selectedParts.length &&
+    !quoteChips.length &&
     !foldedPastes.length;
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
    * as their uploaded parts with their labels, folded large pastes (#41)
-   * ride anchored in the text, mention chips as the parts
+   * ride anchored in the text, quote chips ride with their comments,
+   * mention chips as the parts
    * the text's tokens stand for, and the entry names the machine the
    * uploads live on. A file still uploading refuses the stash rather than
    * being left behind; a full stash refuses instead of dropping the oldest.
@@ -1267,6 +1306,7 @@ export const Composer = memo(function Composer({
       ],
       selectedParts,
       ...(foldedPastes.length ? { foldedPastes } : {}),
+      ...(quoteChips.length ? { quoteChips } : {}),
       owner: uploadOwner,
       ...(machineId ? { machineId } : {}),
       ...(thread ? { threadId: thread.id } : {}),
@@ -1280,6 +1320,10 @@ export const Composer = memo(function Composer({
       return false;
     }
     attachmentQueue(queueKey).forgetDone(uploads.map((upload) => upload.id));
+    // The chips ride the stash entry; clearing them here deletes the
+    // draft's persisted copy, so they cannot resurrect on the next launch.
+    clearQuoteChips(quoteKey);
+    setEditingQuote(null);
     setText("");
     setAttachments([]);
     setSelectedParts([]);
@@ -1309,6 +1353,7 @@ export const Composer = memo(function Composer({
     setStashOpen(false);
     setStashBusy(true);
     setError("");
+    if (entry.quoteChips?.length) restoreQuoteChips(quoteKey, entry.quoteChips);
     setText(entry.text);
     setSelectedParts(entry.selectedParts);
     setFoldedPastes(entry.foldedPastes ?? []);
@@ -1863,6 +1908,12 @@ export const Composer = memo(function Composer({
                 chip={chip}
                 draftKey={quoteKey}
                 currentThreadId={thread?.id}
+                sourceAvailable={quoteChipJumpAvailable(chip, {
+                  currentThreadId: thread?.id,
+                  listedThreadIds,
+                  listsReady,
+                  omittedByProject,
+                })}
                 editing={editingQuote === chip.id}
                 onEdit={() => setEditingQuote(editingQuote === chip.id ? null : chip.id)}
               />

@@ -666,7 +666,13 @@ line with a way back. Escape in a comment editor closes it like Save,
 keeping the comment on the chip. On mobile the long-press menu carries
 Quote and New chat for the whole message, including a reply still
 streaming; Quote holds the same citation chip above the composer, with
-its comment editor, remove, and a tap back to the source message.
+its comment editor, remove, and a tap back to the source message. Unsent
+mobile chips and their comments persist on the device with the rest of
+the draft state and restore into the same draft after a restart, without
+stealing the keyboard on launch; sending, removing, or clearing the draft
+deletes the persisted copy. A chip whose source thread is gone keeps its
+readable face, comment, and send, with the source line naming the source
+unavailable and no jump control pretending at one.
 **Diffs.** Layout is a per-review choice: the display menu in a thread
 offers Default (naming the current default), Unified, and Side by side,
 and picking one remembers it for that thread only, on the thread itself
