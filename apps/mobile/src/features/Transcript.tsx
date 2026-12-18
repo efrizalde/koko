@@ -613,7 +613,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
               onPress: () =>
                 void copyStreamingReply(
                   () => liveText.current,
-                  (text) => Clipboard.setStringAsync(text),
+                  async (text) => { await Clipboard.setStringAsync(text) },
                   () => showToast("Copied"),
                 ),
             },
