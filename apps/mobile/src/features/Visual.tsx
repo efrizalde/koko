@@ -3,13 +3,19 @@
 // costs an image. A tap opens the live page in place: a WebView on a one-time frame ticket
 // (`threads.visuals.frame`), served with the daemon's sandbox policy; no credentials enter the page.
 // A visual that asks (`await_answer`) gets the answer bar: the page drafts a value, the reader sends
-// it or skips. The receipt line stays under an answered visual.
+// it or skips. The receipt line stays under an answered visual. Expand opens the same page live
+// full screen on a fresh frame ticket, where it scrolls like a page; the inline copy stands down
+// (back to its snapshot) while full screen is in front, so the visual is live in exactly one
+// place, and the inline frame is height-capped with the rest reachable through Expand.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, StyleSheet, View } from "react-native";
+import { Linking, Modal, StyleSheet, View, useWindowDimensions } from "react-native";
+import { useReducedMotion } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
   visualFrameHeight,
   visualHeight,
+  visualInlineCap,
   visualLink,
   visualThemeFragment,
   type VisualTheme,
@@ -78,13 +84,17 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
   // Everything about a visual is on the machine that owns its thread.
   const reachable = !!ownerClient({ threadId });
   const livePage = useRef<OwnedPage | null>(null);
-  useEffect(() => () => livePage.current?.close(), []);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current++; livePage.current?.close(); }, []);
   const [width, setWidth] = useState(0);
   const [picture, setPicture] = useState<HtmlSnapshotResult | null>(null);
   const [pictureFailed, setPictureFailed] = useState(false);
-  const [live, setLive] = useState<string | null>(null);
+  const [live, setLive] = useState<{ url: string; place: "inline" | "full" } | null>(null);
   const [liveHeight, setLiveHeight] = useState<number | null>(null);
-  const [opening, setOpening] = useState(false);
+  const [opening, setOpening] = useState<"inline" | "full" | null>(null);
+  const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
+  const { height: windowHeight } = useWindowDimensions();
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<{ value: JsonValue; label: string } | null>(null);
   const approval = useVisualAnswerApproval(threadId, block.id);
@@ -93,7 +103,7 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
   const key = `${threadId}:${block.id}:${Math.round(width)}:${theme.appearance}:${block.answer?.status ?? ""}`;
 
   useEffect(() => {
-    if (!width || live) return;
+    if (!width || live?.place === "inline") return;
     const known = pictures.get(key);
     if (known) {
       setPicture(known);
@@ -123,22 +133,38 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, width, live, threadId, block.id, theme]);
 
-  const open = async () => {
+  const open = async (place: "inline" | "full") => {
     if (!reachable || opening) return;
-    setOpening(true);
+    const mine = ++generation.current;
+    setOpening(place);
     setError("");
     try {
       const { ticket } = await rpc("threads.visuals.frame", { thread_id: threadId, visual_id: block.id });
       const fragment = `${visualThemeFragment(theme)}${lock ? `&koko-lock=${encodeURIComponent(JSON.stringify(lock))}` : ""}`;
       const page = await openMachinePage(`/visual-frame/${encodeURIComponent(ticket)}`, { threadId });
+      if (generation.current !== mine) {
+        // Closed (or superseded) while the ticket was in flight: never mount it.
+        page.close();
+        return;
+      }
       livePage.current?.close();
       livePage.current = page;
-      setLive(`${page.url}${fragment}`);
+      setLiveHeight(null);
+      setLive({ url: `${page.url}${fragment}`, place });
     } catch (e) {
-      setError(errorText(e, "open the visual"));
+      if (generation.current === mine) setError(errorText(e, place === "full" ? "expand the visual" : "open the visual"));
     } finally {
-      setOpening(false);
+      if (generation.current === mine) setOpening(null);
     }
+  };
+
+  const close = () => {
+    generation.current++;
+    setOpening(null);
+    livePage.current?.close();
+    livePage.current = null;
+    setLive(null);
+    setLiveHeight(null);
   };
 
   const onMessage = (event: WebViewMessageEvent) => {
@@ -163,8 +189,11 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
     }
   };
 
+  const cap = visualInlineCap(windowHeight);
   const restHeight = picture ? (picture.clamped ? picture.clamp : picture.height) : width ? visualFrameHeight(block.visual, width) : 160;
-  const frameHeight = liveHeight ?? (width ? visualFrameHeight(block.visual, width) : 160);
+  const shownRestHeight = Math.min(restHeight, cap);
+  const frameHeight = Math.min(liveHeight ?? (width ? visualFrameHeight(block.visual, width) : 160), cap);
+  const full = live?.place === "full";
   const pictureSource = picture
     ? machineSource(
         `/threads/${encodeURIComponent(threadId)}/visuals/${encodeURIComponent(block.id)}/snapshot/${picture.key}${picture.clamped ? "-fade" : ""}.png`,
@@ -184,37 +213,16 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
           backgroundColor: colors.card,
         }}
       >
-        {live ? (
-          <WebView
-            source={{ uri: live }}
-            originWhitelist={["*"]}
-            injectedJavaScriptBeforeContentLoaded={BRIDGE}
-            onMessage={onMessage}
-            javaScriptEnabled
-            domStorageEnabled={false}
-            incognito
-            allowsLinkPreview={false}
-            setSupportMultipleWindows={false}
-            scrollEnabled={false}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator={false}
-            onShouldStartLoadWithRequest={(request) => {
-              if (request.url.startsWith(live.split("#")[0]!) || request.url === "about:blank") return true;
-              const url = visualLink(request.url);
-              if (url) void Linking.openURL(url).catch(() => {});
-              return false;
-            }}
-            style={{ height: frameHeight, backgroundColor: "transparent" }}
-            containerStyle={{ backgroundColor: "transparent" }}
-          />
+        {live?.place === "inline" ? (
+          <LiveFrame url={live.url} scroll={false} onMessage={onMessage} style={{ height: frameHeight }} />
         ) : (
           <Tap
             label={`${block.visual.title}. Open the live visual`}
             hint={approval ? "Open it to choose" : undefined}
-            onPress={() => void open()}
+            onPress={() => void open("inline")}
             feedback="none"
             disabled={!reachable}
-            style={{ height: restHeight }}
+            style={{ height: shownRestHeight }}
           >
             {pictureSource ? (
               <AuthedImage
@@ -222,7 +230,7 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
                 accessibilityIgnoresInvertColors
                 fadeDuration={0}
                 resizeMode="cover"
-                style={{ width: "100%", height: restHeight }}
+                style={{ width: "100%", height: restHeight, position: "absolute", top: 0, left: 0 }}
               />
             ) : (
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.lg }}>
@@ -239,26 +247,114 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
         <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>
           {block.visual.title}
         </T>
-        {live ? (
-          <Tap label="Close the live visual" onPress={() => { livePage.current?.close(); livePage.current = null; setLive(null); setLiveHeight(null); }} style={{ alignItems: "center", justifyContent: "center" }}>
+        <Tap
+          label={`Expand ${block.visual.title} to full screen`}
+          onPress={() => void open("full")}
+          disabled={!reachable || !!opening}
+          style={{ alignItems: "center", justifyContent: "center", minHeight: 36 }}
+        >
+          <T variant="footnote" tone="accent">
+            {opening === "full" ? "Opening…" : "Expand"}
+          </T>
+        </Tap>
+        {live?.place === "inline" ? (
+          <Tap label="Close the live visual" onPress={close} style={{ alignItems: "center", justifyContent: "center", minHeight: 36 }}>
             <T variant="footnote" tone="accent">
               Done
             </T>
           </Tap>
         ) : (
-          <Tap label="Open the live visual" onPress={() => void open()} disabled={!reachable || opening} style={{ alignItems: "center", justifyContent: "center" }}>
+          <Tap label="Open the live visual" onPress={() => void open("inline")} disabled={!reachable || !!opening} style={{ alignItems: "center", justifyContent: "center", minHeight: 36 }}>
             <T variant="footnote" tone="accent">
-              {opening ? "Opening…" : "Open"}
+              {opening === "inline" ? "Opening…" : "Open"}
             </T>
           </Tap>
         )}
       </View>
       <ErrorBanner error={error} />
-      {approval && <AnswerBar approval={approval} draft={draft} live={!!live} onOpen={() => void open()} />}
-      {block.answer && <Receipt block={block} threadId={threadId} />}
+      {approval && !full && <AnswerBar approval={approval} draft={draft} live={!!live} onOpen={() => void open("inline")} />}
+      {block.answer && !full && <Receipt block={block} threadId={threadId} />}
+      <Modal
+        visible={full}
+        animationType={reducedMotion ? "none" : "slide"}
+        presentationStyle="fullScreen"
+        onRequestClose={close}
+        statusBarTranslucent
+      >
+        <View
+          accessibilityViewIsModal
+          style={{
+            flex: 1,
+            backgroundColor: colors.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, minHeight: 48 }}>
+            <T variant="subhead" numberOfLines={1} style={{ flex: 1 }}>
+              {block.visual.title}
+            </T>
+            <Tap label={`Close ${block.visual.title}`} onPress={close} style={{ alignItems: "center", justifyContent: "center", minHeight: 36 }}>
+              <T variant="footnote" tone="accent">
+                Done
+              </T>
+            </Tap>
+          </View>
+          {full && <LiveFrame url={live.url} scroll onMessage={onMessage} style={{ flex: 1 }} />}
+          {(approval || block.answer) && (
+            <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm }}>
+              {approval ? (
+                <AnswerBar approval={approval} draft={draft} live onOpen={() => {}} />
+              ) : (
+                <Receipt block={block} threadId={threadId} />
+              )}
+            </View>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 });
+
+/** The live page, identical sandbox and link rules inline and full screen; only scrolling differs. */
+function LiveFrame({
+  url,
+  scroll,
+  onMessage,
+  style,
+}: {
+  url: string;
+  scroll: boolean;
+  onMessage: (event: WebViewMessageEvent) => void;
+  style: { height: number } | { flex: number };
+}) {
+  return (
+    <WebView
+      source={{ uri: url }}
+      originWhitelist={["*"]}
+      injectedJavaScriptBeforeContentLoaded={BRIDGE}
+      onMessage={onMessage}
+      javaScriptEnabled
+      domStorageEnabled={false}
+      incognito
+      allowsLinkPreview={false}
+      setSupportMultipleWindows={false}
+      scrollEnabled={scroll}
+      nestedScrollEnabled
+      showsVerticalScrollIndicator={scroll}
+      onShouldStartLoadWithRequest={(request) => {
+        if (request.url.startsWith(url.split("#")[0]!) || request.url === "about:blank") return true;
+        const link = visualLink(request.url);
+        if (link) void Linking.openURL(link).catch(() => {});
+        return false;
+      }}
+      style={{ ...style, backgroundColor: "transparent" }}
+      containerStyle={{ backgroundColor: "transparent" }}
+    />
+  );
+}
 
 function Receipt({ block, threadId }: { block: VisualBlock; threadId: string }) {
   const { colors } = useTheme();
