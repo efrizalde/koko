@@ -1,11 +1,10 @@
 import { expect, test } from 'bun:test'
-import { clampAxis, EXTREME, fitView, isActual, isFit, limits, MAX_ACTUAL, panBy, percent, resolveView, stepZoom, toggleZoom, wheelFactor, zoomAt } from './zoom.ts'
+import { clampAxis, fitView, isActual, isFit, limits, MAX_ACTUAL, panBy, percent, resolveView, stepZoom, toggleZoom, wheelFactor, zoomAt } from './zoom.ts'
 
 const viewport = { width: 1000, height: 700 }
 
 test('a normal image fits the viewport, never upscaled, centred', () => {
   const lim = limits({ width: 3240, height: 2594 }, viewport, 2)
-  expect(lim.axis).toBe('contain')
   expect(lim.fit).toBeCloseTo(700 / 2594)
   const view = fitView({ width: 3240, height: 2594 }, viewport, lim)
   expect(view.y).toBe(0)
@@ -16,20 +15,24 @@ test('a normal image fits the viewport, never upscaled, centred', () => {
   expect(fitView({ width: 200, height: 100 }, viewport, small)).toEqual({ z: 1, x: 400, y: 300 })
 })
 
-test('a very tall image fits its width and opens at the top; a very wide one fits its height and opens at the left', () => {
+test('a very tall or very wide image opens whole and centred: nothing is cut off', () => {
   const tall = { width: 1620, height: 3240 }
   const lt = limits(tall, viewport, 2)
-  expect(lt.axis).toBe('width')
-  expect(lt.fit).toBeCloseTo(1000 / 1620)
-  expect(fitView(tall, viewport, lt)).toMatchObject({ x: 0, y: 0 })
+  expect(lt.fit).toBeCloseTo(700 / 3240)
+  const vt = fitView(tall, viewport, lt)
+  expect(vt.y).toBe(0)
+  expect(vt.x).toBeCloseTo((1000 - 1620 * lt.fit) / 2)
+  // A wide screenshot shows its right edge too: no sideways scroll to reach it.
   const wide = { width: 4000, height: 600 }
   const lw = limits(wide, viewport, 2)
-  expect(lw.axis).toBe('height')
-  expect(lw.fit).toBeCloseTo(700 / 600 > 1 ? 1 : 700 / 600)
-  // The threshold is 1.6 times the viewport's own aspect.
-  const edge = { width: Math.round(700 * (1000 / 700) / EXTREME) - 1, height: 700 }
-  expect(limits(edge, viewport).axis).toBe('width')
-  expect(limits({ width: edge.width + 40, height: 700 }, viewport).axis).toBe('contain')
+  expect(lw.fit).toBeCloseTo(1000 / 4000)
+  const vw = fitView(wide, viewport, lw)
+  expect(vw.x).toBe(0)
+  expect(vw.y).toBeCloseTo((700 - 600 * lw.fit) / 2)
+  // `pad` keeps room around the fitted picture.
+  const padded = limits(wide, viewport, 2, undefined, 24)
+  expect(padded.fit).toBeCloseTo((1000 - 48) / 4000)
+  expect(fitView(wide, viewport, padded).x).toBeCloseTo(24)
 })
 
 test('100% is actual device pixels and the range runs from fit to 800%', () => {
