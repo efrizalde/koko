@@ -95,9 +95,9 @@ function kubaiPack(
 // variants, the one free Hugeicons style (Stroke Rounded; its other
 // styles are pro-only and not redistributable here), and Current.
 export const ICON_PACK_DEFS: readonly IconPackDef[] = [
-  withPack("anime", "Anime", "Cel colour with ink outlines", "with", true),
-  withPack("kawaii", "Kawaii", "Pastel shapes with tiny faces", "with", true),
-  kubaiPack("kubai", "Kubai", "Layered blue with soft depth", "svg", true),
+  withPack("anime", "Anime", "Cel colour, ink outlines", "with", true),
+  withPack("kawaii", "Kawaii", "Pastel shapes, tiny faces", "with", true),
+  kubaiPack("kubai", "Kubai", "Layered blue, soft depth", "svg", true),
   {
     id: "current",
     name: "Current",
@@ -109,7 +109,7 @@ export const ICON_PACK_DEFS: readonly IconPackDef[] = [
     predownloaded: true,
     tintable: true,
   },
-  withPack("line", "Line", "Outline that follows the tint", "with", true, true),
+  withPack("line", "Line", "Tint-following outline", "with", true, true),
   withPack("clay", "Clay", "Soft faux-3D clay", "with-plus", true),
   withPack("bauhaus", "Bauhaus", "Primary-colour geometry", "with"),
   withPack("blueprint", "Blueprint", "Drafting-table linework", "with", false, true),

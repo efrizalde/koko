@@ -153,13 +153,13 @@ export function IconSetPicker() {
       <PackPreview pack={pack} svg={installed?.preview ?? remotePreviews[pack.id] ?? null} />
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Label size={13} weight={selected ? 600 : 500} color={t.text}>{pack.name}</Label>
+          <Label size={13} weight={selected ? 600 : 500} color={t.text} truncate>{pack.name}</Label>
           {selected && <Icon source={glyph('tick-02')} set="current" size={13} color={c.accentFg} />}
         </div>
-        <Label size={12} color={t.textSecondary}>{subtitle}</Label>
+        <Label size={12} lineHeight={16} color={t.textSecondary} truncate>{subtitle}</Label>
         {progress && <ProgressBar progress={progress} />}
       </div>
-      <Label size={12} color={t.textSecondary}>{formatPackSize(installed?.size ?? pack.size)}</Label>
+      <Label size={12} color={t.textSecondary} truncate style={{ flexShrink: 0 }}>{formatPackSize(installed?.size ?? pack.size)}</Label>
       {installed && !selected && !progress && (
         <Button variant="secondary" size="sm" testId={`settings-icon-pack-use-${pack.id}`}
           label={`Use ${pack.name} icons`} onClick={() => chooseInstalled(pack)}>Use</Button>
@@ -185,7 +185,7 @@ export function IconSetPicker() {
   return <>
     <SectionHeading id="icons" title="Icons" />
     <PageBlock>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingBottom: 12 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'stretch', gap: 12, paddingBottom: 12 }}>
         {ICON_SETS.map(({ id, label, subtitle }) => {
           const selected = id === active
           const choose = () => setIconSet(id)
@@ -201,15 +201,15 @@ export function IconSetPicker() {
               {ICON_PREVIEW.map(meaning => <Icon key={meaning} source={glyph(meaning)} set={id} size={20} color={t.text} />)}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, pointerEvents: 'none' }}>
-              <Label size={13} weight={selected ? 600 : 500} color={t.text}>{label}</Label>
-              {id === DEFAULT_ICON_SET && <Label size={12} color={t.textSecondary}>Default</Label>}
+              <Label size={13} weight={selected ? 600 : 500} color={t.text} truncate>{label}</Label>
+              {id === DEFAULT_ICON_SET && <Label size={12} color={t.textSecondary} truncate style={{ flexShrink: 0 }}>Default</Label>}
               <div style={{ flexGrow: 1 }} />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: 8,
                 ...(selected ? { backgroundColor: c.send.bg } : { borderWidth: 1, borderColor: c.ink(0.26) }) }}>
                 {selected && <Icon source={glyph('tick-02')} set="current" size={12} color={c.send.fg} />}
               </div>
             </div>
-            <Label size={12} color={t.textSecondary} style={{ paddingTop: 2, pointerEvents: 'none' }}>{subtitle}</Label>
+            <Label size={12} lineHeight={16} color={t.textSecondary} truncate style={{ paddingTop: 2, pointerEvents: 'none' }}>{subtitle}</Label>
           </div>
         })}
       </div>
@@ -219,14 +219,13 @@ export function IconSetPicker() {
         </div>
       )}
       <div testId="settings-icon-packs-more" role="button" tabIndex={0}
-        aria-label="More icon packs" aria-expanded={moreOpen}
+        aria-label={`More icon packs, ${downloadable.length} downloadable`} aria-expanded={moreOpen}
         onClick={() => setMoreOpen(open => !open)}
         onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') setMoreOpen(open => !open) }}
         style={{ display: 'flex', alignItems: 'center', gap: 8, height: 44, cursor: 'pointer',
           borderTopWidth: 1, borderColor: c.ink(0.06) }}>
         <Chevron open={moreOpen} size={12} color={t.iconSecondary} />
-        <Label color={t.text} size={14} weight={500}>More icon packs</Label>
-        <Label color={t.textSecondary} size={13} style={{ flexShrink: 0 }}>{`${downloadable.length} downloadable`}</Label>
+        <Label color={t.text} size={14} lineHeight={20} weight={500} truncate>{`More icon packs · ${downloadable.length} downloadable`}</Label>
       </div>
       {moreOpen && (
         <div style={{ display: 'flex', flexDirection: 'column' }}>
