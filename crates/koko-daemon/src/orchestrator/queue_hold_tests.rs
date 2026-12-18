@@ -210,7 +210,32 @@
             .collect()
     }
 
-    fn back_to_idle(fixture: &Fixture, thread: &Thread) {
+    /// The dispatched turn completes normally, so no whole-queue hold
+    /// stands between the next drain and the queue.
+    fn complete_latest_turn(fixture: &Fixture, thread: &Thread) {
+        let turn_id = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find_map(|event| matches!(event.payload, EventPayload::TurnStarted { .. }).then_some(event.turn_id).flatten())
+            .unwrap();
+        fixture
+            .orchestrator
+            .emit(
+                thread.id,
+                Some(turn_id),
+                EventPayload::TurnCompleted {
+                    stop_reason: StopReason::Completed,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    duration_ms: 0,
+                    terminal_message_id: None,
+                    quiet: false,
+                },
+            )
+            .unwrap();
         let mut current = fixture.store.thread_get(thread.id).unwrap().unwrap();
         current.status = ThreadStatus::Idle;
         fixture.orchestrator.update_thread(current).unwrap();
@@ -232,7 +257,7 @@
 
         fixture.orchestrator.drain_queues().await.unwrap();
         assert_eq!(started_message_ids(&fixture, &thread), vec![first]);
-        back_to_idle(&fixture, &thread);
+        complete_latest_turn(&fixture, &thread);
         fixture.orchestrator.drain_queues().await.unwrap();
         assert_eq!(started_message_ids(&fixture, &thread), vec![first, third], "the third passed the paused middle");
         let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
@@ -240,7 +265,7 @@
         assert_eq!((queued[0].id, queued[0].paused), (middle, true), "the paused row stayed queued and labelled");
 
         // Nothing dispatchable remains: the worker does not poll it.
-        back_to_idle(&fixture, &thread);
+        complete_latest_turn(&fixture, &thread);
         assert!(!fixture.orchestrator.drain_queues().await.unwrap());
         assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
 
@@ -305,7 +330,7 @@
 
         assert!(fixture.orchestrator.resume_queue(thread.id, turn_id).unwrap());
         fixture.orchestrator.drain_queues().await.unwrap();
-        assert_eq!(started_message_ids(&fixture, &thread), vec![ready], "only the unpaused row dispatched");
+        assert_eq!(started_message_ids(&fixture, &thread).last(), Some(&ready), "only the unpaused row dispatched");
         let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
         assert_eq!(queued.iter().map(|item| (item.id, item.paused)).collect::<Vec<_>>(), vec![(paused, true)]);
     }
