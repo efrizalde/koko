@@ -1,8 +1,9 @@
 // One glyph, one meaning. Every icon meaning key in icons.ts maps to the
 // single action, destination, object, or state it may draw, on any mobile
-// surface. A new use that means something else needs a new glyph shape (a
-// new filled SF Symbol plus a distinct solid Material Symbol in icons.ts),
-// never a second meaning for a glyph here. The same verb on a different
+// surface. A new use that means something else needs a new glyph shape in
+// every icon set (a filled SF Symbol plus a distinct solid Material
+// Symbol in icons.ts, and distinct Anime, Kawaii, and Kubai glyphs in
+// iconGlyphs.ts), never a second meaning for a glyph here. The same verb on a different
 // object (Copy path, Copy code; Delete note, Delete task) is the same
 // action and keeps its glyph. State pairs (pin / pin.fill, star /
 // star.fill) are two glyphs with two meanings, so state never rides on

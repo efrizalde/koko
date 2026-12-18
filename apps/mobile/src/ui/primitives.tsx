@@ -29,6 +29,7 @@ import {
   space,
   type ColorToken,
   type TypeRole,
+  useIconSet,
   useTextScale,
   useTheme,
   useType,
@@ -100,19 +101,62 @@ export type { IconName } from "./icons";
 import { androidIcons, iosIcons, type IconName } from "./icons";
 import { iconWeight } from "./iconWeight";
 import { iconPressTransform } from "./iconMotion";
+import { iconArtwork, type IconSetId } from "./iconSets";
+import { SvgXml } from "react-native-svg";
 /** Bar and button icons: 22 pt on iOS (SF `.body`), 24 dp on Android. Rows use 20. */
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
+/**
+ * One meaning, drawn by the chosen icon set (Settings › Appearance,
+ * Anime by default). Bundled sets are multicolour artwork: the caller's
+ * tint no longer recolours the glyph, it only quiets it (muted and
+ * secondary tints dim, so selected and primary glyphs still lead) and
+ * status meaning rides on the glyph's contour, never colour alone. A
+ * contrast-critical tint (inverse or white on a filled disc, swipe
+ * action, or camera chrome) and `monochrome` identity marks (space
+ * logos) keep the Current platform glyph in that tint, in every set.
+ * `set` overrides the chosen set for the Appearance picker previews.
+ */
 export function Icon({
   name,
   size = ICON_SIZE,
   color,
+  set,
+  monochrome = false,
 }: {
   name: IconName;
   size?: number;
   color?: string;
+  set?: IconSetId;
+  monochrome?: boolean;
 }) {
   const { colors } = useTheme();
+  const chosen = useIconSet();
   const { fontScale } = useWindowDimensions();
+  const contrastCritical =
+    color === colors.inverse ||
+    color === colors.onProminent ||
+    color === colors.onAccent ||
+    color === "white" ||
+    color === "#FFFFFF" ||
+    color === "#FFF";
+  const artwork =
+    monochrome || contrastCritical ? null : iconArtwork(set ?? chosen, name);
+  if (artwork) {
+    // Kawaii's outline is currentColor: resolve it to the theme ink so
+    // the sticker edge reads on light and dark alike (ProviderMark does
+    // the same, since native currentColor can stay black).
+    const xml = artwork.replaceAll("currentColor", colors.ink);
+    const opacity =
+      color === colors.muted ? 0.55 : color === colors.secondary ? 0.8 : 1;
+    return (
+      <View
+        accessible={false}
+        style={{ width: size, height: size, opacity }}
+      >
+        <SvgXml xml={xml} width={size} height={size} />
+      </View>
+    );
+  }
   // Android SymbolView renders scalable Text inside fixed icon bounds.
   // Keep the glyph at its requested size while surrounding labels scale.
   const symbolSize = Platform.OS === "android" ? size / fontScale : size;
@@ -280,13 +324,17 @@ export function IconButton({
   size?: number;
 }) {
   const { colors } = useTheme();
+  const iconSet = useIconSet();
   const reduced = useReducedMotion();
   const [pressed, setPressed] = useState(false);
-  const seen = useRef(name);
-  const swapped = seen.current !== name;
+  // A set switch is a glyph swap too: it settles in once, like a name
+  // change, and rests under Reduce Motion.
+  const glyph = `${iconSet}:${name}`;
+  const seen = useRef(glyph);
+  const swapped = seen.current !== glyph;
   useEffect(() => {
-    seen.current = name;
-  }, [name]);
+    seen.current = glyph;
+  }, [glyph]);
   return (
     <Tap
       label={label}
@@ -303,7 +351,7 @@ export function IconButton({
       }}
     >
       <Animated.View
-        key={name}
+        key={glyph}
         entering={swapped && !reduced ? glyphIn : undefined}
         style={{
           transform: iconPressTransform(name, pressed && !disabled, reduced),
