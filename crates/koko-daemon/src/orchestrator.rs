@@ -36,6 +36,7 @@ mod browser_open;
 mod change_report;
 mod child_questions;
 mod claude_sessions;
+mod compaction_breaker;
 mod delegation;
 mod event_pump;
 mod expired_login;
@@ -848,6 +849,8 @@ struct LiveSession {
     lead_settings: Mutex<Option<EffectiveCoordinatorSettings>>,
     /// The latest context report of this process, for the rotation budget.
     context_usage: std::sync::Mutex<Option<ContextUsage>>,
+    /// Repeated compactions that do not shrink the context (#1048).
+    compaction_breaker: std::sync::Mutex<compaction_breaker::CompactionBreaker>,
     /// A Cursor process told to send Koko's instructions block with its first
     /// prompt; once a turn completes, its conversation is recorded as having it.
     instructions_unconfirmed: AtomicBool,
@@ -5048,6 +5051,16 @@ impl Orchestrator {
             return Ok(());
         }
         live.touch();
+        {
+            let mut breaker = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            breaker.note_model(thread.model.as_deref());
+            // A resent turn is the same user message, not a new one. A
+            // compaction request does not re-arm a tripped breaker either:
+            // only an ordinary new message does (#1048).
+            if resend.is_none() && !is_compact_message(&message) {
+                breaker.note_user_message();
+            }
+        }
         if self.inner.store.thread_get(thread.id)?.is_some_and(|current| current.status == ThreadStatus::Archived) {
             live.mark_released();
             live.turn_ready.notify_one();
@@ -5350,6 +5363,24 @@ impl Orchestrator {
         // delegated child stopped directly (Lineage Stop) is cancelled and its
         // parent told.
         self.delegation_stop(thread_id, true).await
+    }
+
+    /// The compaction breaker tripped (#1048): surface the actionable error
+    /// on the turn and, when a turn is still running, end it instead of
+    /// letting the harness compact again. The interrupt runs beside the
+    /// event pump, which holds the turn lock while handling the notice.
+    fn compaction_breaker_tripped(&self, thread_id: ThreadId, turn_id: Option<TurnId>, error: String, interrupt: bool) -> Result<()> {
+        tracing::warn!(%thread_id, "repeated compactions did not shrink the context; ending the turn");
+        self.emit(thread_id, turn_id, EventPayload::ProviderNotice { level: NoticeLevel::Error, text: error, data: None, problem: None })?;
+        if interrupt {
+            let this = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = this.interrupt_turn(thread_id, "compaction is not shrinking the context").await {
+                    tracing::debug!(%thread_id, %error, "the compaction-breaker turn had nothing left to stop");
+                }
+            });
+        }
+        Ok(())
     }
 
     /// Interrupt only this thread's own turn, for a switch of model, account or
@@ -7676,6 +7707,7 @@ impl Orchestrator {
             brief_revision: Mutex::new(None),
             lead_settings: Mutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: AtomicBool::new(instructions_unconfirmed),
             steers: SteerTracker::default(),
             pump_health: Default::default(),
@@ -9038,6 +9070,11 @@ impl Orchestrator {
                     let usage = ProviderUsage { prompt_cache: Some(prompt_cache), ..Default::default() };
                     self.emit(thread_id, Some(turn_id), EventPayload::ProviderUsageUpdated { usage })?;
                 }
+                // Judge a compaction this turn left pending before the turn
+                // closes, so a trip lands as this turn's error (#1048).
+                if let Some(error) = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_turn_settled() {
+                    self.compaction_breaker_tripped(thread_id, Some(turn_id), error, false)?;
+                }
                 self.emit(
                     thread_id,
                     Some(turn_id),
@@ -9191,6 +9228,9 @@ impl Orchestrator {
                 };
                 self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                 self.mcp_context_turn_ended(&t, live, false);
+                if let Some(trip) = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_turn_settled() {
+                    self.compaction_breaker_tripped(thread_id, Some(turn_id), trip, false)?;
+                }
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
@@ -9223,6 +9263,7 @@ impl Orchestrator {
             }
             DriverEvent::UsageUpdated(usage) => {
                 if let Some(context) = &usage.context {
+                    live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_usage(context.used_tokens);
                     *live.context_usage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context.clone());
                     self.consider_background_compaction(thread_id, Some(context.clone()));
                 }
@@ -9267,7 +9308,22 @@ impl Orchestrator {
                     live.mcp_context_offered.lock().unwrap_or_else(|poison| poison.into_inner()).take();
                 }
                 let problem = self.notice_problem(thread_id, level, &text);
+                // A finished compaction: judge it against the waterline it
+                // started from (#1048). Cursor words its notice differently.
+                let compacted = background_compaction::is_compacted_notice(&text) || text == "Cursor compacted the conversation";
+                let trip = compacted
+                    .then(|| {
+                        let tokens = |key: &str| data.as_ref().and_then(|data| data.get(key)).and_then(serde_json::Value::as_u64);
+                        live.compaction_breaker
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .note_compacted(tokens("pre_tokens"), tokens("post_tokens"))
+                    })
+                    .flatten();
                 self.emit(thread_id, turn_id, EventPayload::ProviderNotice { level, text, data, problem })?;
+                if let Some(error) = trip {
+                    self.compaction_breaker_tripped(thread_id, turn_id, error, turn_id.is_some())?;
+                }
             }
             DriverEvent::Exited { code, error } => {
                 // A failed drain must not skip the rest of exit handling.
@@ -11169,6 +11225,7 @@ mod tests {
             brief_revision: Mutex::new(None),
             lead_settings: Mutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
             pump_health: Default::default(),
@@ -11607,6 +11664,7 @@ mod tests {
                 brief_revision: Mutex::new(None),
                 lead_settings: Mutex::new(None),
                 context_usage: std::sync::Mutex::new(None),
+                compaction_breaker: Default::default(),
                 instructions_unconfirmed: AtomicBool::new(false),
                 steers: SteerTracker::default(),
                 pump_health: Default::default(),
@@ -11647,6 +11705,7 @@ mod tests {
                 brief_revision: Mutex::new(None),
                 lead_settings: Mutex::new(None),
                 context_usage: std::sync::Mutex::new(None),
+                compaction_breaker: Default::default(),
                 instructions_unconfirmed: AtomicBool::new(false),
                 steers: SteerTracker::default(),
                 pump_health: Default::default(),
@@ -13339,6 +13398,7 @@ mod tests {
             brief_revision: Mutex::new(None),
             lead_settings: Mutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
             pump_health: Default::default(),
@@ -13429,6 +13489,7 @@ mod tests {
             brief_revision: Mutex::new(None),
             lead_settings: Mutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
             pump_health: Default::default(),
@@ -16297,6 +16358,7 @@ for line in sys.stdin:
             brief_revision: Mutex::new(None),
             lead_settings: Mutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
             pump_health: Default::default(),
