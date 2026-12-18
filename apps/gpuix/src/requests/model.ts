@@ -408,3 +408,10 @@ export function forwardsDeclineReason(approval: ApprovalRequest, provider: strin
   if (computerConsent(approval) || notesTasksConsent(approval)) return true
   return provider === 'claude-code'
 }
+
+/** How long a card ignores answers after it appears (#219): computer use consent hands over the cursor, so a click meant for something else, landing as the card shows up, must not approve it. The daemon enforces the same floor and refuses an early answer. */
+export const COMPUTER_ANSWER_FLOOR_MS = 750
+
+export function answerFloorMs(approval: ApprovalRequest): number {
+  return computerConsent(approval) ? COMPUTER_ANSWER_FLOOR_MS : 0
+}

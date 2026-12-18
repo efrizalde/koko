@@ -530,6 +530,8 @@ async fn a_dev_server_on_the_other_machine_is_previewed_from_here_through_a_forw
 async fn computer_tools_run_on_the_machine_that_has_them_ready_and_ask_there() {
     use crate::computer::fake::{Fake, everything};
     let Some(p) = Pair::new().await else { return };
+    // This test answers the consent card as soon as it appears; the answer floor has its own test.
+    p.b.state.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
     p.set_mode(PermissionMode::FullAccess);
     // Not set up on b: the call fails there and says so; nothing is offered in presence.
     assert!(!p.b.state.network.features().iter().any(|feature| feature == koko_protocol::features::COMPUTER_USE_V1));
@@ -695,6 +697,8 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
     );
 
     // While a forwarded call IS waiting on an approval, session_activity counts it as busy (live=1, idle=0).
+    // The card is answered as soon as it appears; the answer floor has its own test.
+    p.b.state.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
     let computer = p.b.state.orchestrator.computer();
     computer.use_backend(Fake::new(everything()));
     let mut settings = p.b.state.settings.get();

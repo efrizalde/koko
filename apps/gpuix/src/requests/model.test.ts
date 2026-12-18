@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { ApprovalRequest } from '../../../../packages/koko-client/src/types.ts'
-import { agentName, approvalCard, commandOf, diffLines, editDiff, forwardsDeclineReason, grantLines, listParts, rowForDigit, sessionLabel, shellQuote, stepHighlight, type CardModel, type Part } from './model.ts'
+import { agentName, answerFloorMs, approvalCard, commandOf, diffLines, editDiff, forwardsDeclineReason, grantLines, listParts, rowForDigit, sessionLabel, shellQuote, stepHighlight, type CardModel, type Part } from './model.ts'
 
 const base = { id: 'a1', thread_id: 't', turn_id: 'u', tool_call_id: 'c', created_at: '2026-10-23T00:00:00Z', summary: '' }
 const request = (tool_name: string, input: unknown, suggestions: unknown[] = [], summary = ''): ApprovalRequest => ({ ...base, tool_name, input: input as never, suggestions: suggestions as never, summary })
@@ -166,6 +166,14 @@ describe('the rows of each card, in key order', () => {
   })
   test('questions and forms have no card here', () => {
     expect(approvalCard(request('AskUserQuestion', { questions: [] }), 'claude-code')).not.toBeNull
+  })
+})
+
+describe('answer floor', () => {
+  test('computer use cards ignore answers for 750 ms; other cards answer at once', () => {
+    expect(answerFloorMs(request('koko_computer_use', { app: 'Safari', mode: 'foreground' }))).toBe(750)
+    expect(answerFloorMs(request('Bash', {}))).toBe(0)
+    expect(answerFloorMs(request('koko_notes_tasks', { action: 'create_note' }))).toBe(0)
   })
 })
 
