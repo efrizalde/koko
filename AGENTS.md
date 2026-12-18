@@ -74,6 +74,18 @@ debug = 0
 
 Choose a fast platform linker such as rust-lld on Windows MSVC, or mold/lld on Linux. Install cargo-nextest if you want local process isolation and the same security profile CI uses.
 
+## Pull requests and screenshots
+
+Before creating or updating a PR, read the [PR template](.github/pull_request_template.md) and use it for the body, including when passing `--body` or `--body-file` to `gh`. Keep the **Screenshots** section in every PR. Capture and embed the images without waiting for the user to ask.
+
+- **Existing desktop or mobile UI** — show **Before** from the base and **After** from the PR head side by side. Match the state, data, viewport and theme. Include each affected style and capture both light and dark themes for color or material changes.
+- **New UI** — show the new surface in use under **What's new**.
+- **No UI change** — write “No UI change” and explain why in one line.
+
+For desktop captures, use the [GPUIX visual fixture harness](apps/gpuix/visual/) with a seeded daemon. Inspect the images before publishing. If a state genuinely cannot be captured, name it and explain the blocker in **Screenshots**.
+
+After publishing, read back the PR body with `gh pr view <number> --json body`. Verify the images load for reviewers and the verification receipt matches the head. Refresh affected screenshots and checks whenever the UI changes during review.
+
 ## Git commit convention
 
 Every commit subject follows `[<module>] <type>(<scope>): <subject>`, where the bracket is a global identifier / module name for the area the commit touches, for example `[daemon]`, `[desktop]`, `[mobile]`, `[store]`, or `[release]`. After a blank line, `- ` bullets describe each change, then a blank line and `Net change: +N insertions, -N deletions across N files` with the real numbers from `git diff --stat`. No AI attribution anywhere: no Co-Authored-By lines, no "Generated with" lines, and no session links, in commits, pull request bodies, the changelog, or tags.
