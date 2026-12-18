@@ -654,7 +654,7 @@ function EventJumpMenu({ paneId, threadId }: { paneId: string; threadId: string 
   const events = useThreadEvents(paneId, threadId)
   if (!events.length) return null
   return (
-    <MenuSub id="events" testId="header-events" icon={N.clock} label="Events" hint={`${events.length}`} width={260} maxHeight={360}>
+    <MenuSub id="events" testId="header-events" icon={N.events} label="Events" hint={`${events.length}`} width={260} maxHeight={360}>
       {events.slice().reverse().map((event) => (
         <MenuItem key={event.key} id={`event-${event.key}`} label={event.label} detail={eventHint(event.at)} onSelect={() => requestRowJump(paneId, threadId, event.key)} />
       ))}
