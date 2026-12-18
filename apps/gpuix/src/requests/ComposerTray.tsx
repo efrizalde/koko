@@ -106,30 +106,31 @@ export const ComposerTray = memo(function ComposerTray({ data, divided = false }
   }
   const trigger = useMemo(() => <ActivityToggle counts={counts} open={open} toggle={toggle} />, [threadId, subagents, tasks, helpers, queued, open])
   const compact = useActivitySlot(trigger)
-  const stopGroup = open && stoppableSubagents(subagents).length + stoppableTasks(tasks).length >= 2
-  const body = <TrayBody data={data} open={open} />
+  // Every row the tray can stop: working subagents and running background tasks.
+  const stoppable = stoppableSubagents(subagents)
+  const stoppableTaskRows = stoppableTasks(tasks)
+  const stopAll = stoppable.length + stoppableTaskRows.length >= 2
+    ? () => {
+      for (const child of stoppable) void controlSubagent(child, 'stop')
+      for (const task of stoppableTaskRows) void stopRuntimeTask(task)
+    }
+    : undefined
+  const stopSection: SectionKey | null = compact && stopAll
+    ? (stoppable.length > 0 ? 'subagents' : 'tasks')
+    : null
+  const body = <TrayBody data={data} open={open} compact={compact} stopAll={stopAll} stopSection={stopSection} />
   return (
     <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
-      {(!compact || stopGroup) && <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} compact={compact} />}
+      {!compact && <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} onStopAll={stopAll} />}
       {keyboard ? (open ? body : null) : <Collapse open={open}>{body}</Collapse>}
     </div>
   )
 }, (a, b) => a.divided === b.divided && a.data.threadId === b.data.threadId && a.data.subagents === b.data.subagents
   && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued && a.data.queuedHold === b.data.queuedHold)
 
-function TrayHeader({ counts, subagents, tasks, open, onToggle, compact }: { compact: boolean; counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void }) {
+function TrayHeader({ counts, subagents, tasks, open, onToggle, onStopAll }: { counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void; onStopAll?: () => void }) {
   const t = useTheme()
   const segments = traySummary(counts)
-  // Every row the tray can stop: working subagents and running background tasks.
-  const stoppable = stoppableSubagents(subagents)
-  const stoppableTaskRows = stoppableTasks(tasks)
-  const stopAll = () => {
-    for (const child of stoppable) void controlSubagent(child, 'stop')
-    for (const task of stoppableTaskRows) void stopRuntimeTask(task)
-  }
-  if (compact) return <div style={{ display: 'flex', justifyContent: 'flex-end', paddingRight: 8, paddingTop: 4 }}>
-    <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button>
-  </div>
   const working = counts.subagents.working > 0 || tasks.length > 0 || counts.helpers.working > 0
   const state = working ? 'working' : counts.subagents.failed > 0 ? 'failed' : counts.subagents.done + counts.subagents.stopped > 0 ? 'done' : 'queued'
   const label = segments.map(s => s.text).join(', ')
@@ -164,7 +165,7 @@ function TrayHeader({ counts, subagents, tasks, open, onToggle, compact }: { com
           </div>
         </SwapOnChange>
       </div>
-      {open && stoppable.length + stoppableTaskRows.length >= 2 && <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button>}
+      {open && onStopAll && <Button size="sm" testId="subagents-stop-all" onClick={onStopAll}>Stop all</Button>}
       <div testId="composer-tray-chevron" onClick={toggle} style={{ display: 'flex', alignItems: 'center', height: 36, paddingLeft: 8, paddingRight: 8, flexShrink: 0, cursor: 'pointer' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20 }}>
           <Chevron open={open} source={T.chevronDown} turn={180} size={12} color={ink(t, 0.45)} />
@@ -194,7 +195,7 @@ const SECTION_NAME: Record<SectionKey, string> = { subagents: 'Subagents', tasks
 interface TrayItem { key: string; node: ReactNode }
 interface Section { key: SectionKey; rows: TrayItem[]; /** Every row is leaving: the label leaves with the last one. */ leaving: boolean }
 
-function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
+function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayData; open: boolean; compact: boolean; stopAll?: () => void; stopSection: SectionKey | null }) {
   const { threadId, subagents, tasks, helpers, queued } = data
   // Queued rows keep their last frame to leave (removed by hand, or sent when the turn ends); the others just go.
   const [entries, gone] = useLeavingList(queued)
@@ -234,9 +235,11 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     }) },
   ]
   const sections = all.filter(section => section.rows.length > 0)
+  const queuedOnly = sections.length === 1 && sections[0]!.key === 'queued' && !data.queuedHold
   const freshSections = useFreshIds(sections.map(section => ({ id: section.key })))
+  const stopAllAction = stopAll ? <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button> : undefined
   const label = (section: Section, first: boolean) => {
-    const node = <TrayLabel section={section.key} first={first} threadId={threadId} hold={section.key === 'queued' ? data.queuedHold : null} />
+    const node = <TrayLabel section={section.key} first={first} threadId={threadId} hold={section.key === 'queued' ? data.queuedHold : null} action={section.key === stopSection ? stopAllAction : undefined} />
     // A section that appears rises in with its first row; one whose last row leaves closes up with it.
     return section.leaving ? <Leave key={`label-${section.key}`} height={labelHeight(first)} onDone={() => {}}>{node}</Leave>
       : <Rise key={`label-${section.key}`} kind="row" play={freshSections(section.key)}>{node}</Rise>
@@ -252,7 +255,7 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
       ...section.rows.map(row => ({ ...row, indent: section.key === 'subagents' ? INDENT : 0, height: ROW })),
     ])
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 6 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', ...(compact ? { paddingTop: 4 } : {}), paddingBottom: 6 }}>
         <TreeGroup {...SUBAGENT_TREE} open={open}>
           <virtual-list testId="composer-tray-list" style={{ width: '100%', height: peekHeight(items, budget + ROW / 2) }}>
             {items.map(item => <div key={item.key} style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD + item.indent, paddingRight: BODY_PAD }}>{item.node}</div>)}
@@ -262,10 +265,10 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     )
   }
   return (
-    <div testId="composer-tray-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD, paddingRight: BODY_PAD, paddingBottom: 6 }}>
+    <div testId="composer-tray-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD, paddingRight: BODY_PAD, ...(compact && !queuedOnly ? { paddingTop: 4 } : {}), paddingBottom: 6 }}>
       {sections.map((section, i) => (
         <div key={section.key} testId={`composer-tray-section-${section.key}`} style={{ display: 'flex', flexDirection: 'column' }}>
-          {sections.length === 1 && section.key === 'queued' && !data.queuedHold ? <div style={{ height: 6 }} /> : label(section, i === 0)}
+          {queuedOnly ? <div style={{ height: 6 }} /> : label(section, i === 0)}
           {section.key === 'subagents'
             ? <div style={{ display: 'flex', flexDirection: 'column', marginLeft: INDENT }}><TreeGroup {...SUBAGENT_TREE} open={open}>{section.rows.map(row => row.node)}</TreeGroup></div>
             : section.rows.map(row => row.node)}
@@ -289,7 +292,7 @@ export function peekHeight(items: readonly { key: string; height: number }[], ta
 /** A section's label; the subagents' stem starts under it, in the icon column, and runs on into the first row.
  * A paused queue's label carries the pause and its one Resume control, in
  * place of the plain "Queued" name the summary already said. */
-function TrayLabel({ section, first, threadId, hold }: { section: SectionKey; first: boolean; threadId: string; hold?: QueueHold | null }) {
+function TrayLabel({ section, first, threadId, hold, action }: { section: SectionKey; first: boolean; threadId: string; hold?: QueueHold | null; action?: ReactNode }) {
   const t = useTheme()
   const shape = useMemo<TreeShape | null>(() => {
     if (section !== 'subagents') return null
@@ -306,9 +309,12 @@ function TrayLabel({ section, first, threadId, hold }: { section: SectionKey; fi
       </div>
     )
   }
+  // Align the action with the label text when a non-first section carries extra top padding (top > bottom).
+  const offset = (first ? SECTION_LABEL.firstTop : SECTION_LABEL.top) - SECTION_LABEL.bottom
   return (
-    <div testId={`composer-tray-label-${section}`} style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
+    <div testId={`composer-tray-label-${section}`} style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
       <SectionLabel first={first} inset={ROW_PAD}>{SECTION_NAME[section]}</SectionLabel>
+      {action && <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, ...(offset ? { paddingTop: offset } : {}) }}>{action}</div>}
       {shape && <TreeLines shape={shape} />}
     </div>
   )
