@@ -401,6 +401,23 @@ async fn a_plain_send_is_not_held_back_by_another_threads_workspace_operation() 
 }
 
 #[tokio::test]
+async fn codex_effort_change_reuses_the_thread_writer() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Codex);
+    thread.effort = Some("medium".into());
+    let (live, closes) = fixture.park(&thread, Instant::now()).await;
+    let actor = &fixture.orchestrator;
+    actor.record_live_target(&thread).unwrap();
+    fixture.store.meta_set(&format!("live_identity:{}", thread.id), &actor.session_identity(&thread).unwrap()).unwrap();
+
+    thread.effort = Some("high".into());
+    let (writer, reused) = actor.ensure_session(&thread).await.unwrap();
+    assert!(reused && Arc::ptr_eq(&live, &writer));
+    assert_eq!(closes.load(Ordering::SeqCst), 0);
+    assert_eq!(actor.live_target(thread.id).unwrap().unwrap().1, thread.effort);
+}
+
+#[tokio::test]
 async fn outgoing_background_service_keeps_original_native_owner_and_suppresses_root_prose() {
     let fixture = Fixture::new();
     let thread = fixture.thread(ThreadStatus::Idle);

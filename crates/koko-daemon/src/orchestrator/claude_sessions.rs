@@ -100,10 +100,10 @@ impl Orchestrator {
         self.session_identity_for(thread, model.as_deref(), effort.as_deref()).map(Some)
     }
 
-    /// The live Claude process differs from `thread` only in model or effort: change them in place. Returns
+    /// The live process differs from `thread` only in model or effort: change them in place. Returns
     /// whether it did; `false` leaves the session for the caller to retire.
     pub(super) async fn switch_live_target(&self, thread: &Thread, live: &Arc<LiveSession>, live_identity: Option<&str>) -> Result<bool> {
-        if thread.provider.kind != ProviderKind::ClaudeCode || live.is_released() {
+        if !matches!(thread.provider.kind, ProviderKind::ClaudeCode | ProviderKind::Codex) || live.is_released() {
             return Ok(false);
         }
         let Some(live_identity) = live_identity else { return Ok(false) };
@@ -112,7 +112,12 @@ impl Orchestrator {
         if self.session_identity_for(thread, model.as_deref(), effort.as_deref())? != live_identity {
             return Ok(false);
         }
-        // Claude Code has no live way back to its own default effort.
+        // Codex sends explicit targets on turn/start. A second process cannot resume
+        // this thread while the original writer still owns background work.
+        if thread.provider.kind == ProviderKind::Codex && thread.model.is_none() && model.is_some() {
+            return Ok(false);
+        }
+        // Neither driver can clear an explicit effort through set_effort.
         if thread.effort.is_none() && effort.is_some() {
             return Ok(false);
         }
@@ -123,7 +128,7 @@ impl Orchestrator {
         if model_switched {
             let selector = thread.model.as_deref().unwrap_or("default");
             if let Err(error) = live.session.set_model(selector).await {
-                tracing::info!(thread_id = %thread.id, %error, "Claude Code refused the model change; restarting its session");
+                tracing::info!(thread_id = %thread.id, %error, "provider refused the model change; restarting its session");
                 if matches!(error, koko_drivers::DriverError::ProcessExited(_)) {
                     // Not a refusal: the process is gone, and there is nothing to keep.
                     self.close_unknown_target(thread.id, live, EXITED_WHILE_SWITCHING).await;
@@ -134,7 +139,7 @@ impl Orchestrator {
         if let Some(level) = thread.effort.as_deref().filter(|_| thread.effort != effort)
             && let Err(error) = live.session.set_effort(level).await
         {
-            tracing::info!(thread_id = %thread.id, %error, "Claude Code refused the effort change; restarting its session");
+            tracing::info!(thread_id = %thread.id, %error, "provider refused the effort change; restarting its session");
             if matches!(error, koko_drivers::DriverError::ProcessExited(_)) {
                 self.close_unknown_target(thread.id, live, EXITED_WHILE_SWITCHING).await;
                 return Ok(false);
@@ -147,7 +152,7 @@ impl Orchestrator {
             }
             return Ok(false);
         }
-        tracing::info!(thread_id = %thread.id, from = ?(&model, &effort), to = ?(&thread.model, &thread.effort), "changed the live Claude session's target");
+        tracing::info!(thread_id = %thread.id, from = ?(&model, &effort), to = ?(&thread.model, &thread.effort), "changed the live session target");
         self.inner.store.meta_set_many(&[
             (&format!("live_identity:{}", thread.id), &self.session_identity(thread)?),
             (&live_target_key(thread.id), &serde_json::to_string(&(&thread.model, &thread.effort))?),
