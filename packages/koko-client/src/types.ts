@@ -1662,6 +1662,25 @@ export type TranscriptEntry =
       at: DateTime;
     }
   | {
+      /** The permission mode or branch changed before the next turn; each pair only when that part changed. */
+      role: "context_changed";
+      turn_id: TurnId;
+      seq: EventSeq;
+      permission_mode?: PermissionMode | null;
+      previous_permission_mode?: PermissionMode | null;
+      branch?: string | null;
+      previous_branch?: string | null;
+      at: DateTime;
+    }
+  | {
+      /** A held send's agent finished updating before the next turn. */
+      role: "agent_updated";
+      turn_id: TurnId;
+      seq: EventSeq;
+      provider: ProviderKind;
+      at: DateTime;
+    }
+  | {
       /** What a thread moved here with "Continue on…" said and did on its first machine. */
       role: "history";
       turn_id: TurnId;
@@ -1848,6 +1867,9 @@ export type EventPayload =
   | { kind: "session_cleared"; previous_session_id?: string | null; provider: ProviderInstance }
   /** The model or effort changed since the previous turn on the same account; emitted before the turn that uses it. */
   | { kind: "turn_settings_changed"; provider: ProviderInstance; model?: string | null; effort?: string | null; previous_model?: string | null; previous_effort?: string | null }
+  /** The permission mode or branch changed since the previous turn; emitted before the turn that runs under it. Each pair only when that part changed. */
+  | { kind: "turn_context_changed"; permission_mode?: PermissionMode | null; previous_permission_mode?: PermissionMode | null; branch?: string | null; previous_branch?: string | null }
+
   /** The user moved the thread to another account (at a limit, or because its account is not on the machine). `text` is a ready sentence. */
   | { kind: "account_switched"; from: ProviderInstance; to: ProviderInstance; reason: AccountSwitchReason; text: string }
   /** The thread's account is out: it continues on that account at `until`. `threads.interrupt` cancels the wait. */

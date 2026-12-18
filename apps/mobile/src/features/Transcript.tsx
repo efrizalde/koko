@@ -53,7 +53,7 @@ import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { HoistedQuestionsContext } from "./QuestionSheet";
 import { CoordinatorCardLine, IdleCompactionRow, RotationRow, SystemRowLine } from "./CoordinatorCards";
-import { ForkedRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
+import { AgentUpdatedRow, ContextChangedRow, ForkedRow, RewindRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
 import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
@@ -695,12 +695,11 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     case "history":
       return <HistoryRow block={block} />;
     case "reverted":
-      return (
-        <SettledLine
-          icon="arrow.uturn.backward"
-          text={block.filesRestored ? `Rewound to checkpoint ${block.commit.slice(0, 7)}` : "Rewound · files kept"}
-        />
-      );
+      return <RewindRow block={block} />;
+    case "context_changed":
+      return <ContextChangedRow block={block} />;
+    case "agent_updated":
+      return <AgentUpdatedRow block={block} />;
     case "visual":
       return <InlineVisual block={block} threadId={threadId} />;
     case "image":

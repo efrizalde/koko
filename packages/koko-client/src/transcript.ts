@@ -23,6 +23,8 @@ import type {
   JsonValue,
   NoticeLevel,
   OutsideRepoChange,
+  PermissionMode,
+  ProviderKind,
   PullRequestLink,
   RequestAnswerer,
   RewindConversation,
@@ -159,6 +161,10 @@ export type Block =
     }
   /** The model or effort changed before the next turn, on the same account ("Opus 5.5 · High"). */
   | { kind: "settings_changed"; id: string; turnId: TurnId; at: string; seq: number; change: SettingsChange }
+  /** The permission mode or branch changed before the next turn; each pair only when that part changed. */
+  | { kind: "context_changed"; id: string; turnId: TurnId; at: string; seq: number; permissionMode: PermissionMode | null; previousPermissionMode: PermissionMode | null; branch: string | null; previousBranch: string | null }
+  /** A held send's agent finished updating before the next turn. */
+  | { kind: "agent_updated"; id: string; turnId: TurnId; at: string; seq: number; provider: ProviderKind }
   /** Deselected repositories of a group worktree thread changed outside its worktree during this turn. */
   | { kind: "outside_repo_changed"; id: string; turnId: TurnId; at: string; seq: number; repos: OutsideRepoChange[] }
   /** A pull request this turn created or pushed to: clients draw a live card under the turn. */
@@ -384,6 +390,10 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       }
     case "settings_changed":
       return { kind: "settings_changed", id: `settings:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, change: settingsChangeOf(e) }
+    case "context_changed":
+      return contextChangedBlock(e.turn_id, e.at, e.seq ?? 0, e)
+    case "agent_updated":
+      return { kind: "agent_updated", id: `agent-updated:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, provider: e.provider }
     case "turn_summary":
       return {
         kind: "turn_end",
@@ -855,10 +865,21 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       }
       break
     }
+    case "turn_context_changed": {
+      const owner = turnId || latestConversationTurnId(blocks)
+      if (owner && !blocks.some((block) => block.id === `context:${ev.seq}`)) blocks = [...blocks, contextChangedBlock(owner, at, ev.seq, ev)]
+      break
+    }
+    case "send_agent_update_wait_ended": {
+      // The pending bubble carries the wait (`pendingSends.ts`); a finished update is also a line after the turn
+      // it followed, as the daemon's replay shows it (`agent_updated`).
+      const owner = ev.outcome === "succeeded" ? turnId || latestConversationTurnId(blocks) : null
+      const id = `agent-updated:${ev.seq}`
+      if (owner && !blocks.some((block) => block.id === id)) blocks = [...blocks, { kind: "agent_updated", id, turnId: owner, at, seq: ev.seq, provider: ev.provider }]
+      break
+    }
     case "send_waiting_for_agent_update":
-    case "send_agent_update_wait_ended":
-      // The pending bubble carries this state (`pendingSends.ts`); it is
-      // never a transcript row, so history replay shows nothing for it.
+      // The pending bubble carries this state (`pendingSends.ts`); it is never a transcript row.
       break
     case "provider_session_bound":
       break
@@ -937,17 +958,71 @@ function settingsChangeOf(source: { provider: import("./types.ts").ProviderInsta
   return { provider: source.provider, model: source.model ?? null, effort: source.effort ?? null, previousModel: source.previous_model ?? null, previousEffort: source.previous_effort ?? null }
 }
 
+/** A change as the event line shows it: "Effort: Medium → High". `before` is null when nothing was recorded before. */
+export interface ChangeParts {
+  label?: string
+  before: string | null
+  after: string
+}
+
+export const changeText = (parts: ChangeParts): string =>
+  `${parts.label ? `${parts.label}: ` : ""}${parts.before ? `${parts.before} → ` : ""}${parts.after}`
+
 /**
- * The line a settings change shows: "Opus 5.5 · High" when the model changed, "Effort: High" when only the
- * effort did. `modelName` and `effortName` turn ids into the words the client's pickers use.
+ * Before and after of a settings change: "Sonnet 5.5 → Opus 5.5" when only the model changed, "Sonnet 5.5 · Medium →
+ * Opus 5.5 · High" when both did, "Effort: Medium → High" when only the effort did. `modelName` and `effortName` turn
+ * ids into the words the client's pickers use.
  */
+export function settingsChangeParts(change: SettingsChange, modelName: (model: string) => string, effortName: (effort: string) => string): ChangeParts {
+  const model = (id: string | null) => (id ? modelName(id) : "Default model")
+  const effort = (id: string | null) => (id ? effortName(id) : "Default")
+  if (change.model === change.previousModel) return { label: "Effort", before: effort(change.previousEffort), after: effort(change.effort) }
+  if (change.effort === change.previousEffort) return { before: model(change.previousModel), after: model(change.model) }
+  return { before: `${model(change.previousModel)} · ${effort(change.previousEffort)}`, after: `${model(change.model)} · ${effort(change.effort)}` }
+}
+
+/** The settings change as one line of text (`settingsChangeParts`). */
 export function settingsChangeText(change: SettingsChange, modelName: (model: string) => string, effortName: (effort: string) => string): string {
-  const effort = change.effort ? effortName(change.effort) : null
-  if (change.model !== change.previousModel) {
-    const model = change.model ? modelName(change.model) : "Default model"
-    return effort ? `${model} · ${effort}` : model
+  return changeText(settingsChangeParts(change, modelName, effortName))
+}
+
+function contextChangedBlock(
+  turnId: TurnId,
+  at: string,
+  seq: number,
+  e: { permission_mode?: PermissionMode | null; previous_permission_mode?: PermissionMode | null; branch?: string | null; previous_branch?: string | null },
+): Extract<Block, { kind: "context_changed" }> {
+  return {
+    kind: "context_changed", id: `context:${seq}`, turnId, at, seq,
+    permissionMode: e.permission_mode ?? null, previousPermissionMode: e.previous_permission_mode ?? null,
+    branch: e.branch ?? null, previousBranch: e.previous_branch ?? null,
   }
-  return `Effort: ${effort ?? "Default"}`
+}
+
+/** The picker's words for a permission mode. */
+export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
+  supervised: "Ask before acting",
+  "accept-edits": "Allow edits",
+  auto: "Automatic",
+  "full-access": "Full access",
+}
+
+/** "Ask before acting → Full access" for a permission change; null when the mode did not change. */
+export function permissionChangeParts(block: Extract<Block, { kind: "context_changed" }>): ChangeParts | null {
+  if (!block.permissionMode) return null
+  const after = PERMISSION_MODE_LABELS[block.permissionMode] ?? block.permissionMode
+  const before = block.previousPermissionMode ? PERMISSION_MODE_LABELS[block.previousPermissionMode] ?? block.previousPermissionMode : null
+  return { before, after }
+}
+
+export function permissionChangeText(block: Extract<Block, { kind: "context_changed" }>): string | null {
+  const parts = permissionChangeParts(block)
+  return parts ? changeText(parts) : null
+}
+
+/** "Now on feat/login" for a branch change; null when the branch did not change. */
+export function branchChangeText(block: Extract<Block, { kind: "context_changed" }>): string | null {
+  return block.branch ? `Now on ${block.branch}` : null
 }
 
 type NoticeBlock = Extract<Block, { kind: "notice" }>
@@ -1442,7 +1517,7 @@ export interface TurnGroup {
   /** Pull requests this turn created or pushed to, in the order they were linked. */
   pulls?: Extract<Block, { kind: "pull_request" }>[]
   /** Lines after this turn: "New session" (`/clear`) and model/effort changes, in order. */
-  markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" | "forked" }>[]
+  markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" | "forked" | "context_changed" | "agent_updated" }>[]
   running: boolean
 }
 
@@ -1980,6 +2055,8 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
         break
       case "session_cleared":
       case "settings_changed":
+      case "context_changed":
+      case "agent_updated":
       case "forked":
         (g.markers ??= []).push(b)
         break

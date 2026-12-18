@@ -34,6 +34,7 @@ import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from 
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
+import { EVENT_DENSITY_DESCRIPTIONS, EVENT_DENSITY_OPTIONS, setEventDensity, useEventDensity, type EventDensity } from '../transcript/eventLines.ts'
 import { setMaskSensitive, useMaskSensitive } from '../privacy/setting.ts'
 import { setOpenAtLastMessage, useOpenAtLastMessage } from '../transcript/openAtLast.ts'
 import { setProactivePanels, useProactivePanels } from '../dock/proactive.ts'
@@ -254,6 +255,7 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 function TranscriptDensitySetting() {
   const translucent = useTranslucentComposer()
   const density = useTranscriptDensity()
+  const eventDensity = useEventDensity()
   return <Section id="transcript" title="Transcript">
     <Row title="Translucent composer" description="Blur messages as they scroll behind the input and controls. Follows your system accessibility settings.">
       <Switch aria-label="Translucent composer" testId="settings-composer-translucent" checked={translucent} onCheckedChange={setTranslucentComposer} />
@@ -261,8 +263,12 @@ function TranscriptDensitySetting() {
     <Row searchId="tool-calls-density" title="Tool calls" testId="settings-transcript-density-row" customized={customizedProp(density, 'all' as TranscriptDensity, setTranscriptDensity)} description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
+    <Row searchId="event-lines" title="Event lines" testId="settings-event-lines-row" customized={customizedProp(eventDensity, 'all' as EventDensity, setEventDensity)} description={EVENT_DENSITY_DESCRIPTIONS[eventDensity]}>
+      <Segmented testId="settings-event-lines" aria-label="Event lines" options={EVENT_DENSITY_OPTIONS} value={eventDensity} onChange={(value) => setEventDensity(value as EventDensity)} />
+    </Row>
   </Section>
 }
+
 
 /** Masking for sharing or recording (`privacy/setting.ts`): display-only, with its limits stated here. */
 function PrivacySection() {

@@ -1,14 +1,14 @@
-// Koko's compaction of an idle thread (issue #295): the context-refresh row's look (`Rotation.tsx`), a hairline
-// row with the label between the lines. It says "Compacting…" with a shimmer while the turn runs, then settles in
+// Koko's compaction of an idle thread (issue #295): the context-refresh row's look (`Rotation.tsx`), a wavy-rule
+// event row (`WavyLine.tsx`) with the label between the waves. It says "Compacting…" with a shimmer while the turn runs, then settles in
 // place ("Compacted while you were away · 14:58") with a chevron that opens a small card: sizes before and after,
 // how early it ran, what it means for the next message, and a way to the setting. It stands for the whole turn:
 // the `/compact` message and the harness's own compaction notices are folded into it by the shared projection.
-import { memo, useMemo } from 'react'
+import { memo } from 'react'
 import { IDLE_COMPACTION_COPY, idleCompactionMeta, idleCompactionRowLabel } from '../../../../packages/koko-client/src/compaction.ts'
 import type { IdleCompactionBlock } from '../../../../packages/koko-client/src/transcript.ts'
 import { Button } from '../kit/Button.tsx'
-import { useControls } from '../kit/controls.ts'
-import { Collapse, enterTransform, lineEnterTransform } from '../motion/kit.tsx'
+import { Collapse } from '../motion/kit.tsx'
+import { TicketTop, useTicketBody, useWaveArrival, WAVE_LABEL_HEIGHT, WAVE_ROW_GAP, WavyLine } from './WavyLine.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { clockTime } from './clock.ts'
 import { Chevron, muted, Para } from './kit.tsx'
@@ -24,18 +24,19 @@ function openCompactionSettings() {
 
 export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { block: IdleCompactionBlock }) {
   const t = useTheme()
-  const c = useControls()
+  const ticket = useTicketBody()
   // Decided once on mount: only a row that just arrived plays its entrance.
   const fresh = useFresh(block.at)
   const [open, setOpen] = useRowState(`idle-compaction:${block.id}`, false)
-  const arrival = useMemo(() => fresh ? { left: lineEnterTransform([1, 0.5]), label: enterTransform('label'), right: lineEnterTransform([0, 0.5]) } : null, [fresh])
+  const arrival = useWaveArrival(fresh)
   const pending = !block.finishedAt
   const label = idleCompactionRowLabel(block, clockTime(block.finishedAt ?? block.at))
   const toggle = () => { if (!pending) setOpen(!open) }
   return (
-    <div testId={`idle-compaction-${block.turnId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 8, paddingBottom: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div paintTransform={arrival?.left} style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+    <div testId={`idle-compaction-${block.turnId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+        <TicketTop open={open && !pending} />
+        <WavyLine side="left" transform={arrival?.left} />
         <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
           <div
             testId={`idle-compaction-toggle-${block.turnId}`}
@@ -55,10 +56,10 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
             {!pending && <Chevron open={open} size={12} color={muted(t, 0.7)} />}
           </div>
         </div>
-        <div paintTransform={arrival?.right} style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+        <WavyLine side="right" transform={arrival?.right} />
       </div>
       <Collapse open={open && !pending} testId={`idle-compaction-panel-${block.turnId}`}>
-        <div testId={`idle-compaction-card-${block.turnId}`} style={{ display: 'flex', flexDirection: 'column', marginTop: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: c.ink(t.variant === 'dark' ? 0.03 : 0.04) }}>
+        <div testId={`idle-compaction-card-${block.turnId}`} style={ticket}>
           <Label color={t.text} size={12} lineHeight={16} weight={500}>{block.failed ? IDLE_COMPACTION_COPY.failedTitle : IDLE_COMPACTION_COPY.title}</Label>
           <Para color={muted(t)} size={11.5} lineHeight={16} style={{ marginTop: 2 }}>{idleCompactionMeta(block)}</Para>
           <Para color={t.text} size={BODY.size} lineHeight={BODY.lineHeight} selectable style={{ marginTop: 8 }}>{block.failed ? IDLE_COMPACTION_COPY.failedBody : IDLE_COMPACTION_COPY.body}</Para>

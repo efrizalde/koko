@@ -778,6 +778,36 @@ platform share sheet. Progress reads plainly ("Preparing export…");
 a failure is a plain sentence with Retry, and a failed save never
 leaves a partial file presented as complete.
 
+**Event lines.** Something that happened to the thread, rather than
+work the agent did, is a wavy line between turns with its label in the
+middle: "∿∿ Sonnet 5.5 → Opus 5.5 ∿∿". A change shows before → after, the
+old value quieter than the new: "Effort: Medium → High". The wave is the brand accent (lime in
+dark at 36%, olive in light at 45%), 8px tall, a crest every 20px,
+1.5px stroke, and each half starts at the label so the two mirror.
+Rows keep one rhythm: 16px above and below a 22px label line. The
+events are: new session (`/clear`), model or effort change, permission
+mode change, branch change, agent updated, fork boundary, rewind
+("Reverted 2 turns" or "Rewound 2 turns · files kept", placed before
+the first turn it took out), context refresh, compaction while idle,
+background compaction, harness switch, account switch or wait,
+scheduled run, child agents finished, pull request merged or closed,
+a pause of three hours or more on one day ("3 hours later"), system
+rows, and "Where you left off". The last uses the stronger `mark` tone
+(80% dark, 70% light) and comes with a "N new since you left" pill
+that jumps to it. A row with more to say opens into a ticket: its
+waves become the top edge, the sides drop from the waves' ends, and an
+outline card with square top corners and a 12px-radius foot hangs
+below. The ticket has no fill, because a fill would cut through the
+label. Hovering a label shows when it happened, and who did it when
+that is known. Events arrive with the waves drawing out from the label
+and never move after. Settings › Appearance › Transcript › Event lines
+picks All, Important (only what changes the next turn) or None.
+Context refreshes, idle compactions and account notices always show,
+because they hold content or an action. The thread menu's Events
+submenu lists every line shown and jumps to one. Exported Markdown
+writes each event as `--- text ---`. Mobile draws the same wave
+(`ui/WavyRule.tsx`) through `SystemRowLine`.
+
 ## Do's and Don'ts
 
 Do:

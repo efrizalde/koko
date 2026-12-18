@@ -26,7 +26,7 @@ import { MatrixLoader } from './MatrixLoader.tsx'
 import { subscribe, threadSyncKey, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSyncingVisible } from './transcript/warm.ts'
 import { sideHistory } from './transcript/sideHistory.ts'
-import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
+import { Label, modelLabel, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
@@ -35,8 +35,15 @@ import { runnableCode } from './transcript/runInTerminal.ts'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
 import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/imageGallery.ts'
-import { AccountNoticeRow } from './transcript/AccountNotice.tsx'
+import { EventNoticeRow, isEventNotice } from './transcript/EventNotices.tsx'
+import { leftOffAfter, leftOffTurn, rememberLeftOff } from './transcript/leftOff.ts'
+import { eventShown, pauseLabel, publishEvents, requestRowJump, rewindLabel, useEventDensity, useRowJump, type EventImportance } from './transcript/eventLines.ts'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
+import { harnessSwitchNotice } from '../../../packages/koko-client/src/harnessSwitch.ts'
+import { branchChangeText, permissionChangeText, settingsChangeText } from '../../../packages/koko-client/src/transcript.ts'
+import { providerDisplayName } from '../../../packages/koko-client/src/types.ts'
+import { formatEffort } from '@/lib/format'
+import { N } from './nav/glyphs.ts'
 import { MermaidBlock } from './transcript/MermaidBlock.tsx'
 import { SvgBlock } from './transcript/SvgBlock.tsx'
 import { isSvgLanguage } from '../../../packages/koko-client/src/svgFence.ts'
@@ -58,8 +65,9 @@ import { EditedFileRow, EditedFilesHeader, EditedFilesMoreRow, EditedFilesRepoRo
 import { MessageMenu, QuoteToolbar } from './transcript/QuoteToolbar.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
-import { ForkedRow, SessionClearedRow, SettingsChangedRow } from './transcript/SessionMarkers.tsx'
+import { AgentUpdatedRow, ContextChangedRow, ForkedRow, LeftOffRow, PauseRow, RewindRow, SessionClearedRow, SettingsChangedRow } from './transcript/SessionMarkers.tsx'
 import { IdleCompactionRow } from './transcript/IdleCompaction.tsx'
+import { WAVE_ROW_ESTIMATE, waveColor } from './transcript/WavyLine.tsx'
 import { composerFade } from './composer/surface.ts'
 import { useComposerOverlayHeight } from './composer/height.ts'
 import { GlassEdge } from './kit/GlassEdge.tsx'
@@ -150,6 +158,23 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const [aligning, setAligning] = useState(false)
   const groupTurns = useMemo(() => createTurnGrouper(), [threadId])
   const turns = useMemo(() => groupTurns(blocks), [blocks, groupTurns])
+  // "Where you left off" (`transcript/leftOff.ts`): read once as the thread opens, so the line stays put for the visit,
+  // while the stored mark follows the newest turn on screen.
+  const leftOffMark = useMemo(() => (threadId && !sideFork ? leftOffTurn(threadId) : null), [threadId, sideFork])
+  const newest = turns.length ? turns[turns.length - 1]! : null
+  const newestTurnId = newest?.turnId ?? null
+  const newestSeq = newest ? turnLastSeq(newest) : undefined
+  // Where the line goes is settled once, when the thread has loaded, so the turn being watched never jumps under it.
+  const leftOffAnchor = useRef<{ threadId: string | null; turnId: string | null; at: number } | null>(null)
+  if (loaded && leftOffAnchor.current?.threadId !== threadId) {
+    const line = leftOffAfter(turns, leftOffMark, turnLastSeq)
+    leftOffAnchor.current = { threadId, turnId: line?.turnId ?? null, at: line?.at ?? 0 }
+  }
+  const leftOffTurnId = leftOffAnchor.current?.threadId === threadId ? leftOffAnchor.current.turnId : null
+  const leftOffAt = leftOffAnchor.current?.at ?? 0
+  useEffect(() => {
+    if (threadId && !sideFork && loaded && newestTurnId) rememberLeftOff(threadId, newestTurnId, newestSeq)
+  }, [threadId, sideFork, loaded, newestTurnId, newestSeq])
   const rowStateScope = useMemo(() => new Map<string, unknown>(), [threadId])
   const list = useRef<PublicInstance>(null)
   const currentAnchorRef = useRef<() => readonly number[] | null>(() => (list.current ? listScrollTop(renderer, list.current.id) : null))
@@ -236,6 +261,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const railItems = useMemo<RailItem[]>(() => navigationItems.map(item => ({ id: item.id, label: item.label, description: item.description })), [navigationItems])
   const [codeState, setCodeState] = useState<Record<string, CodeState>>({})
   const mathOn = useMathEnabled()
+  const eventDensity = useEventDensity()
   const activeIdRef = useRef<string | null>(null)
   const activeListeners = useRef(new Set<() => void>())
   const setActiveId = useCallback((id: string | null) => {
@@ -301,7 +327,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
 
   // Every answer block/chunk is a direct virtual-list item. Expanding a 5k
   // line fence never mounts 5k native rows, nor adds a nested scroller.
-  type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode; estimate?: number}
+  /** `event`: a wavy event line, for the density setting and the thread menu's jump list (`transcript/eventLines.ts`). */
+  type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode; estimate?: number; event?: { label: string; importance: EventImportance; at?: string }}
   type CodeSlice = [string, CodeState | undefined][]
   const EMPTY_CODE_SLICE: CodeSlice = []
   const sameCodeSlice = (slice: CodeSlice, next: Record<string, CodeState>) => {
@@ -334,7 +361,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       // Koko's compaction of an idle thread is one notice row: no message, work or footer of its own.
       const idle = turn.work.find((block): block is Extract<typeof block, { kind: 'idle_compaction' }> => block.kind === 'idle_compaction')
       if (idle) {
-        const rows: RenderRow[] = [{ key, turn, estimate: 34, node: <Row><IdleCompactionRow block={idle} /></Row> }]
+        const rows: RenderRow[] = [{ key, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: 'Compacted while idle', importance: 'always', at: idle.at }, node: <Row><IdleCompactionRow block={idle} /></Row> }]
         rowCache.set(key, { turn, date, isLast, lastOfTurn, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, gap: gapKey, diff, filesKey, rows })
         return rows
       }
@@ -559,25 +586,55 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         })
       }
       // Context refreshes (Coordinator): each is its own row after the turn it followed, settling in place.
-      for (const block of turn.work) if (block.kind === 'rotation') result.push({ key: `${key}:${block.id}`, turn, estimate: 34, node: <Row><RotationRow block={block} threadId={threadId!} /></Row> })
-      // Account switches and waits, likewise one row each after the turn.
+      for (const block of turn.work) if (block.kind === 'rotation') result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: 'Context refreshed', importance: 'always', at: block.at }, node: <Row><RotationRow block={block} threadId={threadId!} /></Row> })
+      // Event notices (account switches and waits, harness switches, background compactions), likewise one wavy row each
+      // after the turn. Account lines also show here while the turn runs, as before; the others wait for it to settle.
       for (const block of turn.work) {
-        const account = block.kind === 'notice' ? accountNotice(block.data) : null
-        if (block.kind === 'notice' && account) result.push({ key: `${key}:${block.id}`, turn, estimate: 30, node: <Row><AccountNoticeRow threadId={threadId!} text={block.text} notice={account} /></Row> })
+        if (!isEventNotice(block) || (running && !accountNotice(block.data))) continue
+        const importance: EventImportance = accountNotice(block.data) ? 'always' : harnessSwitchNotice(block.data) ? 'important' : 'minor'
+        result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: block.text, importance, at: block.at }, node: <Row><EventNoticeRow block={block} threadId={threadId!} /></Row> })
       }
-      // `/clear`, model/effort changes and the fork boundary: one thin line each, between this turn and the next.
+      // `/clear`, model/effort, permission and branch changes, agent updates and the fork boundary: one wavy event line
+      // each (two for a permission and branch change together), between this turn and the next.
       for (const block of turn.markers ?? []) {
-        result.push(block.kind === 'session_cleared'
-          ? { key: `${key}:${block.id}`, turn, estimate: 38, node: <Row><SessionClearedRow block={block} /></Row> }
-          : block.kind === 'forked'
-            ? { key: `${key}:${block.id}`, turn, estimate: 38, node: <Row><ForkedRow block={block} /></Row> }
-            : { key: `${key}:${block.id}`, turn, estimate: 24, node: <Row><SettingsChangedRow block={block} /></Row> })
+        const marker = markerRow(block)
+        result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE * marker.lines, event: { label: marker.label, importance: marker.importance, at: block.at }, node: <Row>{marker.node}</Row> })
       }
       return remember()
     })
     for(const key of rowCache.keys()) if(!keep.has(key)) rowCache.delete(key)
-    return next
-  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope])
+    // Lines that depend on more than one turn, so they stay out of the per-turn cache: a rewind before the first turn it
+    // took out, and a pause between two turns hours apart on the same day.
+    const prompts = new Map(navigationItems.map(item => [item.id, item.label]))
+    const withSpans: RenderRow[] = []
+    let previous: TurnGroup | null = null
+    for (const row of next) {
+      if (row.turn !== previous) {
+        if (previous) {
+          const at = turnTimestamp(row.turn)
+          const label = pauseLabel(previous.end?.at ?? turnTimestamp(previous), at)
+          if (label) withSpans.push({ key: `pause:${row.turn.turnId}`, turn: row.turn, estimate: WAVE_ROW_ESTIMATE, event: { label, importance: 'minor', at }, node: <Row><PauseRow label={label} at={at} /></Row> })
+        }
+        const revert = row.turn.reverted
+        if (revert) {
+          const from = turns.indexOf(row.turn)
+          const removedTurns = turns.slice(Math.max(0, from)).filter(turn => turn.rewound)
+          const count = revert.removedTurnIds?.length ?? removedTurns.length
+          const removed = removedTurns.flatMap(turn => { const label = turn.user ? prompts.get(turn.user.id) : undefined; return label ? [label] : [] })
+          withSpans.push({ key: `rewind:${revert.id}`, turn: row.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: rewindLabel(count, revert.filesRestored), importance: 'important', at: revert.at }, node: <Row><RewindRow block={revert} count={count} removed={removed} /></Row> })
+        }
+        previous = row.turn
+      }
+      withSpans.push(row)
+    }
+    // The line under the last turn seen before this visit, after that turn's own event rows.
+    if (leftOffTurnId && turns.at(-1)?.turnId !== leftOffTurnId) {
+      let at = withSpans.length - 1
+      while (at >= 0 && withSpans[at]!.turn.turnId !== leftOffTurnId) at--
+      if (at >= 0) withSpans.splice(at + 1, 0, { key: `left-off:${leftOffTurnId}`, turn: withSpans[at]!.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: 'Where you left off', importance: 'important' }, node: <Row><LeftOffRow at={leftOffAt} /></Row> })
+    }
+    return eventDensity === 'all' ? withSpans : withSpans.filter(row => !row.event || eventShown(eventDensity, row.event.importance))
+  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
@@ -729,6 +786,33 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight,
     rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
   })
+  // The event lines this pane shows, for the thread menu's jump list; a jump from it lands the row a third down.
+  useEffect(() => {
+    if (pane.frozen) return
+    publishEvents(pane.id, threadId, rows.flatMap(row => row.event ? [{ key: row.key, label: row.event.label, ...(row.event.at ? { at: row.event.at } : {}) }] : []))
+  }, [rows, threadId, pane])
+  useEffect(() => () => { if (!pane.frozen) publishEvents(pane.id, null, []) }, [pane])
+  const rowJump = useRowJump(pane.id)
+  const rowJumped = useRef(0)
+  useEffect(() => {
+    if (!rowJump || rowJump.threadId !== threadId || pane.frozen || rowJumped.current === rowJump.generation || !list.current) return
+    const index = rows.findIndex(row => row.key === rowJump.key)
+    if (index < 0) return
+    rowJumped.current = rowJump.generation
+    setAtTail(false)
+    mountWindow.reveal(index)
+    let [item, offset] = [index + lead, -Math.round(paneHeight / 3)]
+    while (offset < 0 && item > 0) { item--; const row = rows[item - lead]; offset += row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 }
+    renderer.scrollToItem?.(list.current.id, item, Math.max(0, offset))
+  }, [rowJump?.generation, threadId, rows])
+  // "↑ 3 new since you left": until the reader reaches the line or takes the jump.
+  const leftOffKey = leftOffTurnId ? `left-off:${leftOffTurnId}` : null
+  const leftOffIndex = leftOffKey ? rows.findIndex(row => row.key === leftOffKey) : -1
+  const [leftOffSeen, setLeftOffSeen] = useState<string | null>(null)
+  const leftOffNear = leftOffIndex >= 0 && leftOffIndex >= mountWindow.range.start && leftOffIndex < mountWindow.range.end
+  useEffect(() => { if (leftOffNear && leftOffKey) setLeftOffSeen(leftOffKey) }, [leftOffNear, leftOffKey])
+  const leftOffNewer = leftOffTurnId ? turns.length - 1 - turns.findIndex(turn => turn.turnId === leftOffTurnId) : 0
+  const showLeftOffPill = !!threadId && !pane.frozen && leftOffIndex >= 0 && leftOffSeen !== leftOffKey && !leftOffNear && leftOffNewer > 0
   const washKey = useFind((session) => (session && session.threadId === threadId ? findWash(session)?.query ?? '' : ''), pane.id)
   const surfaceWash = useMemo(() => (washKey ? { query: washKey } : null), [washKey])
 
@@ -944,6 +1028,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       </div>
       {overflow && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
+      <LeftOffPill visible={showLeftOffPill} newer={leftOffNewer} onClick={() => { if (threadId && leftOffKey) { setLeftOffSeen(leftOffKey); requestRowJump(pane.id, threadId, leftOffKey) } }} />
       {find.open && !pane.frozen && <FindBar />}
       {threadId && !pane.frozen && <QuoteToolbar paneId={pane.id} threadId={threadId} paneWidth={paneWidth} />}
       {threadId && !pane.frozen && <MessageMenu paneId={pane.id} threadId={threadId} />}
@@ -1122,3 +1207,64 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
     </Presence>
   )
 }
+
+/** A turn's newest event seq: what the "Where you left off" mark remembers (`transcript/leftOff.ts`). */
+function turnLastSeq(turn: TurnGroup): number {
+  let last = Math.max(turn.user?.seq ?? -1, turn.answer?.seq ?? -1, turn.end?.seq ?? -1)
+  for (const block of turn.work) if (block.seq > last) last = block.seq
+  return last
+}
+
+type MarkerBlock = NonNullable<TurnGroup['markers']>[number]
+
+/** One marker's row, what it says in the jump list, how important it is, and how many lines it draws. */
+function markerRow(block: MarkerBlock): { node: React.ReactNode; label: string; importance: EventImportance; lines: number } {
+  switch (block.kind) {
+    case 'session_cleared': return { node: <SessionClearedRow block={block} />, label: 'New session', importance: 'important', lines: 1 }
+    case 'forked': return { node: <ForkedRow block={block} />, label: `Forked from “${block.sourceTitle}”`, importance: 'important', lines: 1 }
+    case 'context_changed': {
+      const parts = [permissionChangeText(block), branchChangeText(block)].filter((part): part is string => !!part)
+      return { node: <ContextChangedRow block={block} />, label: parts.join(' · ') || 'Context changed', importance: 'important', lines: Math.max(1, parts.length) }
+    }
+    case 'agent_updated': return { node: <AgentUpdatedRow block={block} />, label: `${providerDisplayName(block.provider)} updated`, importance: 'minor', lines: 1 }
+    case 'settings_changed': return { node: <SettingsChangedRow block={block} />, label: settingsChangeText(block.change, modelLabel, formatEffort), importance: 'important', lines: 1 }
+  }
+}
+
+/** "↑ 3 new since you left": a pill at the top of the transcript that jumps to the "Where you left off" line. */
+const LeftOffPill = memo(function LeftOffPill({ visible, newer, onClick }: { visible: boolean; newer: number; onClick: () => void }) {
+  const t = useTheme()
+  const g = useGlass()
+  const hidden = { opacity: 0, translateY: DISTANCE.micro, scale: 0.95, blur: BLUR.small }
+  const label = `${newer} new since you left`
+  return (
+    <Presence
+      show={visible}
+      enter={{ initial: REDUCED_MOTION ? { opacity: 0 } : hidden, animate: { opacity: 1, translateY: 0, scale: 1, blur: 0 }, transition: { duration: REDUCED_MOTION ? DURATION.quick : DURATION.fast, ease: [...EASE.smoothOut] as [number, number, number, number] }, origin: [0.5, 0] }}
+      exit={{ to: hidden, duration: 0.15 }}
+      style={{ position: 'absolute', left: 0, right: 0, top: 12, alignItems: 'center', pointerEvents: 'none' }}
+    >
+      <div
+        testId="left-off-jump"
+        role="button"
+        tabIndex={visible ? 0 : -1}
+        aria-label={`Jump to where you left off, ${label}`}
+        onClick={visible ? onClick : undefined}
+        onKeyDown={visible ? (e) => { const k = e.key?.toLowerCase(); if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); onClick() } } : undefined}
+        backdrop={frostBackdrop(g, 'pills', 14)}
+        style={{
+          position: 'relative', display: 'flex', alignItems: 'center', gap: 6, height: 28, paddingLeft: 10, paddingRight: 12, borderRadius: 14,
+          borderWidth: 1, borderColor: g.on ? g.pillRim : t.border,
+          backgroundColor: frostFill(g, 'pills', t.v('--color-background-elevated-primary-opaque')),
+          cursor: 'pointer', pointerEvents: visible ? 'auto' : 'none',
+          ...(g.on ? {} : { boxShadow: { offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: -2, color: alpha('#000000', t.variant === 'dark' ? 0.4 : 0.12) } }),
+          hover: { backgroundColor: frostHoverFill(g, 'pills', over(t.v('--color-background-elevated-secondary'), t.surface)) },
+        }}
+      >
+        <GlassEdge radius={14} color={g.frostHighlight} />
+        <Icon source={N.arrowUp} size={13} color={waveColor(t, 'mark')} />
+        <Label color={t.text} size={12} lineHeight={16}>{label}</Label>
+      </div>
+    </Presence>
+  )
+})
