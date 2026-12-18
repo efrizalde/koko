@@ -1603,6 +1603,20 @@ export function ComposerView(input: ComposerViewProps) {
 
   const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current.length || tokenEditor.current?.selection().composing) return
+    // A typed /fork is the local command, never a message to the agent: it
+    // runs (or refuses, draft intact) instead of sending.
+    if (props.thread && text.trim() === '/fork' && !attachments.length && !quotes.length) {
+      const fork = commands.find((command) => command.name === 'fork' && !command.insert)
+      if (fork) {
+        if (!fork.canRun || fork.canRun()) {
+          setText('')
+          textNow.current = ''
+          drafts.drop(props.draftKey)
+          fork.run()
+        }
+        return
+      }
+    }
     if (quotes.some(quote => quote.side && (!fitsDraft(quote) || machineOfThreadId(quote.side.hostId) !== quote.side.machineId))) {
       setError('This side chat belongs to another machine. Remove it before sending.')
       return
