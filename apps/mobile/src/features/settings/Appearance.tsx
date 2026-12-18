@@ -7,6 +7,7 @@ import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
 import { iconSetPreviews } from "../../ui/iconArtwork/previews";
 import {
+  DEFAULT_ICON_PACK,
   DOWNLOADABLE_PACKS,
   ICON_PACK_QUOTA_BYTES,
   PREDOWNLOADED_PACKS,
@@ -44,7 +45,7 @@ const DIFF_PALETTE_LABELS: Record<DiffPalette, string> = {
   colorblind: "Colorblind-friendly",
 };
 
-/** House-glyph preview for one pack; Current and unfetched packs draw the platform house. */
+/** House-glyph preview for one pack; Native and unfetched packs draw the platform house. */
 function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
   const { colors } = useTheme();
   if (!svg) return <Icon name="house" size={24} set="current" color={colors.secondary} />;
@@ -129,7 +130,7 @@ export function AppearanceSettings() {
     try {
       const next = deleteInstalledPack(pack, installedIndex);
       setInstalledIndex(next);
-      if (iconSet === pack.id) setIconSet("anime", next);
+      if (iconSet === pack.id) setIconSet(DEFAULT_ICON_PACK, next);
       showToast(`${pack.name} icons deleted.`);
     } catch (error) {
       showToast(error instanceof Error ? error.message : `Could not delete ${pack.name}.`);
@@ -234,7 +235,7 @@ export function AppearanceSettings() {
         {PREDOWNLOADED_PACKS.map((pack) => (
           <ListRow
             key={pack.id}
-            title={pack.name}
+            title={pack.id === DEFAULT_ICON_PACK ? `${pack.name} (Default)` : pack.name}
             subtitle={`${pack.subtitle}${coverageNote(pack)}`}
             leading={<PackPreview pack={pack} svg={iconSetPreviews[pack.id] ?? null} />}
             checked={pack.id === iconSet}

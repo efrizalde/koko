@@ -88,7 +88,7 @@ async function fetchText(url: string): Promise<string> {
 /**
  * Load an installed pack into memory as the active set. The payload is
  * re-sanitized and its hash checked against the index, so a corrupt
- * file draws Anime instead of broken glyphs. Returns whether it loaded.
+ * file draws Line instead of broken glyphs. Returns whether it loaded.
  */
 export async function loadInstalledPack(
   pack: IconPack,

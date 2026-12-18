@@ -1,5 +1,5 @@
 // Settings › Appearance › Icons: the six predownloaded sets as preview
-// cards (Anime default), installed downloadable packs as rows, and a
+// cards (Line default), installed downloadable packs as rows, and a
 // collapsed "More icon packs" list where every other catalogue style
 // downloads on demand (icons/iconPacks.ts). One action per row state:
 // pick an installed set, download a pack (which applies it), update, or

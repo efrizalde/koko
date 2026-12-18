@@ -206,11 +206,11 @@ test("no glyph serves two distinct titled actions in source", () => {
   }
 });
 
-// Icon sets (Anime default; Anime, Kawaii, Kubai, Current, Line and
+// Icon sets (Line default; Anime, Kawaii, Kubai, Native, Line and
 // Clay predownloaded, the rest downloadable packs). The registry pins
 // one distinct glyph per meaning per bundled set; artwork modules carry
 // exactly the meanings the registry promises, so the runtime fallback
-// (set, then Anime, then Current) can never draw a blank.
+// (set, then Anime, then Native) can never draw a blank.
 import { createHash } from "node:crypto";
 import { iconGlyphs } from "../src/ui/iconGlyphs.ts";
 import { DEFAULT_ICON_SET, ICON_SETS, parseIconSet } from "../src/ui/iconSets.ts";
@@ -228,18 +228,19 @@ const BUNDLED = {
   clay: clayArtwork,
 };
 
-test("Anime is the default set and unknown stored values fall back to it", () => {
-  assert.equal(DEFAULT_ICON_SET, "anime");
+test("Line is the default set and unknown stored values fall back to it", () => {
+  assert.equal(DEFAULT_ICON_SET, "line");
+  assert.equal(ICON_SETS.find((set) => set.id === "current").label, "Native");
   assert.deepEqual(ICON_SETS.map((set) => set.id), [
-    "anime", "kawaii", "kubai", "current", "line", "clay",
+    "line", "anime", "kawaii", "kubai", "current", "clay",
   ]);
-  for (const id of ["anime", "kawaii", "kubai", "current", "line", "clay"]) {
+  for (const id of ["line", "anime", "kawaii", "kubai", "current", "clay"]) {
     assert.equal(parseIconSet(id), id);
   }
-  assert.equal(parseIconSet(undefined), "anime");
-  assert.equal(parseIconSet("sparkly"), "anime");
+  assert.equal(parseIconSet(undefined), "line");
+  assert.equal(parseIconSet("sparkly"), "line");
   // A downloadable pack only reads as itself while it is installed.
-  assert.equal(parseIconSet("glass"), "anime");
+  assert.equal(parseIconSet("glass"), "line");
   assert.equal(
     parseIconSet("glass", { version: 1, packs: { glass: { version: "0.6.0" } } }),
     "glass",
@@ -336,9 +337,9 @@ test("no legacy direct symbol rendering outside the Icon primitive", () => {
     const source = readFileSync(file, "utf8");
     if (/SymbolView|from "expo-symbols"|@expo\/vector-icons/.test(source)) offenders.push(file);
   }
-  // icons.ts and iconWeight*.ts only name the Current glyphs; they draw nothing.
+  // icons.ts and iconWeight*.ts only name the Native glyphs; they draw nothing.
   assert.deepEqual(
-    offenders.map((file) => file.slice(mobileRoot.length + 1)).sort(),
+    offenders.map((file) => file.slice(mobileRoot.length + 1).replaceAll("\\", "/")).sort(),
     ["src/ui/iconWeight.android.ts", "src/ui/iconWeight.ts", "src/ui/iconWeight.web.ts", "src/ui/icons.ts"],
   );
 });

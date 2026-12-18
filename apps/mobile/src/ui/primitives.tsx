@@ -107,15 +107,15 @@ import { SvgXml } from "react-native-svg";
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
 /**
  * One meaning, drawn by the chosen icon set (Settings › Appearance,
- * Anime by default). Colour sets are multicolour artwork: the caller's
+ * Line by default). Colour sets are multicolour artwork: the caller's
  * tint no longer recolours the glyph, it only quiets it (muted and
  * secondary tints dim, so selected and primary glyphs still lead) and
  * status meaning rides on the glyph's contour, never colour alone.
  * Outline sets (Line, Hugeicons, and friends) follow the tint instead,
- * like Current. A
+ * like Native. A
  * contrast-critical tint (inverse or white on a filled disc, swipe
  * action, or camera chrome) and `monochrome` identity marks (space
- * logos) keep the Current platform glyph in that tint, in every set.
+ * logos) keep the Native platform glyph in that tint, in every set.
  * `set` overrides the chosen set for the Appearance picker previews.
  */
 export function Icon({
