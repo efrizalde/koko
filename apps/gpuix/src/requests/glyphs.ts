@@ -1,7 +1,6 @@
 // Glyphs of the summoned request cards (sign-in, password prompt, macOS permission, deadline), at the kit stroke.
 import {
   Camera01Icon,
-  CheckmarkCircle02Icon,
   Clock01Icon,
   ComputerIcon,
   ComputerVideoIcon,
@@ -14,8 +13,9 @@ import {
   Notification01Icon,
   PauseIcon,
   Shield01Icon,
-  SquareLock01Icon,
   Wifi01Icon,
+  BadgeCheckIcon,
+  LockKeyholeIcon,
 } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
@@ -24,12 +24,12 @@ import { T } from '../transcript/glyphs.ts'
 const TRIANGLE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="M12 3 22.5 21h-21z"/></svg>'
 
 export const RG = {
-  lock: glyph(SquareLock01Icon),
+  lock: glyph(LockKeyholeIcon),
   key: glyph(Key01Icon),
   shield: glyph(Shield01Icon),
   clock: glyph(Clock01Icon),
   pause: glyph(PauseIcon),
-  checkCircle: glyph(CheckmarkCircle02Icon),
+  checkCircle: glyph(BadgeCheckIcon),
   cross: T.close,
 } as const
 

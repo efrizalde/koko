@@ -417,7 +417,7 @@ export function Sidebar() {
           onClick={() => newThread()}
           testId="new-chat"
         />
-        <PrimaryAction icon={N.clock} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
+        <PrimaryAction icon={N.resume} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>

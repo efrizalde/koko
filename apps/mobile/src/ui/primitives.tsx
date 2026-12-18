@@ -97,7 +97,8 @@ export function T({
   );
 }
 export type { IconName } from "./icons";
-import { androidIcons, type IconName } from "./icons";
+import { androidIcons, iosIcons, type IconName } from "./icons";
+import { iconWeight } from "./iconWeight";
 import { iconPressTransform } from "./iconMotion";
 /** Bar and button icons: 22 pt on iOS (SF `.body`), 24 dp on Android. Rows use 20. */
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
@@ -117,10 +118,10 @@ export function Icon({
   const symbolSize = Platform.OS === "android" ? size / fontScale : size;
   return (
     <SymbolView
-      name={{ ios: name, android: androidIcons[name], web: androidIcons[name] }}
+      name={{ ios: iosIcons[name], android: androidIcons[name], web: androidIcons[name] }}
       size={symbolSize}
       tintColor={color ?? colors.ink}
-      weight="regular"
+      weight={iconWeight}
       style={{ width: size, height: size }}
     />
   );

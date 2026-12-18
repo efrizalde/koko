@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { androidIcons } from "../src/ui/icons.ts";
+import { androidIcons, iosIcons } from "../src/ui/icons.ts";
 import { iconPressTransform } from "../src/ui/iconMotion.ts";
 
 test("the raised hand is gone from the mobile icon set", () => {
@@ -25,6 +25,63 @@ test("every icon name maps to a unique Android glyph", () => {
 test("state pairs read as two shapes, not one shape in two colours", () => {
   for (const [off, on] of [["pin", "pin.fill"], ["star", "star.fill"], ["checkmark.circle", "checkmark.circle.fill"], ["sparkle", "sparkles"], ["doc", "doc.text"], ["atom", "flask"]]) {
     assert.notEqual(androidIcons[off], androidIcons[on], `${off} / ${on}`);
+  }
+});
+
+test("every icon name maps to a unique iOS glyph", () => {
+  assert.deepEqual(Object.keys(iosIcons).sort(), Object.keys(androidIcons).sort());
+  const seen = new Map();
+  for (const [name, glyph] of Object.entries(iosIcons)) {
+    assert.equal(seen.has(glyph), false, `${name} and ${seen.get(glyph)} both draw ${glyph} on iOS`);
+    seen.set(glyph, name);
+  }
+});
+
+test("filled silhouettes: lookalike families get radically distinct shapes", () => {
+  // The family swaps that keep checks, circles, docs, folders, clocks,
+  // pencils, and chevrons vs arrows from reading as one outline with a
+  // badge swapped. Pinning the glyphs keeps a future tidy-up from quietly
+  // collapsing a family back into near-identical shapes.
+  const expected = {
+    "checkmark.circle": "checkmark.circle.fill",
+    "checkmark.circle.fill": "checkmark.diamond.fill",
+    "checkmark.seal": "checkmark.seal.fill",
+    "checkmark.square": "checkmark.rectangle.stack.fill",
+    "exclamationmark.circle": "exclamationmark.octagon.fill",
+    "exclamationmark.triangle": "exclamationmark.triangle.fill",
+    "info.circle": "info.square.fill",
+    "xmark.circle.fill": "nosign",
+    "chevron.down.circle": "chevron.down.square.fill",
+    "chevron.up.circle": "chevron.up.square.fill",
+    "arrow.left": "arrowshape.left.fill",
+    "doc": "doc.fill",
+    "doc.text": "note.text",
+    "doc.plaintext": "doc.plaintext.fill",
+    "doc.badge.plus": "doc.fill.badge.plus",
+    "folder.badge.plus": "folder.fill.badge.plus",
+    "folder.badge.gearshape": "folder.fill.badge.gearshape",
+    "folder.circle": "folder.circle.fill",
+    "clock": "clock.fill",
+    "clock.badge.xmark": "clock.badge.xmark.fill",
+    "clock.badge.checkmark": "timer.circle.fill",
+    "pencil.line": "textformat.abc.dottedunderline",
+    "pencil.tip": "pencil.tip.crop.circle.fill",
+    "bell.fill": "alarm.fill",
+    "camera.fill": "camera.aperture",
+    "cpu.fill": "memorychip.fill",
+    "shield.fill": "shield.lefthalf.filled",
+    "sidebar.left": "rectangle.lefthalf.inset.filled",
+    "sidebar.leading": "rectangle.lefthalf.inset.filled.arrow.left",
+    "sidebar.right": "rectangle.righthalf.inset.filled",
+    "sidebar.trailing": "rectangle.righthalf.inset.filled.arrow.right",
+  };
+  for (const [name, glyph] of Object.entries(expected)) {
+    assert.equal(iosIcons[name], glyph, name);
+  }
+  // Hollow glyphs stay hollow only where emptiness is the meaning; each is
+  // paired with a solid on-state above or in the state-pair test.
+  for (const name of ["archivebox", "circle", "folder", "pin", "square", "star"]) {
+    assert.equal(iosIcons[name], name, `${name} stays hollow`);
   }
 });
 

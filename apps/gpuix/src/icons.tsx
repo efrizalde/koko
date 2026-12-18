@@ -1,7 +1,9 @@
-// The desktop renders its glyphs from the Hugeicons free set at a 2.25 stroke
-// (`apps/desktop/src/lib/kit/icons.tsx`). GPUIX paints a monochrome `<svg>` from
-// raw source and tints it with `style.color`, so each glyph is serialized once
-// with a black stroke and the same widths.
+// The desktop renders its glyphs from the Hugeicons free set as duotone
+// silhouettes: a bold stroke over a soft fill of every closed shape, so each
+// action reads as its own solid mass at 12-18px instead of one more thin
+// outline in the same family (the 0.3.0 sidebar read as identical icons).
+// GPUIX paints a monochrome `<svg>` from raw source and tints it with
+// `style.color`, so each glyph is serialized once in black.
 import {
   Alert02Icon,
   Analytics01Icon,
@@ -32,20 +34,19 @@ import {
   ShieldIcon,
   SidebarLeftIcon,
   SidebarRightIcon,
-  AppWindowMacIcon,
-  Task01Icon,
   Tick02Icon,
   GitPullRequestIcon,
-  Robot01Icon,
   CheckListIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   SidebarLeft01Icon,
   CommandLineIcon,
   File01Icon,
-  Edit02Icon,
   Globe02Icon,
   UserGroupIcon,
+  Edit03Icon,
+  MonitorIcon,
+  AiBrain01Icon,
 } from '@hugeicons/core-free-icons'
 import type { StyleDesc } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
@@ -59,28 +60,42 @@ function kebab(name: string) {
   return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)
 }
 
-function toSvg(icon: IconData, strokeWidth: number): string {
-  const body = icon
+function toSvg(icon: IconData, strokeWidth: number, duotone = false): string {
+  const unders: string[] = []
+  const mains = icon
     .map(([tag, attrs]) => {
       const out: string[] = []
+      let solid = false
       for (const [k, v] of Object.entries(attrs)) {
         if (k === 'key') continue
         if (k === 'stroke' || k === 'strokeWidth') continue
-        if (k === 'fill' && v !== 'none') {
-          out.push(`fill="#000"`)
+        if (k === 'fill') {
+          solid = v !== 'none'
           continue
         }
         out.push(`${kebab(k)}="${String(v)}"`)
       }
-      out.push(`stroke="#000"`, `stroke-width="${strokeWidth}"`)
-      return `<${tag} ${out.join(' ')}/>`
+      const shape = out.join(' ')
+      const closed = tag !== 'path' || /z\s*$/i.test(String(attrs.d ?? ''))
+      // The soft fill sits under the stroke, so interior detail (clock
+      // hands, gear hub, folder tab) stays drawn on top of the silhouette.
+      // All fills first, then every stroke: an outer shape listed after its
+      // interior mark must not paint over it.
+      if (duotone && closed && !solid) unders.push(`<${tag} ${shape} fill="#000" opacity="0.34" stroke="none"/>`)
+      return `<${tag} ${shape} fill="${solid ? '#000' : 'none'}" stroke="#000" stroke-width="${strokeWidth}"/>`
     })
     .join('')
+  const body = unders.join('') + mains
   return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">${body}</svg>`
 }
 
-/** Serialize a Hugeicons glyph at the kit stroke (2.25; folders 2, send 2). */
-export const glyph = (icon: unknown, stroke = STROKE) => toSvg(icon as IconData, stroke)
+/**
+ * Serialize a Hugeicons glyph as a duotone silhouette. The requested stroke
+ * is the old outline weight; the rendered stroke runs bolder so shapes stay
+ * apart at sidebar sizes.
+ */
+export const glyph = (icon: unknown, stroke = STROKE) =>
+  toSvg(icon as IconData, Math.min(2.8, Math.round(stroke * 1.18 * 100) / 100), true)
 
 /** Solid variant, like `hugeGlyphFilled`: paths filled, no stroke override. */
 export function filled(icon: unknown): string {
@@ -90,7 +105,7 @@ export function filled(icon: unknown): string {
 export const ICONS = {
   home: glyph(Home01Icon),
   note: glyph(Note01Icon),
-  tasks: glyph(Task01Icon),
+  tasks: glyph(CheckListIcon),
   pullRequest: glyph(GitPullRequestIcon),
   usage: glyph(Analytics01Icon),
   settings: glyph(Settings01Icon),
@@ -113,16 +128,16 @@ export const ICONS = {
   ellipsis: glyph(MoreHorizontalIcon),
   panelLeft: glyph(SidebarLeftIcon),
   panelRight: glyph(SidebarRightIcon),
-  window: glyph(AppWindowMacIcon),
+  window: glyph(MonitorIcon),
   pin: glyph(PinIcon),
   copy: glyph(Copy01Icon),
   hammer: glyph(HammerIcon),
-  bot: glyph(Robot01Icon),
+  bot: glyph(AiBrain01Icon),
   checklist: glyph(CheckListIcon),
   layoutSidebar: glyph(SidebarLeft01Icon),
   console: glyph(CommandLineIcon),
   file: glyph(File01Icon),
-  edit: glyph(Edit02Icon),
+  edit: glyph(Edit03Icon),
   globe: glyph(Globe02Icon),
   users: glyph(UserGroupIcon),
   alert: glyph(Alert02Icon),

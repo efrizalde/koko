@@ -4,7 +4,6 @@
 import {
   Activity01Icon,
   AlarmClockIcon,
-  Analytics01Icon,
   AppWindowMacIcon,
   Archive02Icon,
   BotIcon,
@@ -19,17 +18,11 @@ import {
   NotificationBubbleIcon,
   TickDouble01Icon,
   ArrowDataTransferHorizontalIcon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
   ArrowTurnBackwardIcon,
-  ArrowUp01Icon,
   Cancel01Icon,
-  Delete02Icon,
   Download04Icon,
   ImageUploadIcon,
   CheckListIcon,
-  TimeScheduleIcon,
   CheckmarkCircle02Icon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -44,12 +37,10 @@ import {
   RepositoryIcon,
   Alert02Icon,
   File02Icon,
-  ViewIcon,
   LinkSquare02Icon,
   FolderOpenIcon,
   GitBranchIcon,
   GitBranchPlusIcon,
-  GitForkIcon,
   GitPullRequestIcon,
   Globe02Icon,
   Home01Icon,
@@ -58,9 +49,7 @@ import {
   Loading03Icon,
   Moon02Icon,
   MoreHorizontalIcon,
-  Note01Icon,
   Notification03Icon,
-  PencilEdit02Icon,
   PinIcon,
   PlusSignIcon,
   RefreshIcon,
@@ -80,18 +69,36 @@ import {
   SearchMinusIcon,
   SearchFocusIcon,
   Tag01Icon,
+  HourglassIcon,
+  OctagonXIcon,
+  Radar02Icon,
+  CalendarRangeIcon,
+  MessageAdd01Icon,
+  ChartColumnIncreasingIcon,
+  ArrowDown02Icon,
+  ArrowRight02Icon,
+  TrashIcon,
+  EyeIcon,
+  ArrowLeft02Icon,
+  InboxUnreadIcon,
+  ArrowUp02Icon,
+  Tree01Icon,
+  FeatherIcon,
+  Layers01Icon,
+  RewindIcon,
+  CheckCheckIcon,
 } from '@hugeicons/core-free-icons'
 import { filled, glyph } from '../icons.tsx'
 
 export const N = {
   home: glyph(Home01Icon),
-  note: glyph(Note01Icon),
+  note: glyph(FeatherIcon),
   /** `ListChecksIcon` = CheckList. */
   tasks: glyph(CheckListIcon),
-  schedules: glyph(TimeScheduleIcon),
+  schedules: glyph(CalendarRangeIcon),
   pullRequest: glyph(GitPullRequestIcon),
   /** `AnalyticsIcon`. */
-  usage: glyph(Analytics01Icon),
+  usage: glyph(ChartColumnIncreasingIcon),
   settings: glyph(Settings01Icon),
   search: glyph(Search01Icon),
   bell: glyph(Notification03Icon),
@@ -99,7 +106,7 @@ export const N = {
   server: glyph(ServerStack01Icon),
   globe: glyph(Globe02Icon),
   /** `NewThreadIcon` = PencilEdit02. */
-  newThread: glyph(PencilEdit02Icon),
+  newThread: glyph(MessageAdd01Icon),
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph(Edit03Icon),
   clock: glyph(Clock01Icon),
@@ -109,6 +116,12 @@ export const N = {
   folderAdd: glyph(FolderAddIcon, 2),
   /** Group projects (several repositories under one folder): stacked folders. */
   folders: glyph(FoldersIcon, 2),
+  /** Group project mark: stacked layers, not another folder. */
+  groupMark: glyph(Layers01Icon),
+  /** Resume session: rewind, not another clock circle. */
+  resume: glyph(RewindIcon),
+  /** Mark all read: bare double tick, no circle. */
+  markAllRead: glyph(CheckCheckIcon),
   /** One git repository of a group. */
   repo: glyph(RepositoryIcon),
   /** A missing member, an outside change. */
@@ -116,27 +129,27 @@ export const N = {
   /** An instructions file (AGENTS.md, CLAUDE.md). */
   file: glyph(File02Icon),
   /** Preview. */
-  eye: glyph(ViewIcon),
+  eye: glyph(EyeIcon),
   /** Opens elsewhere (GitHub, Finder). */
   external: glyph(LinkSquare02Icon),
   chevronRight: glyph(ChevronRightIcon),
   chevronDown: glyph(ChevronDownIcon),
-  arrowLeft: glyph(ArrowLeft01Icon),
-  arrowRight: glyph(ArrowRight01Icon),
-  arrowUp: glyph(ArrowUp01Icon),
-  arrowDown: glyph(ArrowDown01Icon),
+  arrowLeft: glyph(ArrowLeft02Icon),
+  arrowRight: glyph(ArrowRight02Icon),
+  arrowUp: glyph(ArrowUp02Icon),
+  arrowDown: glyph(ArrowDown02Icon),
   /** `ArchiveIcon` = Archive02. */
   archive: glyph(Archive02Icon),
   /** Export a thread as a ZIP. */
   download: glyph(Download04Icon),
   /** `Trash2Icon` = Delete02 (Delete space). */
-  trash: glyph(Delete02Icon),
+  trash: glyph(TrashIcon),
   /** The space editor's image well. */
   imageUpload: glyph(ImageUploadIcon),
   pin: glyph(PinIcon),
   pinFilled: filled(PinIcon),
   /** `WorktreeIcon` = GitFork. */
-  worktree: glyph(GitForkIcon),
+  worktree: glyph(Tree01Icon),
   branch: glyph(GitBranchIcon),
   /** `UsersIcon` = UserGroup (Create coordinator). */
   users: glyph(UserGroupIcon),
@@ -200,6 +213,11 @@ export const N = {
   snoozeCustom: glyph(CalendarClockIcon),
   /** Fork a thread: a branch sprouting, not the worktree fork. */
   forkThread: glyph(GitBranchPlusIcon),
+  /** Thread status shapes: each state owns a silhouette, never a coloured dot. */
+  statusPending: glyph(HourglassIcon),
+  statusFailed: glyph(OctagonXIcon),
+  statusMonitoring: glyph(Radar02Icon),
+  statusUnread: glyph(InboxUnreadIcon),
   zoomIn: glyph(SearchAddIcon),
   zoomOut: glyph(SearchMinusIcon),
   actualSize: glyph(SearchFocusIcon),
