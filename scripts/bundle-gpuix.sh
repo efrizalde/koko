@@ -13,9 +13,12 @@
 #                               when cross-building
 #   CARGO_TARGET_DIR            honoured if set
 #   TAURI_SIGNING_PRIVATE_KEY   required unless SKIP_SIGN=1 (the updater key)
-#   MACOS_SIGNING_P12_BASE64,   the "Koko Code Signing" identity (scripts/macos-signing.sh), which keeps the app's
-#   MACOS_SIGNING_P12_PASSWORD  designated requirement the same across versions; without them the app is signed ad hoc
-#                               and every update looks like a new app to the Keychain
+#   MACOS_DEVELOPER_ID_P12_BASE64,   an Apple "Developer ID Application" identity (scripts/macos-signing.sh), preferred:
+#   MACOS_DEVELOPER_ID_P12_PASSWORD  the app and the .dmg are signed with the hardened runtime, then notarized and
+#                                    stapled (scripts/macos-notarize.sh, which needs the MACOS_NOTARY_API_* key)
+#   MACOS_SIGNING_P12_BASE64,   otherwise the self-signed "Koko Code Signing" identity, which keeps the app's
+#   MACOS_SIGNING_P12_PASSWORD  designated requirement the same across versions but is not notarized; without any
+#                               identity the app is signed ad hoc and every update looks like a new app to the Keychain
 #
 # Requires: the patched native addon for that target (apps/gpuix/native/update.sh
 # with the same KOKO_GPUIX_TARGET), release builds of koko and kokod for
@@ -47,7 +50,7 @@ VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/'
 TARBALL="$DIST/koko-gpuix_${VERSION}_${ARCH}.app.tar.gz"
 DMG="$DIST/koko-gpuix_${VERSION}_${ARCH}.dmg"
 
-if [[ -z "${KOKO_CODESIGN_IDENTITY:-}" && -n "${MACOS_SIGNING_P12_BASE64:-}" ]]; then
+if [[ -z "${KOKO_CODESIGN_IDENTITY:-}" && ( -n "${MACOS_DEVELOPER_ID_P12_BASE64:-}" || -n "${MACOS_SIGNING_P12_BASE64:-}" ) ]]; then
   trap 'bash "$ROOT/scripts/macos-signing.sh" cleanup' EXIT
   SIGNING="$(bash "$ROOT/scripts/macos-signing.sh" setup)"
   eval "$SIGNING"
@@ -58,6 +61,15 @@ echo "==> packaging Koko $VERSION for $TARGET"
 rm -rf apps/gpuix/dist
 (cd apps/gpuix && KOKO_BIN_DIR="$BIN_DIR" bun scripts/package-app.ts --arch "$BUN_ARCH")
 APP="$ROOT/apps/gpuix/dist/Koko.app"
+NOTARIZE=0
+if [[ -n "${KOKO_CODESIGN_IDENTITY:-}" && "${KOKO_CODESIGN_KIND:-}" == "developer-id" ]]; then NOTARIZE=1; fi
+if [[ "$NOTARIZE" == "1" ]]; then
+  # Staple before archiving, so the updater tarball and the .dmg both carry the ticket.
+  bash "$ROOT/scripts/macos-notarize.sh" "$APP"
+elif [[ -n "${KOKO_CODESIGN_IDENTITY:-}" ]]; then
+  echo "==> release limitation: signed with the self-signed identity, not notarized; Gatekeeper warns on first open"
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then echo "::warning::macOS build signed with the self-signed identity and not notarized (#17)"; fi
+fi
 
 echo "==> $TARBALL"
 mkdir -p "$DIST"
@@ -71,9 +83,14 @@ ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "Koko $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG"
 rm -rf "$DMG_STAGE"
 if [[ -n "${KOKO_CODESIGN_IDENTITY:-}" ]]; then
-  CODESIGN_ARGS=(--force --timestamp=none --sign "$KOKO_CODESIGN_IDENTITY")
+  if [[ "$NOTARIZE" == "1" ]]; then
+    CODESIGN_ARGS=(--force --timestamp --sign "$KOKO_CODESIGN_IDENTITY")
+  else
+    CODESIGN_ARGS=(--force --timestamp=none --sign "$KOKO_CODESIGN_IDENTITY")
+  fi
   [[ -n "${KOKO_CODESIGN_KEYCHAIN:-}" ]] && CODESIGN_ARGS+=(--keychain "$KOKO_CODESIGN_KEYCHAIN")
   codesign "${CODESIGN_ARGS[@]}" "$DMG"
+  if [[ "$NOTARIZE" == "1" ]]; then bash "$ROOT/scripts/macos-notarize.sh" "$DMG"; fi
 fi
 
 if [[ "${SKIP_SIGN:-0}" == "1" ]]; then

@@ -33,7 +33,18 @@ if (!existsSync(addon)) throw Error(`Build the patched native addon for ${arch} 
 const identity = process.env.KOKO_CODESIGN_IDENTITY
 const signingKeychain = process.env.KOKO_CODESIGN_KEYCHAIN
 if (!identity) console.log('Signing ad hoc: KOKO_CODESIGN_IDENTITY is not set. Each build then has its own designated requirement, so macOS treats it as a new app for Keychain and privacy permissions.')
-const sign = (file: string) => execFileSync('codesign', ['--force', '--timestamp=none', '--sign', identity ?? '-', ...(identity && signingKeychain ? ['--keychain', signingKeychain] : []), file], { stdio: 'inherit' })
+// A Developer ID (#17, scripts/macos-signing.sh) signs with the hardened runtime and a secure timestamp, as
+// notarization requires; the main executable also gets packaging/entitlements.plist. Other identities keep the
+// timestamp-free signature they always had.
+const developerId = !!identity && process.env.KOKO_CODESIGN_KIND === 'developer-id'
+const entitlements = path.join(root, 'packaging/entitlements.plist')
+const sign = (file: string, options: { entitlements?: boolean } = {}) => execFileSync('codesign', [
+  '--force',
+  ...(developerId ? ['--timestamp', '--options', 'runtime', ...(options.entitlements ? ['--entitlements', entitlements] : [])] : ['--timestamp=none']),
+  '--sign', identity ?? '-',
+  ...(identity && signingKeychain ? ['--keychain', signingKeychain] : []),
+  file,
+], { stdio: 'inherit' })
 const archsOf = (file: string) => execFileSync('lipo', ['-archs', file], { encoding: 'utf8' }).trim().split(/\s+/)
 execFileSync('bun', [path.join(root, 'native/build-webview.ts')], { stdio: 'inherit' })
 // Local packaging takes the debug daemon and CLI; releases point KOKO_BIN_DIR at dist's release binaries.
@@ -91,7 +102,7 @@ if (!result.success) throw new AggregateError(result.logs, 'App compilation fail
 execFileSync('clang', ['-dynamiclib',...COMPANION_CFLAGS,'-framework','Cocoa','-framework','UserNotifications',path.join(root,'packaging/notifications.m'),'-o',path.join(resources,'notifications.dylib')], {stdio:'inherit'})
 for (const file of [path.basename(addon), 'notifications.dylib', 'koko-webview.dylib']) sign(path.join(resources, file))
 for (const { dest } of binaries) sign(dest)
-sign(app)
+sign(app, { entitlements: true })
 execFileSync('codesign',['--verify','--deep','--strict',app],{stdio:'inherit'})
 if (!archsOf(path.join(macos, 'Koko')).includes(machArch)) throw Error(`The compiled app is not ${machArch}`)
 console.log(app)
