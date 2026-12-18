@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useNav } from '../nav/store.ts'
-import { Delete02Icon, Eraser01Icon } from '@hugeicons/core-free-icons'
 import { Icon, glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { over } from '../theme.ts'
@@ -16,8 +15,8 @@ import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
-const TRASH = glyph(Delete02Icon)
-const CLEAR = glyph(Eraser01Icon)
+const TRASH = glyph('delete-02')
+const CLEAR = glyph('eraser-01')
 
 export function SelectionBar({ ids, show, hints }: { ids: string[]; show: boolean; hints: boolean }) {
   const t = useTheme()

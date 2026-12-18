@@ -3,10 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import { relativeTime } from '@/lib/format'
 import { Icon } from '../icons.tsx'
-import { CheckListIcon, Link01Icon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const ADD_CRITERION = glyph(CheckListIcon), LINK_NOTE = glyph(Link01Icon)
+const ADD_CRITERION = glyph('check-list'), LINK_NOTE = glyph('link-01')
 import { useSidebarWidth } from '../shell/layout.ts'
 import { notesTokens } from '../notes/kit.tsx'
 import { setDetailSequence } from './Header.tsx'

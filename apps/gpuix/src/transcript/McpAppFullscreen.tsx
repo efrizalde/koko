@@ -6,7 +6,6 @@
 // `onBlur`). Focus going to the page itself, or out of the window, keeps it full screen.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import { ArrowShrink02Icon } from '@hugeicons/core-free-icons'
 import { PopupLayer } from '../composer/Menu.tsx'
 import { glyph } from '../icons.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -19,7 +18,7 @@ import { markUserInput } from '../platform/userInput.ts'
 import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
 import { Label, useTheme } from '../ui.tsx'
 
-const EXIT = glyph(ArrowShrink02Icon)
+const EXIT = glyph('arrow-shrink-02')
 /** T3's header: `h-10 px-3 border-b`. */
 const HEADER = 40
 

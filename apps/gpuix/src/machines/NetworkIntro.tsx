@@ -7,7 +7,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useWindowSize } from '@gpuix/react'
-import { ArrowRight02Icon, ArrowUp01Icon, ArrowUpRight01Icon, ComputerTerminal01Icon, GitForkIcon } from '@hugeicons/core-free-icons'
 import type { MachineGlyph } from '../../../../packages/koko-client/src/machineMerge.ts'
 import { machineGlyph } from '../../../../packages/koko-client/src/machineMerge.ts'
 import type { NetworkStatus } from '../../../../packages/koko-client/src/types.ts'
@@ -29,7 +28,7 @@ import { StatusDot } from '../sidebar/MachineFilter.tsx'
 import { closeIntro, intro, introAction, introChoice, openIntro, recordIntroChoice, tailscaleGuide, tailscaleNote, useIntro, type IntroStep } from './intro.ts'
 import { setNetworkEnabled, useNetwork, useTailscaleSetup } from './network.ts'
 
-const ICON = { arrowUp: glyph(ArrowUp01Icon), arrowRight: glyph(ArrowRight02Icon), arrowUpRight: glyph(ArrowUpRight01Icon), terminal: glyph(ComputerTerminal01Icon), fork: glyph(GitForkIcon) }
+const ICON = { arrowUp: glyph('arrow-up-01'), arrowRight: glyph('arrow-right-02'), arrowUpRight: glyph('arrow-up-right-01'), terminal: glyph('computer-terminal-01'), fork: glyph('git-fork') }
 export const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
 
 /** The branded artwork the update details use (`platform/UpdateSurface.tsx`). */

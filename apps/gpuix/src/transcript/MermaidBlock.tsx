@@ -8,7 +8,6 @@
 import { readFileSync } from 'node:fs'
 import { memo, useEffect, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { ArrowShrink02Icon, FullScreenIcon, Image01Icon, MinusSignIcon, PlusSignIcon, SourceCodeIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { ZoomPane, useZoomController } from '../motion/ZoomSurface.tsx'
@@ -35,9 +34,9 @@ import { A } from '../motion/actionGlyphs.ts'
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
-const FULL_SCREEN = glyph(FullScreenIcon), EXIT_FULL = glyph(ArrowShrink02Icon)
-const PLUS = glyph(PlusSignIcon), MINUS = glyph(MinusSignIcon)
-const SOURCE = glyph(SourceCodeIcon), IMAGE = glyph(Image01Icon)
+const FULL_SCREEN = glyph('full-screen'), EXIT_FULL = glyph('arrow-shrink-02')
+const PLUS = glyph('plus-sign'), MINUS = glyph('minus-sign')
+const SOURCE = glyph('source-code'), IMAGE = glyph('image-01')
 
 /** Copy the diagram as a PNG in the theme it was rendered in: its SVG already carries that theme's
  * colours, and the raster's background is the same canvas colour the worker painted behind it. */

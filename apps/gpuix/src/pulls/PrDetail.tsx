@@ -1,8 +1,7 @@
 import { Icon, glyph } from '../icons.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
 import { N } from '../nav/glyphs.ts'
-import { Link01Icon, LinkSquare02Icon, MessageSquareQuoteIcon, Robot01Icon } from '@hugeicons/core-free-icons'
-const REVIEW_ICON = glyph(MessageSquareQuoteIcon)
+const REVIEW_ICON = glyph('message-square-quote')
 import { useEffect, useMemo, useState } from 'react'
 import { clearReviewDraft, reuseReviewDraftText, reviewDraftIsStale } from '@/state/prReviewModel'
 import { agoPhrase } from '@/views/pullRequests/prFormat'

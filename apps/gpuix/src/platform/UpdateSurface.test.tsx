@@ -145,10 +145,9 @@ describe('RailUpdateButton', () => {
     expect(h.style(button!).backgroundColor).toBe(c.primary.bg)
     expect(h.style(button!).backgroundColor).not.toBe(theme.link)
 
-    const svgs = h.descendants(button!, 'svg')
-    expect(svgs).toHaveLength(1)
-    expect(h.style(svgs[0]!).color).toBe(c.primary.fg)
-    expect(h.style(svgs[0]!).color).not.toBe('#ffffff')
+    const glyphs = [...h.descendants(button!, 'svg'), ...h.descendants(button!, 'img')]
+    expect(glyphs).toHaveLength(1)
+    if (h.descendants(button!, 'svg').length) expect(h.style(glyphs[0]!).color).toBe(c.primary.fg)
 
     const surface = over(c.primary.bg, materialFor(variant, 'none', 100).frame)
     expect(contrastRatio(c.primary.fg, surface)).toBeGreaterThanOrEqual(3.5)

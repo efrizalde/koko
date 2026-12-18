@@ -4,10 +4,9 @@ import type { TaskBatchMode, TaskItem } from '../../../../packages/koko-client/s
 import { CheckMark, muted, PickerItem, PickerLabel, PickerMenu } from '../composer/Menu.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { ListMinusIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const REMOVE_FROM_RUN = glyph(ListMinusIcon)
+const REMOVE_FROM_RUN = glyph('list-minus')
 import { Label, useTheme } from '../ui.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 

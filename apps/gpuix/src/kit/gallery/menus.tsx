@@ -1,6 +1,5 @@
 // GPUIX twin of `visual/kit/sections/menus.tsx`. Also shows what was picked and whether the menu is open (below
 // the compared area) so `scripts/kit9-menus-check.ts` can assert behaviour.
-import { Copy01Icon } from '@hugeicons/core-free-icons'
 import { useState, type ComponentType } from 'react'
 import { glyph } from '../../icons.tsx'
 import { N } from '../../nav/glyphs.ts'
@@ -34,7 +33,7 @@ function MenuDemo() {
         >
           <MenuLabel>Account</MenuLabel>
           <MenuItem id="rename" icon={N.pencil} label="Rename" shortcut="⌘R" onSelect={pick('rename')} />
-          <MenuItem id="copy" icon={glyph(Copy01Icon)} label="Copy link" onSelect={pick('copy')} />
+          <MenuItem id="copy" icon={glyph('copy-01')} label="Copy link" onSelect={pick('copy')} />
           <MenuSeparator />
           <MenuLabel>Appearance</MenuLabel>
           {(['light', 'dark', 'system'] as const).map((value) => (

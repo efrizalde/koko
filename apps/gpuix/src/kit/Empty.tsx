@@ -9,6 +9,7 @@ import type { StyleDesc } from '@gpuix/react'
 import { Children, type ReactNode } from 'react'
 import { Rise } from '../motion/kit.tsx'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { Icon } from '../icons.tsx'
 
 export function Empty({ children, testId, style }: { children: ReactNode; testId?: string; style?: StyleDesc }) {
   return <div testId={testId} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 24, flexGrow: 1, minWidth: 0, padding: 48, ...style }}>{children}</div>
@@ -59,7 +60,7 @@ export function EmptyMedia({ variant = 'default', icon, tint, children }: { vari
       <div style={{ position: 'absolute', left: 0, top: 0, width: CARD, height: CARD, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 8, borderWidth: 1, borderColor: tint?.edge ?? border, backgroundColor: tint?.fill ?? card, boxShadow: { offsetX: 0, offsetY: 1, blurRadius: 3 / 2, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.05)' } }}>
         {/* `before:shadow-[0_-1px_white/6%]` (dark) / `[0_1px_black/4%]` (light): a 1px edge line just outside the padding box. */}
         <div style={{ position: 'absolute', left: 0, right: 0, height: 8, borderRadius: 7, pointerEvents: 'none', ...(dark ? { top: -1, borderTopWidth: 1, borderColor: 'rgba(255, 255, 255, 0.06)' } : { bottom: -1, borderBottomWidth: 1, borderColor: 'rgba(0, 0, 0, 0.04)' }) }} />
-        {icon ? <svg source={icon} style={{ width: 18, height: 18, color: tint?.icon ?? t.text, pointerEvents: 'none' }} /> : children}
+        {icon ? <Icon source={icon} size={18} color={tint?.icon ?? t.text} style={{ pointerEvents: 'none' }} /> : children}
       </div>
     </div>
   )

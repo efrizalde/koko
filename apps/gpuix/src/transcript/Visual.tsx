@@ -13,7 +13,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { readFile } from 'node:fs/promises'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { ChartHistogramIcon, FullScreenIcon, RefreshIcon, SquareArrowExpand01Icon } from '@hugeicons/core-free-icons'
 import type { HtmlVisual, JsonValue, VisualAnswerRecord } from '../../../../packages/koko-client/src/types.ts'
 import { clampVisualHeight, visualFrameHeight, VISUAL_COLUMN_WIDTH, type VisualTheme } from '../../../../packages/koko-client/src/visuals.ts'
 import { usePaneAccess, callThread } from '../state.ts'
@@ -59,11 +58,11 @@ import { A } from '../motion/actionGlyphs.ts'
 const LIVE = visualMode(webHost.available) === 'live'
 /** Linux paints the page inside GPUI's scene (`<websurface>`): the composer's glass already covers it, so no cut-out. */
 const SCENE_PAGES = webHost.surfaceLibrary !== null
-const CHART = glyph(ChartHistogramIcon)
-const RELOAD = glyph(RefreshIcon)
-const FULL_SCREEN = glyph(FullScreenIcon)
+const CHART = glyph('chart-histogram')
+const RELOAD = glyph('refresh')
+const FULL_SCREEN = glyph('full-screen')
 /** The image viewer's Open in tab glyph, so it is not mistaken for Full screen. */
-const OPEN_TAB = glyph(SquareArrowExpand01Icon)
+const OPEN_TAB = glyph('square-arrow-expand-01')
 /** The daemon draws at most this much of a page (`PICTURE_MAX_HEIGHT`); a taller page shows its top until it is live. */
 const PICTURE_MAX = 6000
 /** A live page taller than this goes back to the daemon's picture instead of a frozen frame (a frame that size is ~100 MB). */

@@ -4,10 +4,9 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { ageLabel, filterChoices, filterNotes, gallerySections, noteMatchesQuery, noteTitle, type NotesFilter } from '@/state/notesModel'
 import type { NoteSummary } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { FilterAddIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const FILTER_ADD = glyph(FilterAddIcon)
+const FILTER_ADD = glyph('filter-add')
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { Menu, MenuItem } from '../nav/overlay.tsx'
 import { getNav, setNav, useNav } from '../nav/store.ts'

@@ -7,7 +7,6 @@ import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { memo, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { fadeTo } from '../shell/motion.ts'
-import { BrowserIcon, FlowchartIcon, Image01Icon } from '@hugeicons/core-free-icons'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { subagentThreadPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
@@ -36,7 +35,7 @@ import { terminalTooltip } from '../../../../packages/koko-client/src/machineUti
 import { beginTabsDrag, endTabsPress, releaseStrip, stripRegistry, trackTabsPress, unregisterTab, useTabsDrop } from './drag.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
-const ICONS = { browser: glyph(BrowserIcon), diagram: glyph(FlowchartIcon), image: glyph(Image01Icon) }
+const ICONS = { browser: glyph('browser'), diagram: glyph('flowchart'), image: glyph('image-01') }
 const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
 
 /** The thread a group shows, from the lists, the child threads, or the open transcript. */

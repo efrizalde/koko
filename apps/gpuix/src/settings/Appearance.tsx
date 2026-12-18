@@ -9,7 +9,8 @@ import { problemSentence } from '../problems/sentence.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { Icon } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
+import { DEFAULT_ICON_SET, ICON_SETS, setIconSet, useIconSet } from '../icons/iconSets.ts'
 import { N } from '../nav/glyphs.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { enterTransform } from '../motion/kit.tsx'
@@ -186,6 +187,55 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
  * minimum window does not fit this display are dashed and out of reach. Applies on release or after a run of arrow keys;
  * the value label follows the thumb.
  */
+/**
+ * Icon set: Anime (default), Kawaii, Kubai, or the Current duotone
+ * silhouettes, saved on this device and applied live everywhere
+ * (`icons/iconSets.ts`). One card per set with a live preview in that
+ * set, like the composer-style cards; no second control repeats the
+ * choice. Identity marks (providers, projects, spaces, file types)
+ * never change with the set.
+ */
+const ICON_PREVIEW = ['home-01', 'folder-01', 'notification-03', 'settings-01', 'search-01', 'pin'] as const
+function IconSetPicker() {
+  const t = useTheme()
+  const c = useControls()
+  const active = useIconSet()
+  return <>
+    <SectionHeading id="icons" title="Icons" />
+    <PageBlock>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, paddingBottom: 12 }}>
+        {ICON_SETS.map(({ id, label, subtitle }) => {
+          const selected = id === active
+          const choose = () => setIconSet(id)
+          return <div key={id} testId={`settings-icon-set-${id}`} role="button" tabIndex={0}
+            aria-label={`${label} icons${id === DEFAULT_ICON_SET ? ', default' : ''}`} aria-pressed={selected}
+            onClick={choose} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') choose() }}
+            style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 162, minWidth: 162, padding: 14,
+              borderRadius: 14, borderWidth: 1, borderColor: selected ? c.ink(0.55) : c.ink(0.08),
+              backgroundColor: c.ink(selected ? 0.06 : 0.035), cursor: 'pointer',
+              hover: { borderColor: c.ink(selected ? 0.6 : 0.25) },
+              focusVisible: { outlineColor: c.focus, outlineWidth: 2, outlineOffset: 2 } }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, height: 64, paddingBottom: 8, pointerEvents: 'none' }}>
+              {ICON_PREVIEW.map(meaning => <Icon key={meaning} source={glyph(meaning)} set={id} size={20} color={t.text} />)}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, pointerEvents: 'none' }}>
+              <Label size={13} weight={selected ? 600 : 500} color={t.text}>{label}</Label>
+              {id === DEFAULT_ICON_SET && <Label size={12} color={t.textSecondary}>Default</Label>}
+              <div style={{ flexGrow: 1 }} />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: 8,
+                ...(selected ? { backgroundColor: c.send.bg } : { borderWidth: 1, borderColor: c.ink(0.26) }) }}>
+                {selected && <Icon source={glyph('tick-02')} set="current" size={12} color={c.send.fg} />}
+              </div>
+            </div>
+            <Label size={12} color={t.textSecondary} style={{ paddingTop: 2, pointerEvents: 'none' }}>{subtitle}</Label>
+          </div>
+        })}
+      </div>
+      <Label color={t.textSecondary} size={12} lineHeight={19.2} style={{ paddingBottom: 18 }}>Applies on this device. Provider, project, space, and file-type marks keep their own look.</Label>
+    </PageBlock>
+  </>
+}
+
 function InterfaceSize() {
   const { zoom, display } = useUiZoom()
   const [live, setLive] = useState<number | null>(null)
@@ -378,6 +428,7 @@ export function Appearance() {
     {/* Keep both theme sections together directly below the theme selector. */}
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}
+    <IconSetPicker />
     <InterfaceSize />
     <PanelMotionSetting />
     <ComposerStyle onSelect={value => run(() => setComposerShape(value))} />

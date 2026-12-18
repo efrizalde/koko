@@ -10,7 +10,6 @@
 // Overflow scrolls sideways with a 16 px fade at the cut edges and a » menu of every tab. Motion: a new tab fades into
 // view (opacity and scale 0.97, 150 ms, `EASE.out`), a closed one shrinks away (120 ms); switching is instant.
 // Reduce Motion: opacity only, 90 ms.
-import { ArrowRightDoubleIcon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { motion, useGpuix, type EventPayload, type PublicInstance } from '@gpuix/react'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { glyph, Icon } from '../icons.tsx'
@@ -26,9 +25,9 @@ import type { Theme } from '../theme.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { isRightToLeftText } from '../../../../packages/koko-client/src/textDirection.ts'
 
-const OVERFLOW = glyph(ArrowRightDoubleIcon)
-const X = glyph(Cancel01Icon)
-const CHECK = glyph(Tick02Icon)
+const OVERFLOW = glyph('arrow-right-double')
+const X = glyph('cancel-01')
+const CHECK = glyph('tick-02')
 
 export interface TabsItem {
   key: string

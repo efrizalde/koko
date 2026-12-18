@@ -15,9 +15,8 @@ import { openTabFromPane } from '../tabs/open.ts'
 import { getFocusedPaneId } from '../state.ts'
 import { N } from '../nav/glyphs.ts'
 import { DOCK_ICONS } from './icons.ts'
-import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
-const ARROW_UP_RIGHT = glyph(ArrowUpRight01Icon)
+const ARROW_UP_RIGHT = glyph('arrow-up-right-01')
 import { useApp } from '../state.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Button } from '../kit/Button.tsx'
