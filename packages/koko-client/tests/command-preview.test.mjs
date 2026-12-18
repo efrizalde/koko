@@ -48,3 +48,14 @@ test("recognizes runner summaries and consecutive failures", () => {
   assert.equal(commandPreview("bun test", "running 5 passed tests", null), null)
   assert.equal(commandPreview("echo hello", "2 passed", null), null)
 })
+
+test("reads through charset designations and mixed line endings", () => {
+  assert.deepEqual(commandPreview("git status", "\u001b(B## main\r\n M file.ts\r?? new.ts\n", null), {
+    kind: "gitStatus",
+    branch: "main",
+    files: [
+      { path: "file.ts", status: " M" },
+      { path: "new.ts", status: "??" },
+    ],
+  })
+})

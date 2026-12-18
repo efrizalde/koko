@@ -108,6 +108,9 @@ test("log lines map GitHub markers and ANSI colours, never showing escapes", () 
   assert.equal(parseLogLine("\u001b[90mdim\u001b[0m").tone, "muted");
   assert.equal(stripAnsi("\u001b]8;;https://x\u0007link\u001b]8;;\u0007 \u001b[2K\u001b[1Gdone"), "link done");
   assert.equal(parseLogLine("plain\ttab").text, "plain    tab");
+  assert.deepEqual(parseLogLine("\u001b(B\u001b[31merror: boom\u001b[0m\r\n"), { text: "error: boom", tone: "error" }, "charset designations leave no stray final letter");
+  assert.deepEqual(parseLogLine("(B) plain\r"), { text: "(B) plain", tone: "default" }, "parentheses without the escape byte are plain text");
+  assert.equal(stripAnsi("one\r\ntwo\rthree\n"), "one\ntwo\nthree\n", "mixed line endings normalize to one form");
 });
 
 test("the log window pages both ways and stays bounded", () => {

@@ -32,6 +32,8 @@ test('a suggested command inserts as one editable line, never with a trailing ne
 
 test('a suggested command cannot carry escapes or control characters to the prompt', () => {
   expect(suggestedCommandText('\x1b[31mrm -rf x\x1b[0m')).toBe('rm -rf x')
+  expect(suggestedCommandText('\x1b(Bgit status\x1b)0')).toBe('git status')
+  expect(suggestedCommandText('echo (B)')).toBe('echo (B)')
   expect(suggestedCommandText('echo hi\x07\x03')).toBe('echo hi')
   expect(suggestedCommandText('echo\thi')).toBe('echo hi')
 })
