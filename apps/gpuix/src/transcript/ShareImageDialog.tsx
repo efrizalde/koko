@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
+import { MessageAction } from './MessageAction.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { copyImage, saveImagePages } from '../platform/files.ts'
 import { problemSentence } from '../problems/sentence.ts'
@@ -26,7 +27,7 @@ export function ShareImageAction({ markdown, threadId, plain = false, testId }: 
   useTranscriptRowLease(open)
   return (
     <>
-      <IconButton testId={testId} label="Share as image" icon={T.share} motion="shareImage" glyph={13.5} size="sm" disabled={!markdown.trim()} onClick={() => setOpen(true)} />
+      <MessageAction testId={testId} label="Share as image" icon={T.share} motion="shareImage" glyph={13.5} size="sm" disabled={!markdown.trim()} onClick={() => setOpen(true)} />
       {open && <ShareImageDialog markdown={markdown} threadId={threadId ?? null} plain={plain} onClose={() => setOpen(false)} />}
     </>
   )
