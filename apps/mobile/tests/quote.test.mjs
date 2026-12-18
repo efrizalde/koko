@@ -122,3 +122,154 @@ test("the draft store holds chips across takes, restores, and the cap", () => {
   assert.equal(addQuoteToDraft(key, makeQuoteChip("overflow", source(999))), "full");
   takeQuoteChips(key);
 });
+
+import {
+  clearQuoteChips,
+  hydrateQuoteChips,
+  mergeRestoredQuoteChips,
+  parseQuoteChipsStore,
+  quoteChipJumpAvailable,
+  serializeQuoteChipsStore,
+  setQuoteChipsPersister,
+} from "../src/state/quoteChipsModel.ts";
+
+test("chips persist per draft with source, truncation, and comment, in order", () => {
+  const first = {
+    ...makeQuoteChip("the cache is warm", { ...source(7), projectId: "project-1" }),
+    comment: "this claim is wrong",
+  };
+  const capped = makeQuoteChip("x".repeat(MAX_QUOTE_CHARS + 10), source(9));
+  const own = { ...makeQuoteChip("use the warm cache", { ...source(3), role: "user" }), comment: "mine" };
+  const raw = serializeQuoteChipsStore({ "thread-1": [first, capped], new: [own], empty: [] });
+  const read = parseQuoteChipsStore(raw);
+  assert.equal(read.status, "ok");
+  assert.deepEqual(Object.keys(read.drafts).sort(), ["new", "thread-1"]);
+  assert.deepEqual(read.drafts["thread-1"], [first, capped]);
+  assert.deepEqual(read.drafts.new, [own]);
+  assert.equal(read.drafts["thread-1"][0].sourceProjectId, "project-1");
+  assert.equal(read.drafts["thread-1"][1].truncated, true);
+});
+
+test("the persisted format is versioned and a newer file is never misread", () => {
+  const chip = makeQuoteChip("kept", source(1));
+  const newer = JSON.stringify({ version: 2, drafts: { "thread-1": [chip] } });
+  assert.deepEqual(parseQuoteChipsStore(newer), { status: "unsupported", drafts: {} });
+  assert.equal(parseQuoteChipsStore("{not json").status, "corrupt");
+  assert.equal(parseQuoteChipsStore(JSON.stringify({ drafts: {} })).status, "corrupt");
+  assert.equal(parseQuoteChipsStore(JSON.stringify({ version: 0, drafts: {} })).status, "corrupt");
+  assert.deepEqual(parseQuoteChipsStore(null), { status: "empty", drafts: {} });
+  assert.deepEqual(parseQuoteChipsStore(""), { status: "empty", drafts: {} });
+});
+
+test("restoring drops broken chips alone, dedupes, re-caps, and keeps the per-draft cap", () => {
+  const good = makeQuoteChip("good", source(1));
+  const overCap = { ...makeQuoteChip("y".repeat(10), source(2)), text: "y".repeat(MAX_QUOTE_CHARS + 5), truncated: false };
+  const many = Array.from({ length: MAX_QUOTE_CHIPS + 3 }, (_, i) => makeQuoteChip(`q${i}`, source(100 + i)));
+  const raw = JSON.stringify({
+    version: 1,
+    drafts: {
+      "thread-1": [good, { id: "broken" }, good, overCap, { ...good, id: "bad-role", role: "system" }],
+      "thread-2": many,
+      "thread-3": "not a list",
+    },
+  });
+  const read = parseQuoteChipsStore(raw);
+  assert.equal(read.status, "ok");
+  assert.deepEqual(read.drafts["thread-1"].map((chip) => chip.id), [good.id, overCap.id]);
+  assert.equal(read.drafts["thread-1"][1].text.length, MAX_QUOTE_CHARS);
+  assert.equal(read.drafts["thread-1"][1].truncated, true);
+  assert.equal(read.drafts["thread-2"].length, MAX_QUOTE_CHIPS);
+  assert.deepEqual(read.drafts["thread-2"].map((chip) => chip.text), many.slice(0, MAX_QUOTE_CHIPS).map((chip) => chip.text));
+  assert.equal(read.drafts["thread-3"], undefined);
+});
+
+test("sending, removing, and clearing delete the persisted copy at once; comments coalesce", () => {
+  const key = "thread-persist-test";
+  const writes = [];
+  setQuoteChipsPersister((drafts, urgency) => writes.push({ drafts, urgency }));
+  try {
+    addQuoteToDraft(key, makeQuoteChip("one", source(1)));
+    addQuoteToDraft(key, makeQuoteChip("two", source(2)));
+    assert.equal(writes.at(-1).urgency, "now");
+    assert.equal(writes.at(-1).drafts[key].length, 2);
+    setQuoteChipComment(key, quoteChipsFor(key)[0].id, "note");
+    assert.equal(writes.at(-1).urgency, "soon");
+    assert.equal(writes.at(-1).drafts[key][0].comment, "note");
+    removeQuoteChip(key, quoteChipsFor(key)[1].id);
+    assert.equal(writes.at(-1).urgency, "now");
+    assert.deepEqual(writes.at(-1).drafts[key].map((chip) => chip.text), ["one"]);
+    // Taking for a send empties the persisted draft, so a sent message
+    // never resurrects its chips on the next launch.
+    const taken = takeQuoteChips(key);
+    assert.equal(taken.length, 1);
+    assert.equal(writes.at(-1).urgency, "now");
+    assert.equal(writes.at(-1).drafts[key], undefined);
+    // A failed send restores them, persisted again.
+    restoreQuoteChips(key, taken);
+    assert.equal(writes.at(-1).drafts[key][0].comment, "note");
+    clearQuoteChips(key);
+    assert.equal(writes.at(-1).urgency, "now");
+    assert.equal(writes.at(-1).drafts[key], undefined);
+    const count = writes.length;
+    clearQuoteChips(key);
+    removeQuoteChip(key, "missing");
+    assert.equal(writes.length, count);
+  } finally {
+    setQuoteChipsPersister(null);
+    clearQuoteChips(key);
+  }
+});
+
+test("restore merges around a chip seeded before it landed, without writing back", () => {
+  const key = "thread-restore-race-test";
+  const restored = [
+    { ...makeQuoteChip("saved one", source(1)), comment: "old note" },
+    makeQuoteChip("saved two", source(2)),
+  ];
+  // The composer seeded a new draft first: the same message re-quoted with a
+  // fresh comment, plus a chip the saved file never saw.
+  const seeded = { ...makeQuoteChip("saved one", source(1)), comment: "fresh note" };
+  const extra = makeQuoteChip("seeded extra", source(3));
+  assert.deepEqual(
+    mergeRestoredQuoteChips(restored, [seeded, extra]).map((chip) => [chip.text, chip.comment]),
+    [["saved one", "fresh note"], ["saved two", ""], ["seeded extra", ""]],
+  );
+  const writes = [];
+  setQuoteChipsPersister((drafts, urgency) => writes.push({ drafts, urgency }));
+  try {
+    addQuoteToDraft(key, seeded);
+    writes.length = 0;
+    hydrateQuoteChips({ [key]: restored });
+    assert.deepEqual(quoteChipsFor(key).map((chip) => chip.comment), ["fresh note", ""]);
+    assert.equal(writes.length, 0);
+  } finally {
+    setQuoteChipsPersister(null);
+    clearQuoteChips(key);
+  }
+});
+
+test("a chip whose source is gone still sends attributed with its comment; only the jump goes", () => {
+  const chip = {
+    ...makeQuoteChip("the cache is warm", { ...source(7), projectId: "project-1" }),
+    comment: "still counts",
+  };
+  const known = (patch = {}) => ({
+    currentThreadId: "new",
+    listedThreadIds: new Set(),
+    listsReady: true,
+    omittedByProject: {},
+    ...patch,
+  });
+  assert.equal(quoteChipJumpAvailable(chip, known({ currentThreadId: "thread-1" })), true);
+  assert.equal(quoteChipJumpAvailable(chip, known({ listedThreadIds: new Set(["thread-1"]) })), true);
+  // Unknowns keep the jump: lists not loaded yet, or the source's project
+  // still has settled threads paged out of the list.
+  assert.equal(quoteChipJumpAvailable(chip, known({ listsReady: false })), true);
+  assert.equal(quoteChipJumpAvailable(chip, known({ omittedByProject: { "project-1": 4 } })), true);
+  assert.equal(quoteChipJumpAvailable(chip, known()), false);
+  assert.equal(quoteChipLabel(chip, false), "Assistant reply · source unavailable");
+  assert.equal(
+    serializeQuoteChips([chip]),
+    "Quoting the assistant's earlier reply:\n> the cache is warm\n\nstill counts",
+  );
+});

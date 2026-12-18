@@ -15,10 +15,19 @@ import {
   MAX_QUOTE_CHIPS,
   type QuoteSource,
 } from "./quoteChipsModel";
+import { ensureQuoteChipsPersistence } from "./quoteChips";
 import { getState } from "./runtime";
 
 function holdQuote(key: string, text: string, source: QuoteSource) {
-  const chip = makeQuoteChip(text, source);
+  // Restored chips land before this one is added, so seeding a draft never
+  // races the restore; the source's project rides along so a deleted source
+  // can be told apart from one paged out of the thread list.
+  ensureQuoteChipsPersistence();
+  const origin = getState().threads.find((thread) => thread.id === source.threadId);
+  const chip = makeQuoteChip(text, {
+    ...source,
+    ...(origin ? { projectId: origin.project_id } : {}),
+  });
   if (!chip) return;
   const result = addQuoteToDraft(key, chip);
   if (result === "full") showToast(`A draft holds at most ${MAX_QUOTE_CHIPS} quotes. Remove one first.`);
