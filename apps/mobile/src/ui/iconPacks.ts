@@ -275,7 +275,7 @@ const ALLOWED_ELEMENTS = new Set([
 ]);
 const ALLOWED_ATTRS = new Set([
   "xmlns", "width", "height", "viewBox", "fill", "fill-opacity",
-  "fill-rule", "stroke", "stroke-width", "stroke-linecap",
+  "fill-rule", "clip-rule", "points", "stroke", "stroke-width", "stroke-linecap",
   "stroke-linejoin", "stroke-opacity", "stroke-dasharray", "stroke-dashoffset", "opacity", "d",
   "cx", "cy", "r", "rx", "ry", "x", "y", "x1", "x2", "y1", "y2", "fx",
   "fy", "offset", "stop-color", "stop-opacity", "gradientUnits",

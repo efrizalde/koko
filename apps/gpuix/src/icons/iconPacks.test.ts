@@ -16,12 +16,15 @@ import {
   packMeanings,
   packUpdateAvailable,
   parseInstalledIndex,
+  packPayloadText,
   parsePackPayload,
+  registerDownloadedArtwork,
   removePackAtomically,
   resolveIconPackPref,
   sanitizeIconSvg,
 } from './iconPacks.ts'
 import { iconMeanings } from './meanings.ts'
+import { iconToken, parseIconToken, resolveGlyph } from './iconSets.ts'
 import { artwork as lineArtwork } from './artwork/line.ts'
 import { artwork as clayArtwork } from './artwork/clay.ts' 
 
@@ -123,6 +126,20 @@ test("Hugeicons modules are parsed into sanitized SVG, never evaluated", () => {
   assert.equal(hugeIconSvg('[["script", { d: "x", key: "0" }]]'), null);
   assert.equal(hugeIconSvg('[["path", { d: "M1 1", onload: "x", key: "0" }]]'), null);
   assert.equal(hugeIconSvg(""), null);
+  // Activation: glyphs carrying clipRule/points must survive the payload
+  // re-sanitizer on Use, or the installed pack refuses to load and the
+  // picker reports it unreadable. Regression: clip-rule and points were
+  // missing from the sanitizer allowlist.
+  const pack = iconPack("hugeicons")!;
+  const glyph = hugeIconSvg(
+    '[["path", { d: "M4 4h16v16H4z", stroke: "currentColor", fillRule: "evenodd", clipRule: "evenodd", key: "0" }], ["polyline", { points: "4 4 20 20", stroke: "currentColor", key: "1" }]]',
+  )!;
+  const loaded = parsePackPayload(packPayloadText(pack, { "home-01": glyph }), pack);
+  assert.deepEqual(loaded, { "home-01": glyph });
+  registerDownloadedArtwork(pack.id, loaded);
+  const resolved = resolveGlyph(parseIconToken(iconToken("home-01"))!, pack.id, "dark", "#888888");
+  assert.equal(resolved.kind, "sprite");
+  registerDownloadedArtwork(pack.id, null);
 });
 
 // A fake pack over the real registry, so download assembly runs the

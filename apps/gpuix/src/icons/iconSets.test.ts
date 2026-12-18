@@ -52,6 +52,28 @@ test('fallback is set, then Anime, then Current, never blank', () => {
   }
 })
 
+test('every predownloaded colour set resolves to its own artwork, never the Current fallback', () => {
+  const home = parseIconToken(iconToken('home-01'))!
+  const sources = new Map<string, string>()
+  for (const set of ['anime', 'kawaii', 'kubai', 'line', 'clay'] as const) {
+    const resolved = resolveGlyph(home, set, 'dark', '#888888')
+    expect(resolved.kind).toBe('sprite')
+    if (resolved.kind === 'sprite') sources.set(set, resolved.src)
+  }
+  // Distinct artwork per set: previews must not read identical.
+  expect(new Set(sources.values()).size).toBe(sources.size)
+  expect(sources.get('anime')).toStartWith('data:image/png;base64,')
+  expect(sources.get('line')).toStartWith('data:image/svg+xml;base64,')
+  // Bun's compiler embeds only statically traceable modules. A template
+  // require of the artwork folder resolves in source runs and tests but
+  // to nothing in the packaged app, flattening every set to Current.
+  const loader = readFileSync(join(import.meta.dir, 'iconSets.ts'), 'utf8')
+  expect(loader).not.toContain('require(`./artwork/')
+  for (const set of ['anime', 'kawaii', 'kubai', 'line', 'clay']) {
+    expect(loader).toContain(`require('./artwork/${set}.ts')`)
+  }
+})
+
 test('identity and inverse-tint glyphs stay Current monochrome', () => {
   const identityResolved = resolveGlyph(parseIconToken(identityToken('home-01'))!, 'anime', 'dark', '#888888')
   expect(identityResolved.kind).toBe('svg')

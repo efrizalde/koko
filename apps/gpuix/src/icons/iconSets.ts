@@ -132,9 +132,17 @@ function loadArtwork(set: string): Artwork | null {
   let artwork: Artwork | null = null
   try {
     // Required lazily, on first draw of the set, so unchosen sets are
-    // never parsed. The modules ship in the bundle either way, which is
-    // what keeps predownloaded sets available offline.
-    artwork = require(`./artwork/${set}.ts`).artwork as Artwork
+    // never parsed. Every path is a literal: Bun's compiler only embeds
+    // modules it can trace statically, and a template require silently
+    // resolves to nothing in the packaged app, which flattened every
+    // colour set to the monochrome Current fallback on Windows.
+    switch (set) {
+      case 'anime': artwork = require('./artwork/anime.ts').artwork as Artwork; break
+      case 'kawaii': artwork = require('./artwork/kawaii.ts').artwork as Artwork; break
+      case 'kubai': artwork = require('./artwork/kubai.ts').artwork as Artwork; break
+      case 'line': artwork = require('./artwork/line.ts').artwork as Artwork; break
+      case 'clay': artwork = require('./artwork/clay.ts').artwork as Artwork; break
+    }
   } catch {
     artwork = null
   }
