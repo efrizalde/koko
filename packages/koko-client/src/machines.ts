@@ -1,7 +1,7 @@
 // One connection per machine, merged by the app (design §3.4 and §5.1). The
 // machine set owns each machine's lifecycle: ordered routes with failover,
-// identity checks before any credential is sent, relay routes through a
-// member, lazily minted per-machine tokens, and each machine's last lists for
+// identity checks before the target's credential is sent, relay routes through
+// a member, lazily minted per-machine tokens, and each machine's last lists for
 // when it is offline. It is framework-agnostic: sockets, HTTP, storage, clocks
 // and Ed25519 are all injected, so GPUIX, React Native and the tests share it.
 import { httpBase, normalizeDaemonUrl } from "./address.ts";
@@ -128,8 +128,12 @@ const systemClock: Clock = {
 
 /** The effects a machine set needs. Every one has a default except the proof check. */
 export interface MachineTransport {
-  /** `GET` the identity document at `url`, with no credential. Throws when nothing answers in time. */
-  probe(url: string, options: { timeoutMs: number }): Promise<unknown>;
+  /**
+   * `GET` the identity document at `url`. `headers` is set only on a relay route, where it carries
+   * this device's token for the relay member (never the target's): the member refuses callers it
+   * cannot authenticate, the identity check included. Throws when nothing answers in time.
+   */
+  probe(url: string, options: { timeoutMs: number; headers?: Record<string, string> }): Promise<unknown>;
   /**
    * A client that, once `connect()`ed, talks to `route` with `token`. Called only after the route verified.
    * For a relay route `relayToken` is this device's token for the member the route goes through.
@@ -140,11 +144,15 @@ export interface MachineTransport {
 }
 
 /** `fetch` for the identity document: no redirects, a hard timeout. */
-export async function fetchProbe(url: string, options: { timeoutMs: number }): Promise<unknown> {
+export async function fetchProbe(url: string, options: { timeoutMs: number; headers?: Record<string, string> }): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
-    const response = await fetch(url, { redirect: "error", signal: controller.signal, headers: { accept: "application/json" } });
+    const response = await fetch(url, {
+      redirect: "error",
+      signal: controller.signal,
+      headers: { accept: "application/json", ...options.headers },
+    });
     if (!response.ok) throw new Error(`The machine answered ${response.status}`);
     return await response.json();
   } finally {
@@ -1948,10 +1956,15 @@ export class MachineSet {
   }
 
   /**
-   * The identity check of design §3.2. Nothing carrying a credential is sent to
-   * an address before this passes. A machine that is not a member (a daemon
-   * older than the network) has no identity document; it is left to the client's
-   * own environment id check.
+   * The identity check of design §3.2. The target's credential is never sent to
+   * an address before this passes. On a relay route the probe itself carries
+   * this device's token for the relay member, in the same header the socket
+   * upgrade uses: the member authenticates every caller, so without it the
+   * check is refused before it reaches the target. That token goes only to
+   * the connected member's own address, the machine that minted it; a relay
+   * route naming any other address is not probed at all. A machine that is
+   * not a member (a daemon older than the network) has no identity document;
+   * it is left to the client's own environment id check.
    */
   private async verifyRoute(
     slot: Slot,
@@ -1960,11 +1973,34 @@ export class MachineSet {
     const { record } = slot;
     if (!record.member) return { ok: true };
     if (this.options.pinPolicy === "require" && !record.signingKey) return { ok: false, code: "unpinned" };
+    let headers: Record<string, string> | undefined;
+    if (route.kind === "relay") {
+      const member = route.via ? this.slots.get(route.via) : undefined;
+      const mintedHere =
+        member?.record.member &&
+        member.route &&
+        member.route.kind !== "relay" &&
+        (member.status === "online" || member.status === "needs-update") &&
+        routeId(relayRoute(member.route.url, member.record.machineId, record.machineId)) === routeId(route);
+      if (!mintedHere) return { ok: false, code: "unreachable" };
+      let relayToken: string | null | undefined;
+      try {
+        relayToken = await this.options.credentials.get(route.via!);
+      } catch {
+        return { ok: false, code: "unreachable" };
+      }
+      headers = relayHeadersFor(relayToken || undefined);
+      // No stored token for the member: unreachable without probing, as opening the route already is.
+      if (!headers) return { ok: false, code: "unreachable" };
+    }
     const nonce = this.transport.nonce();
     const started = this.clock.now();
     let answer: unknown;
     try {
-      answer = await this.transport.probe(wellKnownUrl(route, nonce), { timeoutMs: probeTimeoutMs(route) });
+      answer = await this.transport.probe(wellKnownUrl(route, nonce), {
+        timeoutMs: probeTimeoutMs(route),
+        ...(headers ? { headers } : {}),
+      });
     } catch {
       return { ok: false, code: "unreachable" };
     }
