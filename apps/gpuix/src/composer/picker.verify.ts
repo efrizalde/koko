@@ -30,7 +30,7 @@ for (const [theme, reduced] of [['dark', false], ['light', false], ['dark', true
     await open()
     await app.screenshot({ path: `${out}/open-${label}.png` })
     const search = app.getByTestId('model-search')
-    // ↓↓ from "Agent default" lands on the third row; Enter picks it and closes the picker.
+    // ↓↓ from the first model lands on the third row; Enter picks it and closes the picker.
     await search.press('down'); await search.press('down')
     await app.screenshot({ path: `${out}/down-${label}.png` })
     await search.press('enter')
