@@ -417,7 +417,7 @@ pub(crate) fn parse_ask(arguments: Value) -> Result<Ask> {
 
 /// Last lines of terminal output as plain text.
 fn tail_lines(bytes: &[u8]) -> String {
-    let text = koko_drivers::account_auth::strip_ansi(&String::from_utf8_lossy(bytes)).replace("\r\n", "\n").replace('\r', "\n");
+    let text = koko_drivers::account_auth::strip_ansi(&String::from_utf8_lossy(bytes));
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let start = lines.len().saturating_sub(TERMINAL_TAIL_LINES);
     lines[start..]

@@ -210,7 +210,7 @@ impl Screen {
     /// answer, and a hidden terminal has nobody to, so the caller does.
     pub fn push(&mut self, chunk: &str) -> usize {
         let queries = chunk.matches("\u{1b}[6n").count();
-        self.text.push_str(&auth::strip_ansi(chunk).replace('\r', "\n"));
+        self.text.push_str(&auth::strip_ansi(chunk));
         if self.text.len() > BUFFER_CAP {
             let mut cut = self.text.len() - BUFFER_CAP;
             while !self.text.is_char_boundary(cut) {
