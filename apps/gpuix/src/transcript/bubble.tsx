@@ -55,6 +55,7 @@ import { EDGE_FADE } from '../native/local-build.ts'
 import { clear } from '../notes/kit.tsx'
 import { keyboardAnswer } from '../requests/Panel.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { Tip } from '../nav/overlay.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
@@ -63,10 +64,11 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
   const [copied, setCopied] = useState(false)
   useTranscriptRowLease(copied)
   return (
+    <Tip label={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'} side="top" size={24}>
     <IconButton
       testId={testId}
       label={code ? 'Copy code' : 'Copy message'}
-      icon={code ? T.copySource : T.copy}
+      icon={T.copy}
       motion={code ? 'copyCode' : 'copyMessage'}
       size="sm"
       disabled={!text}
@@ -77,9 +79,10 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
       }}
     >
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
-        <Icon source={copied ? T.check : code ? T.copySource : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
     </IconButton>
+    </Tip>
   )
 }
 
