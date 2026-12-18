@@ -25,8 +25,8 @@ interface Props extends TextareaProps {
   editorRef: Ref<TokenTextareaHandle>
   nativeRef: Ref<PublicInstance>
   onEditorError?: (message: string) => void
-  /** A source range painted with the accent wash (the run the secret catcher caught); ignored where it touches a chip. */
-  wash?: { start: number; end: number } | null
+  /** Source ranges painted with the accent wash (the runs the secret catcher holds); ignored where one touches a chip. */
+  wash?: readonly { start: number; end: number }[] | null
   /** A click on a painted token chip, with the raw token (`@pasted1`). */
   onTokenClick?: (token: string) => void
 }
@@ -201,7 +201,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     }}
     onKeyUp={event => {
       adopt(event)
-      if (!composing.current && references.length === 0 && !wash && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
+      if (!composing.current && references.length === 0 && !wash?.length && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
         props.onKeyUp?.(event)
         return
       }
@@ -245,10 +245,13 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   />
 }
 
-/** The wash behind a caught run (`acc .16`, radius 4), in display offsets; none when it would overlap a chip. */
-function washDecoration(doc: TokenText, range: { start: number; end: number } | null | undefined, accent: string) {
-  if (!range || range.end <= range.start || range.end > doc.source.length) return []
-  const start = tokenDisplayOffset(doc, range.start), end = tokenDisplayOffset(doc, range.end, true)
-  if (end <= start || doc.spans.some(span => start < span.end && span.start < end)) return []
-  return [{ start, end, id: 'secret-catch', style: { backgroundColor: alpha(accent, 0.16), borderRadius: 4 } }]
+/** The wash behind each caught run (`acc .16`, radius 4), in display offsets; none where one would overlap a chip. */
+function washDecoration(doc: TokenText, ranges: readonly { start: number; end: number }[] | null | undefined, accent: string) {
+  if (!ranges?.length) return []
+  return ranges.flatMap((range, index) => {
+    if (range.end <= range.start || range.end > doc.source.length) return []
+    const start = tokenDisplayOffset(doc, range.start), end = tokenDisplayOffset(doc, range.end, true)
+    if (end <= start || doc.spans.some(span => start < span.end && span.start < end)) return []
+    return [{ start, end, id: `secret-catch-${index}`, style: { backgroundColor: alpha(accent, 0.16), borderRadius: 4 } }]
+  })
 }
