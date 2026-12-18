@@ -837,6 +837,7 @@ impl Orchestrator {
             brief_revision: AsyncMutex::new(None),
             lead_settings: AsyncMutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             steers: super::SteerTracker::default(),
             pump_health: Default::default(),
