@@ -18,7 +18,7 @@ test('the new-chat picker pages a large branch list and searches beyond the visi
     h.fire(h.find('tray-branch-search')!, { eventType: 'change', value: '19999' })
     h.fire(h.find('tray-branch-item-feature/19999')!, { eventType: 'click' })
     expect(selected).toEqual(['feature/19999'])
-    expect(h.find('tray-branch-menu')).toBeUndefined()
+    expect(h.props(h.find('tray-branch')!)['aria-expanded']).toBe(false)
   } finally {
     h.close()
   }
