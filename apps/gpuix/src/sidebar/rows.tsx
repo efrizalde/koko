@@ -43,7 +43,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { childState, canStopDelegation } from '../../../../packages/koko-client/src/delegations.ts'
 import { SUBAGENT_SIDEBAR_HOLD_MS, subagentThreadPhase, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread, type ThreadActivityState } from '../../../../packages/koko-client/src/types.ts'
-import { AttentionDot, Icon } from '../icons.tsx'
+import { Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, togglePin, updateThread, wakeThread } from '../nav/actions.ts'
 import { isSnoozed, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
@@ -232,13 +232,14 @@ type GlyphState = 'pending' | 'working' | 'failed' | 'monitoring' | 'unread' | '
 export function StatusGlyph({ status, activity, unread, pinned = false }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean }) {
   const t = useTheme()
   const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
-  const pop = usePopOnChange(state === 'failed' || state === 'unread')
+  // Every state owns a silhouette, not a dot told apart by colour alone:
+  // hourglass waits, octagon failed, radar watches, envelope is unread.
   const glyph =
-    state === 'pending' ? <AttentionDot variant={t.variant} />
+    state === 'pending' ? <Icon source={N.statusPending} size={13} color={amberText(t)} />
     : state === 'working' ? <MatrixLoader cycle={1600} />
-    : state === 'failed' ? <Dot color={t.red} pop={pop} />
-    : state === 'monitoring' ? <Icon source={N.clock} size={12} color={muted(t, 0.75)} />
-    : state === 'unread' ? <Dot color={t.link} pop={pop} />
+    : state === 'failed' ? <Icon source={N.statusFailed} size={13} color={t.red} />
+    : state === 'monitoring' ? <Icon source={N.statusMonitoring} size={13} color={muted(t, 0.75)} />
+    : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : state === 'pinned' ? <Icon source={N.pinFilled} size={12} color={muted(t, 0.34)} />
     : null
   return (
@@ -413,7 +414,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
         {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. Mark all as read holds its slot the same way, dimmed at zero. */}
         <div style={TRAILING}>
             <SidebarIconButton
-              icon={N.circleCheck}
+              icon={N.markAllRead}
               motion="markAllRead"
               size="sm"
               glyph={15}
@@ -701,7 +702,7 @@ export const ProjectHeader = memo(function ProjectHeader({
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="project-menu">
           <MenuItem id="new" icon={N.newThread} motion="newThread" label="New thread" onSelect={() => newThread(project.id)} />
-          <MenuItem id="resume" icon={N.clock} motion="resume" label="Resume session" onSelect={() => {
+          <MenuItem id="resume" icon={N.resume} motion="resume" label="Resume session" onSelect={() => {
             const { machineFilter } = getNav()
             openSessionScope(project.id, machineFilter && machinesOfProject(project.id).includes(machineFilter) ? machineFilter : undefined)
           }} />

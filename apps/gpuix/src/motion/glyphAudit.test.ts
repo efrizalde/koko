@@ -163,6 +163,22 @@ const ALLOWED: Record<string, string[]> = {
   TimeScheduleIcon: ['schedules'],
 }
 
+// Canonical verb shapes: one contour per verb family (more, close, trash,
+// refresh, edit, folder, copy, back, move, external, search, pin, tag).
+// Inventing a near-identical variant per motion was the 0.3.0 failure:
+// name-distinct, shape-identical at 14px. Same verb, same shape, everywhere.
+const CANONICAL = new Set([
+  'MoreHorizontalIcon', 'Cancel01Icon', 'TrashIcon', 'RefreshIcon', 'Edit03Icon',
+  'Folder01Icon', 'Copy01Icon', 'ArrowLeft02Icon', 'ArrowUp02Icon', 'ArrowDown02Icon',
+  'ArrowUpRight01Icon', 'LinkSquare02Icon', 'Search01Icon', 'PinIcon', 'Tag01Icon',
+  'Tick02Icon', 'EyeOffIcon', 'CheckCheckIcon', 'Notification03Icon', 'CalendarRangeIcon',
+  'ListTreeIcon', 'FilterIcon', 'ShieldCheckIcon', 'ChevronUpIcon', 'ChevronDownIcon',
+  'FeatherIcon', 'CheckListIcon', 'GitCompareIcon', 'GitPullRequestIcon', 'Tree01Icon',
+  'RewindIcon', 'CommandLineIcon', 'Settings01Icon', 'Moon02Icon', 'PlusSignIcon',
+  'MinusSignIcon', 'ViewIcon', 'Unlink01Icon', 'Link01Icon', 'Bookmark01Icon',
+  'Activity01Icon', 'MessageSquareCheckIcon', 'GitCommitIcon', 'MessageAdd01Icon', 'ArrowRight02Icon',
+])
+
 test('no glyph shape is shared by two distinct desktop actions', () => {
   const all = usages(sourceFiles())
   expect(all.length).toBeGreaterThan(300)
@@ -178,17 +194,40 @@ test('no glyph shape is shared by two distinct desktop actions', () => {
     const names = [...actions.keys()]
     if (names.length < 2) continue
     const allowed = new Set(ALLOWED[shape] ?? [])
+    if (CANONICAL.has(shape)) continue
     if (names.every(n => allowed.has(n))) continue
     violations.push(`${shape}: ${names.map(n => `${n} (${[...actions.get(n)!].join(', ')})`).join(' | ')}`)
   }
   expect(violations).toEqual([])
 })
 
-test('reassigned action glyphs are each a distinct shape', () => {
+test('action glyph duplicates are canonical verb shapes only', () => {
   const text = readFileSync(join(SRC, 'motion', 'actionGlyphs.ts'), 'utf8')
   const entries = [...text.matchAll(/^  (\w+): (?:glyph|filled)\((\w+Icon)\)/gm)]
     .filter(([, key]) => !key!.endsWith('Filled'))
   expect(entries.length).toBeGreaterThan(100)
-  const shapes = entries.map(([, , shape]) => shape)
+  const counts = new Map<string, number>()
+  for (const [, , shape] of entries) counts.set(shape!, (counts.get(shape!) ?? 0) + 1)
+  const dupes = [...counts].filter(([, n]) => n > 1).map(([shape]) => shape)
+  expect(dupes.filter((shape) => !CANONICAL.has(shape))).toEqual([])
+})
+
+test('thread status states own distinct silhouettes, never coloured dots', () => {
+  const glyphs = readFileSync(join(SRC, 'nav', 'glyphs.ts'), 'utf8')
+  const shapes = ['statusPending', 'statusFailed', 'statusMonitoring', 'statusUnread'].map((key) => {
+    const m = glyphs.match(new RegExp(`${key}: glyph\\((\\w+Icon)\\)`))
+    expect(m).not.toBeNull()
+    return m![1]
+  })
   expect(new Set(shapes).size).toBe(shapes.length)
+  const rows = readFileSync(join(SRC, 'sidebar', 'rows.tsx'), 'utf8')
+  const status = rows.slice(rows.indexOf('export function StatusGlyph'), rows.indexOf('/** `DraftMarker`'))
+  expect(status).not.toContain('<Dot')
+  expect(status).not.toContain('AttentionDot')
+})
+
+test('desktop glyphs render as duotone silhouettes, not thin outlines', () => {
+  const icons = readFileSync(join(SRC, 'icons.tsx'), 'utf8')
+  expect(icons).toContain('opacity="0.34"')
+  expect(icons).toContain('stroke * 1.18')
 })

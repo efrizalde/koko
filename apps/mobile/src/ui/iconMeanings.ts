@@ -1,13 +1,13 @@
-// One glyph, one meaning. Every icon name in icons.ts maps to the single
-// action, destination, object, or state it may draw, on any mobile surface.
-// A new use that means something else needs a new glyph shape (a new SF
-// Symbol plus a distinct Material Symbol in icons.ts), never a second meaning
-// for a glyph here. The same verb on a different object (Copy path, Copy
-// code; Delete note, Delete task) is the same action and keeps its glyph.
-// State pairs (pin / pin.fill, star / star.fill) are two glyphs with two
-// meanings, so state never rides on colour alone. tests/icons.test.mjs pins
-// coverage and uniqueness; this file is imported only by tests, so it adds
-// nothing to the app bundle.
+// One glyph, one meaning. Every icon meaning key in icons.ts maps to the
+// single action, destination, object, or state it may draw, on any mobile
+// surface. A new use that means something else needs a new glyph shape (a
+// new filled SF Symbol plus a distinct solid Material Symbol in icons.ts),
+// never a second meaning for a glyph here. The same verb on a different
+// object (Copy path, Copy code; Delete note, Delete task) is the same
+// action and keeps its glyph. State pairs (pin / pin.fill, star /
+// star.fill) are two glyphs with two meanings, so state never rides on
+// colour alone. tests/icons.test.mjs pins coverage and uniqueness; this
+// file is imported only by tests, so it adds nothing to the app bundle.
 import type { IconName } from "./icons";
 
 export const iconMeanings: Record<IconName, string> = {

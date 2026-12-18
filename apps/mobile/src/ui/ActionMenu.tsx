@@ -36,6 +36,7 @@ import Animated, { FadeIn } from "react-native-reanimated";
 import { MorphingMenu, type MenuOrigin } from "../components/liquid/MorphingMenu";
 import { DURATION } from "../components/liquid/motion";
 import { haptics } from "./haptics";
+import { iosIcons } from "./icons";
 import { measureTrigger } from "./measure";
 import { menuAt, menuSections, type MenuItem } from "./menuModel";
 import {
@@ -60,7 +61,7 @@ function nativeActions(items: readonly MenuItem[], prefix: string): ReactNode[] 
           key={id}
           identifier={id}
           title={item.title}
-          icon={item.nativeIcon ?? item.icon}
+          icon={item.nativeIcon ?? (item.icon ? iosIcons[item.icon] : undefined)}
           subtitle={item.subtitle}
           destructive={item.destructive}
           disabled={item.disabled}
@@ -446,7 +447,7 @@ function toolbarItems(items: readonly MenuItem[]): ReactNode[] {
           <Stack.Toolbar.Menu
             key={item.title}
             title={item.title}
-            icon={item.icon}
+            icon={item.icon ? iosIcons[item.icon] : undefined}
             disabled={item.disabled}
           >
             {toolbarItems(item.children)}
@@ -454,7 +455,7 @@ function toolbarItems(items: readonly MenuItem[]): ReactNode[] {
         ) : (
           <Stack.Toolbar.MenuAction
             key={item.title}
-            icon={item.nativeIcon ?? item.icon}
+            icon={item.nativeIcon ?? (item.icon ? iosIcons[item.icon] : undefined)}
             subtitle={item.subtitle}
             destructive={item.destructive}
             disabled={item.disabled}
@@ -487,7 +488,7 @@ export function HeaderActions({
         {buttons.map((button, index) => (
           <Stack.Toolbar.Button
             key={button.title ?? button.label ?? index}
-            icon={button.icon}
+            icon={button.icon ? iosIcons[button.icon] : undefined}
             accessibilityLabel={button.label ?? button.title}
             variant={button.prominent ? "prominent" : "plain"}
             disabled={button.disabled}

@@ -4,14 +4,12 @@ import {
   AiSparklesIcon,
   Attachment01Icon,
   Bookmark01Icon,
-  ClipboardCopyIcon,
   GitCompareIcon,
   Cancel01Icon,
   Clock01Icon,
   Comment01Icon,
   CommandLineIcon,
   CpuIcon,
-  CubeIcon,
   Edit03Icon,
   FlashIcon,
   GitBranchIcon,
@@ -26,7 +24,6 @@ import {
   Key01Icon,
   Target02Icon,
   Upload01Icon,
-  WorkflowSquare01Icon,
   Note01Icon,
   PuzzleIcon,
   Refresh01Icon,
@@ -34,8 +31,13 @@ import {
   Search01Icon,
   ShieldCheckIcon,
   StarIcon,
-  SquareArrowDown01Icon,
   Tick02Icon,
+  Copy01Icon,
+  AiChipIcon,
+  Mortarboard01Icon,
+  CrosshairIcon,
+  CompassIcon,
+  InboxIcon,
 } from '@hugeicons/core-free-icons'
 import { filled, glyph, ICONS } from '../icons.tsx'
 
@@ -63,13 +65,13 @@ export const G = {
   note: glyph(Note01Icon, 2),
   file: glyph(File01Icon),
   /** `WorkflowIcon` = WorkflowSquare01 (compact, reconnect, activity). */
-  workflow: glyph(WorkflowSquare01Icon),
+  workflow: glyph(CompassIcon),
   /** `ChangesIcon`: a compare glyph, distinct from the edit pencil. */
   changes: glyph(GitCompareIcon),
   /** Stashed prompts: a bookmark, not the note glyph. */
   stash: glyph(Bookmark01Icon),
   /** Copy an attachment preview: a clipboard, not copy-message. */
-  copyPreview: glyph(ClipboardCopyIcon),
+  copyPreview: glyph(Copy01Icon),
   /** `FoldersIcon` = FolderLibrary at the folder stroke. */
   folders: glyph(FolderLibraryIcon, 2),
   star: glyph(StarIcon),
@@ -82,23 +84,23 @@ export const G = {
   x: glyph(Cancel01Icon),
   bolt: filled(FlashIcon),
   boltOutline: glyph(FlashIcon),
-  skill: glyph(CubeIcon),
+  skill: glyph(Mortarboard01Icon),
   plugin: glyph(PuzzleIcon),
   /** `GitPullRequestIcon`: a `#` pull-request reference and its picker rows. */
   pullRequest: glyph(GitPullRequestIcon),
   /** `CpuIcon`: a model reference for delegation. */
-  model: glyph(CpuIcon),
+  model: glyph(AiChipIcon),
   terminal: glyph(CommandLineIcon),
   search: glyph(Search01Icon),
   clock: glyph(Clock01Icon),
   /** `Key01Icon`: a stored secret's chip and the catcher's strip. */
   key: glyph(Key01Icon),
   /** `Target02Icon`: an element the user pointed at. */
-  target: glyph(Target02Icon),
+  target: glyph(CrosshairIcon),
   pointer: glyph(CursorPointer01Icon),
   image: glyph(Image01Icon),
   upload: glyph(Upload01Icon),
-  background: glyph(SquareArrowDown01Icon),
+  background: glyph(InboxIcon),
   spark: glyph(AiSparklesIcon, 1.75),
   stopOutline: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   stop: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" rx="2" fill="#000"/></svg>',

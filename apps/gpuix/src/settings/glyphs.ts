@@ -1,5 +1,28 @@
 // Settings-only glyphs, mapped like the desktop's `lib/kit/icons.tsx` (names in the comments).
-import { Alert02Icon, AlertCircleIcon, AppleIcon, BookOpen01Icon, CommandLineIcon, ComputerIcon, ComputerTerminal01Icon, Copy01Icon, CpuIcon, EyeIcon, GpuIcon, HardDriveIcon, LinkSquare02Icon, Plug01Icon, PuzzleIcon, RamMemoryIcon, RefreshIcon, ShieldCheckIcon, SmartPhone01Icon, SquareArrowDown01Icon, UserAdd01Icon, WindowsNewIcon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  AlertCircleIcon,
+  AppleIcon,
+  BookOpen01Icon,
+  CableIcon,
+  ComputerTerminal01Icon,
+  Copy01Icon,
+  CpuIcon,
+  EyeIcon,
+  FloppyDiskIcon,
+  GpuIcon,
+  LinkSquare02Icon,
+  Mouse01Icon,
+  PuzzleIcon,
+  RamMemoryIcon,
+  RefreshIcon,
+  Robot02Icon,
+  ShieldCheckIcon,
+  SmartPhone01Icon,
+  SquareArrowDown01Icon,
+  UserAdd01Icon,
+  WindowsNewIcon,
+} from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 
 /** `VscMcp` (react-icons): the desktop keeps the VS Code MCP mark, which has no Hugeicons equivalent. */
@@ -28,17 +51,17 @@ export const S = {
   copy: glyph(Copy01Icon),
   eye: glyph(EyeIcon),
   /** `TerminalIcon` = CommandLine (the Agent providers tab). */
-  terminal: glyph(CommandLineIcon),
+  terminal: glyph(Robot02Icon),
   /** `BackgroundTrayIcon` = SquareArrowDown01 (the Background activity tab). */
   backgroundTray: glyph(SquareArrowDown01Icon),
   /** The Storage tab: the disk Koko's data takes. */
-  storage: glyph(HardDriveIcon),
+  storage: glyph(FloppyDiskIcon),
   /** The Skills tab: a skill is instructions an agent reads. */
   skills: glyph(BookOpen01Icon),
   /** Integrations (connectors): a plug, distinct from Plugins' puzzle piece. */
-  integrations: glyph(Plug01Icon),
+  integrations: glyph(CableIcon),
   /** Computer use: a desktop, distinct from Machines' laptop/server. */
-  computer: glyph(ComputerIcon),
+  computer: glyph(Mouse01Icon),
   /** Paired devices: a phone, distinct from Accounts' people. */
   devices: glyph(SmartPhone01Icon),
   /** Add account. */

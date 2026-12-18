@@ -851,8 +851,10 @@ highlight, frost classes, readability floors), not a blur filter.
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
   approvals, questions, and errors always show.
-- **Icons.** Hugeicons, stroke 2.25 at a 24 viewBox, monochrome tinted
-  by token. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
+- **Icons.** Hugeicons duotone silhouettes at a 24 viewBox: a bold
+  stroke over a soft fill of every closed shape, monochrome tinted by
+  token, so each glyph reads as its own solid mass at sidebar sizes
+  instead of one more thin outline in the same family. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
   at 80% opacity. Provider marks keep their brand colours; the twin-K
   logo is the only other polychrome element. No single icon looks the
   same: one action owns one glyph shape and one distinct transform-only
@@ -863,8 +865,10 @@ highlight, frost classes, readability floors), not a blur filter.
   shapes live in `motion/actionGlyphs.ts`, poses in
   `motion/iconMotion.ts`, and `motion/glyphAudit.test.ts` inventories
   every icon-bearing control and fails on a shape shared by two distinct
-  actions (identity, status, and state-variant marks are listed there
-  with their reason). Motion is paintTransform only, so a lit icon costs
+  actions. Resting marks count too: thread status states each own a
+  silhouette (hourglass, octagon, radar, envelope), never a dot told
+  apart by colour, and near-identical families (trash/delete, eye/view,
+  chevron/arrow) are split by shape, not by name. Motion is paintTransform only, so a lit icon costs
   no layout, render, or SVG repaint per frame.
 - **Accessibility.** Reduce Motion, Reduce Transparency, and Increase
   Contrast are polled live from the OS and change tokens, not layout
@@ -965,8 +969,8 @@ anatomy where stock controls would break the language.
   scale or a highlight fill, under 150ms. Haptics pair with a visual
   change in the same frame and are never the only feedback.
 - **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
-  name space (a missing Android mapping is a type error). Regular
-  weight, monochrome token tints; status glyphs pair shape with colour
+  name space (a missing Android mapping is a type error). Filled,
+  semibold silhouettes, monochrome token tints; status glyphs pair shape with colour
   so meaning never rides on colour alone. One glyph, one meaning, on
   every surface: distinct actions, destinations, and states get distinct
   glyph shapes, never the same shape told apart by tint, motion, or the
