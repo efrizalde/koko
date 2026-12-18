@@ -47,16 +47,29 @@ fn main() {
             assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
             assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"disableAllHooks":true}"#]));
         }
+        // Proof this process started at all, for probes that must start nothing.
+        if let Some(marker) = std::env::var_os("KOKO_TEST_CLAUDE_USAGE_MARKER") {
+            let _ = std::fs::write(marker, "started");
+        }
         let mut stdout = std::io::stdout().lock();
         let _ = std::io::stdin().lock().lines().next();
-        let result = match usage.to_string_lossy().as_ref() {
-            "limits" => "Current session: 7% used · resets Sep 16 at 7:30pm (UTC)\nCurrent week (all models): 11% used",
+        let mode = usage.to_string_lossy().into_owned();
+        let result = match mode.as_str() {
+            "limits" | "limits_slow_exit" => "Current session: 7% used · resets Sep 16 at 7:30pm (UTC)\nCurrent week (all models): 11% used",
             "signed_out" => "Please run /login to use Claude Code",
             "expired" => "OAuth token expired; start a Claude Code session to refresh the login",
             _ => "Claude Code returned no quota windows",
         };
         writeln!(stdout, "{{\"type\":\"result\",\"result\":{}}}", json_string(result)).unwrap();
         stdout.flush().unwrap();
+        if mode == "limits_slow_exit" {
+            // Still saving after answering: the exit marker lands only if the caller
+            // lets this process finish instead of stopping it at the result.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            if let Some(marker) = std::env::var_os("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER") {
+                let _ = std::fs::write(marker, "finished");
+            }
+        }
         return;
     }
     if std::env::var_os("KOKO_TEST_ECHO").is_none() {

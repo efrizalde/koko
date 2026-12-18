@@ -101,16 +101,18 @@ export type { IconName } from "./icons";
 import { androidIcons, iosIcons, type IconName } from "./icons";
 import { iconWeight } from "./iconWeight";
 import { iconPressTransform } from "./iconMotion";
-import { iconArtwork, type IconSetId } from "./iconSets";
+import { iconArtwork, iconSetTintable, type IconSetId } from "./iconSets";
 import { SvgXml } from "react-native-svg";
 /** Bar and button icons: 22 pt on iOS (SF `.body`), 24 dp on Android. Rows use 20. */
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
 /**
  * One meaning, drawn by the chosen icon set (Settings › Appearance,
- * Anime by default). Bundled sets are multicolour artwork: the caller's
+ * Anime by default). Colour sets are multicolour artwork: the caller's
  * tint no longer recolours the glyph, it only quiets it (muted and
  * secondary tints dim, so selected and primary glyphs still lead) and
- * status meaning rides on the glyph's contour, never colour alone. A
+ * status meaning rides on the glyph's contour, never colour alone.
+ * Outline sets (Line, Hugeicons, and friends) follow the tint instead,
+ * like Current. A
  * contrast-critical tint (inverse or white on a filled disc, swipe
  * action, or camera chrome) and `monochrome` identity marks (space
  * logos) keep the Current platform glyph in that tint, in every set.
@@ -142,12 +144,21 @@ export function Icon({
   const artwork =
     monochrome || contrastCritical ? null : iconArtwork(set ?? chosen, name);
   if (artwork) {
-    // Kawaii's outline is currentColor: resolve it to the theme ink so
-    // the sticker edge reads on light and dark alike (ProviderMark does
-    // the same, since native currentColor can stay black).
-    const xml = artwork.replaceAll("currentColor", colors.ink);
-    const opacity =
-      color === colors.muted ? 0.55 : color === colors.secondary ? 0.8 : 1;
+    // currentColor is the outline ink: the caller's tint for outline
+    // sets, the theme ink for colour sets so the edge reads on light
+    // and dark alike (native currentColor can stay black).
+    const tintable = iconSetTintable(set ?? chosen);
+    const xml = artwork.replaceAll(
+      "currentColor",
+      tintable ? (color ?? colors.ink) : colors.ink,
+    );
+    const opacity = tintable
+      ? 1
+      : color === colors.muted
+        ? 0.55
+        : color === colors.secondary
+          ? 0.8
+          : 1;
     return (
       <View
         accessible={false}

@@ -1,70 +1,108 @@
-// Icon sets: which artwork draws every meaning in iconMeanings.ts.
-//
-// Anime is the default. Kawaii and Kubai are bundled alternatives, and
-// Current keeps the platform glyphs (SF Symbols on iOS, Material Symbols
-// on Android) that Koko shipped before sets existed. Bundled artwork is
-// in iconArtwork/, one module per set, required only when that set is
-// first drawn: the other sets cost bundle bytes but no parse or memory
-// until chosen, and everything works offline because the artwork ships
-// in the app. A meaning a set cannot draw falls back to the Anime
-// artwork, and if that is missing too, to Current, so a glyph is never
-// blank. Brand and provider marks are identity, not icon-set artwork,
-// and never change with the set.
+// Icon sets: which pack (iconPacks.ts) draws every meaning in
+// iconMeanings.ts. Anime is the default. Six sets are predownloaded and
+// work offline: Anime, Kawaii, Kubai, Current (the platform glyphs),
+// Line, and Clay. Their artwork modules are required only when that set
+// is first drawn, so unchosen sets cost bundle bytes but no parse or
+// memory. Every other style is a downloadable pack: only the active
+// pack's artwork is kept in memory (registered by iconPackStore.ts),
+// and a meaning it cannot draw falls back to Anime, then to Current, so
+// a glyph is never blank. Brand and provider marks are identity, not
+// icon-set artwork, and never change with the set.
 import type { IconName } from "./icons";
+import {
+  DEFAULT_ICON_PACK,
+  PREDOWNLOADED_PACKS,
+  iconPack,
+  resolveIconPackPref,
+  type InstalledIndex,
+} from "./iconPacks.ts";
 
-export type IconSetId = "anime" | "kawaii" | "kubai" | "current";
+/** A pack id from iconPacks.ts (predownloaded or downloadable). */
+export type IconSetId = string;
 
-export const DEFAULT_ICON_SET: IconSetId = "anime";
+export const DEFAULT_ICON_SET: IconSetId = DEFAULT_ICON_PACK;
 
-export const ICON_SETS: readonly {
-  id: IconSetId;
-  label: string;
-  subtitle: string;
-}[] = [
-  { id: "anime", label: "Anime", subtitle: "Cel colour with ink outlines" },
-  { id: "kawaii", label: "Kawaii", subtitle: "Pastel shapes with tiny faces" },
-  { id: "kubai", label: "Kubai", subtitle: "Layered blue with soft depth" },
-  { id: "current", label: "Current", subtitle: "SF Symbols and Material Symbols" },
-];
+/** The predownloaded sets, in picker order. */
+export const ICON_SETS = PREDOWNLOADED_PACKS.map((pack) => ({
+  id: pack.id,
+  label: pack.name,
+  subtitle: pack.subtitle,
+}));
 
-/** A stored or unknown value reads as the default, never as a blank set. */
-export function parseIconSet(value: unknown): IconSetId {
-  return value === "kawaii" || value === "kubai" || value === "current"
-    ? value
-    : DEFAULT_ICON_SET;
+/**
+ * A stored value reads as itself only when that set can draw on this
+ * phone (predownloaded, or a downloaded pack that is installed);
+ * anything else falls back to Anime.
+ */
+export function parseIconSet(
+  value: unknown,
+  index: InstalledIndex = { version: 1, packs: {} },
+): IconSetId {
+  return resolveIconPackPref(value, index);
 }
 
 type Artwork = Partial<Record<IconName, string>>;
 
-const cache = new Map<IconSetId, Artwork | null>();
+const bundledCache = new Map<string, Artwork | null>();
 
-function load(set: Exclude<IconSetId, "current">): Artwork | null {
-  const hit = cache.get(set);
+function loadBundled(set: string): Artwork | null {
+  const hit = bundledCache.get(set);
   if (hit !== undefined) return hit;
   let artwork: Artwork | null = null;
   try {
     // Required lazily, on first draw of the set, so unchosen sets are
     // never parsed. Metro registers the modules in the bundle either
-    // way, which is what keeps every set available offline.
+    // way, which is what keeps predownloaded sets available offline.
     artwork =
       set === "anime"
         ? require("./iconArtwork/anime").artwork
         : set === "kawaii"
           ? require("./iconArtwork/kawaii").artwork
-          : require("./iconArtwork/kubai").artwork;
+          : set === "kubai"
+            ? require("./iconArtwork/kubai").artwork
+            : set === "line"
+              ? require("./iconArtwork/line").artwork
+              : set === "clay"
+                ? require("./iconArtwork/clay").artwork
+                : null;
   } catch {
     artwork = null;
   }
-  cache.set(set, artwork);
+  bundledCache.set(set, artwork);
   return artwork;
 }
 
+// The one downloaded pack whose artwork is in memory: the active set.
+// Switching sets replaces it, so downloaded packs never accumulate.
+let downloaded: { id: string; artwork: Artwork } | null = null;
+
+export function registerDownloadedArtwork(id: string, artwork: Artwork | null): void {
+  downloaded = artwork ? { id, artwork } : null;
+}
+
+export function downloadedArtworkId(): string | null {
+  return downloaded?.id ?? null;
+}
+
 /**
- * The bundled SVG for one meaning in one set, or null when Current
- * should draw it: the Current set itself, a set that failed to load
- * with no Anime fallback, or a meaning no bundled set carries.
+ * The SVG for one meaning in one set, or null when Current should draw
+ * it: the Current set itself, a pack that is not loaded yet, or a
+ * meaning no artwork set carries.
  */
 export function iconArtwork(set: IconSetId, name: IconName): string | null {
   if (set === "current") return null;
-  return load(set)?.[name] ?? load("anime")?.[name] ?? null;
+  const pack = iconPack(set);
+  if (!pack) return loadBundled("anime")?.[name] ?? null;
+  if (pack.predownloaded) {
+    return loadBundled(set)?.[name] ?? loadBundled("anime")?.[name] ?? null;
+  }
+  if (downloaded?.id === set && downloaded.artwork[name]) {
+    return downloaded.artwork[name];
+  }
+  return loadBundled("anime")?.[name] ?? null;
+}
+
+/** Whether the caller's tint colours this set's glyphs (outline sets). */
+export function iconSetTintable(set: IconSetId): boolean {
+  return iconPack(set)?.tintable ?? false;
 }

@@ -43,7 +43,6 @@ export const T = {
   arrowRight: glyph('arrow-right-01'),
   changes: glyph('git-compare'), // ChangesIcon: compare, distinct from the edit pencil
   copyOutput: glyph('clipboard'),
-  copySource: glyph('source-code'),
   copyImage: glyph('image-01'),
   copyTable: glyph('table-01'),
   undo: glyph('arrow-turn-backward'), // Undo2Icon, BackToParentIcon

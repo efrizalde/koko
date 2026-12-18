@@ -4,6 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import { motion } from '@gpuix/react'
 import { PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { gitFolders } from './gitFolders.ts'
+import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
 import type { ProblemView } from '../../../../packages/koko-client/src/problems.ts'
 import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -148,25 +149,41 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const [loading, setLoading] = useState(false)
   useEffect(() => {
     if (!needsGit) return
-    let cancelled = false
     setError(null)
     let client: KokoClient
     try { client = requireThreadClient(threadId, machineId) } catch (e) { setGit(null); setDiff(null); setLoading(false); setError(e); return }
     setLoading(true)
-    // A new thread has no checkpoint yet. Its diff failure must not hide valid
-    // repository information (branch, remotes and working-tree status).
-    // A folder's changes are not in the thread's checkpoints: its status alone describes it.
-    const changesOf = folder ? Promise.reject(new Error('thread has no checkpoints yet')) : client.call('threads.diff', { thread_id: threadId, include_patch: false })
-    void Promise.allSettled([client.call('git.status', { thread_id: threadId, ...scoped }), changesOf]).then(([status, changes]) => {
-      if (cancelled || threadClientOrNull(threadId, machineId) !== client) return
+    // Overlapping refreshes commit by latest success, not latest start (#1072):
+    // a refresh that succeeds still lands when a newer one failed or is still
+    // pending, instead of being discarded for having been superseded.
+    const key = `environment:${machineId ?? ''}:${threadId}:${folder?.root_id ?? ''}`
+    const unsubscribe = gitStatusRefreshes.subscribe<{ git: GitStatus; diff: Diff | null; error: unknown }>(key, (snapshot) => {
       setLoading(false)
-      setGit(status.status === 'fulfilled' ? status.value : null)
-      setDiff(changes.status === 'fulfilled' ? changes.value : null)
-      const failures = [status, changes].filter((result): result is PromiseRejectedResult => result.status === 'rejected' && !(result === changes && errorMessage(result.reason).includes('thread has no checkpoints yet')))
-      // One cause usually fails both calls (Git missing, the machine away): the first is the one to explain.
-      setError(failures.length ? failures[0].reason ?? new Error('Unknown failure') : null)
+      setGit(snapshot.git)
+      setDiff(snapshot.diff)
+      setError(snapshot.error ?? null)
     })
-    return () => { cancelled = true }
+    void gitStatusRefreshes.refresh(key, async () => {
+      // A new thread has no checkpoint yet. Its diff failure must not hide valid
+      // repository information (branch, remotes and working-tree status).
+      // A folder's changes are not in the thread's checkpoints: its status alone describes it.
+      const changesOf = folder ? Promise.reject(new Error('thread has no checkpoints yet')) : client.call('threads.diff', { thread_id: threadId, include_patch: false })
+      const [status, changes] = await Promise.allSettled([client.call('git.status', { thread_id: threadId, ...scoped }), changesOf])
+      // One cause usually fails both calls (Git missing, the machine away): the
+      // status failure is the one to explain, and the refresh commits nothing,
+      // so an earlier refresh still in flight can land after it.
+      if (status.status === 'rejected') throw status.reason ?? new Error('Unknown failure')
+      const diffError = changes.status === 'rejected' && !errorMessage(changes.reason).includes('thread has no checkpoints yet') ? changes.reason ?? new Error('Unknown failure') : null
+      return { git: status.value, diff: changes.status === 'fulfilled' ? changes.value : null, error: diffError }
+    }, () => {}).then((result) => {
+      // A failed refresh keeps the last committed status on screen; it only
+      // explains itself when no newer refresh has already landed.
+      if ('error' in result && gitStatusRefreshes.committedSequence(key) < result.sequence && threadClientOrNull(threadId, machineId) === client) {
+        setLoading(false)
+        setError(result.error ?? new Error('Unknown failure'))
+      }
+    })
+    return unsubscribe
   }, [threadId, machineId, reload, live, needsGit, folder?.root_id])
   useEffect(() => onOpenEvent((e) => { if (e.thread_id === threadId && (e.kind === 'turn_completed' || e.kind === 'turn_failed')) refresh() }), [threadId])
   useEffect(() => {

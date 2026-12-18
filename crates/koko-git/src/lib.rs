@@ -156,6 +156,18 @@ fn taskkill_tree(pid: u32) {
         .status();
 }
 
+/// A snapshot's temporary index and its lock file, removed when dropped.
+struct TemporaryIndex(PathBuf);
+
+impl Drop for TemporaryIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.as_os_str().to_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(PathBuf::from(lock));
+    }
+}
+
 /// Owns a spawned git command's process tree until it is proven finished.
 /// Dropping it armed (the caller cancelled, or the future was dropped)
 /// stops the tree the same way a timeout does, so no git, hook, or fetch
@@ -943,9 +955,13 @@ impl Repo {
     ) -> Result<String> {
         let (working_index, head) = tokio::join!(self.index_path(), self.head());
         let index = git_dir.join(format!("koko-index-{}", uuid::Uuid::new_v4().simple()));
+        // Removed however this ends, a snapshot cut short by its caller's
+        // time budget included: git's tree is stopped by `TreeGuard`, and
+        // its temporary index must not stay behind in the git directory.
+        let _index_files = TemporaryIndex(index.clone());
         let index_str = index.to_string_lossy().to_string();
         let env = [("GIT_INDEX_FILE", index_str.as_str())];
-        let result = async {
+        async {
             let mut from_snapshot_index = false;
             let mut seed_metadata = None;
             let kept = reuse.then(|| persistent.to_path_buf());
@@ -1046,12 +1062,7 @@ impl Repo {
             tokio::fs::rename(&index, persistent).await.with_context(|| format!("keep snapshot index {}", persistent.display()))?;
             Ok(commit)
         }
-        .await;
-        let _ = tokio::fs::remove_file(&index).await;
-        let mut lock = index.as_os_str().to_os_string();
-        lock.push(".lock");
-        let _ = tokio::fs::remove_file(PathBuf::from(lock)).await;
-        result
+        .await
     }
 
     /// Whether sparse checkout can explain a failed staging step: the

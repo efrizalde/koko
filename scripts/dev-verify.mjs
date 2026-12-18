@@ -18,6 +18,7 @@ const KNOWN_SCRIPT_TESTS = [
   'scripts/report-flaky-tests.test.mjs',
   'scripts/updater-manifest.test.mjs',
   'scripts/release-tag.test.mjs',
+  'scripts/check-release-protection.test.mjs',
   'scripts/release-assets.test.mjs',
   'scripts/release-sbom.test.mjs',
   'scripts/dev-verify.test.mjs',

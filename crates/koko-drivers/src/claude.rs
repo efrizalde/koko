@@ -874,32 +874,53 @@ pub async fn read_account_limits(
 ) -> std::result::Result<Vec<koko_protocol::UsageLimit>, UsageUnread> {
     let bin = resolve(ProviderKind::ClaudeCode, binary).map_err(|_| usage_unavailable("Claude Code executable is unavailable"))?;
     let context = ProbeContext { binary: Some(bin.clone()), cwd: Some(cwd.to_path_buf()), env: env.clone() };
+    // A login due for refresh must never meet this short-lived probe: the process can redeem
+    // the single-use refresh token and be stopped before saving the replacement, signing the
+    // account out. Start nothing and report the login-refresh stale reason instead, so the
+    // caller keeps the last values; the next real session performs the refresh. The context
+    // environment names a named account's own config directory, so named accounts and the
+    // machine login take the same guard. Only the expiry check runs; no credential is read
+    // out or logged.
+    if crate::claude_config::login_due_for_refresh(&context).await.is_some() {
+        return Err(UsageUnread {
+            reason: koko_protocol::methods::LimitsStale::LoginRefresh,
+            retry_at: None,
+            detail: "Claude Code's login is due for refresh, so usage was not read; the next Claude Code session will refresh it".into(),
+        });
+    }
     let mut cmd = contextual_command(&bin, &context);
     cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
     if cfg!(windows) {
         cmd.args(["--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#]);
     }
     let child = NdjsonChild::spawn(cmd).map_err(|_| usage_unavailable("Claude Code native /usage could not start"))?;
-    child
-        .write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } }))
-        .await
-        .map_err(|_| usage_unavailable("Claude Code native /usage could not receive its request"))?;
+    let wrote = child.write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } })).await.is_ok();
     let _ = child.close_stdin().await;
-    let text = tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        loop {
-            let frame = {
-                let mut lines = child.lines.lock().await;
-                lines.recv().await?
-            };
-            if frame.get("type").and_then(Value::as_str) == Some("result") {
-                return frame.get("result").and_then(Value::as_str).map(str::to_string);
+    let text = if wrote {
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            loop {
+                let frame = {
+                    let mut lines = child.lines.lock().await;
+                    lines.recv().await?
+                };
+                if frame.get("type").and_then(Value::as_str) == Some("result") {
+                    return frame.get("result").and_then(Value::as_str).map(str::to_string);
+                }
             }
-        }
-    })
-    .await
-    .ok()
-    .flatten();
-    tokio::spawn(async move { child.close().await });
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    // Wait for the process to finish before returning, on every path: a login it refreshed
+    // while answering must be saved before anything else starts against the account, never
+    // stopped mid-save. `close` ends input and waits, then stops the tree with its grace.
+    child.close().await;
+    if !wrote {
+        return Err(usage_unavailable("Claude Code native /usage could not receive its request"));
+    }
     let Some(text) = text else {
         return Err(usage_unavailable("Claude Code native /usage timed out or exited without a result"));
     };
@@ -4332,30 +4353,48 @@ mod tests {
         assert!(!background.capabilities.background);
     }
 
-    /// Usage reads go through Claude Code's native harness, even when a stale
-    /// credential file exists. No consumer OAuth endpoint is contacted.
+    /// Usage reads go through Claude Code's native harness. No consumer OAuth
+    /// endpoint is contacted, and a login due for refresh starts no process at
+    /// all: the short-lived probe could redeem the single-use refresh token
+    /// and lose the login, so it reports the login-refresh stale reason and
+    /// the caller keeps the last values until a real session refreshes.
     #[tokio::test]
     async fn native_usage_reads_limits_and_reports_login_states() {
         use koko_protocol::methods::LimitsStale;
         let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("config");
+        // A named account's own config directory: the guard reads the login the
+        // context environment names, the same as for the machine login.
+        let config = temp.path().join("accounts/claude_code/work");
         std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1}}"#,
-        )
-        .unwrap();
+        let credentials = config.join(".credentials.json");
+        let write_login = |oauth: &str| std::fs::write(&credentials, format!(r#"{{"claudeAiOauth":{{{oauth}}}}}"#)).unwrap();
         let binary = crate::test_process::binary().to_path_buf();
+        let started = temp.path().join("started");
+        let finished = temp.path().join("finished");
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
             ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("KOKO_TEST_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
+            ("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
+        // Due for refresh and holding a refresh token: no process starts, even
+        // though the fake CLI would happily answer with limits.
+        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1"#);
+        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
+        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
+        assert!(!started.exists(), "a due login must start no usage process");
+        assert!(!format!("{unread:?}").contains("must-not"));
+
+        // Due without a refresh token to lose, and not due: the read runs as today.
+        write_login(r#""accessToken":"must-not-be-extracted","expiresAt":1"#);
         let (limits, plan) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.iter().map(|limit| limit.name.as_str()).collect::<Vec<_>>(), ["Current session", "This week"]);
         assert_eq!(limits[0].used_percent, 7.0);
         assert_eq!(plan, None);
+        assert!(started.exists());
 
+        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":9999999999999"#);
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
@@ -4363,6 +4402,13 @@ mod tests {
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
+
+        // A read that does run lets the process finish saving before returning:
+        // the exit marker, written after the result, is already there.
+        env.insert("KOKO_TEST_CLAUDE_USAGE".into(), "limits_slow_exit".into());
+        let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
+        assert_eq!(limits.len(), 2);
+        assert!(finished.exists(), "the usage process must finish before the read returns");
     }
 }
 
