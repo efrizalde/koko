@@ -23,6 +23,9 @@ import { SwapOnChange } from '../motion/kit.tsx'
 import { over } from '../theme.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
 import { useRowState, type ToolBlock } from './store.ts'
+import { useFresh } from './motion.tsx'
+import { eventHint } from './eventLines.ts'
+import { WavyTicket } from './WavyLine.tsx'
 
 
 /** `SENDER_CHIP` (`ThreadMessageRows.tsx`): a 20px pill, mark and name inline. A message from Koko itself has no thread to open. */
@@ -102,10 +105,10 @@ export function WorkspaceFacts({ item }: { item: Pick<AgentResultItem, 'workspac
     {conflicts.map((c, i) => <div key={`${c.path}:${i}`} style={{ display: 'flex', gap: 8 }}><Para color={t.red} size={12} selectable style={{ flexGrow: 1 }}>{`Ownership conflict: ${c.path}`}</Para><Button variant="ghost" size="sm" onClick={() => openThread(c.owner_thread_id)}>Open owner</Button></div>)}
   </div>
 }
-function ResultRow({ item }: { item: AgentResultItem }) {
+function ResultRow({ item, first = false }: { item: AgentResultItem; first?: boolean }) {
   const t = useTheme(), phase = delegationState(item.status)
   const [expanded, setExpanded] = useRowState(`result:${item.task_id}`, false)
-  return <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 8, paddingBottom: 8, borderTopWidth: 1, borderColor: t.border }}>
+  return <div style={{ display: 'flex', flexDirection: 'column', paddingTop: first ? 0 : 8, paddingBottom: 8, borderTopWidth: first ? 0 : 1, borderColor: t.border }}>
     <div testId={`result-toggle-${item.task_id}`} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 28, cursor: 'pointer' }}>
       <ProviderMark kind={item.provider} size={14} /><Label color={t.text} size={13} truncate style={{ flexGrow: 1 }}>{item.title}</Label><SwapOnChange active={phase.word} style={{ flexShrink: 0 }}><Label color={item.status === 'failed' ? t.red : muted(t)} size={12}>{phase.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} />
     </div>
@@ -117,14 +120,18 @@ function ResultRow({ item }: { item: AgentResultItem }) {
     </div></PanelEnter></PanelPresence>
   </div>
 }
+/** Child agents finished: a wavy event line that opens into a ticket of their results, open from the start since the
+ *  results are what the turn waited for (`WavyLine.tsx`). */
 export const DelegatedResults = memo(function DelegatedResults({ items, at }: { items: AgentResultItem[]; at: string }) {
-  const t = useTheme(), g = useGlass(), attention = items.filter(i => i.status !== 'completed' || i.conflicts?.length).length
-  return <div testId="delegated-results" style={{ display: 'flex', flexDirection: 'column', ...cardStyle(t, g) }}>
-    <GlassEdge radius={12} color={g.highlight} />
-    <div style={{ display: 'flex', gap: 8, paddingBottom: 8, alignItems: 'center' }}><Icon source={T.robot} size={14} color={muted(t)} /><Label color={t.text} size={12} weight={500} style={{ flexGrow: 1 }}>{`Results from ${items.length} delegated ${items.length === 1 ? 'agent' : 'agents'}`}</Label>{attention > 0 && <Label color={t.red} size={11}>{`${attention} ${attention === 1 ? 'needs' : 'need'} a look`}</Label>}<Label color={muted(t)} size={11}>{clockTime(at)}</Label></div>
-    {items.map(item => <ResultRow key={item.task_id} item={item} />)}
-  </div>
+  const t = useTheme()
+  const attention = items.filter(i => i.status !== 'completed' || i.conflicts?.length).length
+  const [open, setOpen] = useRowState(`delegated-results:${at}`, true)
+  const text = [`${items.length} delegated ${items.length === 1 ? 'agent' : 'agents'} finished`, attention > 0 ? `${attention} ${attention === 1 ? 'needs' : 'need'} a look` : ''].filter(Boolean).join(' · ')
+  return <WavyTicket testId="delegated-results" ariaLabel={text} fresh={useFresh(at)} hint={eventHint(at)} open={open} onToggle={() => setOpen(!open)}
+    icon={<Icon source={T.robot} size={12} color={muted(t)} />} text={text}
+    panel={<div style={{ display: 'flex', flexDirection: 'column' }}>{items.map((item, i) => <ResultRow key={item.task_id} item={item} first={i === 0} />)}</div>} />
 })
+
 export function SentToRow({ block, threadId }: { block: ToolBlock; threadId: string }) {
   const t = useTheme(), input = useMemo(() => parseSendInput(block.call.input), [block.call.input]), result = useMemo(() => parseSendResult(block.output), [block.output])
   const target = useApp(s => s.threads.find(th => th.id === input.threadId))

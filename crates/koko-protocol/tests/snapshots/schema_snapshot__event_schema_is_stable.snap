@@ -1241,6 +1241,51 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "The thread's permission mode or branch changed since its previous turn. Emitted just before the turn that\nruns under the new context; each pair is present only when that part changed. Clients show one thin line per\nchange (\"Supervised → Full access\", \"Now on feat/login\").",
+      "type": "object",
+      "properties": {
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "previous_permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "turn_context_changed"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "The person moved the thread to another account of the same harness: its limit\nran out (`limit`, `threads.switch_continue`) or its account is not usable on this\nmachine (`unavailable`, `threads.target.set`). Koko never switches by itself\n(provider terms). Undo is a normal `threads.target.set` back to `from`.",
       "type": "object",
       "properties": {

@@ -40,8 +40,9 @@ export const SETTINGS_SECTIONS = [
   section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
   section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
   section('composer-style', 'appearance', 'Composer style', 'composer shape chat input attached flat legacy'),
-  section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed'),
+  section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed event lines wavy model changes new session rewind'),
   section('reading', 'appearance', 'Reading', 'typeset math latex formulas'),
+
   section('privacy', 'appearance', 'Privacy', 'mask sensitive details hide secrets keys tokens emails pairing code share screen record privacy'),
   section('editor', 'appearance', 'Editor', 'autosave delay save file typing'),
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),

@@ -340,6 +340,19 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_effort: Option<String>,
     },
+    /// The thread's permission mode or branch changed since its previous turn. Emitted just before the turn that
+    /// runs under the new context; each pair is present only when that part changed. Clients show one thin line per
+    /// change ("Supervised → Full access", "Now on feat/login").
+    TurnContextChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch: Option<String>,
+    },
     /// The person moved the thread to another account of the same harness: its limit
     /// ran out (`limit`, `threads.switch_continue`) or its account is not usable on this
     /// machine (`unavailable`, `threads.target.set`). Koko never switches by itself
@@ -599,6 +612,7 @@ impl EventPayload {
             Self::SessionTransitioned { .. } => "session_transitioned",
             Self::SessionCleared { .. } => "session_cleared",
             Self::TurnSettingsChanged { .. } => "turn_settings_changed",
+            Self::TurnContextChanged { .. } => "turn_context_changed",
             Self::AccountSwitched { .. } => "account_switched",
             Self::AccountWait { .. } => "account_wait",
             Self::AccountWaitEnded { .. } => "account_wait_ended",
@@ -793,6 +807,12 @@ mod kind_tests {
                 effort: Some("high".into()),
                 previous_model: None,
                 previous_effort: Some("low".into()),
+            },
+            EventPayload::TurnContextChanged {
+                permission_mode: Some(PermissionMode::FullAccess),
+                previous_permission_mode: Some(PermissionMode::Supervised),
+                branch: Some("feat/login".into()),
+                previous_branch: Some("main".into()),
             },
             EventPayload::HistoryImported {
                 from_machine: "m-1".into(),

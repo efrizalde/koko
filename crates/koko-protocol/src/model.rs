@@ -368,6 +368,16 @@ pub enum PermissionMode {
 impl PermissionMode {
     pub const ALL: [PermissionMode; 4] =
         [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::FullAccess];
+
+    /// The mode in the words the pickers use.
+    pub fn label(self) -> &'static str {
+        match self {
+            PermissionMode::Supervised => "Ask before acting",
+            PermissionMode::AcceptEdits => "Allow edits",
+            PermissionMode::Auto => "Automatic",
+            PermissionMode::FullAccess => "Full access",
+        }
+    }
 }
 
 /// How a turn itself should work, orthogonal to [`PermissionMode`] (#111):
@@ -4021,6 +4031,32 @@ pub enum TranscriptEntry {
         previous_effort: Option<String>,
         at: DateTime<Utc>,
     },
+    /// The permission mode or branch changed before the next turn (`TurnContextChanged`), shown after the turn it
+    /// followed. Each pair is present only when that part changed.
+    ContextChanged {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch: Option<String>,
+        at: DateTime<Utc>,
+    },
+    /// A held send waited for its agent to update and the update finished (`SendAgentUpdateWaitEnded`, succeeded):
+    /// shown as a line after the turn it followed, so a change in the agent's behaviour has a visible cause.
+    AgentUpdated {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        provider: ProviderKind,
+        at: DateTime<Utc>,
+    },
+
     /// What a thread moved here with "Continue on…" said and did on its first machine.
     History {
         turn_id: TurnId,

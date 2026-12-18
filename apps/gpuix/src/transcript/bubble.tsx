@@ -52,6 +52,9 @@ import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { scheduleCaptionLabel, scheduleRow } from '../../../../packages/koko-client/src/scheduledPrompt.ts'
 import { goPage } from '../nav/history.ts'
+import { Tip } from '../nav/overlay.tsx'
+import { eventHint } from './eventLines.ts'
+import { useWaveArrival, WavyLine } from './WavyLine.tsx'
 import { useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { clear } from '../notes/kit.tsx'
@@ -143,6 +146,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const [overflowing, setOverflowing] = useState(false)
   // Decided once on mount: only a bubble sent just now plays the send animation.
   const fresh = useFresh(at)
+  const waveArrival = useWaveArrival(fresh)
   // The new chat's first message: a stand-in flies here from the composer (`draft/Morph.tsx`). This row mounts invisible at its
   // final place, reports where its text box and images are, and shows itself in the frame the stand-in lands.
   // Keyed by the message id when there is one: the new chat's bubble starts as a pending send and becomes the daemon's
@@ -216,36 +220,44 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: schedule ? 8 : 20 }}>
       {schedule ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, alignSelf: 'flex-start', maxWidth: '100%' }}>
-          <div
-            testId="schedule-caption"
-            role="button"
-            tabIndex={0}
-            aria-label={scheduleCaptionLabel(schedule, scheduleOpen)}
-            aria-expanded={scheduleOpen}
-            onClick={() => setScheduleOpen(!scheduleOpen)}
-            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setScheduleOpen(!scheduleOpen) } }}
-            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3, marginLeft: -6, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
-          >
-            <Icon source={N.schedules} size={13} color={muted(t, 0.7)} style={{ pointerEvents: 'none' }} />
-            <Label color={muted(t, 0.85)} size={12} truncate>{schedule.text}</Label>
-            <Label color={muted(t, 0.55)} size={12}>{scheduleOpen ? 'Hide' : 'Prompt'}</Label>
-            <Chevron open={scheduleOpen} size={12} color={muted(t, 0.7)} />
+        // A scheduled run is an event line (`WavyLine.tsx`): "∿∿ ◷ From schedule Daily triage · Prompt ⌄  Open ∿∿".
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <WavyLine side="left" transform={waveArrival?.left} />
+          <div paintTransform={waveArrival?.label} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 }}>
+            <Tip label={eventHint(at) ?? schedule.text} side="top">
+              <div
+                testId="schedule-caption"
+                role="button"
+                tabIndex={0}
+                aria-label={scheduleCaptionLabel(schedule, scheduleOpen)}
+                aria-expanded={scheduleOpen}
+                onClick={() => setScheduleOpen(!scheduleOpen)}
+                onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setScheduleOpen(!scheduleOpen) } }}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
+              >
+                <Icon source={N.schedules} size={13} color={muted(t, 0.7)} style={{ pointerEvents: 'none' }} />
+                <Label color={muted(t, 0.85)} size={12} truncate>{schedule.text}</Label>
+                <Label color={muted(t, 0.55)} size={12}>{scheduleOpen ? 'Hide' : 'Prompt'}</Label>
+                <Chevron open={scheduleOpen} size={12} color={muted(t, 0.7)} />
+              </div>
+            </Tip>
+            {schedule.schedule_id && (
+              <Button variant="ghost" size="sm" testId="schedule-open" label={`Open ${schedule.text.replace(/^From schedule /, '')}`} onClick={openSchedule}>Open</Button>
+            )}
+            {!scheduleOpen && <CopyAction text={text || plainText} testId="schedule-copy" />}
           </div>
-          {schedule.schedule_id && (
-            <Button variant="ghost" size="sm" testId="schedule-open" label={`Open ${schedule.text.replace(/^From schedule /, '')}`} onClick={openSchedule}>Open</Button>
-          )}
-          {!scheduleOpen && <CopyAction text={text || plainText} testId="schedule-copy" />}
+          <WavyLine side="right" transform={waveArrival?.right} />
         </div>
       ) : systemRow && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+          <WavyLine side="left" transform={waveArrival?.left} />
           <Label color={muted(t, 0.7)} size={12}>
             {systemRow.text}
           </Label>
-          <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+          <WavyLine side="right" transform={waveArrival?.right} />
         </div>
       )}
+
       {(!schedule || scheduleOpen) && (text || files.length > 0) && (
         <Rise kind="send" play={fresh && !flight} paint={flight ? { initial: false, animate: { opacity: flightHidden ? 0 : 1 }, transition: { duration: 0 }, retain: true } : undefined} style={{ alignItems: 'flex-end', width: '100%' }}>
           <div
