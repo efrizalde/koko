@@ -342,6 +342,11 @@ test('publication lock covers baseline selection, signing and creation; only rel
     ['TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'false'],
     ['MACOS_SIGNING_P12_BASE64', 'true'],
     ['MACOS_SIGNING_P12_PASSWORD', 'true'],
+    ['MACOS_DEVELOPER_ID_P12_BASE64', 'false'],
+    ['MACOS_DEVELOPER_ID_P12_PASSWORD', 'false'],
+    ['MACOS_NOTARY_API_KEY_BASE64', 'false'],
+    ['MACOS_NOTARY_API_KEY_ID', 'false'],
+    ['MACOS_NOTARY_API_ISSUER_ID', 'false'],
   ])
   const declarations = desktop.split('\n  workflow_call:\n    secrets:\n')[1]?.split('\n\n')[0] ?? ''
   assert.deepEqual(new Map([...declarations.matchAll(/^      (\w+):\n        required: (true|false)$/gm)].map(([, name, value]) => [name, value])), required)

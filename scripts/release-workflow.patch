@@ -149,7 +149,7 @@
 +    permissions:
 +      "actions": "write"
        "contents": "read"
-@@ -230,36 +202,61 @@
+@@ -230,36 +202,66 @@
              ${{ steps.cargo-dist.outputs.paths }}
              ${{ env.BUILD_MANIFEST_NAME }}
  
@@ -183,6 +183,11 @@
 +      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 +      MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
 +      MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
++      MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
++      MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
++      MACOS_NOTARY_API_KEY_BASE64: ${{ secrets.MACOS_NOTARY_API_KEY_BASE64 }}
++      MACOS_NOTARY_API_KEY_ID: ${{ secrets.MACOS_NOTARY_API_KEY_ID }}
++      MACOS_NOTARY_API_ISSUER_ID: ${{ secrets.MACOS_NOTARY_API_ISSUER_ID }}
      permissions:
        "contents": "read"
    # Determines if we should publish/announce
@@ -218,7 +223,7 @@
            submodules: recursive
        - name: Install cached dist
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -274,66 +270,111 @@
+@@ -274,66 +275,111 @@
            pattern: artifacts-*
            path: target/distrib/
            merge-multiple: true

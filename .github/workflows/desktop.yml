@@ -13,6 +13,16 @@ on:
         required: true
       MACOS_SIGNING_P12_PASSWORD:
         required: true
+      MACOS_DEVELOPER_ID_P12_BASE64:
+        required: false
+      MACOS_DEVELOPER_ID_P12_PASSWORD:
+        required: false
+      MACOS_NOTARY_API_KEY_BASE64:
+        required: false
+      MACOS_NOTARY_API_KEY_ID:
+        required: false
+      MACOS_NOTARY_API_ISSUER_ID:
+        required: false
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -83,9 +93,18 @@ jobs:
       - name: Require the code-signing identity
         env:
           HAS_P12: ${{ secrets.MACOS_SIGNING_P12_BASE64 != '' && secrets.MACOS_SIGNING_P12_PASSWORD != '' }}
+          HAS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_P12_PASSWORD != '' }}
+          HAS_NOTARY: ${{ secrets.MACOS_NOTARY_API_KEY_BASE64 != '' && secrets.MACOS_NOTARY_API_KEY_ID != '' && secrets.MACOS_NOTARY_API_ISSUER_ID != '' }}
         run: |
-          if [ "$HAS_P12" != "true" ]; then
-            echo "::error::MACOS_SIGNING_P12_BASE64 and MACOS_SIGNING_P12_PASSWORD are not set; an ad-hoc app would ask every user for their keychain password again" >&2
+          # A Developer ID is preferred and must come with the notarization key (#17); the self-signed identity
+          # still ships, unnotarized, until the Developer ID secrets exist.
+          if [ "$HAS_DEVELOPER_ID" = "true" ]; then
+            if [ "$HAS_NOTARY" != "true" ]; then
+              echo "::error::MACOS_DEVELOPER_ID_P12_* is set but MACOS_NOTARY_API_KEY_BASE64, MACOS_NOTARY_API_KEY_ID and MACOS_NOTARY_API_ISSUER_ID are not; a Developer ID build must be notarized" >&2
+              exit 1
+            fi
+          elif [ "$HAS_P12" != "true" ]; then
+            echo "::error::Neither MACOS_DEVELOPER_ID_P12_* nor MACOS_SIGNING_P12_* is set; an ad-hoc app would ask every user for their keychain password again" >&2
             exit 1
           fi
       - name: Download this target's dist archive and checksum
@@ -106,6 +125,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          MACOS_NOTARY_API_KEY_BASE64: ${{ secrets.MACOS_NOTARY_API_KEY_BASE64 }}
+          MACOS_NOTARY_API_KEY_ID: ${{ secrets.MACOS_NOTARY_API_KEY_ID }}
+          MACOS_NOTARY_API_ISSUER_ID: ${{ secrets.MACOS_NOTARY_API_ISSUER_ID }}
+          MACOS_DEVELOPER_ID_TEAM_ID: ${{ vars.MACOS_DEVELOPER_ID_TEAM_ID }}
         run: bash scripts/bundle-gpuix.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
