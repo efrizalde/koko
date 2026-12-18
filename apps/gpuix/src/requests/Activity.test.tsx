@@ -5,7 +5,9 @@ import path from 'node:path'
 import type { ReactNode } from 'react'
 import type { Thread, ThreadTargetState } from '../../../../packages/koko-client/src/types.ts'
 
-const realVisibility = await import('../native/visibility.ts')
+// Copy the exports: the module namespace has live bindings that mock.module replaces, so restoring
+// the namespace itself in afterAll would hand later test files this file's stubs.
+const realVisibility = { ...await import('../native/visibility.ts') }
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 
 type RpcCall = { method: string; params: Record<string, unknown>; machineId?: string }
@@ -20,7 +22,7 @@ const fakeClient = (machineId?: string) => ({
   },
 })
 
-const realState = await import('../state.ts')
+const realState = { ...await import('../state.ts') }
 mock.module('../state.ts', () => ({
   ...realState,
   requireThreadClient: (_threadId: string, machineId?: string) => fakeClient(machineId),
