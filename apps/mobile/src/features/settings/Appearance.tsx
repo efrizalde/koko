@@ -1,9 +1,27 @@
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
+import { SvgXml } from "react-native-svg";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
-import { Icon, T } from "../../ui/primitives";
+import { Icon, IconButton, T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
-import { ICON_SETS } from "../../ui/iconSets";
+import { iconSetPreviews } from "../../ui/iconArtwork/previews";
+import {
+  DOWNLOADABLE_PACKS,
+  ICON_PACK_QUOTA_BYTES,
+  PREDOWNLOADED_PACKS,
+  formatPackSize,
+  installedBytes,
+  packUpdateAvailable,
+  type IconPack,
+  type PackDownloadProgress,
+} from "../../ui/iconPacks.ts";
+import {
+  deleteInstalledPack,
+  downloadAndInstallPack,
+  fetchPackPreview,
+} from "../../ui/iconPackStore";
+import { showToast } from "../../ui/Toast";
 import { space, useIconSetSetting, useMathSetting, useTextScale, useTheme, type Appearance } from "../../ui/theme";
 import { useTranscriptDensity } from "../../state/transcriptDensity";
 import {
@@ -26,13 +44,162 @@ const DIFF_PALETTE_LABELS: Record<DiffPalette, string> = {
   colorblind: "Colorblind-friendly",
 };
 
+/** House-glyph preview for one pack; Current and unfetched packs draw the platform house. */
+function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
+  const { colors } = useTheme();
+  if (!svg) return <Icon name="house" size={24} set="current" color={colors.secondary} />;
+  const xml = svg.replaceAll("currentColor", pack.tintable ? colors.secondary : colors.ink);
+  return (
+    <View accessible={false} style={{ width: 24, height: 24 }}>
+      <SvgXml xml={xml} width={24} height={24} />
+    </View>
+  );
+}
+
+function coverageNote(pack: IconPack): string {
+  return pack.glyphCount < 215
+    ? ` · ${pack.glyphCount} of 215 glyphs, the rest Anime`
+    : "";
+}
+
 export function AppearanceSettings() {
   const { appearance, setAppearance, colors } = useTheme();
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
   const { mathEnabled, setMathEnabled } = useMathSetting();
-  const { iconSet, setIconSet } = useIconSetSetting();
+  const { iconSet, setIconSet, installedIndex, setInstalledIndex } = useIconSetSetting();
   const { density, setDensity } = useTranscriptDensity();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress>>({});
+  const [remotePreviews, setRemotePreviews] = useState<Record<string, string | null>>({});
+
+  const installedDownloadable = DOWNLOADABLE_PACKS.filter(
+    (pack) => installedIndex.packs[pack.id],
+  );
+  const downloadable = DOWNLOADABLE_PACKS.filter((pack) => !installedIndex.packs[pack.id]);
+
+  // Previews for packs that are not installed are fetched only while the
+  // list is open, one small house glyph each, and kept in memory only.
+  useEffect(() => {
+    if (!moreOpen) return;
+    let live = true;
+    void (async () => {
+      for (const pack of downloadable) {
+        if (!live) return;
+        if (remotePreviews[pack.id] !== undefined) continue;
+        const preview = await fetchPackPreview(pack);
+        if (live) setRemotePreviews((current) => ({ ...current, [pack.id]: preview }));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+    // downloadable identity changes with the index; previews already
+    // fetched are skipped by the check inside.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moreOpen, installedIndex]);
+
+  const download = (pack: IconPack, selectAfter: boolean) => {
+    if (downloading[pack.id]) return;
+    setDownloading((current) => ({
+      ...current,
+      [pack.id]: { filesDone: 0, filesTotal: pack.glyphCount, bytesDone: 0, bytesTotal: pack.size },
+    }));
+    void downloadAndInstallPack(pack, installedIndex, (progress) =>
+      setDownloading((current) => ({ ...current, [pack.id]: progress })),
+    )
+      .then((next) => {
+        setInstalledIndex(next);
+        if (selectAfter) setIconSet(pack.id, next);
+        showToast(`${pack.name} icons installed${selectAfter ? " and applied" : ""}.`);
+      })
+      .catch((error: unknown) =>
+        showToast(error instanceof Error ? error.message : `Could not download ${pack.name}.`),
+      )
+      .finally(() =>
+        setDownloading((current) => {
+          const next = { ...current };
+          delete next[pack.id];
+          return next;
+        }),
+      );
+  };
+
+  const remove = (pack: IconPack) => {
+    try {
+      const next = deleteInstalledPack(pack, installedIndex);
+      setInstalledIndex(next);
+      if (iconSet === pack.id) setIconSet("anime", next);
+      showToast(`${pack.name} icons deleted.`);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : `Could not delete ${pack.name}.`);
+    }
+  };
+
+  const progressBar = (progress: PackDownloadProgress) => {
+    const fraction = progress.bytesTotal > 0
+      ? Math.min(1, progress.bytesDone / progress.bytesTotal)
+      : 0;
+    return (
+      <View
+        accessible={false}
+        style={{ height: 3, borderRadius: 2, backgroundColor: colors.raised, overflow: "hidden", marginTop: 2 }}
+      >
+        <View style={{ height: 3, width: `${Math.round(fraction * 100)}%`, backgroundColor: colors.accent }} />
+      </View>
+    );
+  };
+
+  const installedRow = (pack: IconPack) => {
+    const installed = installedIndex.packs[pack.id];
+    const progress = downloading[pack.id];
+    const update = installed ? packUpdateAvailable(installed.version, pack) : false;
+    const percent = progress && progress.bytesTotal > 0
+      ? Math.round((progress.bytesDone / progress.bytesTotal) * 100)
+      : 0;
+    return (
+      <ListRow
+        key={pack.id}
+        title={pack.name}
+        subtitle={
+          progress
+            ? `Updating… ${percent}% · ${formatPackSize(progress.bytesDone)} of ${formatPackSize(progress.bytesTotal)}`
+            : `Installed · ${pack.subtitle}${coverageNote(pack)}${update ? ` · Update available, ${formatPackSize(pack.size)}` : ""}`
+        }
+        subtitleLines={2}
+        leading={<PackPreview pack={pack} svg={installed?.preview ?? null} />}
+        meta={formatPackSize(installed?.size ?? pack.size)}
+        checked={pack.id === iconSet}
+        chips={progress ? progressBar(progress) : undefined}
+        trailing={
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            {pack.id === iconSet ? (
+              <Icon name="checkmark" size={17} color={colors.accent} />
+            ) : null}
+            {update && !progress ? (
+              <IconButton
+                name="arrow.down.circle"
+                label={`Update ${pack.name} icons, ${formatPackSize(pack.size)}`}
+                color={colors.accent}
+                size={20}
+                onPress={() => download(pack, pack.id === iconSet)}
+              />
+            ) : null}
+            <IconButton
+              name="trash"
+              label={`Delete ${pack.name} icons`}
+              color={colors.secondary}
+              size={18}
+              disabled={!!progress}
+              onPress={() => remove(pack)}
+            />
+          </View>
+        }
+        onPress={() => setIconSet(pack.id)}
+      />
+    );
+  };
+
   // The end marks stay one size, so the control itself never moves under the finger.
   const mark = (fontSize: number) => (
     <Text allowFontScaling={false} style={{ fontSize, fontWeight: "500", color: colors.secondary, width: 22, textAlign: "center" }}>
@@ -57,20 +224,76 @@ export function AppearanceSettings() {
       ) : null}
       <SectionHeader title="Icons" inset />
       <InsetGroup>
-        {ICON_SETS.map((set) => (
+        {PREDOWNLOADED_PACKS.map((pack) => (
           <ListRow
-            key={set.id}
-            title={set.label}
-            subtitle={set.subtitle}
-            leading={<Icon name="house" size={24} set={set.id} />}
-            checked={set.id === iconSet}
-            onPress={() => setIconSet(set.id)}
+            key={pack.id}
+            title={pack.name}
+            subtitle={`${pack.subtitle}${coverageNote(pack)}`}
+            leading={<PackPreview pack={pack} svg={iconSetPreviews[pack.id] ?? null} />}
+            meta="Installed"
+            checked={pack.id === iconSet}
+            onPress={() => setIconSet(pack.id)}
           />
         ))}
+        {installedDownloadable.map(installedRow)}
       </InsetGroup>
       <SectionFooter inset>
-        Applies everywhere on this phone as soon as you pick it. The Koko mark, provider marks and space logos stay as they are.
+        Applies everywhere on this phone as soon as you pick it. The six sets above ship with Koko and work offline. The Koko mark, provider marks and space logos stay as they are.
       </SectionFooter>
+      <SectionHeader
+        title="More icon packs"
+        count={downloadable.length}
+        inset
+        open={moreOpen}
+        onToggle={() => setMoreOpen((open) => !open)}
+      />
+      {moreOpen ? (
+        <>
+          <InsetGroup>
+            {downloadable.map((pack) => {
+              const progress = downloading[pack.id];
+              const percent = progress && progress.bytesTotal > 0
+                ? Math.round((progress.bytesDone / progress.bytesTotal) * 100)
+                : 0;
+              return (
+                <ListRow
+                  key={pack.id}
+                  title={pack.name}
+                  subtitle={
+                    progress
+                      ? `Downloading… ${percent}% · ${formatPackSize(progress.bytesDone)} of ${formatPackSize(progress.bytesTotal)}`
+                      : `${pack.subtitle}${coverageNote(pack)}`
+                  }
+                  subtitleLines={2}
+                  leading={<PackPreview pack={pack} svg={remotePreviews[pack.id] ?? null} />}
+                  chips={progress ? progressBar(progress) : undefined}
+                  disabled={!!progress}
+                  label={
+                    progress
+                      ? `${pack.name}, downloading, ${percent} percent`
+                      : `Download ${pack.name} icons, ${formatPackSize(pack.size)}`
+                  }
+                  trailing={
+                    progress ? (
+                      <T variant="subhead" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
+                        {`${percent}%`}
+                      </T>
+                    ) : (
+                      <T variant="subhead" tone="accent" style={{ fontVariant: ["tabular-nums"] }}>
+                        {`Download · ${formatPackSize(pack.size)}`}
+                      </T>
+                    )
+                  }
+                  onPress={() => download(pack, true)}
+                />
+              );
+            })}
+          </InsetGroup>
+          <SectionFooter inset>
+            {`Packs download only the glyphs Koko uses, from the pinned upstream packages, and are checked against their published checksum before they install. A failed download changes nothing. Downloaded packs use ${formatPackSize(installedBytes(installedIndex))} of ${formatPackSize(ICON_PACK_QUOTA_BYTES)} on this phone. Artwork is MIT licensed; notices are in the app's third-party notices.`}
+          </SectionFooter>
+        </>
+      ) : null}
       <SectionHeader title="Text size" inset />
       <InsetGroup>
         <View style={{ padding: space.lg, gap: space.md }}>

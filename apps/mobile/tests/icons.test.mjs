@@ -206,7 +206,8 @@ test("no glyph serves two distinct titled actions in source", () => {
   }
 });
 
-// Icon sets (Anime default, Kawaii, Kubai, Current). The registry pins
+// Icon sets (Anime default; Anime, Kawaii, Kubai, Current, Line and
+// Clay predownloaded, the rest downloadable packs). The registry pins
 // one distinct glyph per meaning per bundled set; artwork modules carry
 // exactly the meanings the registry promises, so the runtime fallback
 // (set, then Anime, then Current) can never draw a blank.
@@ -216,18 +217,33 @@ import { DEFAULT_ICON_SET, ICON_SETS, parseIconSet } from "../src/ui/iconSets.ts
 import { artwork as animeArtwork } from "../src/ui/iconArtwork/anime.ts";
 import { artwork as kawaiiArtwork } from "../src/ui/iconArtwork/kawaii.ts";
 import { artwork as kubaiArtwork } from "../src/ui/iconArtwork/kubai.ts";
+import { artwork as lineArtwork } from "../src/ui/iconArtwork/line.ts";
+import { artwork as clayArtwork } from "../src/ui/iconArtwork/clay.ts";
 
-const BUNDLED = { anime: animeArtwork, kawaii: kawaiiArtwork, kubai: kubaiArtwork };
+const BUNDLED = {
+  anime: animeArtwork,
+  kawaii: kawaiiArtwork,
+  kubai: kubaiArtwork,
+  line: lineArtwork,
+  clay: clayArtwork,
+};
 
 test("Anime is the default set and unknown stored values fall back to it", () => {
   assert.equal(DEFAULT_ICON_SET, "anime");
-  assert.deepEqual(ICON_SETS.map((set) => set.id), ["anime", "kawaii", "kubai", "current"]);
-  assert.equal(parseIconSet("kawaii"), "kawaii");
-  assert.equal(parseIconSet("kubai"), "kubai");
-  assert.equal(parseIconSet("current"), "current");
-  assert.equal(parseIconSet("anime"), "anime");
+  assert.deepEqual(ICON_SETS.map((set) => set.id), [
+    "anime", "kawaii", "kubai", "current", "line", "clay",
+  ]);
+  for (const id of ["anime", "kawaii", "kubai", "current", "line", "clay"]) {
+    assert.equal(parseIconSet(id), id);
+  }
   assert.equal(parseIconSet(undefined), "anime");
   assert.equal(parseIconSet("sparkly"), "anime");
+  // A downloadable pack only reads as itself while it is installed.
+  assert.equal(parseIconSet("glass"), "anime");
+  assert.equal(
+    parseIconSet("glass", { version: 1, packs: { glass: { version: "0.6.0" } } }),
+    "glass",
+  );
 });
 
 test("the glyph registry covers every meaning with a distinct glyph per set", () => {
@@ -261,7 +277,16 @@ test("the glyph registry covers every meaning with a distinct glyph per set", ()
   for (const glyphs of Object.values(iconGlyphs)) {
     assert.notEqual(glyphs.anime, null);
     assert.notEqual(glyphs.kawaii, null);
+    assert.notEqual(glyphs.line, null);
+    assert.notEqual(glyphs.clay, null);
   }
+  // Hugeicons names its own catalogue: one distinct glyph per meaning.
+  const huge = Object.values(iconGlyphs).map((glyphs) => glyphs.huge);
+  assert.equal(new Set(huge).size, huge.length);
+  assert.equal(iconGlyphs["exclamationmark.circle"].huge, "OctagonAlertIcon");
+  assert.equal(iconGlyphs["exclamationmark.triangle"].huge, "Alert01Icon");
+  assert.equal(iconGlyphs["circle.dotted"].huge, "CircleDashedIcon");
+  assert.equal(iconGlyphs["xmark.circle.fill"].huge, "BanIcon");
 });
 
 test("bundled artwork matches the registry and no two meanings share artwork", () => {
