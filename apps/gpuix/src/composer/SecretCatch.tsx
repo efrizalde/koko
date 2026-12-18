@@ -2,7 +2,9 @@
 // composer looks like an API key. "Store privately" opens the name form; "Keep as text" lets the text stay. Nothing is sent or
 // saved as a draft until a choice is made, and the value never leaves this process except to the daemon's `secrets.store`.
 //
-// Two states in one `TrayFrame` (the composer tray's grammar): the detection line, and the form that names the variable and
+// Several pasted keys queue behind the one strip and resolve one at a time; the detection line names how many
+// are still held, so no second strip or badge repeats it. Two states in one `TrayFrame` (the composer tray's
+// grammar): the detection line, and the form that names the variable and
 // picks the file. The form checks the target as the name and file change (`secrets.target`, no value), so "Replace" and the
 // `.gitignore` line say what will happen before it does.
 import { problemSentence } from '../problems/sentence.ts'
@@ -33,13 +35,13 @@ const NAME_RULE = /^[A-Z_][A-Z0-9_]*$/
 export interface StoredSecret { name: string; file: string; gitignoreUpdated: boolean }
 
 /** The detection line: "Looks like an API key." */
-export function SecretDetected({ match, workspace, onStore, onKeep }: { match: SecretMatch; workspace: SecretWorkspace | null; onStore: () => void; onKeep: () => void }) {
+export function SecretDetected({ match, heldCount = 1, workspace, onStore, onKeep }: { match: SecretMatch; heldCount?: number; workspace: SecretWorkspace | null; onStore: () => void; onKeep: () => void }) {
   const t = useTheme()
   return (
     <TrayFrame testId="secret-catch">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, minHeight: 32, paddingLeft: 4 }}>
         <Icon source={G.key} size={14} color={t.textSecondary} />
-        <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ flexShrink: 0 }}>Looks like an API key.</Label>
+        <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ flexShrink: 0 }}>{heldCount > 1 ? `Looks like ${heldCount} API keys.` : 'Looks like an API key.'}</Label>
         <Label color={t.textTertiary} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{workspace ? `${capitalize(match.provider)}, pasted just now` : 'Open a project to store it privately'}</Label>
         <div style={{ flexGrow: 1 }} />
         <Button variant="ghost" size="sm" testId="secret-keep" onClick={onKeep}>Keep as text</Button>

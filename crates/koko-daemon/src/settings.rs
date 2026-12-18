@@ -34,6 +34,9 @@ impl SettingsStore {
     pub fn load(path: &Path) -> Result<Self> {
         let settings = match std::fs::read_to_string(path) {
             Ok(text) => {
+                // One unreadable account record (an older or hand-edited agent entry) is set aside, not allowed
+                // to refuse the whole file and push the user toward a reset that loses every account (#422).
+                let text = set_aside_unreadable_accounts(path, text);
                 let (settings, unknown_keys) = parse_and_validate(path, &text).map_err(|diagnosis| anyhow!(diagnosis.render()))?;
                 for key in &unknown_keys {
                     tracing::warn!(settings = %path.display(), key, "unknown setting ignored; check for a typo");
@@ -442,20 +445,36 @@ fn io_diagnosis(path: &Path, error: &std::io::Error) -> SettingsDiagnosis {
 /// Diagnose the settings file at `path` without starting the daemon or changing anything.
 pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
     match std::fs::read_to_string(path) {
-        Ok(text) => match parse_and_validate(path, &text) {
-            Ok((_, unknown_keys)) => SettingsDiagnosis {
-                path: path.display().to_string(),
-                status: SettingsStatus::Healthy,
-                kind: None,
-                field: None,
-                line: None,
-                column: None,
-                reason: "The settings file is valid.".into(),
-                detail: None,
-                unknown_keys,
-            },
-            Err(diagnosis) => *diagnosis,
-        },
+        Ok(text) => {
+            // Mirror startup: unreadable account records are set aside there, so they do not make the file unusable.
+            let (text, aside) = match split_unreadable_accounts(path, &text) {
+                Some((stripped, aside)) => {
+                    (stripped, aside.values().filter_map(|entry| entry.get("accounts")?.as_object().map(|a| a.len())).sum())
+                }
+                None => (text, 0usize),
+            };
+            match parse_and_validate(path, &text) {
+                Ok((_, unknown_keys)) => SettingsDiagnosis {
+                    path: path.display().to_string(),
+                    status: SettingsStatus::Healthy,
+                    kind: None,
+                    field: None,
+                    line: None,
+                    column: None,
+                    reason: if aside == 0 {
+                        "The settings file is valid.".into()
+                    } else {
+                        format!(
+                            "The settings file is valid. {aside} unreadable account record(s) will be set aside at start, kept in {}.",
+                            unreadable_accounts_path(path).display()
+                        )
+                    },
+                    detail: None,
+                    unknown_keys,
+                },
+                Err(diagnosis) => *diagnosis,
+            }
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => SettingsDiagnosis {
             path: path.display().to_string(),
             status: SettingsStatus::Missing,
@@ -643,6 +662,117 @@ fn backup_path(path: &Path, now: chrono::DateTime<chrono::Local>) -> PathBuf {
         suffix += 1;
     }
     candidate
+}
+
+/// Where account records that could not be read at startup are kept, beside the settings file.
+pub(crate) fn unreadable_accounts_path(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "settings.json".into());
+    path.with_file_name(format!("{name}.unreadable-accounts.json"))
+}
+
+/// The settings text with every provider account record that does not read or fails its own rules
+/// (`provider_accounts::validate_account`) taken out, together with the default and project
+/// choices that point at it. What was taken out is merged into [`unreadable_accounts_path`] first,
+/// so nothing is lost when the settings are next saved; each record is logged by provider and id
+/// only, never by value. Text that is not a JSON object, or has nothing to set aside, comes back as
+/// it was, and a record that cannot be kept aside safely is left in place for the normal diagnosis.
+fn set_aside_unreadable_accounts(path: &Path, text: String) -> String {
+    let Some((stripped, aside)) = split_unreadable_accounts(path, &text) else { return text };
+    if let Err(error) = keep_unreadable_accounts(&unreadable_accounts_path(path), aside) {
+        // Without a safe copy, setting the records aside would lose them at the next save: leave
+        // the file as it was and let the normal diagnosis explain it.
+        tracing::warn!(settings = %path.display(), error = %error, "could not keep unreadable accounts aside; settings left unchanged");
+        return text;
+    }
+    stripped
+}
+
+/// The settings text without its unreadable account records, and those records grouped by
+/// provider, or `None` when there is nothing to set aside. Changes nothing on disk.
+fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_json::Map<String, Value>)> {
+    let mut document = serde_json::from_str::<Value>(text).ok()?;
+    let providers = document.get_mut("providers").and_then(Value::as_object_mut)?;
+    let mut aside = serde_json::Map::new();
+    for (kind_name, provider) in providers.iter_mut() {
+        let Ok(kind) = kind_name.parse::<koko_protocol::ProviderKind>() else { continue };
+        let Some(provider) = provider.as_object_mut() else { continue };
+        let Some(accounts) = provider.get_mut("accounts").and_then(Value::as_object_mut) else { continue };
+        let unreadable: Vec<(String, String)> = accounts
+            .iter()
+            .filter_map(|(id, raw)| {
+                let problem = match serde_json::from_value::<koko_protocol::ProviderAccount>(raw.clone()) {
+                    Err(error) => sanitize_detail(&error.to_string()),
+                    Ok(account) => crate::provider_accounts::validate_account(kind, id, &account).err()?.to_string(),
+                };
+                Some((id.clone(), problem))
+            })
+            .collect();
+        if unreadable.is_empty() {
+            continue;
+        }
+        let mut entry = serde_json::Map::new();
+        let mut records = serde_json::Map::new();
+        let mut reasons = serde_json::Map::new();
+        for (id, problem) in &unreadable {
+            if let Some(raw) = accounts.remove(id) {
+                records.insert(id.clone(), raw);
+            }
+            reasons.insert(id.clone(), Value::String(problem.clone()));
+            tracing::warn!(settings = %path.display(), provider = %kind_name, account = %id, problem = %problem, "unreadable account set aside; the other accounts load");
+        }
+        let ids: std::collections::HashSet<&str> = unreadable.iter().map(|(id, _)| id.as_str()).collect();
+        if provider.get("default_account").and_then(Value::as_str).is_some_and(|id| ids.contains(id)) {
+            entry.insert("default_account".into(), provider.remove("default_account").unwrap_or(Value::Null));
+        }
+        if let Some(projects) = provider.get_mut("project_accounts").and_then(Value::as_object_mut) {
+            let pointing: Vec<String> =
+                projects.iter().filter(|(_, id)| id.as_str().is_some_and(|id| ids.contains(id))).map(|(path, _)| path.clone()).collect();
+            let mut moved = serde_json::Map::new();
+            for project in pointing {
+                if let Some(id) = projects.remove(&project) {
+                    moved.insert(project, id);
+                }
+            }
+            if !moved.is_empty() {
+                entry.insert("project_accounts".into(), Value::Object(moved));
+            }
+        }
+        entry.insert("accounts".into(), Value::Object(records));
+        entry.insert("problems".into(), Value::Object(reasons));
+        aside.insert(kind_name.clone(), Value::Object(entry));
+    }
+    if aside.is_empty() {
+        return None;
+    }
+    Some((serde_json::to_string_pretty(&document).ok()?, aside))
+}
+
+/// Merge `aside` into the file of set-aside accounts: newer records replace older ones of the same id.
+fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) -> Result<()> {
+    let mut kept = match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(error) => return Err(error.into()),
+    };
+    for (kind, entry) in aside {
+        let into = kept.entry(kind).or_insert_with(|| Value::Object(Default::default()));
+        if !into.is_object() {
+            *into = Value::Object(Default::default());
+        }
+        let into = into.as_object_mut().expect("object");
+        for (key, value) in entry.as_object().cloned().unwrap_or_default() {
+            match (into.get_mut(&key), value) {
+                (Some(Value::Object(existing)), Value::Object(update)) => existing.extend(update),
+                (_, value) => {
+                    into.insert(key, value);
+                }
+            }
+        }
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(kept))?)?;
+    std::fs::rename(&tmp, file)?;
+    Ok(())
 }
 
 fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
@@ -1130,5 +1260,82 @@ mod diagnosis_tests {
         assert_eq!(detail, "invalid type: string \"…\", expected u16 at line 3 column 9");
         let detail = sanitize_detail("unknown variant `bogus`, expected `stable` at line 1 column 2");
         assert!(detail.contains("`bogus`"), "{detail}");
+    }
+
+    /// #422: an ACP agent record missing fields (an older or hand-registered install) used to refuse the
+    /// whole file. It is now set aside with the choices that point at it, the other accounts load, and
+    /// the record is kept beside the settings so the next save loses nothing.
+    #[test]
+    fn one_unreadable_agent_record_is_set_aside_and_the_rest_load() {
+        let good_dir = std::env::temp_dir().join("koko-good-agent");
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({
+            "acp": {
+                "accounts": {
+                    "good": { "name": "Goose", "directory": good_dir, "acp": { "source": "local", "program": "goose" } },
+                    "broken": { "name": "Old", "directory": good_dir, "acp": { "args": ["--x"], "env": { "TOKEN": "sk-test-secret-value" } } }
+                },
+                "default_account": "broken",
+                "project_accounts": { "/work/a": "broken", "/work/b": "good" }
+            }
+        });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let aside = unreadable_accounts_path(&path);
+
+        // The check mirrors startup and changes nothing.
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.status, SettingsStatus::Healthy, "{diagnosis:?}");
+        assert!(diagnosis.reason.contains("1 unreadable account"), "{}", diagnosis.reason);
+        assert!(!aside.exists());
+
+        let store = SettingsStore::load(&path).unwrap();
+        let acp = store.get().providers[&koko_protocol::ProviderKind::Acp].clone();
+        assert_eq!(acp.accounts.keys().collect::<Vec<_>>(), ["good"]);
+        assert_eq!(acp.default_account, None);
+        assert_eq!(acp.project_accounts.into_iter().collect::<Vec<_>>(), [("/work/b".to_string(), "good".to_string())]);
+
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&aside).unwrap()).unwrap();
+        assert_eq!(kept["acp"]["accounts"]["broken"]["acp"]["env"]["TOKEN"], "sk-test-secret-value");
+        assert_eq!(kept["acp"]["default_account"], "broken");
+        assert_eq!(kept["acp"]["project_accounts"]["/work/a"], "broken");
+        let problem = kept["acp"]["problems"]["broken"].as_str().unwrap();
+        assert!(!problem.contains("sk-test"), "{problem}");
+        // The settings file itself is untouched until the next save.
+        assert!(std::fs::read_to_string(&path).unwrap().contains("broken"));
+
+        // Loading again (the record still unreadable) keeps one copy, merged, not a second file.
+        SettingsStore::load(&path).unwrap();
+        let again: Value = serde_json::from_str(&std::fs::read_to_string(&aside).unwrap()).unwrap();
+        assert_eq!(again["acp"]["accounts"].as_object().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_record_failing_its_own_rules_is_set_aside_and_healthy_files_write_nothing_aside() {
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({
+            "codex": { "accounts": { "rel": { "name": "Relative", "directory": "not/absolute" } } }
+        });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let store = SettingsStore::load(&path).unwrap();
+        assert!(store.get().providers[&koko_protocol::ProviderKind::Codex].accounts.is_empty());
+        assert!(unreadable_accounts_path(&path).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&default_json()).unwrap());
+        SettingsStore::load(&path).unwrap();
+        assert!(!unreadable_accounts_path(&path).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn other_invalid_settings_are_still_refused_after_setting_accounts_aside() {
+        let mut json = default_json();
+        json["network"]["port"] = Value::String("nope".into());
+        json["providers"] = serde_json::json!({ "acp": { "accounts": { "broken": { "name": "Old" } } } });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Rejected);
+        assert!(SettingsStore::load(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

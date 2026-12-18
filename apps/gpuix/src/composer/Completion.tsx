@@ -78,7 +78,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { G } from './glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
-import { muted, PICKER_RADIUS, PopupLayer, popoverStyle, SectionLabel } from './Menu.tsx'
+import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
 
 export interface SlashCommand {
   name: string
@@ -711,11 +711,11 @@ export function useCompletion({
     }
   }
 
-  /** Keys the textarea forwards while the list is up; true when handled. `other` is ⌥ or ⌘. */
-  const onKey = (raw: string, shift: boolean, ctrl = false, other = false): boolean => {
+  /** Keys the textarea forwards while the list is up; true when handled. */
+  const onKey = (raw: string, shift: boolean, ctrl = false, alt = false, cmd = false): boolean => {
     if (!open) return false
     // ←/→ switch the picker's chips until a term is typed; after that, and with a modifier, they move the caret.
-    if (mention && chips.length > 1 && mentionArrowsSwitchChips(mention.query) && (raw === 'left' || raw === 'right') && !shift && !ctrl && !other) {
+    if (mention && chips.length > 1 && mentionArrowsSwitchChips(mention.query) && (raw === 'left' || raw === 'right') && !shift && !ctrl && !alt && !cmd) {
       const at = Math.max(0, chips.indexOf(filter))
       selectFilter(chips[(at + (raw === 'right' ? 1 : -1) + chips.length) % chips.length]!)
       return true
@@ -737,7 +737,10 @@ export function useCompletion({
       pick(index)
       return true
     }
-    if (key === 'tab') {
+    // Only plain Tab picks: a modified Tab belongs to the system or the app
+    // (switching windows or tabs, moving focus backwards), so it stands down
+    // unhandled, as modified arrows do, and leaves the draft alone.
+    if (key === 'tab' && !shift && !ctrl && !alt && !cmd) {
       // Native interception cancels the tab before it reaches the edit buffer.
       pick(index)
       return true
@@ -829,8 +832,7 @@ export function useCompletion({
 
   /** `width` is the composer card's width from a layout observer; unmeasured, the list sizes to its content (never wider than the window). */
   const menu = (width: number | null) =>
-    open ? (
-    <CompletionList
+    <PopupPresence>{open && <CompletionList
       width={width}
       items={items}
       index={index}
@@ -845,8 +847,7 @@ export function useCompletion({
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
       onPick={pick}
-    />
-    ) : null
+    />}</PopupPresence>
 
   const references = useMemo(() => {
     if (mentionRefs.length === 0 && threadRefs.length === 0 && pullRefs.length === 0 && mentioned.size === 0 && picked.size === 0) return NO_TOKENS
@@ -962,6 +963,8 @@ function itemTitle(item: Item): string {
 }
 
 function CompletionList({
+  leaving,
+  onLeft,
   width,
   items,
   index,
@@ -976,7 +979,7 @@ function CompletionList({
   threads,
   onHover,
   onPick,
-}: {
+}: PopupExit & {
   width: number | null
   items: Item[]
   index: number
@@ -1005,6 +1008,8 @@ function CompletionList({
   return (
     // The shared popup layer, so the list frosts like every menu on glass (ADE-71). It takes no focus: the composer keeps typing.
     <PopupLayer
+      leaving={leaving}
+      onLeft={onLeft}
       kind="menu"
       side="top"
       align="start"

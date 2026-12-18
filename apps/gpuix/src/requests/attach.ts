@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { EMPTY_IMAGE_NOTICE, emptyImageFileNotice } from '../composer/clipboard.ts'
 import { uploadBytes } from '../composer/store.ts'
 
 export const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', avif: 'image/avif', pdf: 'application/pdf' }
@@ -14,6 +15,9 @@ export const imageType = (path: string): string | undefined => IMAGE_TYPES[path.
 export interface UploadedImage { assetId: string; name: string; size: number; preview: string | null }
 
 export async function uploadImage(name: string, mediaType: string, bytes: Uint8Array): Promise<UploadedImage> {
+  // No empty image enters a card: refused here, at attach time, with the
+  // composer's notice, instead of failing when the answer is sent.
+  if (!bytes.byteLength) throw new Error(EMPTY_IMAGE_NOTICE)
   const asset = await uploadBytes(name, mediaType, bytes)
   return { assetId: asset.id, name, size: bytes.byteLength, preview: /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${Buffer.from(bytes).toString('base64')}` : null }
 }
@@ -22,7 +26,9 @@ export async function uploadImage(name: string, mediaType: string, bytes: Uint8A
 export async function uploadImageFile(path: string): Promise<UploadedImage> {
   const mediaType = imageType(path)
   if (!mediaType) throw new Error('Choose a PNG, JPEG, GIF, WebP, HEIC or PDF file.')
-  return uploadImage(basename(path), mediaType, readFileSync(path))
+  const bytes = readFileSync(path)
+  if (!bytes.byteLength) throw new Error(emptyImageFileNotice(basename(path)))
+  return uploadImage(basename(path), mediaType, bytes)
 }
 
 /**

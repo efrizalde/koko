@@ -236,8 +236,10 @@ export default function Workspace() {
                           onConfirm: () =>
                             void run(async () => {
                               // The shared action patches the listed row at once and shows the Undo toast (#711).
-                              await archiveThread(thread.id, restoredSortTime(thread));
-                              router.dismissTo("/library");
+                              // A stale refusal keeps this screen: the thread
+                              // was not archived and has activity to see.
+                              if (await archiveThread(thread.id, restoredSortTime(thread), thread.last_seq))
+                                router.dismissTo("/library");
                             }),
                         });
                       })()

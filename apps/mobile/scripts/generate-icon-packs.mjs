@@ -1,0 +1,206 @@
+// Regenerate the icon pack manifest, the bundled Line and Clay artwork,
+// and the predownloaded house-glyph previews from the pinned upstream
+// packages. Download the exact versions iconPacks.ts pins, extract them,
+// and point this script at each package root:
+//
+//   npm pack @withicons/static@0.6.0 @withicons/static-plus@0.6.0 \
+//     kubai-icons-static@0.28.1 @hugeicons/core-free-icons@4.5.0
+//   node --experimental-strip-types scripts/generate-icon-packs.mjs \
+//     --withicons <static/package> --withicons-plus <static-plus/package> \
+//     --kubai <kubai/package> --hugeicons <hugeicons/package>
+//
+// The sanitizer and canonical form come from src/ui/iconPacks.ts, so the
+// manifest hashes cover exactly what the app verifies after a download.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  ICON_PACK_DEFS,
+  canonicalPackArtwork,
+  hugeIconSvg,
+  packGlyphName,
+  sanitizeIconSvg,
+} from "../src/ui/iconPacks.ts";
+import { iconGlyphs } from "../src/ui/iconGlyphs.ts";
+import { artwork as animeArtwork } from "../src/ui/iconArtwork/anime.ts";
+import { artwork as kawaiiArtwork } from "../src/ui/iconArtwork/kawaii.ts";
+import { artwork as kubaiArtwork } from "../src/ui/iconArtwork/kubai.ts";
+
+const args = process.argv.slice(2);
+const option = (name) => {
+  const at = args.indexOf(name);
+  return at >= 0 ? args[at + 1] : null;
+};
+const roots = {
+  with: option("--withicons"),
+  "with-plus": option("--withicons-plus"),
+  kubai: option("--kubai"),
+  huge: option("--hugeicons"),
+};
+for (const [source, root] of Object.entries(roots)) {
+  if (!root || !existsSync(root)) {
+    console.error(`missing --${source === "with" ? "withicons" : source} package root`);
+    process.exit(1);
+  }
+}
+
+const mobileRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const meanings = Object.keys(iconGlyphs);
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+function glyphFile(pack, meaning) {
+  const glyph = packGlyphName(pack, meaning);
+  if (!glyph) return null;
+  switch (pack.source) {
+    case "with":
+    case "with-plus":
+      return join(roots[pack.source], "dist", "svg", pack.style, `${glyph}.svg`);
+    case "kubai":
+      return join(roots.kubai, pack.style, `${glyph}.svg`);
+    case "huge":
+      return join(roots.huge, "dist", "esm", `${glyph}.js`);
+    default:
+      return null;
+  }
+}
+
+function readPack(pack) {
+  const artwork = {};
+  const missing = [];
+  let size = 0;
+  for (const meaning of meanings) {
+    const file = glyphFile(pack, meaning);
+    if (!file) continue; // Kubai registry gap: Anime fallback, not missing upstream.
+    if (!existsSync(file)) {
+      missing.push(meaning);
+      continue;
+    }
+    const raw = readFileSync(file, "utf8");
+    size += Buffer.byteLength(raw);
+    const svg = pack.source === "huge" ? hugeIconSvg(raw) : sanitizeIconSvg(raw, pack.source);
+    if (!svg) throw new Error(`${pack.id} ${meaning}: artwork failed sanitization`);
+    artwork[meaning] = svg;
+  }
+  if (missing.length > 0 && pack.source !== "kubai") {
+    throw new Error(`${pack.id}: upstream is missing ${missing.join(", ")}`);
+  }
+  return { artwork, missing, size };
+}
+
+const bundled = { anime: animeArtwork, kawaii: kawaiiArtwork, kubai: kubaiArtwork };
+const manifest = {};
+const generatedArtwork = {};
+
+for (const pack of ICON_PACK_DEFS) {
+  if (pack.source === "platform") {
+    manifest[pack.id] = { size: 0, sha256: sha256(""), glyphCount: meanings.length, missing: [] };
+    continue;
+  }
+  if (bundled[pack.id]) {
+    const artwork = bundled[pack.id];
+    manifest[pack.id] = {
+      size: 0,
+      sha256: sha256(canonicalPackArtwork(artwork)),
+      glyphCount: Object.keys(artwork).length,
+      missing: [],
+    };
+    continue;
+  }
+  const { artwork, missing, size } = readPack(pack);
+  manifest[pack.id] = {
+    size: pack.predownloaded ? 0 : size,
+    sha256: sha256(canonicalPackArtwork(artwork)),
+    glyphCount: Object.keys(artwork).length,
+    missing,
+  };
+  if (pack.predownloaded) generatedArtwork[pack.id] = artwork;
+  console.log(
+    `${pack.id}: ${Object.keys(artwork).length}/${meanings.length} glyphs, ${size} bytes${missing.length ? `, missing ${missing.length}` : ""}`,
+  );
+}
+
+function artworkModule(pack, artwork) {
+  const source =
+    pack.source === "with-plus"
+      ? `@withicons/static-plus ${pack.version}, ${pack.style} style`
+      : `@withicons/static ${pack.version}, ${pack.style} style`;
+  const lines = meanings
+    .filter((meaning) => artwork[meaning])
+    .map((meaning) => `  ${JSON.stringify(meaning)}: ${JSON.stringify(artwork[meaning])},`);
+  return [
+    `// Bundled ${pack.id} icon artwork, keyed by meaning (iconMeanings.ts).`,
+    `// Source: ${source} (MIT, Copyright (c) 2026 with icons contributors). Full notices: THIRD_PARTY_NOTICES.md.`,
+    "// Generated by scripts/generate-icon-packs.mjs; edit the glyph registry",
+    "// (iconGlyphs.ts) and regenerate rather than hand-editing artwork here.",
+    "// Loaded on demand by iconSets.ts, only when this set is selected.",
+    'import type { IconName } from "../icons";',
+    "",
+    "export const artwork: Record<IconName, string> = {",
+    ...lines,
+    "};",
+    "",
+  ].join("\n");
+}
+
+for (const pack of ICON_PACK_DEFS) {
+  if (generatedArtwork[pack.id]) {
+    writeFileSync(
+      join(mobileRoot, "src/ui/iconArtwork", `${pack.id}.ts`),
+      artworkModule(pack, generatedArtwork[pack.id]),
+    );
+  }
+}
+
+// House-glyph previews for the predownloaded sets, so the Appearance
+// picker never loads a whole artwork module just to draw one preview.
+const previews = {
+  anime: animeArtwork.house,
+  kawaii: kawaiiArtwork.house,
+  kubai: kubaiArtwork.house,
+  line: generatedArtwork.line.house,
+  clay: generatedArtwork.clay.house,
+};
+writeFileSync(
+  join(mobileRoot, "src/ui/iconArtwork/previews.ts"),
+  [
+    "// House-glyph previews for the predownloaded icon sets, used by the",
+    "// Appearance picker so choosing a set never loads its whole artwork",
+    "// module. Generated by scripts/generate-icon-packs.mjs from the same",
+    "// pinned packages as the artwork modules (MIT; see THIRD_PARTY_NOTICES.md).",
+    "export const iconSetPreviews: Record<string, string> = {",
+    ...Object.entries(previews).map(
+      ([id, svg]) => `  ${JSON.stringify(id)}: ${JSON.stringify(svg)},`,
+    ),
+    "};",
+    "",
+  ].join("\n"),
+);
+
+const manifestLines = ICON_PACK_DEFS.map((pack) => {
+  const entry = manifest[pack.id];
+  return `  ${JSON.stringify(pack.id)}: { size: ${entry.size}, sha256: ${JSON.stringify(entry.sha256)}, glyphCount: ${entry.glyphCount}, missing: ${JSON.stringify(entry.missing)} },`;
+});
+writeFileSync(
+  join(mobileRoot, "src/ui/iconPackManifest.ts"),
+  [
+    "// Generated by scripts/generate-icon-packs.mjs from the pinned upstream",
+    "// packages. Do not hand-edit: size is the download size in bytes,",
+    "// sha256 covers the canonical assembled artwork, glyphCount is how many",
+    "// of the 215 meanings the pack draws natively, and missing names the",
+    "// registry meanings the upstream variant has no glyph for (those fall",
+    "// back to Anime, then Current).",
+    "export interface IconPackManifestEntry {",
+    "  size: number;",
+    "  sha256: string;",
+    "  glyphCount: number;",
+    "  missing: readonly string[];",
+    "}",
+    "",
+    "export const ICON_PACK_MANIFEST: Record<string, IconPackManifestEntry> = {",
+    ...manifestLines,
+    "};",
+    "",
+  ].join("\n"),
+);
+console.log("manifest, line, clay, and previews written");

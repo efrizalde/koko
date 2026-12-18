@@ -688,6 +688,9 @@ struct Inner {
     /// Shell calls a harness held for confirmation because they recursively delete a root, system, home or workspace
     /// folder (#746), by tool call id, with the resolved target: Full access does not answer their permission request.
     catastrophic_calls: std::sync::Mutex<HashMap<String, String>>,
+    /// How long a turn's "before" snapshot may take before the turn starts
+    /// without one (milliseconds, `CHECKPOINT_BASELINE_BUDGET`). Tests shrink it.
+    checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64,
     /// Threads whose next session must fork the provider conversation at this point.
     pending_rewinds: Mutex<HashMap<ThreadId, RewindPoint>>,
     /// Turns recent rewinds removed, so the event pump can skip assistant
@@ -1821,6 +1824,14 @@ pub const DEFAULT_TITLE: &str = "New thread";
 /// minutes after the turn finished. Explicit regeneration is unbudgeted.
 const FIRST_TITLE_BUDGET: Duration = Duration::from_secs(30);
 
+/// How long a turn waits for its "before" snapshot (#148). Hashing a very
+/// large tree can take minutes, and the turn does not start until the
+/// baseline is taken. Past this budget the snapshot is stopped and the turn
+/// goes on without one, with a warning in the thread: it can't be undone or
+/// diffed, which is said rather than implied by a missing checkpoint. The
+/// next turn tries again, and its stat cache makes a retry cheaper.
+const CHECKPOINT_BASELINE_BUDGET: Duration = Duration::from_secs(90);
+
 /// How one helper request runs down its candidate chain: which feature it
 /// serves, the provider the person explicitly configured for it (when
 /// there is one), and the total budget every candidate shares.
@@ -1888,6 +1899,7 @@ impl Orchestrator {
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 catastrophic_calls: std::sync::Mutex::new(HashMap::new()),
+                checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64::new(CHECKPOINT_BASELINE_BUDGET.as_millis() as u64),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 recent_removed_turns: std::sync::Mutex::new(Default::default()),
                 rewind_gate: std::sync::Mutex::new(()),
@@ -2405,6 +2417,13 @@ impl Orchestrator {
             self.inner.queue_wakeup.notify_one();
         }
         let _ = self.inner.events.send(ev.clone());
+        // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
+        if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (gateway, released_at) = (self.inner.mcp_gateway.clone(), std::time::Instant::now());
+            runtime.spawn(async move { gateway.release_thread(thread_id, released_at).await });
+        }
         // A move that waited for this thread's turn to end can go now.
         if let EventPayload::ThreadUpdated { thread } = &ev.payload {
             self.move_thread_idle(thread);
@@ -6300,9 +6319,35 @@ impl Orchestrator {
     }
 
     /// Snapshot the working tree for a turn. Silently skipped for non-git projects.
+    ///
+    /// The "before" snapshot holds up the turn's start, so it runs under the baseline budget: past it the snapshot is
+    /// dropped (stopping git and removing its temporary index), nothing is recorded for the turn, and the thread says
+    /// so. The budget starts once the lock is held, so waiting for the previous turn's "after" snapshot is not counted.
     async fn checkpoint(&self, thread: &Thread, turn_id: TurnId, which: &str) {
         let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
-        self.checkpoint_locked(thread, turn_id, which).await;
+        if which != "before" {
+            return self.checkpoint_locked(thread, turn_id, which).await;
+        }
+        let budget = Duration::from_millis(self.inner.checkpoint_baseline_budget_ms.load(Ordering::Relaxed));
+        if tokio::time::timeout(budget, self.checkpoint_locked(thread, turn_id, which)).await.is_err() {
+            tracing::warn!(thread_id = %thread.id, %turn_id, budget_ms = budget.as_millis() as u64, "checkpoint baseline over budget, skipped");
+            self.announce_baseline_over_budget(thread.id, turn_id, budget);
+        }
+    }
+
+    /// A warning in the thread that this turn started without a baseline because the snapshot ran past its budget.
+    fn announce_baseline_over_budget(&self, thread_id: ThreadId, turn_id: TurnId, budget: Duration) {
+        let text = format!(
+            "No checkpoint for this turn, so its changes can't be undone or diffed here. Saving the folder took longer than {} seconds, so the turn started without it. The next turn tries again.",
+            budget.as_secs().max(1)
+        );
+        if let Err(error) = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None },
+        ) {
+            tracing::warn!(%thread_id, %error, "failed to announce a skipped checkpoint");
+        }
     }
 
     /// Take a turn's "after" snapshot without holding up its end: hashing a
@@ -8649,6 +8694,13 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ToolCallOutputDelta { tool_call_id, delta })?;
             }
             DriverEvent::ToolCompleted { tool_call_id, output, is_error } => {
+                let name = self.inner.store.tool_call_name(thread_id, &tool_call_id)?;
+                let output = if name.as_deref().is_some_and(crate::visuals::is_preview_tool) {
+                    let media = self.inner.store.media_dir().cloned();
+                    tokio::task::spawn_blocking(move || crate::visuals::preview_output(output, media.as_ref())).await?
+                } else {
+                    output
+                };
                 if self.subagent_holds_call(thread_id, &tool_call_id) {
                     self.subagent_mirror_tool_event(
                         thread_id,
@@ -8661,10 +8713,7 @@ impl Orchestrator {
                     turn_id,
                     EventPayload::ToolCallCompleted {
                         tool_call_id: tool_call_id.clone(),
-                        output: crate::visuals::persisted_output(
-                            self.inner.store.tool_call_name(thread_id, &tool_call_id)?.as_deref(),
-                            output.clone(),
-                        ),
+                        output: output.clone(),
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error,
@@ -9530,6 +9579,7 @@ fn sentence_case(title: &str) -> String {
     }
 }
 
+pub(crate) use archive_cascade::{ARCHIVE_NEW_ACTIVITY_SUBJECT, ArchiveNewActivity};
 pub(crate) use askpass::PromptReply;
 pub(crate) use groups::{member_dir, pr_repo_dir, probe_member};
 /// What `koko askpass` gets back for a prompt.
@@ -12588,6 +12638,58 @@ mod tests {
         let said = notices(&fixture);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("invalid gitfile format"), "{said:?}");
+    }
+
+    #[tokio::test]
+    async fn a_baseline_over_its_budget_is_skipped_announced_and_leaves_no_temporary_index() {
+        let fixture = Fixture::new();
+        let git =
+            |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        std::fs::write(fixture.root.join("work.txt"), "edit\n").unwrap();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let notices = || {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.starts_with("No checkpoint") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // No snapshot finishes in no time: git has to run first.
+        fixture.orchestrator.inner.checkpoint_baseline_budget_ms.store(0, Ordering::Relaxed);
+        let late = Uuid::now_v7();
+        fixture.orchestrator.checkpoint(&thread, late, "before").await;
+        assert!(fixture.store.checkpoint_get(thread.id, late).unwrap().is_none(), "no baseline is recorded for the turn");
+        let said = notices();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("took longer than") && said[0].contains("The next turn tries again."), "{said:?}");
+        let leftovers = std::fs::read_dir(fixture.root.join(".git"))
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("koko-index-"))
+            .collect::<Vec<_>>();
+        assert!(leftovers.is_empty(), "the stopped snapshot's temporary index is removed: {leftovers:?}");
+        // The turn's "after" snapshot has no baseline to complete, and adds nothing.
+        fixture.orchestrator.checkpoint(&thread, late, "after").await;
+        assert!(fixture.store.checkpoint_get(thread.id, late).unwrap().is_none());
+        // With the budget back, the next turn gets its baseline and nothing more is said.
+        fixture
+            .orchestrator
+            .inner
+            .checkpoint_baseline_budget_ms
+            .store(super::CHECKPOINT_BASELINE_BUDGET.as_millis() as u64, Ordering::Relaxed);
+        let next = Uuid::now_v7();
+        fixture.orchestrator.checkpoint(&thread, next, "before").await;
+        assert!(fixture.store.checkpoint_get(thread.id, next).unwrap().is_some());
+        assert_eq!(notices().len(), 1);
     }
 
     #[tokio::test]

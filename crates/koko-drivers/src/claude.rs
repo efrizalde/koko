@@ -391,8 +391,9 @@ impl AgentDriver for ClaudeDriver {
             events: tx,
             pending_control: Mutex::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
-            state: Mutex::new(TurnState { cli_version: version, ultracode, ..TurnState::default() }),
+            state: Mutex::new(TurnState { cli_version: version, ultracode, selected_model: config.model.clone(), ..TurnState::default() }),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new(session_id.clone()),
             catalog,
             decline_resume_prompt: config.compaction.decline_resume_prompt,
@@ -878,32 +879,53 @@ pub async fn read_account_limits(
 ) -> std::result::Result<Vec<koko_protocol::UsageLimit>, UsageUnread> {
     let bin = resolve(ProviderKind::ClaudeCode, binary).map_err(|_| usage_unavailable("Claude Code executable is unavailable"))?;
     let context = ProbeContext { binary: Some(bin.clone()), cwd: Some(cwd.to_path_buf()), env: env.clone() };
+    // A login due for refresh must never meet this short-lived probe: the process can redeem
+    // the single-use refresh token and be stopped before saving the replacement, signing the
+    // account out. Start nothing and report the login-refresh stale reason instead, so the
+    // caller keeps the last values; the next real session performs the refresh. The context
+    // environment names a named account's own config directory, so named accounts and the
+    // machine login take the same guard. Only the expiry check runs; no credential is read
+    // out or logged.
+    if crate::claude_config::login_due_for_refresh(&context).await.is_some() {
+        return Err(UsageUnread {
+            reason: koko_protocol::methods::LimitsStale::LoginRefresh,
+            retry_at: None,
+            detail: "Claude Code's login is due for refresh, so usage was not read; the next Claude Code session will refresh it".into(),
+        });
+    }
     let mut cmd = contextual_command(&bin, &context);
     cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
     if cfg!(windows) {
         cmd.args(["--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#]);
     }
     let child = NdjsonChild::spawn(cmd).map_err(|_| usage_unavailable("Claude Code native /usage could not start"))?;
-    child
-        .write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } }))
-        .await
-        .map_err(|_| usage_unavailable("Claude Code native /usage could not receive its request"))?;
+    let wrote = child.write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } })).await.is_ok();
     let _ = child.close_stdin().await;
-    let text = tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        loop {
-            let frame = {
-                let mut lines = child.lines.lock().await;
-                lines.recv().await?
-            };
-            if frame.get("type").and_then(Value::as_str) == Some("result") {
-                return frame.get("result").and_then(Value::as_str).map(str::to_string);
+    let text = if wrote {
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            loop {
+                let frame = {
+                    let mut lines = child.lines.lock().await;
+                    lines.recv().await?
+                };
+                if frame.get("type").and_then(Value::as_str) == Some("result") {
+                    return frame.get("result").and_then(Value::as_str).map(str::to_string);
+                }
             }
-        }
-    })
-    .await
-    .ok()
-    .flatten();
-    tokio::spawn(async move { child.close().await });
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    // Wait for the process to finish before returning, on every path: a login it refreshed
+    // while answering must be saved before anything else starts against the account, never
+    // stopped mid-save. `close` ends input and waits, then stops the tree with its grace.
+    child.close().await;
+    if !wrote {
+        return Err(usage_unavailable("Claude Code native /usage could not receive its request"));
+    }
     let Some(text) = text else {
         return Err(usage_unavailable("Claude Code native /usage timed out or exited without a result"));
     };
@@ -1100,6 +1122,16 @@ struct TurnState {
     context_window: Option<u64>,
     /// Usage limits already announced as reached this turn (`type:resetsAt`).
     announced_limits: std::collections::HashSet<String>,
+    /// The selector the person picked for this session (spawn `--model`, then each
+    /// live switch); `None` is Claude Code's own default. A safeguard reroute
+    /// never changes it.
+    selected_model: Option<String>,
+    /// Selector to put back on the live session when the rerouted turn ends.
+    pending_model_restore: Option<String>,
+    /// Fallback model a safeguard reroute moved the session to: an `init`
+    /// re-announcing it must not rebind the thread's selection to it, or a
+    /// later resume would start on the fallback.
+    rerouted_fallback: Option<String>,
 }
 
 /// How long Claude Code may go without answering `initialize` and without writing a line before its turn
@@ -1325,6 +1357,44 @@ fn grouped(count: u64) -> String {
         out.push(digit);
     }
     out
+}
+
+/// A safeguard reroute (`system/model_refusal_fallback`): Claude Code refused the
+/// selected model and re-ran the turn on another one. The notice names both
+/// models; `local` scope is a subagent or side request, whose fallback leaves
+/// the session model unchanged, so nothing is restored for it. The frame's own
+/// detail rides in the notice's data, without its ids.
+fn model_refusal_fallback(frame: &Value) -> (String, Value, Option<String>, Option<String>, bool) {
+    let text = |key: &str| frame.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+    let original = text("original_model");
+    let fallback = text("fallback_model");
+    let local = frame.get("scope").and_then(Value::as_str) == Some("local");
+    let notice = match (&original, &fallback, local) {
+        (Some(original), Some(fallback), false) => format!(
+            "Claude Code's safeguards switched this turn from {} to {}. Your selected model is restored for the next turn.",
+            claude_model_name(original, None),
+            claude_model_name(fallback, None)
+        ),
+        (Some(original), Some(fallback), true) => format!(
+            "Claude Code's safeguards switched part of this turn from {} to {}.",
+            claude_model_name(original, None),
+            claude_model_name(fallback, None)
+        ),
+        _ => match text("content") {
+            Some(content) => bounded(&content, HOOK_TEXT_CHARS),
+            None if local => "Claude Code's safeguards switched part of this turn to a different model.".into(),
+            None => "Claude Code's safeguards switched this turn to a different model. Your selected model is restored for the next turn."
+                .into(),
+        },
+    };
+    let mut data = serde_json::Map::new();
+    data.insert("kind".into(), json!("provider_model_fallback"));
+    for key in ["original_model", "fallback_model", "scope", "trigger", "api_refusal_category"] {
+        if let Some(value) = frame.get(key).filter(|value| value.is_string()) {
+            data.insert(key.into(), value.clone());
+        }
+    }
+    (notice, Value::Object(data), original, fallback, local)
 }
 
 /// System subtypes Koko knows and deliberately leaves quiet: notifications, memory recall, session
@@ -1626,6 +1696,7 @@ mod child_message_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("native-session".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -1680,6 +1751,7 @@ mod child_message_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -1726,6 +1798,9 @@ struct ClaudeSession {
     pending_permissions: Mutex<HashMap<String, (Value, Vec<Value>)>>,
     state: Mutex<TurnState>,
     child_inbox: Mutex<ChildInbox>,
+    /// Bumped by every person-initiated model switch, so a restore answer that
+    /// lands after one stays quiet: the person's switch wins.
+    model_generation: Arc<std::sync::atomic::AtomicU64>,
     session_id: Mutex<String>,
     /// Where this session's `initialize` catalog is recorded, keeping the
     /// probe's cached catalog fresh without a separate process.
@@ -2141,7 +2216,18 @@ impl ClaudeSession {
                 let session_id = v.get("session_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
                 let mut st = self.state.lock().await;
                 // The native model name omits the switch. Keep the selected variant on the thread.
-                let model = v.get("model").and_then(Value::as_str).filter(|_| !st.ultracode).map(str::to_string);
+                let mut model = v.get("model").and_then(Value::as_str).filter(|_| !st.ultracode).map(str::to_string);
+                // A safeguard reroute re-announces the session on the fallback model. That is not a
+                // selection: binding it would move the thread (and a later resume) to the fallback.
+                if st.last_bound.as_ref().is_some_and(|(previous, _)| *previous != session_id) {
+                    st.rerouted_fallback = None;
+                    st.pending_model_restore = None;
+                }
+                if model.is_some() && model == st.rerouted_fallback {
+                    model = None;
+                } else if model.is_some() {
+                    st.rerouted_fallback = None;
+                }
                 st.mcp_apps = crate::mcp_apps::claude_supports_mcp_apps(v);
                 let bound = (session_id.clone(), model.clone());
                 if st.last_bound.as_ref() != Some(&bound) {
@@ -2225,6 +2311,32 @@ impl ClaudeSession {
             "mirror_error" | "instruction_size_warning" | "session_writes_lost" | "file_attachments_missing" => {
                 if let Some((text, data)) = data_loss_notice(v) {
                     self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
+                }
+            }
+            "model_refusal_fallback" => {
+                let (text, data, original, fallback, local) = model_refusal_fallback(v);
+                let mut corrective = None;
+                if !local {
+                    let mut st = self.state.lock().await;
+                    // The person's selector is what goes back; without one, the model the frame
+                    // says was refused. A person-initiated switch clears this before it lands.
+                    st.pending_model_restore = st.selected_model.clone().or_else(|| original.clone());
+                    st.rerouted_fallback = fallback.clone();
+                    // The fallback `init` may already have rebound the thread to the fallback
+                    // before this frame arrived: bind the refused model back, so the selection
+                    // (and a resume) never sits on the fallback. UltraCode binds no model.
+                    if !st.ultracode
+                        && let (Some(original), Some(fallback)) = (&original, &fallback)
+                        && st.last_bound.as_ref().is_some_and(|(_, bound)| bound.as_deref() == Some(fallback.as_str()))
+                    {
+                        let session_id = st.last_bound.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
+                        st.last_bound = Some((session_id.clone(), Some(original.clone())));
+                        corrective = Some((session_id, original.clone()));
+                    }
+                }
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
+                if let Some((session_id, model)) = corrective {
+                    self.emit(DriverEvent::SessionBound { session_id, model: Some(model) }).await;
                 }
             }
             "task_started" => {
@@ -2482,6 +2594,57 @@ impl ClaudeSession {
         }
     }
 
+    /// Put the selected model back after a safeguard reroute, before the turn's
+    /// completion is emitted: the request is on Claude Code's stdin ahead of any
+    /// next user message, and ahead of a person-initiated switch the daemon
+    /// applies once the turn completes, so that switch still wins. The answer
+    /// is watched off the read loop, which must keep reading to receive it.
+    async fn restore_selected_model(&self) {
+        let (selector, version) = {
+            let mut st = self.state.lock().await;
+            match st.pending_model_restore.take() {
+                Some(selector) => (selector, st.cli_version.clone()),
+                None => return,
+            }
+        };
+        let model = match claude_selector(&selector, version.as_deref()) {
+            Ok(model) => model.to_string(),
+            Err(error) => {
+                tracing::warn!(%error, selector, "could not restore the selected model after a safeguard reroute");
+                return;
+            }
+        };
+        let generation = self.model_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let answer = match self.send_control_watched("set_model", json!({ "model": model })).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(%error, selector, "could not restore the selected model after a safeguard reroute");
+                return;
+            }
+        };
+        let events = self.events.clone();
+        let generations = self.model_generation.clone();
+        tokio::spawn(async move {
+            let ControlAnswer { mut answer, .. } = answer;
+            let failed = match tokio::time::timeout(std::time::Duration::from_secs(30), &mut answer).await {
+                Ok(Ok(Ok(reply))) => reply.get("model").and_then(Value::as_str).is_some_and(|applied| !model_applied(&model, applied)),
+                // The process ending reports itself; it is not a refused restore.
+                Ok(Ok(Err(error))) => error != "process exited",
+                Ok(Err(_)) => false,
+                Err(_) => true,
+            };
+            if failed && generations.load(std::sync::atomic::Ordering::SeqCst) == generation {
+                let _ = events
+                    .send(DriverEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        text: "Claude Code couldn't restore your selected model after the safeguard switch, so this session may still be on the fallback model. Pick a model to continue on it.".into(),
+                        data: Some(json!({ "kind": "provider_model_fallback", "restore_failed": true })),
+                    })
+                    .await;
+            }
+        });
+    }
+
     async fn handle_result(&self, v: &Value) {
         let (context, prompt_cache) = {
             let st = self.state.lock().await;
@@ -2523,6 +2686,7 @@ impl ClaudeSession {
                 st.queued_cost += delta;
                 st.queued_duration_ms = st.queued_duration_ms.saturating_add(duration_ms);
                 drop(st);
+                self.restore_selected_model().await;
                 self.emit(DriverEvent::ResponseBoundary).await;
                 return;
             }
@@ -2561,6 +2725,7 @@ impl ClaudeSession {
                 crate::TurnAccounting { usage, cost_usd, duration_ms },
             ),
         };
+        self.restore_selected_model().await;
         self.emit(ev).await;
     }
 }
@@ -2972,6 +3137,14 @@ impl AgentSession for SessionHandle {
     }
 
     async fn set_model(&self, selector: &str) -> Result<()> {
+        // A person-initiated switch wins over a pending safeguard restore, even
+        // one whose answer has not landed yet.
+        self.0.model_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut state = self.0.state.lock().await;
+            state.pending_model_restore = None;
+            state.rerouted_fallback = None;
+        }
         let state = self.0.state.lock().await;
         let previous = state.ultracode;
         let model = claude_selector(selector, state.cli_version.as_deref())?;
@@ -2989,6 +3162,7 @@ impl AgentSession for SessionHandle {
             self.0.send_control("apply_flag_settings", json!({ "settings": { "ultracode": enabled } })).await?;
             self.0.state.lock().await.ultracode = enabled;
         }
+        self.0.state.lock().await.selected_model = Some(selector.to_string());
         Ok(())
     }
 
@@ -3224,6 +3398,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -3262,6 +3437,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -3352,6 +3528,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -3425,6 +3602,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -3490,6 +3668,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -3535,6 +3714,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -3851,6 +4031,46 @@ mod tests {
         }
     }
 
+    /// A resumed session starts on the thread's selected model, named on the
+    /// launch line beside `--resume`, never on a model a reroute left behind.
+    #[tokio::test]
+    async fn a_resumed_session_starts_on_the_selected_model() {
+        use crate::{AgentDriver, SessionConfig};
+        let root = tempfile::tempdir().unwrap();
+        let binary = crate::test_process::binary().to_path_buf();
+        let spawned = super::ClaudeDriver::default()
+            .spawn(SessionConfig {
+                cwd: root.path().into(),
+                model: Some("claude-opus-5-5".into()),
+                effort: None,
+                permission_mode: koko_protocol::PermissionMode::Supervised,
+                native_tool_bridge: None,
+                resume_session_id: Some("native-session".into()),
+                resume_lacks_instructions: false,
+                fork: false,
+                rewind: None,
+                binary: Some(binary),
+                env: Default::default(),
+                compaction: Default::default(),
+                additional_dirs: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let argv_path = root.path().join("argv.json");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !argv_path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let args: Vec<String> = serde_json::from_slice(&std::fs::read(argv_path).unwrap()).unwrap();
+        spawned.session.close().await.unwrap();
+        assert!(args.iter().any(|arg| arg == "--resume=native-session"), "{args:?}");
+        let model = args.iter().position(|arg| arg == "--model").map(|index| args[index + 1].as_str());
+        assert_eq!(model, Some("claude-opus-5-5"), "{args:?}");
+    }
+
     /// Claude Code still asks under bypassPermissions when one of its own
     /// safety checks fires (here, `rm` on a possibly-empty variable path). The
     /// request reaches the daemon like any other, which allows it in Full access.
@@ -3866,6 +4086,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -4140,6 +4361,7 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -4232,30 +4454,48 @@ mod tests {
         assert!(!background.capabilities.background);
     }
 
-    /// Usage reads go through Claude Code's native harness, even when a stale
-    /// credential file exists. No consumer OAuth endpoint is contacted.
+    /// Usage reads go through Claude Code's native harness. No consumer OAuth
+    /// endpoint is contacted, and a login due for refresh starts no process at
+    /// all: the short-lived probe could redeem the single-use refresh token
+    /// and lose the login, so it reports the login-refresh stale reason and
+    /// the caller keeps the last values until a real session refreshes.
     #[tokio::test]
     async fn native_usage_reads_limits_and_reports_login_states() {
         use koko_protocol::methods::LimitsStale;
         let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("config");
+        // A named account's own config directory: the guard reads the login the
+        // context environment names, the same as for the machine login.
+        let config = temp.path().join("accounts/claude_code/work");
         std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1}}"#,
-        )
-        .unwrap();
+        let credentials = config.join(".credentials.json");
+        let write_login = |oauth: &str| std::fs::write(&credentials, format!(r#"{{"claudeAiOauth":{{{oauth}}}}}"#)).unwrap();
         let binary = crate::test_process::binary().to_path_buf();
+        let started = temp.path().join("started");
+        let finished = temp.path().join("finished");
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
             ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("KOKO_TEST_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
+            ("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
+        // Due for refresh and holding a refresh token: no process starts, even
+        // though the fake CLI would happily answer with limits.
+        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1"#);
+        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
+        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
+        assert!(!started.exists(), "a due login must start no usage process");
+        assert!(!format!("{unread:?}").contains("must-not"));
+
+        // Due without a refresh token to lose, and not due: the read runs as today.
+        write_login(r#""accessToken":"must-not-be-extracted","expiresAt":1"#);
         let (limits, plan) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.iter().map(|limit| limit.name.as_str()).collect::<Vec<_>>(), ["Current session", "This week"]);
         assert_eq!(limits[0].used_percent, 7.0);
         assert_eq!(plan, None);
+        assert!(started.exists());
 
+        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":9999999999999"#);
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
@@ -4263,6 +4503,13 @@ mod tests {
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
+
+        // A read that does run lets the process finish saving before returning:
+        // the exit marker, written after the result, is already there.
+        env.insert("KOKO_TEST_CLAUDE_USAGE".into(), "limits_slow_exit".into());
+        let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
+        assert_eq!(limits.len(), 2);
+        assert!(finished.exists(), "the usage process must finish before the read returns");
     }
 }
 
@@ -4325,6 +4572,7 @@ mod compaction_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt,
@@ -4502,6 +4750,7 @@ pub(crate) mod harness_gap_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
@@ -4771,6 +5020,135 @@ pub(crate) mod harness_gap_tests {
             !recorded.iter().any(|entry| entry.native_type.starts_with("system/ui_") || entry.native_type == "system/notification"),
             "routine subtypes are not recorded as unrecognized: {recorded:?}"
         );
+        child.close().await;
+    }
+
+    fn fallback_frame(scope: &str) -> Value {
+        json!({"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","scope":scope,
+               "original_model":"claude-opus-5-5","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber",
+               "content":"Switched to Opus 4.8.","uuid":"u","session_id":"s"})
+    }
+
+    /// The next frame the session wrote to Claude Code, as the echo returns it.
+    async fn written(child: &Arc<NdjsonChild>) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.lines.lock().await.recv()).await.unwrap().unwrap()
+    }
+
+    /// A safeguard reroute is one warning naming both models, the fallback never
+    /// rebinds the thread's selection, and the selected selector goes back on the
+    /// live session when the rerouted turn ends.
+    #[tokio::test]
+    async fn a_safeguard_reroute_warns_and_restores_the_selected_model() {
+        let (session, child, mut rx) = echo_session();
+        session.state.lock().await.selected_model = Some("opus[1m]".into());
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5[1m]"})).await;
+        session.handle_frame(fallback_frame("session")).await;
+        // Claude Code re-announces the session on the fallback model.
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-4-8"})).await;
+        session.handle_frame(json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}})).await;
+        let mut bound = Vec::new();
+        let mut seen_notices = Vec::new();
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::SessionBound { model, .. } => bound.push(model),
+                DriverEvent::Notice { level, text, data } => seen_notices.push((level, text, data)),
+                DriverEvent::TurnCompleted { .. } => completed = true,
+                _ => {}
+            }
+        }
+        assert!(completed);
+        assert_eq!(bound, [Some("claude-opus-5-5[1m]".into()), None], "the fallback never binds as the selection");
+        assert_eq!(seen_notices.len(), 1, "{seen_notices:?}");
+        assert_eq!(seen_notices[0].0, NoticeLevel::Warning);
+        assert_eq!(
+            seen_notices[0].1,
+            "Claude Code's safeguards switched this turn from Claude Opus 5.5 to Claude Opus 4.8. Your selected model is restored for the next turn."
+        );
+        let data = seen_notices[0].2.as_ref().unwrap();
+        assert_eq!(data["kind"], "provider_model_fallback");
+        assert_eq!(data["original_model"], "claude-opus-5-5");
+        assert_eq!(data["fallback_model"], "claude-opus-4-8");
+        assert!(data.get("uuid").is_none() && data.get("session_id").is_none(), "no ids ride in the notice: {data}");
+        // The restore request was written before the turn completed, with the
+        // person's selector, so its context variant survives the reroute.
+        let frame = written(&child).await;
+        assert_eq!(frame["request"], json!({"subtype":"set_model","model":"opus[1m]"}));
+        // Answering it and re-announcing binds the selected model again.
+        session
+            .handle_frame(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"model":"claude-opus-5-5[1m]"}}}))
+            .await;
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5[1m]"})).await;
+        assert!(matches!(rx.try_recv(), Ok(DriverEvent::SessionBound { model: Some(model), .. }) if model == "claude-opus-5-5[1m]"));
+        assert!(
+            !crate::diagnostics::unrecognized_snapshot()
+                .iter()
+                .any(|entry| entry.harness == "claude-code" && entry.native_type == "system/model_refusal_fallback"),
+            "the mapped frame is not unrecognized"
+        );
+        child.close().await;
+    }
+
+    /// When the fallback `init` lands before the reroute frame, the frame binds
+    /// the refused model back, so a resume cannot start on the fallback.
+    #[tokio::test]
+    async fn a_fallback_binding_before_the_reroute_frame_is_bound_back() {
+        let (session, child, mut rx) = echo_session();
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-4-8"})).await;
+        session.handle_frame(fallback_frame("session")).await;
+        let mut bound = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let DriverEvent::SessionBound { model, .. } = event {
+                bound.push(model);
+            }
+        }
+        assert_eq!(bound, [Some("claude-opus-4-8".into()), Some("claude-opus-5-5".into())]);
+        child.close().await;
+    }
+
+    /// No reroute, no restore request; a local reroute (a subagent or side
+    /// request) warns without touching the session model.
+    #[tokio::test]
+    async fn no_reroute_and_a_local_reroute_send_no_restore() {
+        let (session, child, mut rx) = echo_session();
+        for frame in [
+            json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}}),
+            fallback_frame("local"),
+            json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}}),
+        ] {
+            session.handle_frame(frame).await;
+            // A sentinel request: anything written before it would be read first.
+            session.send_control_watched("initialize", json!({})).await.unwrap();
+            assert_eq!(written(&child).await["request"]["subtype"], "initialize", "no model-restore request was written");
+        }
+        let seen = notices(&mut rx);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].1, "Claude Code's safeguards switched part of this turn from Claude Opus 5.5 to Claude Opus 4.8.");
+        child.close().await;
+    }
+
+    /// A person-initiated switch after a reroute wins: the pending restore is
+    /// dropped, so the turn ending does not switch back over their choice.
+    #[tokio::test]
+    async fn a_person_model_switch_wins_over_the_pending_restore() {
+        let (session, child, mut rx) = echo_session();
+        session.state.lock().await.selected_model = Some("opus".into());
+        session.handle_frame(fallback_frame("session")).await;
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        let respond = async {
+            let frame = written(&child).await;
+            assert_eq!(frame["request"], json!({"subtype":"set_model","model":"sonnet"}));
+            session
+                .handle_frame(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"model":"claude-sonnet-5-5"}}}))
+                .await;
+        };
+        let (result, ()) = tokio::join!(handle.set_model("sonnet"), respond);
+        result.unwrap();
+        session.handle_frame(json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}})).await;
+        session.send_control_watched("initialize", json!({})).await.unwrap();
+        assert_eq!(written(&child).await["request"]["subtype"], "initialize", "the restore did not override the person's switch");
+        assert_eq!(session.state.lock().await.selected_model.as_deref(), Some("sonnet"));
+        let _ = notices(&mut rx);
         child.close().await;
     }
 
@@ -5083,6 +5461,7 @@ mod live_target_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,

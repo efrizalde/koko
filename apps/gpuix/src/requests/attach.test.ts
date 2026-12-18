@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { imageType } from './attach.ts'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { EMPTY_IMAGE_NOTICE, emptyImageFileNotice } from '../composer/clipboard.ts'
+import { imageType, uploadImage, uploadImageFile } from './attach.ts'
 
 describe('imageType', () => {
   test('a .jfif photo is a JPEG, like .jpg and .jpeg', () => {
@@ -16,5 +20,22 @@ describe('imageType', () => {
     expect(imageType('a.jfif.bak')).toBeUndefined()
     expect(imageType('notes.txt')).toBeUndefined()
     expect(imageType('no-extension')).toBeUndefined()
+  })
+})
+
+describe('empty images', () => {
+  test('an empty pasted or captured image is refused before any upload', async () => {
+    await expect(uploadImage('pasted-image.png', 'image/png', new Uint8Array())).rejects.toThrow(EMPTY_IMAGE_NOTICE)
+  })
+
+  test('an empty image file is refused by name before any upload', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'koko-empty-image-'))
+    try {
+      const path = join(dir, 'shot.png')
+      writeFileSync(path, '')
+      await expect(uploadImageFile(path)).rejects.toThrow(emptyImageFileNotice('shot.png'))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

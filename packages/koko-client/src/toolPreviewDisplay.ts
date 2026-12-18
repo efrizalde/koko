@@ -3,7 +3,9 @@ import type { ToolPreview } from "./toolPreviewTypes.ts"
 /** The result surface owns the title on both clients. */
 export function previewTitle(p: ToolPreview | null): string {
   switch (p?.kind) {
-    case "read": return p.path
+    case "records": return p.title
+    case "read": return p.path + (p.truncated ? " · Partial file" : "")
+    case "text": return p.title || "Output"
     case "command": return "Terminal"
     case "tests": return "Test results"
     case "gitStatus": return "Git status"
@@ -12,7 +14,7 @@ export function previewTitle(p: ToolPreview | null): string {
       const count = p.groups.reduce((n, group) => n + group.matches.length, 0)
       return count === 1 ? "1 match" : `${count} matches`
     }
-    case "list": return "Files"
+    case "list": return p.truncated ? "Files · Partial list" : "Files"
     case "json": return "JSON"
     case "web": return "Web results"
     case "agent": return "Agent"
@@ -31,6 +33,8 @@ export function failureParts(failure: string, index: number) {
 /** Selectable text for copying and the full detail view. */
 export function previewText(p: ToolPreview): string {
   switch (p.kind) {
+    case "records":
+      return [p.title, ...p.rows.map(row => [row.label, row.detail].filter(Boolean).join("\n"))].join("\n")
     case "read":
       return p.text
     case "search":

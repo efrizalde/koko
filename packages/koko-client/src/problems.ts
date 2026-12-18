@@ -68,6 +68,15 @@ export const QUEUE_MERGE_EDITING_SUBJECT = "queue_merge_editing"
 /** `Problem.subject` of a steer that named its turn (`expected_turn_id`) and was refused because that turn is no longer running. Nothing was recorded; the client queues the message behind its follow-ups, keeping its sent order, instead of retrying the steer. */
 export const STEER_TURN_ENDED_SUBJECT = "steer_turn_ended"
 
+/** `Problem.subject` of an archive refused because the thread gained message or turn activity after the row archived from was drawn (`seen_last_seq`). Nothing was archived; the client refreshes its list, marks the thread unread, and the person archives again only after seeing what arrived. */
+export const ARCHIVE_NEW_ACTIVITY_SUBJECT = "archive_new_activity"
+
+/** Whether an archive was refused for activity newer than the row archived from: a validation outcome, distinct from a transport failure. Nothing was archived. */
+export function isArchiveNewActivity(error: unknown): boolean {
+  const problem = problemOf(error)
+  return problem?.kind === "conflict" && problem.subject === ARCHIVE_NEW_ACTIVITY_SUBJECT
+}
+
 /** `Problem.subject` of a send stopped before persisting because its model is known not to accept image input. The draft survives; switching model or declaring image support in settings lets the same message send. */
 export const MODEL_IMAGE_INPUT_SUBJECT = "model_image_input"
 
@@ -270,6 +279,10 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A refused queue merge: the daemon names the boundary it hit; the client has already re-read the queue.
       if (subject === QUEUE_MERGE_GONE_SUBJECT || subject === QUEUE_MERGE_STALE_SUBJECT || subject === QUEUE_MERGE_BOUNDARY_SUBJECT || subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT || subject === QUEUE_MERGE_EDITING_SUBJECT)
         return { title: problem.title ?? "Couldn't merge those follow-ups", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Merge from there.", retryable: true }
+      // A stale archive: the thread has activity the row never showed and
+      // was not archived; the client has already refreshed its list.
+      if (subject === ARCHIVE_NEW_ACTIVITY_SUBJECT)
+        return { title: problem.title ?? "This thread has new activity", body: plainSentence(problem.hint ?? "") ?? "It was not archived. Open it to see what arrived.", retryable: false }
       // A named steer whose turn ended: the client queues it in line, so this copy only
       // shows when that requeue could not land either.
       if (subject === STEER_TURN_ENDED_SUBJECT)

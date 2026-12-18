@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { describeProblem } from "./problems.ts";
+import { describeProblem, isArchiveNewActivity } from "./problems.ts";
 
 const fail = (problem: object) => ({ message: "x", data: { problem } });
 
@@ -52,6 +52,30 @@ describe("queue move refusals", () => {
     const view = describeProblem(refused("queue_boundary", "The next follow-up is already sending", "It crossed into its turn before the move landed. The queue below is current; move from there."), { action: "move the queued message" });
     expect(view.title).toBe("The next follow-up is already sending");
     expect(view.retryable).toBe(true);
+  });
+});
+
+describe("stale archive refusal", () => {
+  const refused = fail({
+    kind: "conflict",
+    subject: "archive_new_activity",
+    title: "This thread has new activity",
+    hint: "It was not archived. The list is current now; open the thread to see what arrived.",
+    retryable: false,
+  });
+
+  test("is recognised apart from a transport failure", () => {
+    expect(isArchiveNewActivity(refused)).toBe(true);
+    expect(isArchiveNewActivity(fail({ kind: "conflict", subject: "queue_anchor_stale", retryable: true }))).toBe(false);
+    expect(isArchiveNewActivity(new Error("offline"))).toBe(false);
+  });
+
+  test("says the thread was not archived and never offers the same retry", () => {
+    const view = describeProblem(refused, { action: "archive the thread" });
+    expect(view.title).toBe("This thread has new activity");
+    expect(view.body).toContain("not archived");
+    expect(view.retryable).toBe(false);
+    expect(view.action).toBeUndefined();
   });
 });
 

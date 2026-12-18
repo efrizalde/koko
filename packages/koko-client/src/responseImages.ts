@@ -1,4 +1,5 @@
 import type { MediaRef } from "./types.ts"
+import { dynamicResult, fields } from "./nativeToolResult.ts"
 
 export interface ResponseImage { source: string; label: string }
 const MIME = /^image\/(png|jpe?g|gif|webp|avif)$/i
@@ -70,7 +71,9 @@ export function responseImages(value: unknown): ResponseImage[] {
     if (mediaRef(o)) return
     for (const [key, child] of Object.entries(o)) if (!["data", "result", "base64"].includes(key) || typeof child === "object") visit(child, depth + 1)
   }
-  visit(value, 0)
+  const result = dynamicResult(value)
+  visit(result, 0)
+  if (result !== value) visit(fields(value).previewImage, 0)
   return [...found.values()]
 }
 
