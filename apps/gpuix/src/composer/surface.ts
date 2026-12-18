@@ -34,7 +34,6 @@ export function setTranslucentComposer(value: boolean) {
 }
 
 export const COMPOSER_RADIUS = 14
-export const COMPOSER_JOINT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path fill="currentColor" d="M0 0H14V14A14 14 0 0 0 0 0Z"/></svg>'
 
 // The 36px footer sits 16px above the pane bottom. Fade only transcript ink,
 // keeping the open space between the controls free of a painted backdrop.

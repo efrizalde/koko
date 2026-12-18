@@ -5,7 +5,8 @@ import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
 import { ComposerShortcuts } from './composer/Shortcuts.tsx'
-import { COMPOSER_JOINT, COMPOSER_RADIUS, composerFade, useComposerSurface } from './composer/surface.ts'
+import { ComposerJoint } from './composer/ComposerJoint.tsx'
+import { COMPOSER_RADIUS, composerFade, useComposerSurface } from './composer/surface.ts'
 import { FooterRow } from './composer/footerWidth.tsx'
 import { TokenTextarea, type TokenTextareaHandle } from './composer/TokenTextarea.tsx'
 import { CHIP_FONT_SIZE, type TokenReference } from './composer/token-text.ts'
@@ -2453,6 +2454,7 @@ export function ComposerView(input: ComposerViewProps) {
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
           borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
+          ...(!legacy && { borderWidth: 1, borderColor: t.border }),
           backgroundColor: legacy ? undefined : surface.fill,
         }}>
           {completion.menu(cardWidth)}
@@ -2936,10 +2938,10 @@ const ComposerFooter = memo(function ComposerFooter({
         gap: 2, paddingLeft: attached ? 10 : 4, paddingRight: 6, minHeight: 36, minWidth: 0, flexShrink: 1,
         borderTopLeftRadius: attached ? 0 : COMPOSER_RADIUS, borderTopRightRadius: attached ? 0 : COMPOSER_RADIUS,
         borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: COMPOSER_RADIUS,
+        ...(attached && { borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: t.border }),
         backgroundColor: attached ? fill : backing,
       }}>
-        {attached && <svg source={COMPOSER_JOINT}
-          style={{ position: 'absolute', top: 0, left: -COMPOSER_RADIUS, width: COMPOSER_RADIUS, height: COMPOSER_RADIUS, color: fill, pointerEvents: 'none' }} />}
+        {attached && <ComposerJoint size={COMPOSER_RADIUS} fill={fill} border={t.border} />}
         {provider && <StatusGlyph provider={provider} draft={!currentThreadId} running={running} />}
         {!legacyControls && permission}
         {provider && (

@@ -1,5 +1,6 @@
 import { G } from '../composer/glyphs.ts'
-import { COMPOSER_JOINT, COMPOSER_SHAPES, useComposerShape, type ComposerShape } from '../composer/surface.ts'
+import { ComposerJoint } from '../composer/ComposerJoint.tsx'
+import { COMPOSER_SHAPES, useComposerShape, type ComposerShape } from '../composer/surface.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -23,6 +24,7 @@ function Preview({ shape }: { shape: ComposerShape }) {
     ...(legacy && { backgroundColor: fill, borderRadius: 12, padding: 3 }) }}>
     <div style={{ display: 'flex', alignItems: 'center', height: 30, gap: 7, paddingLeft: 7, paddingRight: 6,
       borderTopLeftRadius: 9, borderTopRightRadius: 9, borderBottomLeftRadius: 9, borderBottomRightRadius: attached ? 0 : 9,
+      ...(!legacy && { borderWidth: 1, borderColor: t.border }),
       backgroundColor: fill }}>
       {!legacy && plus}
       <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 4 }}>
@@ -38,8 +40,9 @@ function Preview({ shape }: { shape: ComposerShape }) {
         {legacy && lock}
       </div>
       <div style={{ position: 'relative', display: 'flex', gap: 6, alignItems: 'center', height: 26, paddingLeft: 8, paddingRight: 6,
+        ...(attached && { borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: t.border }),
         backgroundColor: attached ? fill : undefined, borderBottomLeftRadius: 9, borderBottomRightRadius: 9 }}>
-        {attached && <svg source={COMPOSER_JOINT} style={{ position: 'absolute', top: 0, left: -9, width: 9, height: 9, color: fill }} />}
+        {attached && <ComposerJoint size={9} fill={fill} border={t.border} />}
         <div style={{ width: 8, height: 8, borderWidth: 1.5, borderColor: t.iconSecondary, borderRadius: 4 }} />
         {!legacy && lock}
         <div style={{ width: 28, height: 4, borderRadius: 2, backgroundColor: c.ink(0.4) }} />
