@@ -73,6 +73,8 @@ describe('searchSettings', () => {
     expect(top('side by side')).toMatchObject({ kind: 'control', control: 'diff-layout' })
     expect(top('zoom')).toMatchObject({ kind: 'control', control: 'interface-size' })
     expect(top('full access')).toMatchObject({ kind: 'control', control: 'default-permissions' })
+    expect(top('share panel width')).toMatchObject({ kind: 'control', control: 'shared-panel-width', section: 'panels', tab: 'appearance' })
+    expect(top('right panel width')).toMatchObject({ kind: 'control', control: 'shared-panel-width' })
   })
 
   test('every control entry is on a row in the source, in a real section', () => {

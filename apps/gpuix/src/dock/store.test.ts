@@ -79,6 +79,46 @@ describe('dock layout and thread choices', () => {
     expect(promoted.tab).toBe('file:project:first.pdf')
     expect(promoted.preview).toBeUndefined()
   })
+  test('shared width applies to every thread, per-thread widths return when it goes off, and back on reuses it', async () => {
+    const states = await isolated(`
+      const states = [];
+      setDock('shared-a', { width: 600, open: true });
+      setDock('shared-b', { width: 500, open: true });
+      setSharePanelWidth(true);
+      states.push([getDock('shared-a').width, getDock('shared-b').width]);
+      setDock('shared-a', { width: 720 });
+      states.push([getDock('shared-a').width, getDock('shared-b').width, getDock('shared-new').width]);
+      chooseTab('shared-b', 'explorer');
+      setSharePanelWidth(false);
+      states.push([getDock('shared-a').width, getDock('shared-b').width, getDock('shared-b').tabs]);
+      setSharePanelWidth(true);
+      states.push([getDock('shared-a').width, getDock('shared-b').width]);
+      console.log(JSON.stringify(states));
+    `)
+    // Seeded from the current (home) thread, then one resize re-widths both and a new thread.
+    expect(states[0]).toEqual([538, 538])
+    expect(states[1]).toEqual([720, 720, 720])
+    // A non-width change under sharing never overwrites the thread's own stored width.
+    expect(states[2]).toEqual([600, 500, ['explorer']])
+    expect(states[3]).toEqual([720, 720])
+  })
+  test('a narrow window clamps the shared width for display and widening there cannot shrink it', async () => {
+    const states = await isolated(`
+      const states = [];
+      setSharePanelWidth(true);
+      setDock('narrow-a', { width: 900 });
+      states.push(dockGeometry(980, 256, getDock('narrow-a').width).width);
+      states.push(getDock('narrow-a').width);
+      startDockDrag({ id: 'narrow-a', x: 100, width: getDock('narrow-a').width, max: 664 });
+      moveDockDrag(60);
+      states.push(getDock('narrow-a').width);
+      moveDockDrag(400);
+      states.push(getDock('narrow-a').width);
+      finishDockDrag();
+      console.log(JSON.stringify(states));
+    `)
+    expect(states).toEqual([664, 900, 900, 600])
+  })
   test('late side chat creation respects a tab switch, collapse or explicit close', async () => {
     const [switched, closed, reopened] = await isolated(`
       chooseTab('a', 'side'); chooseTab('a', 'agents')
@@ -110,7 +150,7 @@ test('restoring dock preferences rejects corrupt values and stale tabs', () => {
 async function isolated(source: string) {
   const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-dock-test-'))
   try {
-    const child = Bun.spawn(['bun', '-e', `import { setDock, getDock, closeTab, chooseTab, openDockFile, openSideThread, finishSideChat } from ${JSON.stringify(path.resolve(import.meta.dir, 'store.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
+    const child = Bun.spawn(['bun', '-e', `import { setDock, getDock, closeTab, chooseTab, openDockFile, openSideThread, finishSideChat, setSharePanelWidth, dockGeometry, startDockDrag, moveDockDrag, finishDockDrag } from ${JSON.stringify(path.resolve(import.meta.dir, 'store.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
     const output = await new Response(child.stdout).text()
     expect(await child.exited).toBe(0)
     return JSON.parse(output)

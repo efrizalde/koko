@@ -148,8 +148,8 @@ function DockShell({ threadId, open, mounted, setMounted, sidebarOpen, still, ba
       {mounted && <DockContent key={threadId ?? 'home'} threadId={threadId} thread={thread ?? null} width={geometry.width} />}
     </div>
     <div testId="dock-resize" role="separator" aria-label="Resize right sidebar" tabIndex={0}
-      onMouseDown={(event) => { if (event.button === 0 && event.x !== undefined) startDockDrag({ id: threadId, x: event.x, width: geometry.width, max: geometry.max }) }}
-      onKeyDown={(event) => { if (event.key === 'left' || event.key === 'right') setDock(threadId, { width: Math.min(geometry.max, Math.max(416, geometry.width + (event.key === 'left' ? 24 : -24))) }) }}
+      onMouseDown={(event) => { if (event.button === 0 && event.x !== undefined) startDockDrag({ id: threadId, x: event.x, width: dock.width, max: geometry.max }) }}
+      onKeyDown={(event) => { if (event.key === 'left' || event.key === 'right') setDock(threadId, { width: Math.min(Math.max(geometry.max, dock.width), Math.max(416, dock.width + (event.key === 'left' ? 24 : -24))) }) }}
       style={{ position: 'absolute', top: 4, bottom: 4, left: 0, width: 5, cursor: 'col-resize', hover: { backgroundColor: t.selected } }} />
   </motion.div>
 }

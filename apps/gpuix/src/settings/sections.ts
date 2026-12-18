@@ -44,7 +44,7 @@ export const SETTINGS_SECTIONS = [
   section('reading', 'appearance', 'Reading', 'typeset math latex formulas'),
   section('editor', 'appearance', 'Editor', 'autosave delay save file typing'),
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
-  section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock'),
+  section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock share panel width across threads right sidebar resize'),
   // Notifications
   section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
@@ -154,6 +154,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('typeset-math', 'appearance', 'reading', 'Typeset math', 'latex tex formulas render source'),
   control('open-last-message', 'appearance', 'reading', 'Open at your last message', 'thread start long reply scroll position'),
   control('open-panels', 'appearance', 'panels', 'Open panels as work finishes', 'changes pull request tab dock proactive subagent'),
+  control('shared-panel-width', 'appearance', 'panels', 'Share panel width across threads', 'right panel width dock sidebar resize shared every thread window'),
   control('autosave', 'appearance', 'editor', 'Autosave', 'save file typing editor automatic'),
   control('autosave-delay', 'appearance', 'editor', 'Delay', 'autosave pause typing writes milliseconds'),
   control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),

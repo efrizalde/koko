@@ -34,7 +34,8 @@ import { handbackOnFocus, installFocusHandback } from './native/focusHandback.ts
 import { hasSavedFrame, installWindowFrame, startWindowShell } from './shell/window.ts'
 import { savedFrameOptions, startWindowChrome } from './shell/windowChrome.ts'
 import { BASE_MIN_SIZE, installUiZoom, launchWindowOptions } from './shell/uiZoom.ts'
-import { onSiblingUiZoom, tellOtherWindowsUiZoom } from './windows/registry.ts'
+import { onSiblingPanelWidth, onSiblingUiZoom, tellOtherWindowsPanelWidth, tellOtherWindowsUiZoom } from './windows/registry.ts'
+import { installSharedPanelWidthSiblings } from './dock/sharedWidth.ts'
 import { onWindowStateChange } from './native/windowState.ts'
 import { startEnvironmentWindow } from './windows/window.ts'
 import { installCrashRecorder } from './shell/crash.ts'
@@ -79,6 +80,8 @@ function Fonts({ children }: { children: ReactNode }) {
     startWindowShell(renderer)
     // Interface size (#292): the display it must fit, the View menu, and a size another window saved (`shell/uiZoom.ts`).
     installUiZoom(renderer, onWindowStateChange, { tell: tellOtherWindowsUiZoom, listen: onSiblingUiZoom })
+    // Shared panel width (#1116): a resize or toggle in another window applies here without reopening.
+    installSharedPanelWidthSiblings({ tell: tellOtherWindowsPanelWidth, listen: onSiblingPanelWidth }, onWindowStateChange)
     // Windows and Linux: the title bar's window state, the OS theme and motion, the saved frame (`shell/windowChrome.ts`).
     startWindowChrome(renderer)
     // One window per environment across processes; the title names the environment (`windows/`).
