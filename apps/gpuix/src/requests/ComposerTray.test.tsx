@@ -9,9 +9,12 @@ mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onW
 const moveCalls: { thread_id: string; id: string; anchor_id: string }[] = []
 const mergeCalls: { thread_id: string; id: string; into_id: string }[] = []
 const resumeCalls: { thread_id: string; turn_id: string }[] = []
-let serverQueue: { id: string; thread_id: string; message: unknown }[] = []
+const stopCalls: { thread_id: string; task_id?: string }[] = []
+const pauseCalls: { thread_id: string; id: string; paused: boolean }[] = []
+let serverQueue: { id: string; thread_id: string; message: unknown; paused?: boolean }[] = []
 const client = {
   endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
+  info: { features: ['queue.pause.v1'] },
   call: (method: string, params: Record<string, string> = {}) => {
     if (method === 'queue.move') {
       moveCalls.push({ thread_id: params.thread_id, id: params.id, anchor_id: params.anchor_id })
@@ -25,12 +28,22 @@ const client = {
       return Promise.resolve({})
     }
     if (method === 'queue.resume') { resumeCalls.push({ thread_id: params.thread_id, turn_id: params.turn_id }); return Promise.resolve({}) }
+    if (method === 'tasks.stop') {
+      stopCalls.push({ thread_id: params.thread_id, ...(params.task_id ? { task_id: params.task_id } : {}) })
+      return Promise.resolve({})
+    }
+    if (method === 'queue.set_paused') {
+      pauseCalls.push({ thread_id: params.thread_id, id: params.id, paused: params.paused as unknown as boolean })
+      serverQueue = serverQueue.map(q => q.id === params.id ? { ...q, paused: params.paused as unknown as boolean } : q)
+      return Promise.resolve({})
+    }
     if (method === 'queue.list') return Promise.resolve({ messages: serverQueue })
     return Promise.resolve({})
   },
 }
 const realState = await import('../state.ts')
-mock.module('../state.ts', () => ({ ...realState, getClient: () => client, localClient: () => client, threadClient: () => client, projectClient: () => client }))
+mock.module('../state.ts', () => ({ ...realState, getClient: () => client, localClient: () => client, threadClient: () => client, requireThreadClient: () => client, projectClient: () => client }))
+const { ActivityScope, FooterActivity } = await import('../composer/ActivitySlot.tsx')
 const { ComposerTray, peekHeight } = await import('./ComposerTray.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -39,7 +52,7 @@ const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(e
 
 /** Records the element tree and props, and delivers events to one element (no bubbling, as GPUIX focus events). */
 function harness() {
-  const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), parent = new Map<number, number>()
+  const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), styles = new Map<number, Record<string, unknown>>(), parent = new Map<number, number>()
   let rootId = 0
   const detach = (id: number) => { for (const list of children.values()) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
   const focused: number[] = []
@@ -49,6 +62,7 @@ function harness() {
       for (const [op, id, a, b] of JSON.parse(json) as [string, number, any, any][]) {
         if (op === 'createElement') { children.set(id, []); custom.set(id, {}) }
         else if (op === 'setCustomProp') custom.get(id)![a] = b
+        else if (op === 'setStyle') styles.set(id, a ?? {})
         else if (op === 'appendChild') { detach(a); children.get(id)!.push(a); parent.set(a, id) }
         else if (op === 'insertBefore') { detach(a); const list = children.get(id)!; const at = list.indexOf(b); list.splice(at < 0 ? list.length : at, 0, a); parent.set(a, id) }
         else if (op === 'removeChild') detach(a)
@@ -78,6 +92,11 @@ function harness() {
       }
     },
     props: (id: number) => custom.get(id) ?? {},
+    style: (id: number) => styles.get(id) ?? {},
+    isDescendant: (child: number, ancestor: number) => {
+      for (let at: number | undefined = child; at !== undefined; at = parent.get(at)) if (at === ancestor) return true
+      return false
+    },
     focused,
     fire: (id: number, eventType: string, extra: Record<string, unknown> = {}) => flushSync(() => handleGpuixEvent({ eventType, elementId: id, ...extra }, renderer)),
   }
@@ -306,4 +325,133 @@ test('a paused queue names the pause in its label with one Resume, and no Resume
   const running = harness()
   running.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
   expect(running.testIds()).not.toContain('queued-resume')
+})
+
+const finishedSubagent = {
+  id: 'd1', title: 'Finished research', project_id: 'p', provider: { kind: 'claude-code', instance: 'default' }, status: 'idle', permission_mode: 'supervised', created_at: at, updated_at: at, parent_thread_id: 'parent',
+  subagent: { task_id: 'd1', root_thread_id: 'parent', parent_turn_id: 'turn', agent_type: 'Explore', status: 'completed', started_at: at, completed_at: at, capabilities: { stop: true, background: true } },
+} as never
+
+test('compact tray aligns Stop all inline on the far right of the Background tasks label without a header bar', async () => {
+  stopCalls.length = 0
+  const h = harness()
+  const threadId = 'compact-tasks-only'
+  h.render(
+    <ThemeProvider>
+      <ActivityScope enabled>
+        <div testId="compact-root">
+          <ComposerTray data={{ threadId, subagents: [], tasks: [task('t1', { thread_id: threadId }), task('t2', { thread_id: threadId })], helpers: [], queued: [] }} />
+          <FooterActivity />
+        </div>
+      </ActivityScope>
+    </ThemeProvider>,
+  )
+  const ids = h.testIds()
+  const stopAll = h.find('subagents-stop-all')
+  const tasksLabel = h.find('composer-tray-label-tasks')
+  expect(ids).not.toContain('composer-tray-chevron')
+  expect(ids.filter(id => id === 'subagents-stop-all')).toHaveLength(1)
+  expect(h.isDescendant(stopAll, tasksLabel)).toBe(true)
+  expect(h.isDescendant(stopAll, h.find('composer-tray-body'))).toBe(true)
+  expect(h.style(tasksLabel)).toMatchObject({ display: 'flex', alignItems: 'center', justifyContent: 'space-between' })
+  h.fire(stopAll, 'click')
+  await tick()
+  expect(stopCalls).toEqual([
+    { thread_id: threadId, task_id: 't1' },
+    { thread_id: threadId, task_id: 't2' },
+  ])
+})
+
+test('compact tray with finished subagents aligns Stop all on Background tasks rather than Subagents', () => {
+  const h = harness()
+  const threadId = 'compact-finished-subagent-tasks'
+  h.render(
+    <ThemeProvider>
+      <ActivityScope enabled>
+        <div testId="compact-root">
+          <ComposerTray data={{ threadId, subagents: [finishedSubagent], tasks: [task('t1', { thread_id: threadId }), task('t2', { thread_id: threadId })], helpers: [], queued: [] }} />
+          <FooterActivity />
+        </div>
+      </ActivityScope>
+    </ThemeProvider>,
+  )
+  const stopAll = h.find('subagents-stop-all')
+  expect(h.isDescendant(stopAll, h.find('composer-tray-label-tasks'))).toBe(true)
+  expect(h.isDescendant(stopAll, h.find('composer-tray-label-subagents'))).toBe(false)
+})
+
+test('compact tray with a working subagent aligns Stop all on the Subagents label', () => {
+  const h = harness()
+  const threadId = 'compact-working-subagent-task'
+  h.render(
+    <ThemeProvider>
+      <ActivityScope enabled>
+        <div testId="compact-root">
+          <ComposerTray data={{ threadId, subagents: [working], tasks: [task('t1', { thread_id: threadId })], helpers: [], queued: [] }} />
+          <FooterActivity />
+        </div>
+      </ActivityScope>
+    </ThemeProvider>,
+  )
+  const stopAll = h.find('subagents-stop-all')
+  expect(h.isDescendant(stopAll, h.find('composer-tray-label-subagents'))).toBe(true)
+  expect(h.isDescendant(stopAll, h.find('composer-tray-label-tasks'))).toBe(false)
+  expect(h.isDescendant(stopAll, h.find('composer-tray-body'))).toBe(true)
+})
+
+test('non-compact tray keeps Stop all in the header above the body', () => {
+  const h = harness()
+  const threadId = 'non-compact-header'
+  h.render(
+    <ThemeProvider>
+      <ComposerTray data={{ threadId, subagents: [], tasks: [task('t1', { thread_id: threadId }), task('t2', { thread_id: threadId })], helpers: [], queued: [] }} />
+    </ThemeProvider>,
+  )
+  const ids = h.testIds()
+  const stopAll = h.find('subagents-stop-all')
+  expect(ids.filter(id => id === 'subagents-stop-all')).toHaveLength(1)
+  expect(ids).toContain('composer-tray-chevron')
+  expect(h.isDescendant(stopAll, h.find('composer-tray-label-tasks'))).toBe(false)
+  expect(h.isDescendant(stopAll, h.find('composer-tray-body'))).toBe(false)
+})
+
+test('toggling closed via FooterActivity unmounts the tray body and Stop all together in compact mode', () => {
+  const h = harness()
+  const threadId = 'compact-toggle-close'
+  h.render(
+    <ThemeProvider>
+      <ActivityScope enabled>
+        <div testId="compact-root">
+          <ComposerTray data={{ threadId, subagents: [], tasks: [task('t1', { thread_id: threadId }), task('t2', { thread_id: threadId })], helpers: [], queued: [] }} />
+          <FooterActivity />
+        </div>
+      </ActivityScope>
+    </ThemeProvider>,
+  )
+  expect(h.testIds()).toContain('composer-tray-body')
+  expect(h.testIds()).toContain('subagents-stop-all')
+  h.fire(h.find('composer-tray-toggle'), 'keyDown', { key: 'enter' })
+  expect(h.testIds()).not.toContain('composer-tray-body')
+  expect(h.testIds()).not.toContain('subagents-stop-all')
+})
+
+test('Pause holds one follow-up, labels it, and Resume releases it', async () => {
+  pauseCalls.length = 0
+  const items = [queuedItem('q1', 'first'), queuedItem('q2', 'second')]
+  await seedQueue(items)
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
+  h.fire(h.find('queued-pause-q2')!, 'click')
+  await tick()
+  expect(pauseCalls).toEqual([{ thread_id: 'parent', id: 'q2', paused: true }])
+  // The paused row stays in place with its label and a Resume control;
+  // its neighbor keeps its own Pause.
+  const paused = { ...(items[1] as object), paused: true }
+  const again = harness()
+  again.render(<ThemeProvider><ComposerTray data={queueData([items[0], paused])} /></ThemeProvider>)
+  expect(again.testIds()).toContain('queued-pause-q2')
+  expect(again.testIds()).toContain('queued-pause-q1')
+  again.fire(again.find('queued-pause-q2')!, 'click')
+  await tick()
+  expect(pauseCalls[1]).toEqual({ thread_id: 'parent', id: 'q2', paused: false })
 })

@@ -7,7 +7,7 @@ import { useState, type ReactNode, type Ref } from 'react'
 import { Icon } from '../icons.tsx'
 import { SCALE } from '../motion/kit.tsx'
 import { pressTransform } from '../motion/press.ts'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import type { KeyMods } from '../platform/keys.ts'
 import { useTheme } from '../ui.tsx'
 import { glyphSource } from './Button.tsx'
@@ -53,6 +53,7 @@ export interface IconButtonProps {
 
 export function IconButton({ icon, label, size = 'md', active = false, secondary = false, disabled = false, onClick, onKeyboard, glyph, color, children, onFocus, onBlur, onMouseEnter, onMouseLeave, onMouseDown, tabIndex, testId, motion, style, ref }: IconButtonProps) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const c = useControls()
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
@@ -76,7 +77,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
       onMouseEnter={() => { setHover(true); onMouseEnter?.() }}
       onMouseLeave={() => { setHover(false); onMouseLeave?.() }}
       onMouseDown={onMouseDown}
-      paintTransform={pressTransform(!disabled && !!onClick, SCALE.large)}
+      paintTransform={iconMotionTransform && pressTransform(!disabled && !!onClick, SCALE.large)}
       style={{
         display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
         width: g.height, height: g.height, borderRadius: g.radius, backgroundColor: rest,
@@ -89,7 +90,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
         ...style,
       }}
     >
-      {children ? <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active), label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div> : <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} paintTransform={iconMotionTransform(motion, !disabled && (hover || focused || !!active), label)} style={{ pointerEvents: 'none' }} />}
+      {children ? <div paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused || !!active), label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div> : <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused || !!active), label)} style={{ pointerEvents: 'none' }} />}
     </div>
   )
 }

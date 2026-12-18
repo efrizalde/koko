@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::binary::{at_least, resolve, version_of};
+use crate::binary::{at_least, auto_mode_refusal, resolve, version_of};
 use crate::claude_catalog::{CatalogKey, CatalogModel, ModelCatalog};
 use crate::claude_config::ClaudeConfig;
 use crate::ndjson::NdjsonChild;
@@ -32,6 +32,9 @@ use crate::{
 };
 
 const MIN_VERSION: (u64, u64, u64) = (2, 1, 0);
+/// The first release whose Auto permission mode needs no extra enable flag
+/// Koko never passes; older ones refuse Auto instead of running another mode.
+const AUTO_MIN_VERSION: (u64, u64, u64) = (2, 1, 111);
 const ULTRACODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 284);
 const ULTRACODE_SUFFIX: &str = "[ultracode]";
 
@@ -296,6 +299,11 @@ impl AgentDriver for ClaudeDriver {
             cmd.arg("--allow-dangerously-skip-permissions");
         }
         let version = self.cli_version(&bin).await;
+        if config.permission_mode == PermissionMode::Auto
+            && let Some(refusal) = auto_mode_refusal(ProviderKind::ClaudeCode, version.as_deref(), AUTO_MIN_VERSION)
+        {
+            return Err(refusal);
+        }
         let supports_ultracode = version.as_deref().is_some_and(|v| at_least(v, ULTRACODE_MIN_VERSION));
         let mut ultracode = false;
         let mut settings = serde_json::Map::new();
@@ -955,10 +963,29 @@ fn parse_usage_limits(text: &str) -> Vec<koko_protocol::UsageLimit> {
             continue;
         };
         let (name, window_minutes) = classify_usage_limit(label.trim());
-        let resets_at = rest.to_ascii_lowercase().split_once("resets").and_then(|(_, after)| parse_reset_local(after));
-        out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at });
+        let (resets_at, resets_text) = match reset_phrase(rest) {
+            Some(phrase) => match parse_reset_local(phrase) {
+                Some(at) => (Some(at), None),
+                // A wording this parser does not know yet: keep Claude's own words so the reset still shows.
+                None => {
+                    crate::diagnostics::record_unrecognized("claude-code", "usage_reset_format", &json!({ "line": line }));
+                    (None, Some(phrase.to_string()))
+                }
+            },
+            None => (None, None),
+        };
+        out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at, resets_text });
     }
     out
+}
+
+/// The words after "resets" in one `/usage` row, up to the next `·` segment,
+/// in their original case: `Dec 19, 3:10am (Asia/Jakarta)`.
+fn reset_phrase(rest: &str) -> Option<&str> {
+    // ASCII lowercasing keeps byte offsets, so the index points into `rest` too.
+    let start = rest.to_ascii_lowercase().find("resets")? + "resets".len();
+    let phrase = rest[start..].split('·').next()?.trim();
+    (!phrase.is_empty()).then_some(phrase)
 }
 
 /// Map a `/usage` row label to a stable name + window so it lines up with the
@@ -981,7 +1008,8 @@ fn classify_usage_limit(label: &str) -> (String, Option<u64>) {
 /// if the date already passed.
 fn parse_reset_local(text: &str) -> Option<i64> {
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
-    let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ");
+    // Older releases write "Dec 19 at 3:10am"; 2.1.3xx writes "Dec 19, 3:10am".
+    let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ").replace(',', " ");
     let mut parts = cleaned.split_whitespace().peekable();
     let now = Local::now();
     // `/usage` omits the date for a window that resets today ("resets 3:20pm") and the minutes on the hour ("resets Dec 11 at 3pm").
@@ -2032,6 +2060,7 @@ impl ClaudeSession {
                     used_percent: utilization * 100.0,
                     window_minutes,
                     resets_at: info.get("resetsAt").and_then(Value::as_i64),
+                    resets_text: None,
                 }]),
                 prompt_cache: None,
             }))
@@ -3135,6 +3164,13 @@ impl AgentSession for SessionHandle {
     }
 
     async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        if mode == PermissionMode::Auto {
+            // Refuse before anything reaches the running session, so it stays usable as it was.
+            let version = self.0.state.lock().await.cli_version.clone();
+            if let Some(refusal) = auto_mode_refusal(ProviderKind::ClaudeCode, version.as_deref(), AUTO_MIN_VERSION) {
+                return Err(refusal);
+            }
+        }
         if mode == PermissionMode::FullAccess {
             // bypassPermissions can only be enabled at spawn time with the explicit flag.
             return Err(DriverError::Unsupported("switch to Full access requires restarting the session".into()));
@@ -3298,6 +3334,27 @@ mod tests {
         );
         assert_eq!(limits.len(), 3);
         assert!(limits.iter().all(|l| l.resets_at.is_some()), "{limits:?}");
+    }
+
+    #[test]
+    fn usage_output_reset_times_parse_the_comma_date_format() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 4% used · 19m of 5h · resets Dec 19, 3:10am (Asia/Jakarta)\nCurrent week (all models): 4% used · day 1 of 7 · resets Dec 25, 4pm (Asia/Jakarta)",
+        );
+        assert_eq!(limits.len(), 2);
+        assert_eq!((limits[0].used_percent, limits[1].window_minutes), (4.0, Some(10080)));
+        assert!(limits.iter().all(|l| l.resets_at.is_some() && l.resets_text.is_none()), "{limits:?}");
+    }
+
+    #[test]
+    fn usage_output_keeps_reset_wording_it_cannot_read() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 4% used · Resets in about 2 hours · 19m of 5h\nCurrent week (all models): 4% used · resets tomorrow at noon (Asia/Jakarta)\nSonnet only: 1% used",
+        );
+        let reset = |i: usize| (limits[i].resets_at, limits[i].resets_text.as_deref());
+        assert_eq!(reset(0), (None, Some("in about 2 hours")), "stops at the next segment");
+        assert_eq!(reset(1), (None, Some("tomorrow at noon (Asia/Jakarta)")));
+        assert_eq!(reset(2), (None, None), "a row without a reset says nothing");
     }
 
     #[test]
@@ -4160,6 +4217,58 @@ mod tests {
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT_AUTO_OPEN"], "0");
             assert_eq!(seen["CLAUDE_CODE_ENTRYPOINT"], "koko");
         }
+    }
+
+    #[tokio::test]
+    async fn auto_refuses_an_old_claude_before_starting_and_live() {
+        use crate::{AgentDriver, SessionConfig};
+        use koko_protocol::PermissionMode;
+        let spawn = |version: &'static str, mode: PermissionMode| async move {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(crate::test_process::binary(), &binary).unwrap();
+            std::fs::write(binary.with_extension("version"), version).unwrap();
+            let result = super::ClaudeDriver::default()
+                .spawn(SessionConfig {
+                    cwd: root.path().into(),
+                    model: None,
+                    effort: None,
+                    permission_mode: mode,
+                    native_tool_bridge: None,
+                    resume_session_id: None,
+                    resume_lacks_instructions: false,
+                    fork: false,
+                    rewind: None,
+                    binary: Some(binary),
+                    env: Default::default(),
+                    compaction: Default::default(),
+                    additional_dirs: Vec::new(),
+                })
+                .await;
+            (root, result)
+        };
+        // Below the minimum Auto refuses before any session process starts.
+        let (root, result) = spawn("2.1.110 (Claude Code)", PermissionMode::Auto).await;
+        let error = result.err().expect("old Claude must refuse Auto").to_string();
+        assert!(error.contains("2.1.110") && error.contains("2.1.111"), "{error}");
+        assert!(!root.path().join("argv.json").exists(), "no session process started");
+        // At the minimum, unreadable, and other modes on an old binary all start.
+        for (version, mode) in [
+            ("2.1.111 (Claude Code)", PermissionMode::Auto),
+            ("custom build", PermissionMode::Auto),
+            ("2.1.110 (Claude Code)", PermissionMode::Supervised),
+            ("2.1.110 (Claude Code)", PermissionMode::AcceptEdits),
+            ("2.1.110 (Claude Code)", PermissionMode::FullAccess),
+        ] {
+            let (_root, result) = spawn(version, mode).await;
+            result.unwrap().session.close().await.unwrap();
+        }
+        // Switching a live old session to Auto refuses and leaves it usable.
+        let (_root, result) = spawn("2.1.110 (Claude Code)", PermissionMode::Supervised).await;
+        let spawned = result.unwrap();
+        let error = spawned.session.set_permission_mode(PermissionMode::Auto).await.unwrap_err().to_string();
+        assert!(error.contains("2.1.110") && error.contains("2.1.111"), "{error}");
+        spawned.session.close().await.unwrap();
     }
 
     /// Start the driver with a stand-in `claude` that reports `version` and return the arguments it was started with.

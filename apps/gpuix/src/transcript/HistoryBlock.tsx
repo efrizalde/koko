@@ -5,8 +5,9 @@ import { historyLabel } from '../../../../packages/koko-client/src/continueOn.ts
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { Collapse } from '../motion/kit.tsx'
 import { FONT_UI } from '../theme.ts'
-import { useTheme } from '../ui.tsx'
-import { Chevron, muted, Para, ROW_LINE, TEXT } from './kit.tsx'
+import { Label, useTheme } from '../ui.tsx'
+import { Chevron, muted, Para, TEXT } from './kit.tsx'
+import { TicketTop, useTicketBody, WAVE_LABEL_HEIGHT, WAVE_ROW_GAP, WavyLine } from './WavyLine.tsx'
 import { useRowState } from './store.ts'
 
 /** The most items an opened block lists; the rest stay in the log. */
@@ -14,19 +15,25 @@ const SHOWN = 120
 
 export function HistoryRow({ block }: { block: Extract<Block, { kind: 'history' }> }) {
   const t = useTheme()
+  const ticket = useTicketBody()
   const [open, setOpen] = useRowState(`history:${block.id}`, false)
   const items = open ? block.items.slice(-SHOWN) : []
   const hidden = block.items.length - items.length
   return (
-    <div testId="history-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: 4, paddingBottom: 4 }}>
-      <div testId="history-toggle" role="button" aria-expanded={open} aria-label={historyLabel(block.fromMachineName, block.items, block.omitted)} tabIndex={0}
-        onClick={() => setOpen(!open)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') setOpen(!open) }}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: ROW_LINE, cursor: 'pointer' }}>
-        <Para color={muted(t)} lineHeight={ROW_LINE} style={{ flexShrink: 1, hover: { color: t.text } }}>{historyLabel(block.fromMachineName, block.items, block.omitted)}</Para>
-        <Chevron open={open} color={muted(t, 0.7)} />
+    <div testId="history-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+        <TicketTop open={open} />
+        <WavyLine side="left" />
+        <div testId="history-toggle" role="button" aria-expanded={open} aria-label={historyLabel(block.fromMachineName, block.items, block.omitted)} tabIndex={0}
+          onClick={() => setOpen(!open)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') setOpen(!open) }}
+          style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
+          <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0, hover: { color: t.text } }}>{historyLabel(block.fromMachineName, block.items, block.omitted)}</Label>
+          <Chevron open={open} size={12} color={muted(t, 0.7)} />
+        </div>
+        <WavyLine side="right" />
       </div>
       <Collapse open={open}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, paddingTop: 8, marginLeft: 22 }}>
+        <div style={{ ...ticket, gap: 6, minWidth: 0 }}>
           {hidden > 0 && <Para color={muted(t, 0.8)} lineHeight={TEXT.lineHeight}>{`${hidden} earlier ${hidden === 1 ? 'item' : 'items'} not shown`}</Para>}
           {items.map((item, index) => item.role === 'tool'
             ? <Para key={index} color={muted(t, 0.8)} size={12} lineHeight={18} selectable>{item.text}</Para>

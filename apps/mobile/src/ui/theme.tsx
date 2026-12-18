@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -182,6 +183,23 @@ function TextScaleProvider({ children }: PropsWithChildren) {
     </TextScaleContext.Provider>
   );
 }
+// Both Appearance switches default to on. A late read must not undo a tap.
+function useDeviceSwitch(key: string) {
+  const [enabled, update] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    void SecureStore.getItemAsync(key)
+      .then((value) => update((current) => current ?? value !== "off"))
+      .catch(() => {});
+  }, [key]);
+  const setEnabled = useCallback((next: boolean) => {
+    update(next);
+    if (Platform.OS !== "web")
+      void SecureStore.setItemAsync(key, next ? "on" : "off").catch(() => {});
+  }, [key]);
+  return [enabled ?? true, setEnabled] as const;
+}
+
 // Whether replies and Markdown previews typeset formulas on this phone (#75), the
 // mobile half of the desktop's per-device switch. On by default; off restores the
 // plain-text rendering exactly. Stored on this device only, never synced.
@@ -191,27 +209,10 @@ const MathContext = createContext({
   setMathEnabled: (_: boolean) => {},
 });
 function MathProvider({ children }: PropsWithChildren) {
-  const [mathEnabled, updateMathEnabled] = useState(true);
-  useEffect(() => {
-    if (Platform.OS !== "web")
-      void SecureStore.getItemAsync(MATH_KEY)
-        .then((value) => {
-          if (value === "on" || value === "off") updateMathEnabled(value === "on");
-        })
-        .catch(() => {});
-  }, []);
+  const [mathEnabled, setMathEnabled] = useDeviceSwitch(MATH_KEY);
   const value = useMemo(
-    () => ({
-      mathEnabled,
-      setMathEnabled: (next: boolean) => {
-        updateMathEnabled(next);
-        if (Platform.OS !== "web")
-          void SecureStore.setItemAsync(MATH_KEY, next ? "on" : "off").catch(
-            () => {},
-          );
-      },
-    }),
-    [mathEnabled],
+    () => ({ mathEnabled, setMathEnabled }),
+    [mathEnabled, setMathEnabled],
   );
   return <MathContext.Provider value={value}>{children}</MathContext.Provider>;
 }
@@ -219,14 +220,16 @@ function MathProvider({ children }: PropsWithChildren) {
 export const useMathSetting = () => useContext(MathContext);
 
 // Which icon set draws the app on this phone (Settings › Appearance).
-// Anime until the reader picks another; stored on this device only,
+// Line until the reader picks another; stored on this device only,
 // never synced. A stored value that names no set, or a downloaded pack
 // that is no longer installed or no longer verifies, falls back to
-// Anime and the stored value is corrected. Downloaded packs draw Anime
+// Line and the stored value is corrected. Downloaded packs draw Anime
 // artwork until their file is loaded and verified, never a blank.
 const ICON_SET_KEY = "koko.ink.iconSet";
 const IconSetContext = createContext({
   iconSet: DEFAULT_ICON_SET as IconSetId,
+  iconAnimation: true,
+  setIconAnimation: (_: boolean) => {},
   setIconSet: (_: IconSetId, _index?: InstalledIndex) => {},
   installedIndex: EMPTY_INSTALLED_INDEX as InstalledIndex,
   setInstalledIndex: (_: InstalledIndex) => {},
@@ -234,6 +237,7 @@ const IconSetContext = createContext({
   packRevision: 0,
 });
 function IconSetProvider({ children }: PropsWithChildren) {
+  const [iconAnimation, setIconAnimation] = useDeviceSwitch("koko.ink.iconAnimation");
   const [iconSet, updateIconSet] = useState<IconSetId>(DEFAULT_ICON_SET);
   const [installedIndex, updateInstalledIndex] =
     useState<InstalledIndex>(EMPTY_INSTALLED_INDEX);
@@ -270,6 +274,8 @@ function IconSetProvider({ children }: PropsWithChildren) {
   const value = useMemo(
     () => ({
       iconSet,
+      iconAnimation,
+      setIconAnimation,
       installedIndex,
       packRevision,
       setInstalledIndex: updateInstalledIndex,
@@ -292,7 +298,7 @@ function IconSetProvider({ children }: PropsWithChildren) {
     }),
     // persist is stable in practice (SecureStore only).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [iconSet, installedIndex, packRevision],
+    [iconSet, iconAnimation, setIconAnimation, installedIndex, packRevision],
   );
   return (
     <IconSetContext.Provider value={value}>{children}</IconSetContext.Provider>

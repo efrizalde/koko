@@ -50,7 +50,8 @@ import { archiveThread, togglePin, updateThread } from './actions.ts'
 import { SnoozeMenuItems } from '../sidebar/snoozeMenu.tsx'
 import { N } from './glyphs.ts'
 import { goBack, goForward, newThread, openThread, useNavigationAvailability } from './history.ts'
-import { Menu, MenuItem, MenuSeparator, muted, Tip } from './overlay.tsx'
+import { Menu, MenuItem, MenuSeparator, MenuSub, muted, Tip } from './overlay.tsx'
+import { eventHint, requestRowJump, useThreadEvents } from '../transcript/eventLines.ts'
 import { getNav, setNav, useNav } from './store.ts'
 import { parentMachineOf } from './remoteChildren.ts'
 import { providerLabel } from '../sidebar/model.ts'
@@ -514,6 +515,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           <MenuSeparator />
           <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.recap} motion="recap" label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
           <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.find} motion="findInThread" label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
+          <EventJumpMenu paneId={paneId ?? getFocusedPaneId() ?? 'main'} threadId={thread.id} />
           {thread.subagent && (
             <>
               <MenuSeparator />
@@ -644,5 +646,18 @@ function Breadcrumb({ thread, ancestors }: { thread: Thread; ancestors: Thread[]
         {subagentTypeLabel(thread.subagent?.agent_type) && <Label color={t.textSecondary} size={11} style={{ marginLeft: 8 }}>{subagentTypeLabel(thread.subagent?.agent_type)}</Label>}
       </div>
     </div>
+  )
+}
+
+/** "Events ›": the wavy event lines this pane shows (`transcript/eventLines.ts`), newest first; one jumps the transcript to it. */
+function EventJumpMenu({ paneId, threadId }: { paneId: string; threadId: string }) {
+  const events = useThreadEvents(paneId, threadId)
+  if (!events.length) return null
+  return (
+    <MenuSub id="events" testId="header-events" icon={N.events} label="Events" hint={`${events.length}`} width={260} maxHeight={360}>
+      {events.slice().reverse().map((event) => (
+        <MenuItem key={event.key} id={`event-${event.key}`} label={event.label} detail={eventHint(event.at)} onSelect={() => requestRowJump(paneId, threadId, event.key)} />
+      ))}
+    </MenuSub>
   )
 }

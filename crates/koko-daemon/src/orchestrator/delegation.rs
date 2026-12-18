@@ -1840,7 +1840,11 @@ impl Orchestrator {
         if matches!(parent.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) && harness_supports_steer(parent.provider.kind) {
             let message = UserMessage { parts: vec![ContentPart::AgentResults { items: items.clone() }] };
             match self
-                .steer_from(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: parent_id, message }, SteerSource::Koko, None)
+                .steer_from(
+                    methods::QueuedMessage { id: Uuid::now_v7(), thread_id: parent_id, message, paused: false },
+                    SteerSource::Koko,
+                    None,
+                )
                 .await
             {
                 Ok(_) => return Ok(()),
@@ -1870,6 +1874,7 @@ impl Orchestrator {
             id: Uuid::now_v7(),
             thread_id: parent_id,
             message: UserMessage { parts: vec![ContentPart::AgentResults { items }] },
+            paused: false,
         };
         self.emit(parent_id, None, EventPayload::MessageQueued { message })?;
         Ok(())

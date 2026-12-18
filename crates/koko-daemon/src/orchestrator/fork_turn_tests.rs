@@ -130,7 +130,7 @@ async fn fork_turn_side_chats_keep_steered_messages_and_pins_but_not_pending_wor
         let pin = store.message_pin_target(thread.id, message_id).unwrap().unwrap();
         store.event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id, pinned: true, pin: Some(pin) }).unwrap();
     }
-    let pending = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("source only") };
+    let pending = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("source only"), paused: false };
     store.event_append(thread.id, None, EventPayload::MessageQueued { message: pending.clone() }).unwrap();
 
     for _ in 0..2 {

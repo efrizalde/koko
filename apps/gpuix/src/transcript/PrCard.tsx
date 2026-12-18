@@ -16,6 +16,8 @@ import { glyph, Icon } from '../icons.tsx'
 import { popTransform } from '../kit/Pop.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { Dialog, DialogHeader, MenuItem } from '../nav/overlay.tsx'
+import { eventHint, eventShown, useEventDensity } from './eventLines.ts'
+import { WavyRow } from './WavyLine.tsx'
 import { getNav } from '../nav/store.ts'
 import { raisedRim, useGlass } from '../platform/glass.ts'
 import { onWindowVisibility } from '../native/visibility.ts'
@@ -173,6 +175,7 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
   const title = pr?.title ?? `${link.owner}/${link.repo}`
   const loading = !pr && !entry?.error
   return (
+    <>
     <div testId="pr-card" style={{ position: 'relative', display: 'flex', flexDirection: 'column', marginTop: 8, marginBottom: 4, borderRadius: radius, overflow: 'hidden', borderWidth: 1, borderColor: raisedRim(g, border), backgroundColor: g.on ? g.raised : undefined }}>
       <GlassEdge radius={radius} color={g.highlight} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 8, paddingTop: 9, paddingBottom: 9, backgroundColor: g.on ? g.band : over(alpha(t.codeSurface, 0.4), t.surface) }}>
@@ -207,10 +210,27 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
       {entry?.error && !detail && <div style={{ padding: 8, borderTopWidth: 1, borderColor: raisedRim(g, border) }}><ProblemLine testId="pr-card-problem" error={entry.error} action="load this pull request" retry={refresh} projectId={target?.projectId} /></div>}
       {confirming && detail && target && <MergeDialog detail={detail} target={target} method={method} close={() => setConfirming(false)} onMerged={() => { setConfirming(false); refresh() }} />}
     </div>
+    {(kind === 'merged' || kind === 'closed') && pr && <PrStateWave kind={kind} number={pr.number} by={kind === 'merged' ? detail?.merged_by : undefined} at={kind === 'merged' ? detail?.merged_at : detail?.closed_at} />}
+    </>
   )
 })
 
+/** "∿∿ ⛙ #42 merged ∿∿" under the card once GitHub reports it merged or closed: where the work this turn opened ended up. */
+function PrStateWave({ kind, number, by, at }: { kind: 'merged' | 'closed'; number: number; by?: string; at?: string }) {
+  const t = useTheme()
+  const density = useEventDensity()
+  if (!eventShown(density, 'important')) return null
+  const text = `#${number} ${PR_STATE_WORDS[kind].toLowerCase()}`
+  return (
+    <WavyRow testId="pr-state" ariaLabel={`Pull request ${text}`} fresh={false} hint={eventHint(at, by ? `By ${by}` : undefined)}>
+      <Icon source={STATE_GLYPHS[kind]} size={12} color={stateColor(t, kind)} />
+      <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{text}</Label>
+    </WavyRow>
+  )
+}
+
 const MERGE_METHODS: MergeMethod[] = ['merge', 'squash', 'rebase']
+
 const METHOD_LABELS: Record<MergeMethod, string> = { merge: 'Create merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' }
 const METHOD_WORDS = { squash: 'Squash merge', merge: 'Merge', rebase: 'Rebase and merge' } as const
 

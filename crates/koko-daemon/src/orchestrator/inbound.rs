@@ -796,6 +796,7 @@ impl Orchestrator {
         let turn_id = Uuid::now_v7();
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(InertSession),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -820,6 +821,7 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                tool_loop: Default::default(),
             })),
             continuation: AsyncMutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -835,6 +837,7 @@ impl Orchestrator {
             brief_revision: AsyncMutex::new(None),
             lead_settings: AsyncMutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             steers: super::SteerTracker::default(),
             pump_health: Default::default(),

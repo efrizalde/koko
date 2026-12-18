@@ -86,6 +86,9 @@ export interface SlashCommand {
   hint: string
   icon: string
   run: () => void
+  /** Checked before the typed token leaves the draft; false refuses the
+   *  command (it has already shown why) and keeps the draft exactly as typed. */
+  canRun?: () => boolean
   /** A harness command: typed into the prompt as `/invocation` rather than run here. */
   insert?: boolean
   invocation?: string
@@ -664,7 +667,7 @@ export function useCompletion({
       if (replace(mention.start, `@${item.skill.display_name ?? item.skill.name} `, skillReference(item.skill))) setPicked((map) => new Map(map).set(item.skill.path, item.skill))
     } else if (item.type === 'command' && slash) {
       if (item.command.insert) replace(slash.start, `/${item.command.invocation ?? item.command.name} `)
-      else if (replace(slash.start, '')) item.command.run()
+      else if (!item.command.canRun || item.command.canRun()) { if (replace(slash.start, '')) item.command.run() }
     } else if (item.type === 'skill') {
       const trigger = skill ?? slash
       if (!trigger) return

@@ -1,14 +1,14 @@
 // Icon sets: which artwork draws every meaning in meanings.ts.
 //
-// Six sets are predownloaded and ship in the app (Anime by default,
-// Kawaii, Kubai, Current, Line, Clay); every other catalogue style is a
+// Six sets are predownloaded and ship in the app (Line by default,
+// Anime, Kawaii, Kubai, Koko Duotone, Clay); every other catalogue style is a
 // downloadable pack (iconPacks.ts, iconPackStore.ts) so unchosen styles
 // cost no bundle bytes. The choice is saved per device
 // (shell/persist.ts) and applies live everywhere: glyph() hands out a
 // meaning token, and the Icon primitive resolves it against the active
 // set on every render, so a switch repaints the whole app with no
 // call-site changes. A saved set that is unknown, deleted, or corrupt
-// reads as Anime, never as blank glyphs.
+// reads as Line, never as blank glyphs.
 //
 // Bundled colour artwork lives in artwork/, one module per set, required
 // only when that set is first drawn: unchosen sets cost bundle bytes but
@@ -21,13 +21,13 @@
 // instead, so selected and primary glyphs still lead. Single-ink SVGs use the native
 // mask with the caller's tint at paint time.
 // Contrast-critical glyphs (near-white on a filled disc) and identity
-// marks stay Current monochrome in every set. A meaning a set cannot
-// draw falls back to the Anime artwork, then to Current.
+// marks stay Koko Duotone monochrome in every set. A meaning a set cannot
+// draw falls back to the Anime artwork, then to Koko Duotone.
 import { useSyncExternalStore } from 'react'
 import { load, save } from '../shell/persist.ts'
 import { currentArtwork, currentStrokeVariants } from './current.ts'
 import {
-  PREDOWNLOADED_PACKS, downloadedArtwork, getInstalledIndex, iconPack,
+  DEFAULT_ICON_PACK, PREDOWNLOADED_PACKS, downloadedArtwork, getInstalledIndex, iconPack,
   iconRegistryVersion, resolveIconPackPref, type IconPack,
 } from './iconPacks.ts'
 import { iconMeanings, type MeaningId } from './meanings.ts'
@@ -35,7 +35,7 @@ import { iconMeanings, type MeaningId } from './meanings.ts'
 /** A pack id from iconPacks.ts: a predownloaded set or a downloaded pack. */
 export type IconSetId = string
 
-export const DEFAULT_ICON_SET: IconSetId = 'anime'
+export const DEFAULT_ICON_SET: IconSetId = DEFAULT_ICON_PACK
 
 /** The six predownloaded sets, in picker order. */
 export const ICON_SETS: readonly { id: IconSetId; label: string; subtitle: string }[] =
@@ -107,8 +107,8 @@ export function useIconAppearance(): { set: IconSetId; variant: 'dark' | 'light'
   return { set, variant: v }
 }
 
-/** A glyph token: `koko-icon:<meaning>`, optionally `@<stroke>` (Current
- * only) or `:identity` (Current in every set). */
+/** A glyph token: `koko-icon:<meaning>`, optionally `@<stroke>` (Koko Duotone
+ * only) or `:identity` (Koko Duotone in every set). */
 export const iconToken = (meaning: MeaningId, stroke?: number) =>
   `koko-icon:${meaning}${stroke !== undefined && stroke !== 2.25 ? `@${stroke}` : ''}`
 export const identityToken = (meaning: MeaningId, stroke?: number) =>
@@ -195,7 +195,7 @@ function currentSvg(token: ParsedToken): string {
  * Resolve one glyph token for one set. `variant` picks the Kawaii ink
  * (its outline follows the theme); `color` is the caller's tint, which
  * colour artwork bypasses except for dimming. Filled controls opt into
- * Current explicitly. White is also ordinary text and rail ink in dark themes.
+ * Koko Duotone explicitly. White is also ordinary text and rail ink in dark themes.
  */
 export function resolveGlyph(
   token: ParsedToken,
@@ -221,10 +221,10 @@ export function resolveGlyph(
 }
 
 /**
- * The Current SVG for a source, for the places that need raw markup
+ * The Koko Duotone SVG for a source, for the places that need raw markup
  * rather than an element: inline text chips (native markdown/editor
  * glyphs, tinted by string) and the spinning loader (a paint-animated
- * SVG leaf). Those stay monochrome Current in every set; raw SVG sources
+ * SVG leaf). Those stay monochrome Koko Duotone in every set; raw SVG sources
  * pass through unchanged.
  */
 export function currentSvgFor(source: string): string {

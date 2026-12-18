@@ -351,6 +351,13 @@ expression: schema_for!(EventsSubscribeResult)
             "null"
           ],
           "format": "int64"
+        },
+        "resets_text": {
+          "description": "The harness's own words for the reset when they could not be read as a\ntime, such as `Dec 19, 3:10am (Asia/Jakarta)`. Clients show it as is.\nAbsent whenever `resets_at` is known.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2573,6 +2580,98 @@ expression: schema_for!(EventsSubscribeResult)
             "role": {
               "type": "string",
               "const": "settings_changed"
+            }
+          },
+          "required": [
+            "role",
+            "turn_id",
+            "provider",
+            "at"
+          ]
+        },
+        {
+          "description": "The permission mode or branch changed before the next turn (`TurnContextChanged`), shown after the turn it\nfollowed. Each pair is present only when that part changed.",
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "seq": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            },
+            "permission_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PermissionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "previous_permission_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PermissionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "previous_branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "role": {
+              "type": "string",
+              "const": "context_changed"
+            }
+          },
+          "required": [
+            "role",
+            "turn_id",
+            "at"
+          ]
+        },
+        {
+          "description": "A held send waited for its agent to update and the update finished (`SendAgentUpdateWaitEnded`, succeeded):\nshown as a line after the turn it followed, so a change in the agent's behaviour has a visible cause.",
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "seq": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderKind"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "role": {
+              "type": "string",
+              "const": "agent_updated"
             }
           },
           "required": [

@@ -368,6 +368,16 @@ pub enum PermissionMode {
 impl PermissionMode {
     pub const ALL: [PermissionMode; 4] =
         [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::FullAccess];
+
+    /// The mode in the words the pickers use.
+    pub fn label(self) -> &'static str {
+        match self {
+            PermissionMode::Supervised => "Ask before acting",
+            PermissionMode::AcceptEdits => "Allow edits",
+            PermissionMode::Auto => "Automatic",
+            PermissionMode::FullAccess => "Full access",
+        }
+    }
 }
 
 /// How a turn itself should work, orthogonal to [`PermissionMode`] (#111):
@@ -4021,6 +4031,32 @@ pub enum TranscriptEntry {
         previous_effort: Option<String>,
         at: DateTime<Utc>,
     },
+    /// The permission mode or branch changed before the next turn (`TurnContextChanged`), shown after the turn it
+    /// followed. Each pair is present only when that part changed.
+    ContextChanged {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch: Option<String>,
+        at: DateTime<Utc>,
+    },
+    /// A held send waited for its agent to update and the update finished (`SendAgentUpdateWaitEnded`, succeeded):
+    /// shown as a line after the turn it followed, so a change in the agent's behaviour has a visible cause.
+    AgentUpdated {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        provider: ProviderKind,
+        at: DateTime<Utc>,
+    },
+
     /// What a thread moved here with "Continue on…" said and did on its first machine.
     History {
         turn_id: TurnId,
@@ -5501,6 +5537,32 @@ pub struct UsageLimit {
     pub used_percent: f64,
     pub window_minutes: Option<u64>,
     pub resets_at: Option<i64>,
+    /// The harness's own words for the reset when they could not be read as a
+    /// time, such as `Dec 19, 3:10am (Asia/Jakarta)`. Clients show it as is.
+    /// Absent whenever `resets_at` is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_text: Option<String>,
+}
+
+impl UsageLimit {
+    /// Carry the reset over from a newer reading of the same window at `now`
+    /// (Unix seconds). A reported time wins and clears any text. Reported text
+    /// replaces a time that has passed, but not one still ahead. A reading that
+    /// reports neither keeps what was known.
+    pub fn take_reset_from(&mut self, newer: &UsageLimit, now: i64) {
+        match (newer.resets_at, &newer.resets_text) {
+            (Some(at), _) => {
+                self.resets_at = Some(at);
+                self.resets_text = None;
+            }
+            (None, Some(_)) if self.resets_at.is_some_and(|at| at > now) => {}
+            (None, Some(text)) => {
+                self.resets_at = None;
+                self.resets_text = Some(text.clone());
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// A provider question that does not pause the running turn.
@@ -6380,5 +6442,31 @@ mod compaction_settings_tests {
         assert!(with(50).is_ok() && with(95).is_ok());
         assert!(with(49).unwrap_err().contains("between 50% and 95%"));
         assert!(with(96).is_err());
+    }
+
+    #[test]
+    fn reset_text_fills_in_only_where_no_time_is_ahead() {
+        let limit = |resets_at: Option<i64>, text: Option<&str>| UsageLimit {
+            name: "This week".into(),
+            used_percent: 4.0,
+            window_minutes: Some(10080),
+            resets_at,
+            resets_text: text.map(str::to_string),
+        };
+        let reset = |l: &UsageLimit| (l.resets_at, l.resets_text.clone());
+        let text = || Some("Dec 25, 4pm".to_string());
+        let mut known = limit(Some(200), None);
+        known.take_reset_from(&limit(None, Some("Dec 25, 4pm")), 100);
+        assert_eq!(reset(&known), (Some(200), None), "a time still ahead beats text");
+        known.take_reset_from(&limit(None, Some("Dec 25, 4pm")), 300);
+        assert_eq!(reset(&known), (None, text()), "text replaces a time that passed");
+        known.take_reset_from(&limit(None, None), 300);
+        assert_eq!(reset(&known), (None, text()), "a reading without a reset keeps the text");
+        known.take_reset_from(&limit(Some(900), None), 300);
+        assert_eq!(reset(&known), (Some(900), None), "a reported time clears the text");
+        let wire = serde_json::to_value(&known).unwrap();
+        assert!(wire.get("resets_text").is_none(), "absent text stays off the wire: {wire}");
+        let old: UsageLimit = serde_json::from_str(r#"{"name":"5h","used_percent":1.0,"window_minutes":300,"resets_at":null}"#).unwrap();
+        assert_eq!(old.resets_text, None, "limits stored before the field still read");
     }
 }

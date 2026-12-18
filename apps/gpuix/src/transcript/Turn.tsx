@@ -54,7 +54,7 @@ import { Shimmer } from './motion.tsx'
 import { agentName } from '../requests/model.ts'
 import { TurnProblem, TurnTextProblem } from './TurnProblem.tsx'
 import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
-import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
+import { isEventNotice } from './EventNotices.tsx'
 import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
 import { hydrateToolOutput, regenerateReply, reportError, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
@@ -179,8 +179,9 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const tasksByToolCall = useMemo(() => tasksOf(group.work), [group.work])
   const hierarchy = useMemo(() => buildWorkHierarchy(group.work), [group.work])
   // A context refresh lands in the turn it followed but is its own row below the turn (`Transcript.tsx`), not part of its work;
-  // once the turn settles, so are its account switches and waits, with their Undo and Cancel.
-  const roots = useMemo(() => hierarchy.roots.filter((block) => block.kind !== 'rotation' && (running || block.kind !== 'notice' || !accountNotice(block.data))), [hierarchy, running])
+  // once the turn settles, so are its event notices (account switches and waits with their Undo and Cancel, harness
+  // switches, background compactions): wavy rows between turns (`EventNotices.tsx`).
+  const roots = useMemo(() => hierarchy.roots.filter((block) => block.kind !== 'rotation' && (running || !isEventNotice(block))), [hierarchy, running])
   // Launch rows open the child thread they started; look the children up only when there are launches.
   const launches = useMemo(
     () => group.work.some((b) => (b.kind === 'tool' && (isAgentLaunchBlock(b, tasksByToolCall.get(b.call.id)) || isDelegationLaunchBlock(b))) || (b.kind === 'runtime_task' && b.task.kind === 'agent')),
@@ -500,12 +501,8 @@ export const TurnFooter = memo(function TurnFooter({
           )}
           {group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
           {group.pulls?.map((block) => <PrCard key={block.id} link={block.link} />)}
-          {group.reverted ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
-              <Icon source={T.undo} size={12} color={muted(t)} />
-              <Para color={muted(t)}>{group.reverted.filesRestored ? 'Reverted to before this turn' : 'Rewound to before this turn · files kept'}</Para>
-            </div>
-          ) : group.discarded ? (
+          {/* The rewind itself is a wavy line before this turn (`RewindRow`); each turn it took out says so here. */}
+          {group.discarded ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
               <Icon source={T.undo} size={12} color={muted(t)} />
               <Para color={muted(t)}>Changes discarded by a revert</Para>

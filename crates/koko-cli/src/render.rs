@@ -418,6 +418,16 @@ pub fn transcript(r: &ThreadsGetResult) {
             TranscriptEntry::SettingsChanged { model, effort, .. } => {
                 println!("  · {} · {}", model.as_deref().unwrap_or("default model"), effort.as_deref().unwrap_or("default effort"))
             }
+            TranscriptEntry::ContextChanged { permission_mode, branch, .. } => {
+                if let Some(mode) = permission_mode {
+                    println!("  ── permissions: {} ──", mode.label());
+                }
+                if let Some(branch) = branch {
+                    println!("  ── now on {branch} ──");
+                }
+            }
+            TranscriptEntry::AgentUpdated { provider, .. } => println!("  ── {} updated ──", provider.display_name()),
+
             TranscriptEntry::Rotation { rotation_id, pending: true, .. } => println!("  ⟳ refreshing context…  ({rotation_id})"),
             TranscriptEntry::Rotation { rotation_id, handoff_status, edited, .. } => {
                 let how = match handoff_status {

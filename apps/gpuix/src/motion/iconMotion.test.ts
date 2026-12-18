@@ -1,7 +1,36 @@
 import { expect, test } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ICON_POSES, iconMotionTransform, iconPoseForAction, type IconMotion } from './iconMotion.ts'
+
+test('icon animation persists and Reduce Motion can override it without changing the choice', () => {
+  // Isolate both the preference cache and the simulated native renderer.
+  const dir = mkdtempSync(join(tmpdir(), 'koko-icon-motion-'))
+  try {
+    const run = (action: string) => {
+      const result = Bun.spawnSync(['bun', '-e', `
+        import { mock } from 'bun:test'
+        mock.module('react', () => ({ useSyncExternalStore: (_, snapshot) => snapshot() }))
+        mock.module('../native/local-build.ts', () => ({ PATCHED_NATIVE: true }))
+        const { useIconAnimation, useIconMotion, setIconAnimation } = await import('./iconMotion.ts')
+        const { setReducedMotion } = await import('../platform/reducedMotion.ts')
+        setReducedMotion(false)
+        ${action}
+        console.log(JSON.stringify([useIconAnimation(), !!useIconMotion()?.('bell', true)]))
+      `], { cwd: import.meta.dir, env: { ...process.env, KOKO_CLIENT_CONFIG_DIR: dir } })
+      if (result.exitCode) throw Error(result.stderr.toString())
+      return JSON.parse(result.stdout.toString())
+    }
+    expect(run('')).toEqual([true, true])
+    expect(run('setIconAnimation(false)')).toEqual([false, false])
+    expect(run('')).toEqual([false, false])
+    expect(run('setIconAnimation(true); setReducedMotion(true)')).toEqual([true, false])
+    expect(run('')).toEqual([true, true])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('every action pose is distinct and transform-only', () => {
   const names = Object.keys(ICON_POSES) as IconMotion[]

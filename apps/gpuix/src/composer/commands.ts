@@ -13,7 +13,9 @@ import { setNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { launchBrowser } from '../preview/browser.ts'
 import { toast } from '../shell/toasts.tsx'
-import { callThread, threadClientOrNull, useApp, type StateThread } from '../state.ts'
+import { callThread, getState, threadClientOrNull, useApp, type StateThread } from '../state.ts'
+import { showDialog } from '../dialogs/store.ts'
+import { lastReplyFork } from '../../../../packages/koko-client/src/forkCommand.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { SESSION_CLEAR_FEATURE, type MethodName, type ParamsOf } from '../../../../packages/koko-client/src/types.ts'
 import { G } from './glyphs.ts'
@@ -33,7 +35,13 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
     const panel = (tab: DockTab) => () => { setDock(thread.id, { open: true }); chooseTab(thread.id, tab) }
     const sessions = () => openSessionScope(thread.project_id, thread.machineId)
     const call = <M extends MethodName>(method: M, params: ParamsOf<M>) => callThread(thread.id, method, params, thread.machineId)
-    const handlers: Record<ThreadCommandId, { icon: string; run: () => void }> = {
+    const forkCheck = () => {
+      const open = getState().open
+      return open.thread?.id === thread.id
+        ? lastReplyFork(open.blocks, { subagent: !!thread.subagent })
+        : { reason: 'This thread is still loading. Try again in a moment.' }
+    }
+    const handlers: Record<ThreadCommandId, { icon: string; run: () => void; canRun?: () => boolean }> = {
       resume: { icon: G.clock, run: sessions },
       sessions: { icon: G.clock, run: sessions },
       compact: { icon: G.workflow, run: () => {
@@ -43,6 +51,19 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
         void call('threads.session.clear', { thread_id: thread.id }).catch(error => toastProblem(error, { action: 'start a new session' }))
       } },
       new: { icon: N.newThread, run: () => newThread(freeChat ? undefined : thread.project_id) },
+      // /fork opens the same environment choice as forking that reply
+      // directly; a last reply that cannot be forked refuses before the
+      // draft is touched, and never falls back to an older reply.
+      fork: { icon: N.forkThread,
+        canRun: () => {
+          const check = forkCheck()
+          if ('reason' in check) toast.warning("Can't fork from the last reply", { description: check.reason })
+          return !('reason' in check)
+        },
+        run: () => {
+          const check = forkCheck()
+          if ('turnId' in check) showDialog({ kind: 'fork-turn', threadId: thread.id, turnId: check.turnId })
+        } },
       reconnect: { icon: G.workflow, run: () => {
         void call('threads.release', { thread_id: thread.id }).then(() => toast('Agent released', { description: 'Your next message resumes the saved conversation.' })).catch(error => toastProblem(error, { action: 'release the agent' }))
       } },

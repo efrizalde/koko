@@ -18,7 +18,7 @@ import {
   limitUsageScreenReaderText,
   limitUsed,
   limitsStale,
-  resetIn,
+  resetLabel,
   resetSinceReading,
   staleFix,
   staleReason,
@@ -45,7 +45,7 @@ import { AccountDot } from '../usage/AccountMark.tsx'
 import { useAccountsEverywhere, type UnifiedView } from '../accounts/store.ts'
 import { railEntries, type RailEntry } from '../accounts/unified.ts'
 import { signInOn } from '../accounts/actions.ts'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { pressTransform } from '../motion/press.ts'
 import { DURATION, EASE } from '../motion/kit.tsx'
 import { ringValue } from '../motion/success.ts'
@@ -138,6 +138,7 @@ function RailButton({
   testId: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const [hover, setHover] = useState(false)
   return (
     <Tip label={label} shortcut={shortcut} side="right" sideOffset={6} size={36}>
@@ -148,7 +149,7 @@ function RailButton({
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
         onClick={onClick}
-        paintTransform={pressTransform()}
+        paintTransform={iconMotionTransform && pressTransform()}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -162,7 +163,7 @@ function RailButton({
           ...(active ? {} : { hover: { backgroundColor: railHover(t) } }),
         }}
       >
-        <Icon source={icon} size={18} color={active || hover ? t.text : railIdle(t)} paintTransform={iconMotionTransform(motion, hover || active)} />
+        <Icon source={icon} size={18} color={active || hover ? t.text : railIdle(t)} paintTransform={iconMotionTransform?.(motion, hover || active)} />
         {testId === 'rail-tasks' && <TasksReviewDot />}
       </div>
     </Tip>
@@ -324,7 +325,7 @@ const SEGMENTS = 20
 function refillsAt(limit: Limit, now: number): string | null {
   // A window that reset after its reading says so in place of its meter; the reset time would only repeat it.
   if (resetSinceReading(limit, now)) return null
-  const text = resetIn(limit.resets_at, now)
+  const text = resetLabel(limit, now)
   if (!text) return null
   return text.startsWith('Resets in ') ? text.slice('Resets in '.length) : text.startsWith('Resets ') ? text.slice('Resets '.length) : text
 }
@@ -414,9 +415,10 @@ function LimitRow({ limit, now }: { limit: Limit; now: number }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <Label color={small} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
         {refill && (
-          <div aria-label={resetIn(limit.resets_at, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          // The agent's own wording, when Koko could not read it as a time, may be long: it gives way to the name.
+          <div aria-label={resetLabel(limit, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: limit.resets_at == null ? 1 : 0, minWidth: 0 }}>
             <Icon source={N.refresh} size={11} color={small} />
-            <Label color={small} size={12} lineHeight={16} style={TABULAR}>{refill}</Label>
+            <Label color={small} size={12} lineHeight={16} truncate style={TABULAR}>{refill}</Label>
           </div>
         )}
       </div>

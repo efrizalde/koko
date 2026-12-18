@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { limitFamily, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsageScreenReaderText, normalizeLimitFillMode, resetIn, staleCaption, staleFix, staleReason, windowLabel } from "../lib/providerUsage.ts"
+import { limitFamily, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsageScreenReaderText, normalizeLimitFillMode, resetIn, resetLabel, staleCaption, staleFix, staleReason, windowLabel } from "../lib/providerUsage.ts"
 
 const now = Date.UTC(2026, 10, 19, 15, 0, 0)
 
@@ -42,6 +42,9 @@ test("fill direction flips the bar and its pace tick, never the tone or the word
 test("no reset time shows no reset line rather than a guess", () => {
   assert.equal(resetIn(null, now), null)
   assert.equal(resetIn(undefined, now), null)
+  assert.equal(resetLabel({ resets_at: null, resets_text: "Dec 19, 3:10am (Asia/Jakarta)" }, now), "Resets Dec 19, 3:10am (Asia/Jakarta)", "unread wording shows as given")
+  assert.equal(resetLabel({ resets_at: now / 1000 + 130 * 60, resets_text: "ignored" }, now), "Resets in 2h 10m", "a known time wins")
+  assert.equal(resetLabel({ resets_at: null, resets_text: "  " }, now), null)
   assert.equal(resetIn(now / 1000 + 130 * 60, now), "Resets in 2h 10m")
   // The pace marker needs a reset time too, so the whole line goes.
   assert.equal(limitPace({ name: "x · 5-hour", used_percent: 0, window_minutes: 300, resets_at: null }, now), null)

@@ -369,6 +369,8 @@ fn entry_turn_id(row: &TranscriptEntry) -> TurnId {
         | TranscriptEntry::Rotation { turn_id, .. }
         | TranscriptEntry::SessionCleared { turn_id, .. }
         | TranscriptEntry::SettingsChanged { turn_id, .. }
+        | TranscriptEntry::ContextChanged { turn_id, .. }
+        | TranscriptEntry::AgentUpdated { turn_id, .. }
         | TranscriptEntry::History { turn_id, .. }
         | TranscriptEntry::Forked { turn_id, .. } => *turn_id,
     }
@@ -392,6 +394,8 @@ fn entry_seq(row: &TranscriptEntry) -> EventSeq {
         | TranscriptEntry::Rotation { seq, .. }
         | TranscriptEntry::SessionCleared { seq, .. }
         | TranscriptEntry::SettingsChanged { seq, .. }
+        | TranscriptEntry::ContextChanged { seq, .. }
+        | TranscriptEntry::AgentUpdated { seq, .. }
         | TranscriptEntry::History { seq, .. }
         | TranscriptEntry::Forked { seq, .. } => *seq,
     }
@@ -1002,6 +1006,23 @@ fn apply_transcript_event(
                     at: ev.at,
                 });
             }
+            EventPayload::TurnContextChanged { permission_mode, previous_permission_mode, branch, previous_branch } => {
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::ContextChanged {
+                    turn_id,
+                    seq: ev.seq,
+                    permission_mode: *permission_mode,
+                    previous_permission_mode: *previous_permission_mode,
+                    branch: branch.clone(),
+                    previous_branch: previous_branch.clone(),
+                    at: ev.at,
+                });
+            }
+            // A held send's agent finished updating: a line after the turn it followed.
+            EventPayload::SendAgentUpdateWaitEnded { provider, outcome: AgentUpdateWaitOutcome::Succeeded, .. } => {
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::AgentUpdated { turn_id, seq: ev.seq, provider: *provider, at: ev.at });
+            }
             // Account switches and waits happen between turns: they belong to the last one.
             EventPayload::AccountSwitched { from, to, reason, text } => {
                 let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
@@ -1227,8 +1248,8 @@ fn apply_transcript_event(
             | EventPayload::ThreadArchived
             | EventPayload::ToolCallOutputDelta { .. } // `TranscriptFold::apply` keeps their identity, not their text
             | EventPayload::CheckpointUpdated { .. }
-            // A send's wait for its agent's update is pending-bubble state,
-            // never a transcript entry: history shows nothing for it.
+            // A send's wait for its agent's update is pending-bubble state: history shows only a finished update
+            // (`AgentUpdated`, above), never the wait itself or a failed one.
             | EventPayload::SendWaitingForAgentUpdate { .. }
             | EventPayload::SendAgentUpdateWaitEnded { .. }
             // A mode flip is composer state, not a transcript row.
@@ -1525,7 +1546,7 @@ pub fn project_provider_usage(events: &[ThreadEvent]) -> ProviderUsage {
                         old.name = limit.name.clone();
                         old.used_percent = limit.used_percent;
                         old.window_minutes = limit.window_minutes.or(old.window_minutes);
-                        old.resets_at = limit.resets_at.or(old.resets_at);
+                        old.take_reset_from(limit, event.at.timestamp());
                     } else {
                         current.push(limit.clone());
                     }
@@ -2822,7 +2843,13 @@ mod rotation_tests {
     fn a_rotation_resets_the_context_meter_but_keeps_plan_limits() {
         let usage = |used| ProviderUsage {
             context: Some(ContextUsage { used_tokens: used, window_tokens: 1_000 }),
-            limits: Some(vec![UsageLimit { name: "5h".into(), used_percent: 10.0, window_minutes: Some(300), resets_at: None }]),
+            limits: Some(vec![UsageLimit {
+                name: "5h".into(),
+                used_percent: 10.0,
+                window_minutes: Some(300),
+                resets_at: None,
+                resets_text: None,
+            }]),
             prompt_cache: None,
         };
         let rotated = |seq, session_kept| {
@@ -3040,6 +3067,55 @@ mod session_marker_tests {
             })
             .collect();
         assert_eq!(shape, [("user", t1), ("summary", t1), ("cleared", t1), ("settings", t1), ("user", t2)]);
+    }
+
+    #[test]
+    fn a_context_change_and_a_finished_agent_update_are_lines_after_the_turn_they_followed() {
+        let (t1, t2) = (TurnId::from_u128(1), TurnId::from_u128(2));
+        let started = |id: u128, text: &str| EventPayload::TurnStarted {
+            message_id: MessageId::from_u128(id),
+            message: UserMessage::text(text),
+            interaction_mode: Default::default(),
+        };
+        let update = |outcome| EventPayload::SendAgentUpdateWaitEnded {
+            message_id: MessageId::from_u128(12),
+            provider: ProviderKind::Codex,
+            outcome,
+            text: String::new(),
+        };
+        let events = vec![
+            event(1, Some(t1), started(11, "one")),
+            event(2, Some(t1), done()),
+            event(
+                3,
+                None,
+                EventPayload::TurnContextChanged {
+                    permission_mode: Some(PermissionMode::FullAccess),
+                    previous_permission_mode: Some(PermissionMode::Supervised),
+                    branch: None,
+                    previous_branch: None,
+                },
+            ),
+            event(4, None, update(AgentUpdateWaitOutcome::Failed)),
+            event(5, None, update(AgentUpdateWaitOutcome::Succeeded)),
+            event(6, Some(t2), started(12, "two")),
+        ];
+        let rows = project_transcript(&events);
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                TranscriptEntry::User { turn_id, .. } => ("user", *turn_id),
+                TranscriptEntry::TurnSummary { turn_id, .. } => ("summary", *turn_id),
+                TranscriptEntry::ContextChanged { turn_id, permission_mode: Some(PermissionMode::FullAccess), .. } => ("context", *turn_id),
+                TranscriptEntry::AgentUpdated { turn_id, provider: ProviderKind::Codex, .. } => ("updated", *turn_id),
+                _ => ("other", TurnId::nil()),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [("user", t1), ("summary", t1), ("context", t1), ("updated", t1), ("user", t2)],
+            "a failed update leaves no line"
+        );
     }
 
     #[test]

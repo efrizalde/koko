@@ -419,6 +419,20 @@ test("sparse quota updates retain a known window and reset time", () => {
   assert.deepEqual(state.providerUsage.limits, [{ name: "Primary", used_percent: 30, window_minutes: 300, resets_at: 1900000000 }])
 })
 
+test("reset wording the daemon could not read fills in only where no reset time is ahead", () => {
+  const usage = (seq, resets_at, resets_text) => ({ seq, thread_id: "thread", at: AT, kind: "provider_usage_updated", usage: { limits: [{ name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at, ...(resets_text ? { resets_text } : {}) }] } })
+  const ahead = Math.floor(Date.now() / 1000) + 3600
+  let state = applyEvent(emptyThreadState(), usage(1, ahead))
+  state = applyEvent(state, usage(2, null, "Dec 25, 4pm"))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: ahead }, "a time still ahead beats text")
+  state = applyEvent(emptyThreadState(), usage(1, 1000))
+  state = applyEvent(state, usage(2, null, "Dec 25, 4pm"))
+  state = applyEvent(state, usage(3, null))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: null, resets_text: "Dec 25, 4pm" }, "text replaces a passed time and survives silence")
+  state = applyEvent(state, usage(4, ahead))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: ahead }, "a reported time clears the text")
+})
+
 
 test("native command catalogs survive unrelated events and reload", () => {
   const thread = { id: "thread-1", last_seq: 0 }
@@ -1164,15 +1178,60 @@ test("the cached grouper flips a later turn to discarded when the revert lands",
   assert.notEqual(second[1], first[1])
 })
 
-test("a send's agent-update wait is never a transcript row, even replayed from history", () => {
+test("a send's agent-update wait is never a transcript row; a finished update is a line after the turn it followed", () => {
+  const events = [
+    { turn_id: "turn-1", ...start },
+    { turn_id: "turn-1", ...done },
+    { turn_id: null, kind: "send_waiting_for_agent_update", message_id: "u2", provider: "codex", text: "Codex is updating." },
+    { turn_id: null, kind: "send_agent_update_wait_ended", message_id: "u2", provider: "codex", outcome: "succeeded", text: "done" },
+    { turn_id: "turn-2", ...start, message_id: "u2" },
+    { turn_id: "turn-2", ...done },
+  ];
+  let state = emptyThreadState();
+  events.forEach((event, i) => { state = applyEvent(state, { seq: i + 1, at: AT, ...event }); });
+  assert.deepEqual(state.blocks.map((block) => block.kind), ["user", "turn_end", "agent_updated", "user", "turn_end"]);
+  assert.equal(state.lastSeq, 6);
+  const groups = groupTurns(state.blocks);
+  assert.deepEqual(groups[0].markers?.map((block) => [block.kind, block.provider]), [["agent_updated", "codex"]]);
+  assert.equal(groups[1].work.some((block) => block.kind === "agent_updated"), false);
+});
+
+test("a permission or branch change is a line after the turn it followed, live and replayed", async () => {
+  const { permissionChangeText, branchChangeText } = await import("../src/transcript.ts");
+  const change = { permission_mode: "full-access", previous_permission_mode: "supervised", branch: "feat/login", previous_branch: "main" };
+  let live = emptyThreadState();
+  [{ turn_id: "turn-1", ...start }, { turn_id: "turn-1", ...done }, { turn_id: null, kind: "turn_context_changed", ...change }]
+    .forEach((event, i) => { live = applyEvent(live, { seq: i + 1, at: AT, ...event }); });
+  const replayed = seedFromGet({
+    thread: { id: "t", last_seq: 3 },
+    transcript: [
+      { role: "user", id: "u1", turn_id: "turn-1", seq: 1, message: start.message, at: AT },
+      { role: "turn_summary", turn_id: "turn-1", seq: 2, stop_reason: "completed", usage: USAGE, cost_usd: null, duration_ms: 5, terminal_message_id: null, at: AT, error: null },
+      { role: "context_changed", turn_id: "turn-1", seq: 3, ...change, at: AT },
+    ],
+    pending_approvals: [],
+  });
+  for (const state of [live, replayed]) {
+    const groups = groupTurns(state.blocks);
+    for (const group of groups) {
+      const marker = group.markers?.find((block) => block.kind === "context_changed");
+      if (!marker) continue;
+      assert.equal(permissionChangeText(marker), "Ask before acting → Full access");
+      assert.equal(branchChangeText(marker), "Now on feat/login");
+    }
+  }
+  assert.ok(live.blocks.some((block) => block.kind === "context_changed"));
+  assert.ok(replayed.blocks.some((block) => block.kind === "context_changed"));
+});
+
+test("an agent update that did not finish leaves no line", () => {
   const state = fold([
-    { kind: "send_waiting_for_agent_update", message_id: "u1", provider: "codex", text: "Codex is updating." },
-    { kind: "send_agent_update_wait_ended", message_id: "u1", provider: "codex", outcome: "succeeded", text: "done" },
     start,
     done,
+    { kind: "send_waiting_for_agent_update", message_id: "u2", provider: "codex", text: "Codex is updating." },
+    { kind: "send_agent_update_wait_ended", message_id: "u2", provider: "codex", outcome: "failed", text: "failed" },
   ]);
   assert.deepEqual(state.blocks.map((block) => block.kind), ["user", "turn_end"]);
-  assert.equal(state.lastSeq, 4);
 });
 
 test("unmarked consecutive tail assistant messages merge into one delivered answer", async () => {

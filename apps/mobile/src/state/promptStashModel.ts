@@ -10,6 +10,7 @@
 // uploads (`Composer.tsx`, `machineRequests.ts`).
 import { isAttachmentLabel, type DraftAttachment } from "./attachmentMentions.ts";
 import type { FoldedPaste } from "./largePaste.ts";
+import { quoteChipPreview, readQuoteChips, type QuoteChip } from "./quoteChipsModel.ts";
 import type { ContentPart } from "./protocol";
 
 /** Who a stashed draft's attachments belong to: a thread's machine, an explicit machine, or the computer the phone was at. */
@@ -32,6 +33,12 @@ export interface PromptStashEntry {
    * Absent on entries stashed before folded pastes rode the stash.
    */
   foldedPastes?: FoldedPaste[];
+  /**
+   * Citation chips held above the composer, comments included, in draft
+   * order. Absent on entries stashed before chips rode the stash; stashing
+   * clears them from the draft (and its persisted copy) like the rest.
+   */
+  quoteChips?: QuoteChip[];
   owner: StashOwner;
   /** The machine its attachments were uploaded to, when it could be named. */
   machineId?: string;
@@ -73,7 +80,9 @@ export function stashPreview(entry: PromptStashEntry): string {
     ),
     ...(entry.foldedPastes ?? []).map((paste) => paste.name),
   ];
-  return names.length ? names.join(", ") : "Empty prompt";
+  if (names.length) return names.join(", ");
+  const chip = entry.quoteChips?.[0];
+  return chip ? quoteChipPreview(chip.text, 80) : "Empty prompt";
 }
 
 /**
@@ -230,12 +239,22 @@ function readEntry(value: unknown): PromptStashEntry | null {
       foldedPastes.push(paste);
     }
   }
+  // Chips are checked like the persisted draft chips; a broken one drops
+  // alone, and an entry holding only chips is still a stashed prompt.
+  const quoteChips = value.quoteChips === undefined ? [] : readQuoteChips(value.quoteChips);
+  if (value.quoteChips !== undefined && !Array.isArray(value.quoteChips)) return null;
   const owner = readOwner(value.owner);
   if (!owner) return null;
   if (value.machineId !== undefined && !isNonEmptyString(value.machineId)) return null;
   if (value.threadId !== undefined && !isNonEmptyString(value.threadId)) return null;
   // An entry with nothing in it is not a stashed prompt.
-  if (!value.text.trim() && !attachments.length && !selectedParts.length && !foldedPastes.length)
+  if (
+    !value.text.trim() &&
+    !attachments.length &&
+    !selectedParts.length &&
+    !foldedPastes.length &&
+    !quoteChips.length
+  )
     return null;
   return {
     id: value.id,
@@ -244,6 +263,7 @@ function readEntry(value: unknown): PromptStashEntry | null {
     attachments,
     selectedParts,
     ...(foldedPastes.length ? { foldedPastes } : {}),
+    ...(quoteChips.length ? { quoteChips } : {}),
     owner,
     ...(isNonEmptyString(value.machineId) ? { machineId: value.machineId } : {}),
     ...(isNonEmptyString(value.threadId) ? { threadId: value.threadId } : {}),

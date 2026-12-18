@@ -1,5 +1,5 @@
 // Settings › Appearance › Icons: the six predownloaded sets as preview
-// cards (Anime default), installed downloadable packs as rows, and a
+// cards (Line default), installed downloadable packs as rows, and a
 // collapsed "More icon packs" list where every other catalogue style
 // downloads on demand (icons/iconPacks.ts). One action per row state:
 // pick an installed set, download a pack (which applies it), update, or
@@ -19,6 +19,8 @@ import {
   deleteInstalledPack, downloadAndInstallPack, fetchPackPreview, loadInstalledIndex,
   loadInstalledPack,
 } from '../icons/iconPackStore.ts'
+import { Switch } from '../kit/Switch.tsx'
+import { setIconAnimation, useIconAnimation } from '../motion/iconMotion.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { PageBlock, SectionHeading } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -62,6 +64,7 @@ export function IconSetPicker() {
   const t = useTheme()
   const c = useControls()
   const active = useIconSet()
+  const animate = useIconAnimation()
   const [index, setIndex] = useState<InstalledIndex>(() => loadInstalledIndex())
   const [moreOpen, setMoreOpen] = useState(false)
   const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress>>({})
@@ -188,7 +191,10 @@ export function IconSetPicker() {
   }
 
   return <>
-    <SectionHeading id="icons" title="Icons" />
+    <SectionHeading id="icons" title="Icons" accessory={<>
+      <Label color={t.textSecondary} size={13} lineHeight={18}>Use Animation</Label>
+      <Switch testId="settings-icon-animation" aria-label="Use Animation" checked={animate} onCheckedChange={setIconAnimation} />
+    </>} />
     <PageBlock>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'stretch', gap: 12, paddingBottom: 12 }}>
         {ICON_SETS.map(({ id, label, subtitle }) => {

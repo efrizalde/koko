@@ -2216,7 +2216,7 @@ impl Orchestrator {
                 && self.inner.store.approvals_pending(Some(thread_id))?.is_empty()
                 && self.inner.store.queue_list(Some(thread_id))?.is_empty();
             if safe {
-                let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone() };
+                let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone(), paused: false };
                 match self.steer_from(queued_message, super::SteerSource::Koko, None).await {
                     Ok(sent) if !sent.queued => {
                         return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
@@ -2235,7 +2235,7 @@ impl Orchestrator {
             }
             let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
             self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
-            self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
+            self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message, paused: false })?;
             return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: steer });
         }
         if launch.fresh_session {

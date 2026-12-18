@@ -2,6 +2,7 @@
 // background tasks, helper threads and queued follow-ups). Pure, so every client words and orders it the same way.
 import { agentResultItems, plainLine, structuredMessageSummary, threadMessagePart } from "./delegations.ts";
 import { stripLabel, subagentGroupDefaultOpen, type SubagentCounts } from "./subagents.ts";
+import { queuedSummary } from "./queueHold.ts";
 import type { ContentPart, UserMessage } from "./types.ts";
 
 export interface QueuedPreview {
@@ -90,6 +91,8 @@ export interface TrayCounts {
   queued: number;
   /** The queued follow-ups are paused after a stopped, failed, or limited turn. */
   queuedPaused?: boolean;
+  /** Follow-ups paused on their own; later ones still send around them. */
+  queuedPausedCount?: number;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -111,7 +114,7 @@ export function traySummary(counts: TrayCounts): { key: string; text: string; to
     segments.push({ key: "helpers", text: `${plural(counts.helpers.total, "helper")}${state}`, tone: "plain" });
   }
   if (counts.queued > 0)
-    segments.push({ key: "queued", text: counts.queuedPaused ? `${counts.queued} queued · paused` : `${counts.queued} queued`, tone: "plain" });
+    segments.push({ key: "queued", text: queuedSummary(counts.queued, counts.queuedPausedCount ?? 0, counts.queuedPaused), tone: "plain" });
   if (segments[0]) segments[0].tone = segments[0].tone === "plain" ? "lead" : segments[0].tone;
   return segments;
 }

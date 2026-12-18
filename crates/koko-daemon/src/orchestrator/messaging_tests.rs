@@ -172,7 +172,7 @@ async fn queued_messages_start_the_next_turn_while_a_background_process_keeps_ru
 
         // A follow-up the user queued.
         chat.end_turn(&b).await;
-        let follow_up = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: b.thread.id, message: UserMessage::text("now run the tests") };
+        let follow_up = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: b.thread.id, message: UserMessage::text("now run the tests"), paused: false };
         chat.fixture.orchestrator.enqueue(follow_up.clone()).unwrap();
         chat.drain().await;
         assert!(chat.queued_for(&b.thread).is_empty(), "{kind:?}");

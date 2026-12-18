@@ -238,6 +238,7 @@ fn main() {
     method::<QueueMove>(&mut methods);
     method::<QueueMerge>(&mut methods);
     method::<QueueResume>(&mut methods);
+    method::<QueueSetPaused>(&mut methods);
     method::<QueueEditLock>(&mut methods);
     method::<QueueEditUnlock>(&mut methods);
     method::<ThreadsRelease>(&mut methods);

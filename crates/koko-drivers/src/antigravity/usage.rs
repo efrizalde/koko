@@ -203,6 +203,7 @@ pub(crate) fn to_limits(buckets: &[QuotaBucket]) -> Vec<UsageLimit> {
             used_percent: (bucket.used * 1000.0).round() / 10.0,
             window_minutes: Some(bucket.window.minutes()),
             resets_at: bucket.resets_at,
+            resets_text: None,
         })
         .collect()
 }

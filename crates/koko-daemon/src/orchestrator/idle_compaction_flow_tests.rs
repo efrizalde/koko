@@ -103,7 +103,7 @@ async fn a_pending_question_queued_message_or_running_agent_holds_the_compaction
     finished_turn(&fixture, &thread, "first", 250_000, Some(chrono::Utc::now() + chrono::Duration::hours(1)));
     let plan = |facts| super::idle_compaction::plan(&facts, chrono::Utc::now()).map(|_| ());
     assert_eq!(plan(fixture.orchestrator.idle_compaction_facts(thread.id).await.unwrap()), Ok(()));
-    fixture.orchestrator.enqueue_admitted(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("next") }).unwrap();
+    fixture.orchestrator.enqueue_admitted(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("next"), paused: false }).unwrap();
     assert_eq!(plan(fixture.orchestrator.idle_compaction_facts(thread.id).await.unwrap()), Err(super::idle_compaction::Skip::BackgroundWork));
 }
 

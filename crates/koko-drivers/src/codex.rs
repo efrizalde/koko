@@ -17,7 +17,7 @@ use koko_protocol::*;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::binary::{at_least, resolve, version_of};
+use crate::binary::{at_least, auto_mode_refusal, resolve, version_of};
 use crate::ndjson::NdjsonChild;
 use crate::{
     AgentDriver, AgentSession, DriverError, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, NativeToolBridge, ProbeContext,
@@ -25,6 +25,9 @@ use crate::{
 };
 
 const MIN_VERSION: (u64, u64, u64) = (0, 140, 0);
+/// The first release that knows the `auto_review` approval reviewer Auto
+/// sends; older ones refuse Auto instead of running another approval behavior.
+const AUTO_MIN_VERSION: (u64, u64, u64) = (0, 124, 0);
 
 #[derive(Default)]
 pub struct CodexDriver;
@@ -830,6 +833,12 @@ impl AgentDriver for CodexDriver {
             validate_codex_bridge(bridge)?;
         }
         let bin = resolve(ProviderKind::Codex, config.binary.as_ref())?;
+        if config.permission_mode == PermissionMode::Auto {
+            let version = one_shot_cli_version(&bin).await;
+            if let Some(refusal) = auto_mode_refusal(ProviderKind::Codex, version.as_deref(), AUTO_MIN_VERSION) {
+                return Err(refusal);
+            }
+        }
         let mut cmd = crate::binary::command(&bin).no_window();
         cmd.current_dir(&config.cwd).args(config_overrides(&config.compaction)).arg("app-server");
         for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
@@ -841,6 +850,7 @@ impl AgentDriver for CodexDriver {
         let mut lifetime = crate::ndjson::SessionLifetime::new(child.clone());
         let (tx, rx) = mpsc::channel(1024);
         let mut state = State::new(config.permission_mode);
+        state.binary = Some(bin.clone());
         state.model = config.model.clone();
         state.effort = config.effort.clone();
         let session = CodexSession::new(child, tx, state, config.native_tool_bridge.clone());
@@ -1165,6 +1175,9 @@ struct State {
     thread_id: Option<String>,
     turn_id: Option<String>,
     mode: PermissionMode,
+    /// The binary this session runs, so a live switch to Auto can check its
+    /// version without probing on every spawn.
+    binary: Option<PathBuf>,
     model: Option<String>,
     effort: Option<String>,
     /// The sandbox mode the Codex thread runs with now (`Policy::sandbox`).
@@ -1228,6 +1241,7 @@ impl State {
             thread_id: None,
             turn_id: None,
             mode,
+            binary: None,
             model: None,
             effort: None,
             sandbox: policy_for(mode).sandbox,
@@ -3068,6 +3082,16 @@ impl AgentSession for Handle {
     }
 
     async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        if mode == PermissionMode::Auto {
+            // Refuse before the mode changes, so the running session stays usable as it was.
+            let binary = self.0.state.lock().await.binary.clone();
+            if let Some(binary) = binary {
+                let version = one_shot_cli_version(&binary).await;
+                if let Some(refusal) = auto_mode_refusal(ProviderKind::Codex, version.as_deref(), AUTO_MIN_VERSION) {
+                    return Err(refusal);
+                }
+            }
+        }
         let mut state = self.0.state.lock().await;
         if state.mode != mode {
             // "Allow for this session" holds within one permission mode.
@@ -3225,6 +3249,7 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
                 used_percent,
                 window_minutes,
                 resets_at: window.get("resetsAt").and_then(Value::as_i64),
+                resets_text: None,
             })
         })
         .collect::<Vec<_>>();
@@ -3599,6 +3624,62 @@ mod startup_cleanup_tests {
             }
         }
         CodexDriver.spawn(config).await
+    }
+
+    #[tokio::test]
+    async fn auto_refuses_an_old_codex_before_starting_and_live() {
+        let spawn = |version: &'static str, mode: PermissionMode| async move {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join("codex-fixture");
+            let requests = root.path().join("requests");
+            koko_protocol::process::write_executable(
+                &binary,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'codex-cli {version}\n'; exit 0; fi\nprintf 'started\n' >> \"$REQUESTS\"\nIFS= read -r line\nprintf '{{\"id\":1,\"result\":{{}}}}\n'\nIFS= read -r line\nIFS= read -r line\nprintf '{{\"id\":2,\"result\":{{\"thread\":{{\"id\":\"root\"}},\"model\":\"fixture\"}}}}\n'\nIFS= read -r line\nprintf '{{\"id\":3,\"result\":{{\"rateLimits\":{{}}}}}}\n'\nwait\n"
+                ),
+            )
+            .unwrap();
+            let result = spawn_fixture(SessionConfig {
+                cwd: root.path().into(),
+                model: None,
+                effort: None,
+                permission_mode: mode,
+                native_tool_bridge: None,
+                resume_session_id: None,
+                resume_lacks_instructions: false,
+                fork: false,
+                rewind: None,
+                binary: Some(binary),
+                env: HashMap::from([("REQUESTS".into(), requests.to_string_lossy().into_owned())]),
+                compaction: Default::default(),
+                additional_dirs: Vec::new(),
+            })
+            .await;
+            (root, requests, result)
+        };
+        // Below the minimum Auto refuses before the app-server starts.
+        let (_root, requests, result) = spawn("0.123.9", PermissionMode::Auto).await;
+        let error = result.err().expect("old Codex must refuse Auto").to_string();
+        assert!(error.contains("0.123.9") && error.contains("0.124.0"), "{error}");
+        assert!(!requests.exists(), "no app-server process started");
+        // At the minimum, unreadable, and other modes on an old binary all start.
+        for (version, mode) in [
+            ("0.124.0", PermissionMode::Auto),
+            ("custom", PermissionMode::Auto),
+            ("0.123.9", PermissionMode::Supervised),
+            ("0.123.9", PermissionMode::AcceptEdits),
+            ("0.123.9", PermissionMode::FullAccess),
+        ] {
+            let (_root, _requests, result) = spawn(version, mode).await;
+            result.unwrap().session.close().await.unwrap();
+        }
+        // Switching a live old session to Auto refuses; other modes still apply.
+        let (_root, _requests, result) = spawn("0.123.9", PermissionMode::Supervised).await;
+        let spawned = result.unwrap();
+        let error = spawned.session.set_permission_mode(PermissionMode::Auto).await.unwrap_err().to_string();
+        assert!(error.contains("0.123.9") && error.contains("0.124.0"), "{error}");
+        spawned.session.set_permission_mode(PermissionMode::AcceptEdits).await.unwrap();
+        spawned.session.close().await.unwrap();
     }
 
     #[tokio::test]

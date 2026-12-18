@@ -55,13 +55,17 @@ import {
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { Alert } from "../ui/Alert";
+import { lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
   loadThread,
   problemFor,
   rpc,
+  selectThreads,
   supportsSessionClear,
+  useAppValue,
   useThreadValue,
 } from "../state/runtime";
 import type { ErrorValue } from "../ui/Problem";
@@ -159,6 +163,8 @@ import {
   type MenuOrigin,
 } from "../components/liquid/MorphingMenu";
 import {
+  clearQuoteChips,
+  quoteChipJumpAvailable,
   quoteChipLabel,
   quoteChipPreview,
   quoteChipsFor,
@@ -170,6 +176,7 @@ import {
   takeQuoteChips,
   type QuoteChip,
 } from "../state/quoteChipsModel";
+import { ensureQuoteChipsPersistence } from "../state/quoteChips";
 import { requestPinJump } from "../state/pinsModel";
 
 const COMPOSER_REFLOW = LinearTransition.springify()
@@ -178,6 +185,7 @@ const COMPOSER_REFLOW = LinearTransition.springify()
 const ATTACH_ENTER = FadeIn.duration(140);
 const ATTACH_EXIT = FadeOut.duration(120);
 const selectCommands = (state: ThreadState) => state.providerCommands;
+const selectBlocks = (state: ThreadState) => state.blocks;
 
 /** "Reply to Claude…": the agent's short name. */
 const agentName = (kind: Thread["provider"]["kind"]) => providerDisplayName(kind).replace(/ Code$/, "");
@@ -407,18 +415,23 @@ function UploadChip({
  * whose message it came from. Tapping the face jumps back to the source
  * passage; the pencil opens the comment editor (the comment lives in the
  * draft store as it is typed, so closing the editor never discards it);
- * the x removes the chip.
+ * the x removes the chip. Chips and comments persist on the device across
+ * restarts; a chip whose source thread is gone keeps its face, comment,
+ * and send, with no jump control and the source line saying so.
  */
 function QuoteChipRow({
   chip,
   draftKey,
   currentThreadId,
+  sourceAvailable,
   editing,
   onEdit,
 }: {
   chip: QuoteChip;
   draftKey: string;
   currentThreadId?: string;
+  /** False when the source thread is gone: the chip still sends, only the jump back goes away. */
+  sourceAvailable: boolean;
   editing: boolean;
   onEdit: () => void;
 }) {
@@ -448,18 +461,31 @@ function QuoteChipRow({
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name="text.bubble" size={14} color={colors.muted} />
-        <Tap
-          label="Jump to the quoted message"
-          onPress={jump}
-          style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
-        >
-          <T variant="footnote" numberOfLines={1}>
-            {quoteChipPreview(chip.text)}
-          </T>
-          <T variant="caption" tone="muted" numberOfLines={1}>
-            {quoteChipLabel(chip)}
-          </T>
-        </Tap>
+        {sourceAvailable ? (
+          <Tap
+            label="Jump to the quoted message"
+            onPress={jump}
+            style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
+          >
+            <T variant="footnote" numberOfLines={1}>
+              {quoteChipPreview(chip.text)}
+            </T>
+            <T variant="caption" tone="muted" numberOfLines={1}>
+              {quoteChipLabel(chip)}
+            </T>
+          </Tap>
+        ) : (
+          // No jump to offer, so no control pretending at one: the face
+          // stays plain readable text (a disabled Tap would dim the quote).
+          <View style={{ flex: 1, minHeight: 36, justifyContent: "center" }}>
+            <T variant="footnote" numberOfLines={1}>
+              {quoteChipPreview(chip.text)}
+            </T>
+            <T variant="caption" tone="muted" numberOfLines={1}>
+              {quoteChipLabel(chip, false)}
+            </T>
+          </View>
+        )}
         <Tap
           label={chip.comment ? "Edit comment on this quote" : "Add a comment on this quote"}
           onPress={onEdit}
@@ -704,6 +730,7 @@ export const Composer = memo(function Composer({
   }, []);
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
+  const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
   const trigger = composerTrigger(text, selection);
   const triggerKey = trigger
     ? `${trigger.start}:${trigger.marker}:${trigger.query}`
@@ -901,8 +928,12 @@ export const Composer = memo(function Composer({
     input.current?.focus();
   }, [seed, thread?.id]);
   // Citation chips from long-pressed messages (#39): held in the draft
-  // store, so they survive this composer remounting; a fresh chip takes
-  // the keyboard like the seeded text used to.
+  // store, so they survive this composer remounting, and persisted on the
+  // device, so they survive the app restarting; the restore is synchronous
+  // at import, before this composer seeds anything, and restored chips are
+  // already counted below, so they never steal the keyboard on launch. A
+  // fresh chip takes the keyboard like the seeded text used to.
+  ensureQuoteChipsPersistence();
   const quoteKey = thread?.id ?? "new";
   const quoteChips = useSyncExternalStore(
     subscribeQuoteChips,
@@ -910,6 +941,16 @@ export const Composer = memo(function Composer({
     () => quoteChipsFor(quoteKey),
   );
   const [editingQuote, setEditingQuote] = useState<string | null>(null);
+  // Whether each chip's source thread still exists, for its jump back. The
+  // thread list may lag or page settled threads out; the model keeps the
+  // jump in both unknowns and only drops it for a source proven gone.
+  const listedThreads = useAppValue(selectThreads);
+  const listsReady = useAppValue((state) => state.ready);
+  const omittedByProject = useAppValue((state) => state.omitted);
+  const listedThreadIds = useMemo(
+    () => new Set(listedThreads.map((listed) => listed.id)),
+    [listedThreads],
+  );
   const heldQuotes = useRef(quoteChips.length);
   useEffect(() => {
     if (quoteChips.length > heldQuotes.current) input.current?.focus();
@@ -961,9 +1002,55 @@ export const Composer = memo(function Composer({
   }, [promptAttachments]);
   const running =
     thread?.status === "running" || thread?.status === "awaiting-approval";
+  // `/fork`: fork from the last reply, with the same environment choice as
+  // the desktop. A last reply that cannot be forked shows why and keeps the
+  // draft exactly as typed; it never falls back to an older reply.
+  function forkFromLastReply(consume: () => void) {
+    if (!thread) return;
+    const check = lastReplyFork(blocks, { subagent: !!thread.subagent });
+    if ("reason" in check) {
+      setError(`Can't fork from the last reply. ${check.reason}`);
+      return;
+    }
+    consume();
+    const project = projects.find((p) => p.id === thread.project_id);
+    const group = project?.kind === "group" || (thread.members?.length ?? 0) > 0;
+    const worktreeBlocked = !project?.is_git && !group;
+    const fork = (environment: "worktree" | "local") =>
+      void rpc("threads.fork", {
+        thread_id: thread.id,
+        turn_id: check.turnId,
+        environment,
+        side_chat: false,
+        operation_id: randomUUID(),
+      })
+        .then((result) =>
+          router.push({ pathname: "/thread/[id]", params: { id: result.thread.id } }),
+        )
+        .catch((e) =>
+          setError(problemFor(e, "fork this thread", { params: { thread_id: thread.id } })),
+        );
+    Alert.alert(
+      "Fork from here",
+      worktreeBlocked
+        ? "Starts a new thread with this conversation through the last reply. This project isn't a git repository, so the fork runs in the same folder; both threads write the same files, so edits can collide."
+        : "Starts a new thread with this conversation through the last reply. A new worktree starts from that reply's files on its own branch; the same folder shares this thread's files, so edits can collide.",
+      [
+        { text: "Cancel", style: "cancel" },
+        ...(worktreeBlocked
+          ? []
+          : [{ text: "New worktree", onPress: () => fork("worktree") }]),
+        { text: "Same folder", onPress: () => fork("local") },
+      ],
+    );
+  }
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
     if (stashBusy) return;
+    if (thread && text.trim() === "/fork" && !attachments.length && !quoteChips.length) {
+      forkFromLastReply(() => setText(""));
+      return;
+    }
     if (
       attachments.some(
         (entry) => entry.part.type === "attachment" && staleAssets.has(entry.part.asset_id),
@@ -1237,11 +1324,13 @@ export const Composer = memo(function Composer({
     !attachments.length &&
     !uploads.length &&
     !selectedParts.length &&
+    !quoteChips.length &&
     !foldedPastes.length;
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
    * as their uploaded parts with their labels, folded large pastes (#41)
-   * ride anchored in the text, mention chips as the parts
+   * ride anchored in the text, quote chips ride with their comments,
+   * mention chips as the parts
    * the text's tokens stand for, and the entry names the machine the
    * uploads live on. A file still uploading refuses the stash rather than
    * being left behind; a full stash refuses instead of dropping the oldest.
@@ -1267,6 +1356,7 @@ export const Composer = memo(function Composer({
       ],
       selectedParts,
       ...(foldedPastes.length ? { foldedPastes } : {}),
+      ...(quoteChips.length ? { quoteChips } : {}),
       owner: uploadOwner,
       ...(machineId ? { machineId } : {}),
       ...(thread ? { threadId: thread.id } : {}),
@@ -1280,6 +1370,10 @@ export const Composer = memo(function Composer({
       return false;
     }
     attachmentQueue(queueKey).forgetDone(uploads.map((upload) => upload.id));
+    // The chips ride the stash entry; clearing them here deletes the
+    // draft's persisted copy, so they cannot resurrect on the next launch.
+    clearQuoteChips(quoteKey);
+    setEditingQuote(null);
     setText("");
     setAttachments([]);
     setSelectedParts([]);
@@ -1309,6 +1403,7 @@ export const Composer = memo(function Composer({
     setStashOpen(false);
     setStashBusy(true);
     setError("");
+    if (entry.quoteChips?.length) restoreQuoteChips(quoteKey, entry.quoteChips);
     setText(entry.text);
     setSelectedParts(entry.selectedParts);
     setFoldedPastes(entry.foldedPastes ?? []);
@@ -1430,6 +1525,7 @@ export const Composer = memo(function Composer({
     ...(thread
       ? [
           { name: "new", description: "Start a new thread in this project" },
+          { name: "fork", description: "Fork from the last reply" },
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1458,6 +1554,17 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "fork") {
+      forkFromLastReply(() => {
+        if (trigger) {
+          const next = replaceComposerTrigger(text, trigger);
+          setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+          setText(next.text);
+          moveCaret(next.caret);
+        }
+      });
+      return;
+    }
     if (trigger) {
       const next = replaceComposerTrigger(text, trigger);
       setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
@@ -1863,6 +1970,12 @@ export const Composer = memo(function Composer({
                 chip={chip}
                 draftKey={quoteKey}
                 currentThreadId={thread?.id}
+                sourceAvailable={quoteChipJumpAvailable(chip, {
+                  currentThreadId: thread?.id,
+                  listedThreadIds,
+                  listsReady,
+                  omittedByProject,
+                })}
                 editing={editingQuote === chip.id}
                 onEdit={() => setEditingQuote(editingQuote === chip.id ? null : chip.id)}
               />

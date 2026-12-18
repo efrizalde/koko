@@ -34,9 +34,12 @@ import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from 
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
+import { EVENT_DENSITY_DESCRIPTIONS, EVENT_DENSITY_OPTIONS, setEventDensity, useEventDensity, type EventDensity } from '../transcript/eventLines.ts'
 import { setMaskSensitive, useMaskSensitive } from '../privacy/setting.ts'
 import { setOpenAtLastMessage, useOpenAtLastMessage } from '../transcript/openAtLast.ts'
 import { setProactivePanels, useProactivePanels } from '../dock/proactive.ts'
+import { useSharedPanelWidthEnabled } from '../dock/sharedWidth.ts'
+import { setSharePanelWidth } from '../dock/store.ts'
 import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
 import { AUTOSAVE_DEFAULT_MS, AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
@@ -254,6 +257,7 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 function TranscriptDensitySetting() {
   const translucent = useTranslucentComposer()
   const density = useTranscriptDensity()
+  const eventDensity = useEventDensity()
   return <Section id="transcript" title="Transcript">
     <Row title="Translucent composer" description="Blur messages as they scroll behind the input and controls. Follows your system accessibility settings.">
       <Switch aria-label="Translucent composer" testId="settings-composer-translucent" checked={translucent} onCheckedChange={setTranslucentComposer} />
@@ -261,8 +265,12 @@ function TranscriptDensitySetting() {
     <Row searchId="tool-calls-density" title="Tool calls" testId="settings-transcript-density-row" customized={customizedProp(density, 'all' as TranscriptDensity, setTranscriptDensity)} description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
+    <Row searchId="event-lines" title="Event lines" testId="settings-event-lines-row" customized={customizedProp(eventDensity, 'all' as EventDensity, setEventDensity)} description={EVENT_DENSITY_DESCRIPTIONS[eventDensity]}>
+      <Segmented testId="settings-event-lines" aria-label="Event lines" options={EVENT_DENSITY_OPTIONS} value={eventDensity} onChange={(value) => setEventDensity(value as EventDensity)} />
+    </Row>
   </Section>
 }
+
 
 /** Masking for sharing or recording (`privacy/setting.ts`): display-only, with its limits stated here. */
 function PrivacySection() {
@@ -324,9 +332,13 @@ function MessageColumnRows() {
  *  Agents panel open by themselves, and a closed one stays closed until something new arrives. */
 function PanelsSection() {
   const on = useProactivePanels()
+  const shareWidth = useSharedPanelWidthEnabled()
   return <Section id="panels" title="Panels">
     <Row searchId="open-panels" title="Open panels as work finishes" testId="settings-proactive-panels-row" customized={customizedProp(on, false, setProactivePanels)} description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
       <Switch aria-label="Open panels as work finishes" testId="settings-proactive-panels" checked={on} onCheckedChange={setProactivePanels} />
+    </Row>
+    <Row searchId="shared-panel-width" title="Share panel width across threads" testId="settings-shared-panel-width-row" customized={customizedProp(shareWidth, false, setSharePanelWidth)} description="One right-panel width for every thread and window. Off, each thread keeps its own width; turning it back on reuses the shared width.">
+      <Switch aria-label="Share panel width across threads" testId="settings-shared-panel-width" checked={shareWidth} onCheckedChange={setSharePanelWidth} />
     </Row>
   </Section>
 }

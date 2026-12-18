@@ -1,12 +1,12 @@
-// Icon packs: the six predownloaded sets that ship in the app (Anime,
-// Kawaii, Kubai, Current, Line, Clay) and every other style from the same
+// Icon packs: the six predownloaded sets that ship in the app (Line,
+// Anime, Kawaii, Kubai, Native, Clay) and every other style from the same
 // catalogues, downloadable on demand so unchosen styles cost no bundle
 // bytes. A download fetches only the glyphs Koko's meaning registry names
 // (215 meanings) from the pinned upstream package on a CDN, sanitizes each
 // SVG, verifies the assembled pack against the manifest SHA-256 below,
 // and only then installs it atomically; a corrupt or failed download
 // leaves the current set untouched. A meaning a pack cannot draw falls
-// back to Anime, then to Current, so a glyph is never blank. This module
+// back to Anime, then to Native, so a glyph is never blank. This module
 // is pure (no React Native imports) so tests and the pack generator share
 // the exact sanitizer, canonical form, and install logic the app runs.
 import { iconGlyphs } from "./iconGlyphs.ts";
@@ -93,14 +93,15 @@ function kubaiPack(
 
 // Every style in the catalogues: 34 with-icons styles, the 5 Kubai
 // variants, the one free Hugeicons style (Stroke Rounded; its other
-// styles are pro-only and not redistributable here), and Current.
+// styles are pro-only and not redistributable here), and Native.
 export const ICON_PACK_DEFS: readonly IconPackDef[] = [
+  withPack("line", "Line", "Precise outline that follows the tint", "with", true, true),
   withPack("anime", "Anime", "Cel colour with ink outlines", "with", true),
   withPack("kawaii", "Kawaii", "Pastel shapes with tiny faces", "with", true),
   kubaiPack("kubai", "Kubai", "Layered blue with soft depth", "svg", true),
   {
     id: "current",
-    name: "Current",
+    name: "Native",
     subtitle: "SF Symbols and Material Symbols",
     version: "1",
     license: "Platform symbols",
@@ -109,7 +110,6 @@ export const ICON_PACK_DEFS: readonly IconPackDef[] = [
     predownloaded: true,
     tintable: true,
   },
-  withPack("line", "Line", "Precise outline that follows the tint", "with", true, true),
   withPack("clay", "Clay", "Soft faux-3D clay", "with-plus", true),
   withPack("bauhaus", "Bauhaus", "Primary-colour geometry", "with"),
   withPack("blueprint", "Blueprint", "Drafting-table linework", "with", false, true),
@@ -158,7 +158,7 @@ export const ICON_PACK_DEFS: readonly IconPackDef[] = [
   },
 ];
 
-export const DEFAULT_ICON_PACK = "anime";
+export const DEFAULT_ICON_PACK = "line";
 /** Downloaded packs may use at most this much local storage in total. */
 export const ICON_PACK_QUOTA_BYTES = 32 * 1024 * 1024;
 
@@ -538,7 +538,7 @@ export function assertPackQuota(index: InstalledIndex, pack: IconPack): void {
 /**
  * A stored preference reads as itself only when that set can actually
  * draw: predownloaded, or downloaded and installed. Anything else
- * (unknown, corrupt, deleted pack) falls back to Anime.
+ * (unknown, corrupt, deleted pack) falls back to Line.
  */
 export function resolveIconPackPref(value: unknown, index: InstalledIndex): string {
   if (typeof value !== "string") return DEFAULT_ICON_PACK;
@@ -601,7 +601,7 @@ function restore(adapter: PackStorageAdapter, backup: string, target: string): v
     else if (adapter.exists(target)) adapter.remove(target);
   } catch {
     // Rollback is best effort; the index check on next launch falls back
-    // to Anime rather than drawing from a half-written pack.
+    // to Line rather than drawing from a half-written pack.
   }
 }
 

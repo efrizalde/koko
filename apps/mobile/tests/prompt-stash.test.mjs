@@ -256,3 +256,36 @@ test("a broken folded paste drops its entry instead of restoring short", () => {
     ["good"],
   );
 });
+
+import { makeQuoteChip } from "../src/state/quoteChipsModel.ts";
+
+test("a stashed draft carries its quote chips and comments, even with no text", () => {
+  const chip = {
+    ...makeQuoteChip("the cache is warm", {
+      threadId: "thread-1",
+      seq: 7,
+      messageId: "msg-7",
+      turnId: "turn-7",
+      role: "assistant",
+      projectId: "project-1",
+    }),
+    comment: "this claim is wrong",
+  };
+  const held = entry("quotes", { text: "", quoteChips: [chip] });
+  const restored = parsePromptStash(serializePromptStash([held]));
+  assert.deepEqual(restored[0].quoteChips, [chip]);
+  assert.equal(stashPreview(restored[0]), "the cache is warm");
+  // Entries stashed before chips rode the stash still restore, chipless.
+  const older = parsePromptStash(
+    JSON.stringify({ version: 1, entries: [entry("older", { text: "hi" })] }),
+  );
+  assert.equal(older[0].quoteChips, undefined);
+  // A broken chip drops alone; the entry and its text survive.
+  const broken = parsePromptStash(
+    JSON.stringify({
+      version: 1,
+      entries: [entry("broken", { text: "hi", quoteChips: [{ id: "x" }, chip] })],
+    }),
+  );
+  assert.deepEqual(broken[0].quoteChips, [chip]);
+});

@@ -81,7 +81,7 @@ async function fetchText(url: string): Promise<string> {
 /**
  * Load an installed pack into memory as the active set. The payload is
  * re-sanitized and its hash checked against the index, so a corrupt
- * file draws Anime instead of broken glyphs. Returns whether it loaded.
+ * file draws Line instead of broken glyphs. Returns whether it loaded.
  */
 export function loadInstalledPack(pack: IconPack, index: InstalledIndex): boolean {
   const installed = index.packs[pack.id]
@@ -103,7 +103,7 @@ let ensured = false
  * Startup: read the index and, when the saved set is a downloaded pack,
  * parse it into memory before icons draw. Called once from the theme
  * provider; later calls are no-ops. A pack that fails to load leaves
- * the Anime fallback drawing, never blank glyphs.
+ * the Line fallback drawing, never blank glyphs.
  */
 export function ensureActivePackLoaded(savedSet: string) {
   if (ensured) return

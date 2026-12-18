@@ -662,7 +662,7 @@ export function ComposerOptions({
                   value={`${Math.round(l.used_percent)}%`}
                   subtitle={
                     [
-                      l.resets_at ? `Resets ${new Date(l.resets_at * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : null,
+                      l.resets_at ? `Resets ${new Date(l.resets_at * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : l.resets_text ? `Resets ${l.resets_text}` : null,
                       limitPace(l, Date.now())?.label,
                     ]
                       .filter(Boolean)

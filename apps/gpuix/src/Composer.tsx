@@ -173,7 +173,7 @@ import { usePendingSends } from './composer/pending.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
 
-import { iconMotionTransform, type IconMotion } from './motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
@@ -1603,6 +1603,20 @@ export function ComposerView(input: ComposerViewProps) {
 
   const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current.length || tokenEditor.current?.selection().composing) return
+    // A typed /fork is the local command, never a message to the agent: it
+    // runs (or refuses, draft intact) instead of sending.
+    if (props.thread && text.trim() === '/fork' && !attachments.length && !quotes.length) {
+      const fork = commands.find((command) => command.name === 'fork' && !command.insert)
+      if (fork) {
+        if (!fork.canRun || fork.canRun()) {
+          setText('')
+          textNow.current = ''
+          drafts.drop(props.draftKey)
+          fork.run()
+        }
+        return
+      }
+    }
     if (quotes.some(quote => quote.side && (!fitsDraft(quote) || machineOfThreadId(quote.side.hostId) !== quote.side.machineId))) {
       setError('This side chat belongs to another machine. Remove it before sending.')
       return
@@ -3040,6 +3054,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
   ariaLabel?: string
 }) {
   const c = useControls()
+  const iconMotionTransform = useIconMotion()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   // `surfaceMode === "split" && "!size-7"`: 28px in a split pane.
@@ -3057,7 +3072,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
       onFocus={() => { setFocused(true); onFocus?.() }}
       onBlur={() => { setFocused(false); onBlur?.() }}
       onKeyDown={onKeyDown}
-      paintTransform={hoverPressTransform(hover && !disabled, !disabled)}
+      paintTransform={iconMotionTransform && hoverPressTransform(hover && !disabled, !disabled)}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -3071,7 +3086,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
         ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
       }}
     >
-      <div paintTransform={iconMotionTransform(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
+      <div paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused))} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div>
     </div>
   )
 }
