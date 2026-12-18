@@ -8,6 +8,7 @@
 // live state itself.
 
 import type { JsonValue, ToolCall } from "./types.ts"
+import { findToolJson } from "./nativeToolResult.ts"
 import { kokoRefKey, kokoRefsIn } from "./chatLinks.ts"
 import { clipGraphemesWithin } from "./text.ts"
 
@@ -133,37 +134,7 @@ function readResult(value: Record<string, unknown>): AgentItemResult | null {
  * `content` array (Claude, Codex), a nested `result`, or the bare JSON text.
  */
 export function parseAgentItemResult(output: JsonValue | null | undefined): AgentItemResult | null {
-  const seen = new Set<unknown>()
-  const visit = (value: unknown, depth: number): AgentItemResult | null => {
-    if (depth > 6 || value === null || value === undefined || seen.has(value)) return null
-    if (typeof value === "string") {
-      const text = value.trim()
-      if (!text.startsWith("{") || text.length > 512 * 1024) return null
-      try {
-        return visit(JSON.parse(text), depth + 1)
-      } catch {
-        return null
-      }
-    }
-    if (typeof value !== "object") return null
-    seen.add(value)
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = visit(item, depth + 1)
-        if (found) return found
-      }
-      return null
-    }
-    const object = value as Record<string, unknown>
-    const direct = readResult(object)
-    if (direct) return direct
-    for (const key of ["structuredContent", "structured", "result", "content", "output", "text"] as const) {
-      const found = visit(object[key], depth + 1)
-      if (found) return found
-    }
-    return null
-  }
-  return visit(output, 0)
+  return findToolJson(output, readResult)
 }
 
 /** A write's result worth a card: it names one note or task the tool changed. */

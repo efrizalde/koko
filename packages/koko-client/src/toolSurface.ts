@@ -8,6 +8,7 @@
 
 import type { JsonValue, ToolCall } from "./types.ts"
 import { imageSource, mediaRef, mediaSource } from "./responseImages.ts"
+import { dynamicResult } from "./nativeToolResult.ts"
 
 export type ToolSurfaceKind = "computer" | "browser"
 
@@ -20,7 +21,7 @@ export interface ToolSurface {
   /** Screenshots the action returned, as data URLs, in order. */
   screenshots: string[]
   /** Which of Koko's own computer tools ran, for a specific row label. */
-  kokoTool?: "apps" | "launch" | "observe" | "act" | "screenshot" | "help"
+  kokoTool?: "apps" | "launch" | "observe" | "act" | "screenshot" | "help" | "note"
 }
 
 const APP_NAMES: Record<string, string> = {
@@ -106,7 +107,7 @@ function screenshotsFrom(output: JsonValue | null): string[] {
 }
 
 function kokoComputerTool(call: ToolCall): ToolSurface["kokoTool"] {
-  const tool = /koko_computer_(apps|observe|act|screenshot|help)/.exec(call.name.toLowerCase())?.[1] as ToolSurface["kokoTool"] | undefined
+  const tool = /koko_computer_(apps|observe|act|screenshot|help|note)$/.exec(call.name.toLowerCase())?.[1] as ToolSurface["kokoTool"] | undefined
   if (tool === "apps" && string(record(call.input).launch)) return "launch"
   return tool
 }
@@ -125,6 +126,7 @@ export function toolSurface(call: ToolCall, output: JsonValue | null = null): To
   const fromMeta = surfaceFromMeta(output)
   const kind = fromMeta?.kind ?? surfaceFromName(call.name)
   if (!kind) return null
+  output = dynamicResult(output)
   const app = fromMeta?.app ?? {}
   const code = string(record(call.input).code)
   const appId =
@@ -140,6 +142,8 @@ export function toolSurface(call: ToolCall, output: JsonValue | null = null): To
 
 /** The action's textual result without the inline image payloads or JSON scaffolding. */
 export function surfaceOutputText(output: JsonValue | null): string {
+  output = dynamicResult(output)
+  if (typeof output === "string") return output
   const outer = record(output)
   const content = record(outer.result).content ?? outer.content
   if (Array.isArray(content)) {
@@ -159,6 +163,8 @@ export function surfaceOutputText(output: JsonValue | null): string {
 
 /** Match the text view without joining potentially large content blocks. */
 export function surfaceHasOutputText(output: JsonValue | null): boolean {
+  output = dynamicResult(output)
+  if (typeof output === "string") return !!output.trim()
   const outer = record(output)
   const content = record(outer.result).content ?? outer.content
   if (Array.isArray(content) && content.some(item => {
