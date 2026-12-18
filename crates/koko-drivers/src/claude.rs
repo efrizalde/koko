@@ -834,6 +834,14 @@ fn usage_unavailable(detail: impl Into<String>) -> UsageUnread {
     UsageUnread { reason: koko_protocol::methods::LimitsStale::Unavailable, retry_at: None, detail: detail.into() }
 }
 
+fn login_refresh_due() -> UsageUnread {
+    UsageUnread {
+        reason: koko_protocol::methods::LimitsStale::LoginRefresh,
+        retry_at: None,
+        detail: "Claude Code's login is due for a refresh; the next Claude Code session renews it, so usage was not read".into(),
+    }
+}
+
 fn native_usage_unread(text: Option<&str>) -> UsageUnread {
     let lower = text.unwrap_or_default().to_ascii_lowercase();
     if ["expired", "refresh token", "oauth token"].iter().any(|marker| lower.contains(marker)) {
@@ -873,6 +881,14 @@ pub async fn read_account_limits(
 ) -> std::result::Result<Vec<koko_protocol::UsageLimit>, UsageUnread> {
     let bin = resolve(ProviderKind::ClaudeCode, binary).map_err(|_| usage_unavailable("Claude Code executable is unavailable"))?;
     let context = ProbeContext { binary: Some(bin.clone()), cwd: Some(cwd.to_path_buf()), env: env.clone() };
+    // A login due for refresh must never meet this short-lived, timed `/usage` process: it can
+    // redeem the single-use refresh token and exit before saving the replacement, signing the
+    // account out (#410). Start nothing; the caller keeps the last limits and shows the reason.
+    // Only the stored expiry is read, as the identity probe does. A direct credential never
+    // touches the stored login, so it reads as before.
+    if crate::claude_config::login_due_for_refresh(&context).await.is_some() && !crate::login_refresh::has_direct_credential(&context) {
+        return Err(login_refresh_due());
+    }
     let mut cmd = contextual_command(&bin, &context);
     cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
     if cfg!(windows) {
@@ -4131,8 +4147,8 @@ mod tests {
         assert!(!background.capabilities.background);
     }
 
-    /// Usage reads go through Claude Code's native harness, even when a stale
-    /// credential file exists. No consumer OAuth endpoint is contacted.
+    /// Usage reads go through Claude Code's native harness while the stored
+    /// login is outside its refresh margin. No consumer OAuth endpoint is contacted.
     #[tokio::test]
     async fn native_usage_reads_limits_and_reports_login_states() {
         use koko_protocol::methods::LimitsStale;
@@ -4141,7 +4157,7 @@ mod tests {
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(
             config.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1}}"#,
+            r#"{"claudeAiOauth":{"accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":9999999999999}}"#,
         )
         .unwrap();
         let binary = crate::test_process::binary().to_path_buf();
@@ -4162,6 +4178,42 @@ mod tests {
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
+    }
+
+    /// A login inside the refresh margin that holds a refresh token starts no
+    /// `/usage` process (#410): the fake CLI would answer with limits, so a
+    /// login-refresh answer proves nothing ran. A direct credential, and a due
+    /// login with no refresh token to lose, still read live.
+    #[tokio::test]
+    async fn native_usage_never_starts_claude_while_a_login_is_due_for_refresh() {
+        use koko_protocol::methods::LimitsStale;
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let binary = crate::test_process::binary().to_path_buf();
+        let mut env = std::collections::BTreeMap::from([
+            ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
+            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+        ]);
+        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            env.entry(key.to_string()).or_default();
+        }
+        let credentials = config.join(".credentials.json");
+        std::fs::write(
+            &credentials,
+            r#"{"claudeAiOauth":{"accessToken":"must-not-be-read","refreshToken":"must-not-be-used","expiresAt":1}}"#,
+        )
+        .unwrap();
+        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
+        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
+        assert!(!unread.detail.contains("must-not"));
+
+        let mut direct = env.clone();
+        direct.insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
+        assert!(super::read_account_usage(temp.path(), Some(&binary), &direct).await.is_ok());
+
+        std::fs::write(&credentials, r#"{"claudeAiOauth":{"accessToken":"a","expiresAt":1}}"#).unwrap();
+        assert!(super::read_account_usage(temp.path(), Some(&binary), &env).await.is_ok());
     }
 }
 
