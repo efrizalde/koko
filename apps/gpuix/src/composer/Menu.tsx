@@ -17,8 +17,11 @@ import { isEmacsCtrl } from '../platform/keys.ts'
 // like Base UI menus opened with the pointer.
 import { useGpuix, type AnchoredProps, type Props, type PublicInstance, type StyleDesc } from '@gpuix/react'
 import {
+  cloneElement,
   createContext,
+  type ReactElement,
   forwardRef,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -140,7 +143,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   /**
    * The owner is closing this popup but keeps it mounted until `onLeft`: it scales to 99% and fades out over 150 ms (80 ms
    * and 98% for a tooltip), non-interactive, retargeting back to rest if `leaving` turns false again. Reduce Motion fades 100 ms.
-   * Keyboard closes should unmount at once instead (do not set `leaving`). `onLeft` fires when the exit completes, or right
+   * `onLeft` fires when the exit completes, or right
    * away when the popup cannot animate (`still`, stock addon, hidden window).
    */
   leaving?: boolean
@@ -200,10 +203,10 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   const { duration, ease, distance } = POPUP[kind]
   const d = REDUCED_MOTION ? 0 : distance
   const opacity = fade?.opacity ?? 1
-  const from = fade
+  const from = mode !== 'layout' ? undefined : fade
     ? { top: REDUCED_MOTION ? 0 : (fade.rise ?? 0) }
     : side === 'bottom' ? { top: -d } : side === 'top' ? { top: d } : side === 'right' ? { left: -d } : { left: d }
-  const motion = {
+  const motion = mode !== 'layout' ? undefined : {
     generation,
     isExit: false,
     initial: { opacity: 0, ...from },
@@ -227,7 +230,12 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   // Nothing will animate (or can: a hidden window has no native frames), so an owner waiting on `onLeft` must not wait.
   // Otherwise the exit ends on `onMotionComplete`; the timer only guarantees it if a layer never reports (ADE-70).
   const left = useRef(false)
-  const leave = () => { if (!left.current) { left.current = true; onLeft?.() } }
+  const closingGeneration = phase.current.generation
+  const leave = () => {
+    if (phase.current.generation !== closingGeneration || left.current) return
+    left.current = true
+    onLeft?.()
+  }
   if (!leaving) left.current = false
   useEffect(() => {
     if (!leaving) return
@@ -240,7 +248,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   // A leaving popup is already closed: it answers no keys or outside presses (an Enter just after a pointer pick would run
   // the picked item again during the 150 ms exit).
   const { onKeyDown, onKeyUp, onMouseDownOutside, ...rest } = props as typeof props & { onKeyDown?: unknown; onKeyUp?: unknown; onMouseDownOutside?: unknown }
-  const input = leaving ? {} : { onKeyDown, onKeyUp, onMouseDownOutside }
+  const input = leaving ? { 'aria-hidden': true, autoFocus: false, tabIndex: -1 } : { onKeyDown, onKeyUp, onMouseDownOutside }
   const glassBackdrop = blurred ? explicitBackdrop ?? menuBackdrop : undefined
   // Whole-window glass layers a hairline rim and a top highlight over the tint; a tooltip is dense and plain.
   const layered = glass && g.on && kind !== 'tooltip'
@@ -254,7 +262,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   return (
     <anchored
       backdrop={transform ? { blur: 0 } : glassBackdrop ?? (glass ? { blur: 0 } : undefined)}
-      {...((mode === 'layout' ? { motion } : {}) as object)}
+      {...((motion ? { motion } : {}) as object)}
       style={{ ...(radius !== undefined ? { borderRadius: radius } : {}), ...(fade?.opacity !== undefined ? { opacity } : {}), ...(backing ? { backgroundColor: backing } : {}) }}
       {...placement}
       fit={fit}
@@ -287,6 +295,29 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
 export function muted(t: Theme, fraction: number): string {
   return ink(t, (t.variant === 'dark' ? 0.58 : 0.598) * fraction)
 }
+
+/** Freeze the open layer's children through the native exit. A quick reopen retargets
+ * the same layer without remounting expensive lists or restarting their entrance. */
+export type PopupExit = { leaving?: boolean; onLeft?: () => void }
+export const PopupPresence = memo(function PopupPresence({ children }: { children: ReactElement<PopupExit> | false | null }) {
+  const last = useRef<ReactElement<PopupExit> | null>(null)
+  const [present, setPresent] = useState(!!children)
+  if (children) {
+    last.current = children
+    if (!present) setPresent(true)
+    return children
+  }
+  if (!present || !last.current) return null
+  const gone = () => {
+    last.current = null
+    setPresent(false)
+  }
+  if (exitsInstantly(EXIT.menu)) {
+    gone()
+    return null
+  }
+  return cloneElement(last.current, { leaving: true, onLeft: gone })
+})
 
 interface Entry {
   key: string
@@ -450,7 +481,7 @@ export function PickerMenu({
       >
         {trigger(open)}
       </div>
-      {open && (
+      <PopupPresence>{open && (
         <PopupLayer
           side={side}
           align={align}
@@ -487,7 +518,7 @@ export function PickerMenu({
         >
           <MenuContext.Provider value={context}>{children}</MenuContext.Provider>
         </PopupLayer>
-      )}
+      )}</PopupPresence>
     </div>
   )
 }

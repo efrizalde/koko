@@ -5,7 +5,8 @@ import path from 'node:path'
 import type { ReactNode } from 'react'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
-const { PopupLayer, popupGlassFill } = await import('./Menu.tsx')
+const { PATCHED_NATIVE } = await import('../native/local-build.ts')
+const { PopupLayer, PopupPresence, popupGlassFill } = await import('./Menu.tsx')
 const { materialFor, themeFor } = await import('../theme.ts')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -39,9 +40,39 @@ function harness() {
   return {
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find: (testId: string) => walk(rootId).find(id => custom.get(id)?.testId === testId)!,
+    props: (id: number) => custom.get(id)!,
     fire: (id: number, payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent({ elementId: id, ...payload }, renderer)),
   }
 }
+
+(PATCHED_NATIVE ? test : test.skip)('a popup exits without rebuilding its rows and ignores completion from a previous dismissal', () => {
+  const h = harness()
+  let renders = 0
+  function Rows() {
+    renders++
+    return <div testId="rows" />
+  }
+  const view = (open: boolean) => <ThemeProvider><div>
+    <PopupPresence>{open && <PopupLayer testId="panel"><Rows /></PopupLayer>}</PopupPresence>
+  </div></ThemeProvider>
+  h.render(view(true))
+  const panel = h.find('panel')
+  const before = renders
+  h.render(view(false))
+  const exit = h.props(panel).paintTransform
+  expect(exit.animate.opacity).toBe(0)
+  expect(h.props(panel).tabIndex).toBe(-1)
+  expect(renders).toBe(before)
+  h.render(view(true))
+  expect(h.find('panel')).toBe(panel)
+  expect(h.props(panel).paintTransform.initial).toBe(false)
+  expect(h.props(panel).paintTransform.animate.opacity).toBe(1)
+  h.render(view(false))
+  h.fire(panel, { eventType: 'motionComplete', motionGeneration: exit.generation })
+  expect(h.find('rows')).toBeDefined()
+  h.fire(panel, { eventType: 'motionComplete', motionGeneration: h.props(panel).paintTransform.generation })
+  expect(h.find('panel')).toBeUndefined()
+})
 
 test('a leaving popup answers no keys or outside presses', () => {
   const h = harness(), keys: string[] = [], outside: number[] = []
