@@ -796,6 +796,7 @@ impl Orchestrator {
         let turn_id = Uuid::now_v7();
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(InertSession),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),

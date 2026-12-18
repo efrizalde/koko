@@ -46,6 +46,7 @@ struct ScriptedLaunch {
 /// A Claude driver whose sessions resume conversations Claude Code no longer has when `missing` is set.
 #[derive(Default)]
 struct ScriptedClaude {
+    kind: Option<ProviderKind>,
     launches: Arc<std::sync::Mutex<Vec<ScriptedLaunch>>>,
     /// How a session that resumes answers; `None`: as a fresh one.
     missing: Option<ScriptedAnswer>,
@@ -181,12 +182,12 @@ impl AgentSession for ScriptedClaudeSession {
 #[async_trait::async_trait]
 impl koko_drivers::AgentDriver for ScriptedClaude {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::ClaudeCode
+        self.kind.unwrap_or(ProviderKind::ClaudeCode)
     }
 
     async fn probe(&self, _binary: Option<&PathBuf>) -> ProviderStatus {
         ProviderStatus {
-            kind: ProviderKind::ClaudeCode,
+            kind: self.kind(),
             display_name: "Claude Code".into(),
             available: true,
             binary_path: None,
