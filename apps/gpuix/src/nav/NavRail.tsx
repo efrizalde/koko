@@ -398,7 +398,7 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
   )
 }
 
-/** One limit: what is left as a big figure; beside it the limit's name and refill time over a segmented meter, and the pace only when there is one. */
+/** One limit on one left edge: its name and refill time, then what is left beside a segmented meter, and the pace only when there is one. */
 function LimitRow({ limit, now }: { limit: Limit; now: number }) {
   const t = useTheme()
   const fillMode = useLimitFillMode()
@@ -410,30 +410,34 @@ function LimitRow({ limit, now }: { limit: Limit; now: number }) {
   const small = muted(t, 1)
   const label = limitLabel(limit)
   return (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-      <div style={{ display: 'flex', flexDirection: 'column', width: 48, flexShrink: 0 }}>
-        <Label color={used === null ? small : tone === 'normal' ? t.text : toneColor(t, tone)} size={20} lineHeight={22} weight={600} style={TABULAR}>
-          {used === null ? '—' : `${Math.round(100 - used)}%`}
-        </Label>
-        <Label color={small} size={11} lineHeight={14}>left</Label>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <Label color={small} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
+        {refill && (
+          <div aria-label={resetIn(limit.resets_at, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <Icon source={N.refresh} size={11} color={small} />
+            <Label color={small} size={12} lineHeight={16} style={TABULAR}>{refill}</Label>
+          </div>
+        )}
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, paddingTop: 2 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <Label color={t.text} size={13} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
-          {refill && (
-            <div aria-label={resetIn(limit.resets_at, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-              <Icon source={N.refresh} size={11} color={small} />
-              <Label color={small} size={12} lineHeight={16} style={TABULAR}>{refill}</Label>
+      {used === null ? (
+        <Label color={small} size={13} lineHeight={22}>{limitUsageLabel(limit, now)}</Label>
+      ) : (
+        // The figure keeps one width so every meter in the card starts at the same x.
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, width: 76, flexShrink: 0 }}>
+            <Label color={tone === 'normal' ? t.text : toneColor(t, tone)} size={17} lineHeight={22} weight={600} style={TABULAR}>{`${Math.round(100 - used)}%`}</Label>
+            <Label color={small} size={12} lineHeight={22}>left</Label>
+          </div>
+          {fill !== null && (
+            <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+              <Segments fill={fill} color={tone === 'normal' ? ink(t, 0.7) : toneColor(t, tone)} pace={pace ? limitPaceTickPercent(pace.evenLeft, fillMode) : null} label={label} valueText={limitUsageScreenReaderText(limit, now)} />
             </div>
           )}
         </div>
-        {fill !== null ? (
-          <Segments fill={fill} color={tone === 'normal' ? ink(t, 0.7) : toneColor(t, tone)} pace={pace ? limitPaceTickPercent(pace.evenLeft, fillMode) : null} label={label} valueText={limitUsageScreenReaderText(limit, now)} />
-        ) : (
-          <Label color={small} size={12} lineHeight={16}>{limitUsageLabel(limit, now)}</Label>
-        )}
-        {pace && <Label color={pace.short ? t.warning : small} size={12} lineHeight={15}>{pace.label}</Label>}
-      </div>
+      )}
+      {/* A spent limit already reads "0% left" in red; "Limit reached" would only repeat it. */}
+      {pace && used !== null && used < 100 && <Label color={pace.short ? t.warning : small} size={12} lineHeight={16}>{pace.label}</Label>}
     </div>
   )
 }
