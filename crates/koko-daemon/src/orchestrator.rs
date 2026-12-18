@@ -9521,6 +9521,7 @@ fn sentence_case(title: &str) -> String {
     }
 }
 
+pub(crate) use archive_cascade::{ARCHIVE_NEW_ACTIVITY_SUBJECT, ArchiveNewActivity};
 pub(crate) use askpass::PromptReply;
 pub(crate) use groups::{member_dir, pr_repo_dir, probe_member};
 /// What `koko askpass` gets back for a prompt.

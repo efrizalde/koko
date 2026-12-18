@@ -3594,6 +3594,11 @@ export interface ThreadsUpdateParams {
 
 export interface ThreadsArchiveParams {
   thread_id: ThreadId;
+  /** The `last_seq` of the row archived from: the daemon refuses with a conflict
+   * problem (subject `archive_new_activity`) when message or turn activity landed
+   * after that row was drawn, so a stale list cannot bury an unseen reply.
+   * Absent archives as it always has; an older daemon ignores the field. */
+  seen_last_seq?: EventSeq;
 }
 
 /** The finished child threads archived in the same batch (#457), for naming the count. */

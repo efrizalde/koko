@@ -221,3 +221,163 @@ async fn archiving_releases_a_waiting_request_and_stopping_without_a_session_doe
     assert!(fixture.store.approval_get(card).unwrap().unwrap().1, "the card is recorded resolved");
     assert_eq!(cascade_status(&fixture, stopped.id), ThreadStatus::Idle, "the thread rests idle, not awaiting approval");
 }
+
+fn cascade_append(fixture: &Fixture, thread_id: ThreadId, payload: EventPayload) -> EventSeq {
+    fixture.store.event_append(thread_id, None, payload).unwrap().seq
+}
+
+fn cascade_turn_started() -> EventPayload {
+    EventPayload::TurnStarted {
+        message_id: Uuid::now_v7(),
+        message: UserMessage::text("hello"),
+        interaction_mode: InteractionMode::default(),
+    }
+}
+
+fn cascade_turn_completed(quiet: bool) -> EventPayload {
+    EventPayload::TurnCompleted {
+        stop_reason: StopReason::Completed,
+        usage: Usage::default(),
+        cost_usd: None,
+        duration_ms: 0,
+        terminal_message_id: None,
+        quiet,
+    }
+}
+
+#[tokio::test]
+async fn archiving_from_a_stale_row_refuses_an_unseen_reply_and_archives_once_seen() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let parent = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&parent).unwrap();
+    let child = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    // The phone drew its list here; the reply lands on the machine after.
+    let seen = fixture.store.thread_head_seq(parent.id).unwrap();
+    cascade_append(&fixture, parent.id, cascade_turn_started());
+    cascade_append(
+        &fixture,
+        parent.id,
+        EventPayload::AssistantMessageCompleted {
+            message_id: Uuid::now_v7(),
+            origin: EventOrigin::Root,
+            text: "the unseen reply".into(),
+            thinking: None,
+        },
+    );
+    cascade_append(&fixture, parent.id, cascade_turn_completed(false));
+
+    let error = o.archive_thread_seen(parent.id, Some(seen)).await.unwrap_err();
+    assert!(error.downcast_ref::<crate::orchestrator::ArchiveNewActivity>().is_some(), "{error:#}");
+    assert_eq!(cascade_status(&fixture, parent.id), ThreadStatus::Idle, "the thread stays visible");
+    assert_eq!(cascade_status(&fixture, child.id), ThreadStatus::Idle, "its children stay too");
+
+    // After viewing the reply the row names the current sequence and the
+    // archive, children included, behaves exactly as before.
+    let current = fixture.store.thread_head_seq(parent.id).unwrap();
+    let archived = o.archive_thread_seen(parent.id, Some(current)).await.unwrap();
+    assert_eq!(archived, vec![child.id]);
+    assert_eq!(cascade_status(&fixture, parent.id), ThreadStatus::Archived);
+    assert_eq!(cascade_status(&fixture, child.id), ThreadStatus::Archived);
+
+    // A bulk archive naming it again with the stale row does not error.
+    assert!(o.archive_thread_seen(parent.id, Some(seen)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn metadata_and_streaming_progress_do_not_refuse_a_stale_archive() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+
+    // Pin, rename and tags after the row was drawn are not new activity.
+    let mut pinned = fixture.thread(ThreadStatus::Idle);
+    pinned.pinned = true;
+    fixture.store.thread_upsert(&pinned).unwrap();
+    let seen = fixture.store.thread_head_seq(pinned.id).unwrap();
+    let mut renamed = pinned.clone();
+    renamed.title = "Renamed elsewhere".into();
+    renamed.tags = vec!["urgent".into()];
+    cascade_append(&fixture, pinned.id, EventPayload::ThreadUpdated { thread: renamed });
+    o.archive_thread_seen(pinned.id, Some(seen)).await.unwrap();
+    assert_eq!(cascade_status(&fixture, pinned.id), ThreadStatus::Archived);
+
+    // A snoozed thread whose activity matches archives as before.
+    let snoozed = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&snoozed).unwrap();
+    fixture.store.thread_set_snooze(snoozed.id, None, true).unwrap();
+    let seen = fixture.store.thread_head_seq(snoozed.id).unwrap();
+    o.archive_thread_seen(snoozed.id, Some(seen)).await.unwrap();
+    assert_eq!(cascade_status(&fixture, snoozed.id), ThreadStatus::Archived);
+
+    // The row showed this turn working; its streaming progress since is not
+    // a reason to refuse archiving it on purpose.
+    let working = fixture.thread(ThreadStatus::Running);
+    fixture.store.thread_upsert(&working).unwrap();
+    cascade_append(&fixture, working.id, cascade_turn_started());
+    let seen = fixture.store.thread_head_seq(working.id).unwrap();
+    cascade_append(
+        &fixture,
+        working.id,
+        EventPayload::AssistantTextDelta { message_id: Uuid::now_v7(), origin: EventOrigin::Root, delta: "still working".into() },
+    );
+    o.archive_thread_seen(working.id, Some(seen)).await.unwrap();
+    assert_eq!(cascade_status(&fixture, working.id), ThreadStatus::Archived);
+
+    // A quiet scheduled check completing after the row was drawn left no
+    // reply to bury, so it does not refuse either.
+    let quiet = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&quiet).unwrap();
+    cascade_append(&fixture, quiet.id, cascade_turn_started());
+    let seen = fixture.store.thread_head_seq(quiet.id).unwrap();
+    cascade_append(&fixture, quiet.id, cascade_turn_completed(true));
+    o.archive_thread_seen(quiet.id, Some(seen)).await.unwrap();
+    assert_eq!(cascade_status(&fixture, quiet.id), ThreadStatus::Archived);
+}
+
+#[tokio::test]
+async fn a_turn_finishing_or_waiting_after_the_row_was_drawn_refuses_the_archive() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+
+    // The row showed the turn working, then it finished unseen: the reply
+    // that landed is exactly what the guard keeps visible.
+    let finished = fixture.thread(ThreadStatus::Running);
+    fixture.store.thread_upsert(&finished).unwrap();
+    cascade_append(&fixture, finished.id, cascade_turn_started());
+    let seen = fixture.store.thread_head_seq(finished.id).unwrap();
+    cascade_append(&fixture, finished.id, cascade_turn_completed(false));
+    let error = o.archive_thread_seen(finished.id, Some(seen)).await.unwrap_err();
+    assert!(error.downcast_ref::<crate::orchestrator::ArchiveNewActivity>().is_some(), "{error:#}");
+    assert_eq!(cascade_status(&fixture, finished.id), ThreadStatus::Running);
+
+    // No seen sequence (an older client, the CLI) archives as it always has.
+    o.archive_thread_seen(finished.id, None).await.unwrap();
+    assert_eq!(cascade_status(&fixture, finished.id), ThreadStatus::Archived);
+
+    // A request that starts waiting on the person after the row was drawn
+    // refuses too: archiving would bury the question.
+    let waiting = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&waiting).unwrap();
+    let seen = fixture.store.thread_head_seq(waiting.id).unwrap();
+    cascade_append(
+        &fixture,
+        waiting.id,
+        EventPayload::ApprovalRequested {
+            approval: ApprovalRequest {
+                id: Uuid::now_v7(),
+                thread_id: waiting.id,
+                turn_id: Uuid::now_v7(),
+                tool_call_id: None,
+                tool_name: "AskUserQuestion".into(),
+                input: serde_json::json!({}),
+                summary: "a question".into(),
+                suggestions: Vec::new(),
+                created_at: chrono::Utc::now(),
+                questions: Vec::new(),
+            },
+        },
+    );
+    let error = o.archive_thread_seen(waiting.id, Some(seen)).await.unwrap_err();
+    assert!(error.downcast_ref::<crate::orchestrator::ArchiveNewActivity>().is_some(), "{error:#}");
+    assert_eq!(cascade_status(&fixture, waiting.id), ThreadStatus::Idle);
+}
