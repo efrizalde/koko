@@ -23,7 +23,7 @@ import { orderedMentionReminders } from '../../../packages/koko-client/src/menti
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
-import { iconMotionTransform, type IconMotion } from './motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { Rise } from './motion/kit.tsx'
 import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
@@ -731,6 +731,7 @@ function PrimaryAction({
   testId?: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   return (
@@ -766,7 +767,7 @@ function PrimaryAction({
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >
-      <div style={markSlot} paintTransform={iconMotionTransform(motion, hover || focused || !!active)}>
+      <div style={markSlot} paintTransform={iconMotionTransform?.(motion, hover || focused || !!active)}>
         <Icon source={icon} size={14} color={active ? t.text : resting(t)} />
       </div>
       <Label color={active ? t.text : resting(t)} truncate style={{ flexGrow: 1 }}>

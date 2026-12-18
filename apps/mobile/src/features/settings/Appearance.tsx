@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
+import { Toggle } from "../../ui/Toggle";
 import { Icon, IconButton, T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
@@ -68,7 +69,7 @@ export function AppearanceSettings() {
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
   const { mathEnabled, setMathEnabled } = useMathSetting();
-  const { iconSet, setIconSet, installedIndex, setInstalledIndex } = useIconSetSetting();
+  const { iconSet, setIconSet, installedIndex, setInstalledIndex, iconAnimation, setIconAnimation } = useIconSetSetting();
   const { density, setDensity } = useTranscriptDensity();
   const [moreOpen, setMoreOpen] = useState(false);
   const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress>>({});
@@ -230,7 +231,21 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
-      <SectionHeader title="Icons" inset />
+      <SectionHeader
+        title="Icons"
+        inset
+        accessory={
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 1 }}>
+            <T variant="footnote" tone="secondary" style={{ flexShrink: 1 }}>Use Animation</T>
+            <Toggle
+              accessibilityLabel="Use Animation"
+              testID="settings-icon-animation"
+              value={iconAnimation}
+              onValueChange={setIconAnimation}
+            />
+          </View>
+        }
+      />
       <InsetGroup>
         {PREDOWNLOADED_PACKS.map((pack) => (
           <ListRow

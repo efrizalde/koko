@@ -30,6 +30,7 @@ import {
   type ColorToken,
   type TypeRole,
   useIconSet,
+  useIconSetSetting,
   useTextScale,
   useTheme,
   useType,
@@ -335,8 +336,8 @@ export function IconButton({
   size?: number;
 }) {
   const { colors } = useTheme();
-  const iconSet = useIconSet();
-  const reduced = useReducedMotion();
+  const { iconSet, iconAnimation } = useIconSetSetting();
+  const reduced = useReducedMotion() || !iconAnimation;
   const [pressed, setPressed] = useState(false);
   // A set switch is a glyph swap too: it settles in once, like a name
   // change, and rests under Reduce Motion.
@@ -350,6 +351,7 @@ export function IconButton({
     <Tap
       label={label}
       onPress={onPress}
+      feedback={reduced ? "none" : "scale"}
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
       disabled={disabled}
@@ -367,7 +369,7 @@ export function IconButton({
         style={{
           transform: iconPressTransform(name, pressed && !disabled, reduced),
           transitionProperty: "transform",
-          transitionDuration: DURATION.press,
+          transitionDuration: reduced ? 0 : DURATION.press,
           transitionTimingFunction: CSS_EASE_OUT,
         }}
       >

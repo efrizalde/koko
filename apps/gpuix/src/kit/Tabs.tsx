@@ -18,7 +18,7 @@ import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE, PATCHED_NATIVE } from '../native/local-build.ts'
 import { EASE } from '../motion/tokens.ts'
 import { pressTransform } from '../motion/press.ts'
-import { iconMotionTransform, type IconMotion } from '../motion/iconMotion.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { Spinner } from './Spinner.tsx'
 import { markdownTheme } from '../transcript/kit.tsx'
 import type { Theme } from '../theme.ts'
@@ -289,6 +289,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   separator: boolean; onHover: (update: (key: string | null) => string | null) => void
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const { renderer } = useGpuix()
   const [hover, setHover] = useState(false)
   const [focusWithin, setFocusWithin] = useState(false)
@@ -354,7 +355,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       }}
       style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, height: geometry.height, paddingLeft: pad, paddingRight: closable ? 6 : pad, cursor: 'pointer' }}
     >
-      {glyphNode && <div paintTransform={iconMotionTransform(item.motion, !item.disabled && (hover || focusWithin || active), item.label)} style={{ display: 'flex', width: geometry.glyph, height: geometry.glyph, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>}
+      {glyphNode && <div paintTransform={iconMotionTransform?.(item.motion, !item.disabled && (hover || focusWithin || active), item.label)} style={{ display: 'flex', width: geometry.glyph, height: geometry.glyph, alignItems: 'center', justifyContent: 'center', flexShrink: 0, pointerEvents: 'none' }}>{glyphNode}</div>}
       {label && <div edgeFade={fade ? LABEL_FADE : undefined} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none', ...(fade ? { overflow: 'hidden' } : {}) }}>{label}</div>}
       {item.detail && <Label color={t.textTertiary} size={geometry.text - 1} style={{ flexShrink: 0 }}>{item.detail}</Label>}
       {item.extra}

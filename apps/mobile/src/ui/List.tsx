@@ -144,6 +144,7 @@ export function SectionHeader({
   leading,
   count,
   action,
+  accessory,
   open,
   onToggle,
   inset = false,
@@ -153,6 +154,7 @@ export function SectionHeader({
   /** A 16 pt glyph before the label (a task status). */
   leading?: ReactNode;
   count?: number;
+  accessory?: ReactNode;
   action?: { title: string; onPress: () => void; label?: string };
   open?: boolean;
   onToggle?: () => void;
@@ -184,7 +186,7 @@ export function SectionHeader({
     <View
       style={{
         flexDirection: "row",
-        alignItems: "flex-end",
+        alignItems: accessory ? "center" : "flex-end",
         justifyContent: "space-between",
         gap: space.md,
         paddingTop: first ? space.sm : 28,
@@ -205,6 +207,7 @@ export function SectionHeader({
       ) : (
         label
       )}
+      {accessory}
       {action ? (
         <Tap
           label={action.label ?? action.title}
