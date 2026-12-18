@@ -154,22 +154,29 @@ pub fn validate(settings: &Settings) -> Result<()> {
     for (kind, provider) in &settings.providers {
         ensure!(*kind != ProviderKind::GrokBuild || provider.accounts.is_empty(), "{GROK_BUILD_ONE_ACCOUNT}");
         for (id, account) in &provider.accounts {
-            ensure!(
-                id != "default" && !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
-                "Invalid account identity."
-            );
-            ensure!(!account.name.trim().is_empty() && account.name.len() <= 120, "Enter an account name up to 120 characters.");
-            ensure!(PathBuf::from(&account.directory).is_absolute(), "{} account directory must be absolute.", kind.display_name());
-            if let Some(color) = &account.color {
-                validate_color(color)?;
-            }
-            if *kind == ProviderKind::Acp {
-                crate::acp_agents::validate(account)?;
-            }
+            validate_account(*kind, id, account)?;
         }
         for id in provider.default_account.iter().chain(provider.project_accounts.values()) {
             build_environment(provider, *kind, id)?;
         }
+    }
+    Ok(())
+}
+
+/// One account record's own rules, apart from the references to it (`validate`). Also used when
+/// settings load, to set aside a single unreadable record instead of refusing the file (#422).
+pub fn validate_account(kind: ProviderKind, id: &str, account: &ProviderAccount) -> Result<()> {
+    ensure!(
+        id != "default" && !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "Invalid account identity."
+    );
+    ensure!(!account.name.trim().is_empty() && account.name.len() <= 120, "Enter an account name up to 120 characters.");
+    ensure!(PathBuf::from(&account.directory).is_absolute(), "{} account directory must be absolute.", kind.display_name());
+    if let Some(color) = &account.color {
+        validate_color(color)?;
+    }
+    if kind == ProviderKind::Acp {
+        crate::acp_agents::validate(account)?;
     }
     Ok(())
 }

@@ -2784,7 +2784,7 @@ pub async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Cmd::Archive { thread } => {
-            client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: thread.parse()? }).await?;
+            client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: thread.parse()?, seen_last_seq: None }).await?;
             println!("archived");
         }
         Cmd::Unarchive { thread } => {

@@ -48,7 +48,7 @@ function harness() {
   const walk = (id: number, out: number[] = []) => { out.push(id); for (const child of children.get(id) ?? []) walk(child, out); return out }
   const parent = (id: number) => [...children.entries()].find(([, list]) => list.includes(id))?.[0]
   return {
-    renderer, focused, scrolled, types, children,
+    renderer, focused, scrolled, types, children, custom,
     created: () => created,
     /** Everything on screen, as one string. */
     text: () => walk(rootId).map((id) => words.get(id) ?? custom.get(id)?.text ?? '').filter(Boolean).join(' '),
@@ -185,7 +185,7 @@ test('browsing another harness is temporary until a model or Agent default is pi
     expect(selections).toEqual([])
     if (dismiss === 'escape') h.fire(h.find('model-search')!, { eventType: 'keyDown', key: 'escape' })
     else trigger()
-    expect(h.find('model-picker-panel')).toBeUndefined()
+    expect(h.custom.get(h.find('model-picker')!)?.['aria-expanded']).toBe(false)
   }
   trigger()
   h.fire(h.find('model-tab-claude-code:work')!, { eventType: 'click' })

@@ -8,7 +8,8 @@
 //!
 //! Subjects: a harness's short tool name (`claude`, `codex`, `cursor`, ...) for a signed-out, missing or
 //! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
-//! `request_too_large` for a request the provider refused for its size.
+//! `request_too_large` for a request the provider refused for its size and `image_rejected` for a request
+//! refused because an image in it could not be read.
 
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use koko_protocol::{DelegationTerminalReason, ProviderKind};
@@ -62,6 +63,9 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
     }
     if is_request_too_large(text) {
         return Some(request_too_large_problem(text));
+    }
+    if is_image_rejected(text) {
+        return Some(image_rejected_problem(text));
     }
     if rate_limited(&lower) {
         return Some(rate_limited_problem_at(kind, text, now));
@@ -268,6 +272,35 @@ pub fn is_request_too_large(text: &str) -> bool {
     ];
     let lower = text.to_ascii_lowercase();
     NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
+/// Whether `text` is a provider refusing a request because an image in it can't be read (#868): a corrupt,
+/// empty or mislabelled image, which stays in the session's history and fails every later request the same
+/// way. Only the providers' own wordings count, so an ordinary error that merely mentions an image does not.
+pub fn is_image_rejected(text: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "could not process image",
+        "unable to process image",
+        "image cannot be empty",
+        "image does not match the provided media type",
+        "image exceeds 5 mb maximum",
+        "image_parse_error",
+        "invalid_image",
+        "does not represent a valid image",
+        "the image data you provided",
+        "invalid image data",
+        "unsupported image",
+        "image format is not supported",
+    ];
+    let lower = text.to_ascii_lowercase();
+    NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
+fn image_rejected_problem(detail: &str) -> Problem {
+    Problem::new(ProblemKind::InvalidInput, detail).with_subject("image_rejected").with_copy(
+        "The agent couldn't read an image in this thread",
+        "Send a follow-up and Koko will continue this thread without resending the images it couldn't read.",
+    )
 }
 
 fn request_too_large_problem(detail: &str) -> Problem {
@@ -698,6 +731,29 @@ mod tests {
         assert_eq!(kind_of(ProviderKind::Cursor, "[resource_exhausted] Rate limit exceeded"), limit);
         assert_eq!(kind_of(ProviderKind::Opencode, "APIError: 429 Too Many Requests"), limit);
         assert_eq!(kind_of(ProviderKind::GrokBuild, "Too many requests"), limit);
+    }
+
+    #[test]
+    fn a_request_refused_for_an_unreadable_image_is_named_and_nothing_else_is() {
+        let rejected = Some((ProblemKind::InvalidInput, Some("image_rejected".to_string())));
+        for text in [
+            "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\"}}",
+            "messages.3.content.1.image.source.base64: image cannot be empty",
+            "messages.0.content.0.image.source.base64.data: Image does not match the provided media type image/png",
+            "messages.0.content.0.image.source.base64: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
+            "unexpected status 400 Bad Request: {\"error\":{\"code\":\"invalid_image\",\"message\":\"Invalid image.\"}}",
+            "{\"error\":{\"message\":\"The image data you provided does not represent a valid image.\",\"code\":\"image_parse_error\"}}",
+        ] {
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), rejected, "{text}");
+            assert!(is_image_rejected(text), "{text}");
+        }
+        for text in
+            ["Read the image at ./shot.png", "connection reset by peer", "image generation is not available", "413 Payload Too Large"]
+        {
+            assert!(!is_image_rejected(text), "{text}");
+        }
+        let problem = classify(ProviderKind::Codex, "Could not process image").unwrap();
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("without resending the images")), "{problem:?}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { McpGatewayServerView } from '../../../../packages/koko-client/src/types.ts'
-import { emptyForm, formFromServer, nameProblem, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
+import { emptyForm, formFromServer, nameProblem, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
 
 const view = (name: string, state: McpGatewayServerView['status']['state'], extra: Partial<McpGatewayServerView['status']> = {}): McpGatewayServerView => ({
   server: { name, enabled: true, transport: { kind: 'stdio', command: 'npx', args: ['-y', name] } },
@@ -60,5 +60,24 @@ describe('forms', () => {
     expect(serverFromForm({ ...emptyForm(), name: 'x', command: 'run', values: [{ key: 'T', value: '', secret: true, saved: false }] })).toEqual({ problem: 'Enter the secret value for T.' })
     const local = serverFromForm({ ...emptyForm(), name: 'x', kind: 'http', url: 'http://127.0.0.1:9000/mcp', projects: ['p'] })
     expect(local).toEqual({ server: { name: 'x', enabled: true, transport: { kind: 'http', url: 'http://127.0.0.1:9000/mcp' }, scope: { projects: ['p'] } } })
+  })
+})
+
+describe('processes', () => {
+  test('the row says how the server runs; an address has no process to say', () => {
+    expect(processSummary({ ...view('browser', 'connected'), per_thread: true })).toBe('One process per thread (automatic)')
+    expect(processSummary(view('github', 'connected'))).toBe('One shared process (automatic)')
+    const forced = view('browser', 'connected')
+    expect(processSummary({ ...forced, server: { ...forced.server, process: 'shared' }, per_thread: false })).toBe('One shared process')
+    expect(processSummary({ server: { name: 'web', transport: { kind: 'http', url: 'https://example.com/mcp' } }, status: { state: 'connected' } })).toBeNull()
+  })
+  test('automatic is left out when saved; an override round-trips', () => {
+    const form = { ...emptyForm(), name: 'browser', command: 'npx', args: '@playwright/mcp' }
+    const auto = serverFromForm(form)
+    expect('server' in auto && auto.server.process).toBeUndefined()
+    const pinned = serverFromForm({ ...form, process: 'per_thread' })
+    expect('server' in pinned && pinned.server.process).toBe('per_thread')
+    expect(formFromServer({ name: 'b', transport: { kind: 'stdio', command: 'npx' }, process: 'shared' }).process).toBe('shared')
+    expect(formFromServer({ name: 'b', transport: { kind: 'stdio', command: 'npx' } }).process).toBe('auto')
   })
 })

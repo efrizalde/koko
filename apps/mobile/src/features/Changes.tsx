@@ -24,6 +24,7 @@ import {
 import { prPlan, repoPullRows } from "../state/groups";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { count } from "../state/format";
+import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
 import { Code } from "../ui/Markdown";
 import { InsetGroup, ListRow, SectionHeader } from "../ui/List";
 import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../ui/primitives";
@@ -180,22 +181,39 @@ export function Changes({ threadId }: { threadId: string }) {
   const [failure, setFailure] = useState<{ problem: ProblemModel; retry: () => void } | null>(null);
   const fail = (e: unknown, action: string | { action: string; goal?: string }, retry: () => void) =>
     setFailure({ problem: problemFor(e, action, { params: { thread_id: threadId } }), retry });
+  // Overlapping reloads commit by latest success, not latest start (#1072):
+  // a reload that succeeds still lands when a newer one failed or is pending.
+  const refreshKey = `changes:${threadId}`;
+  useEffect(
+    () =>
+      gitStatusRefreshes.subscribe<{ diff: Diff; status: GitStatus }>(refreshKey, (snapshot) => {
+        setDiff(snapshot.diff);
+        setStatus(snapshot.status);
+        setFailure(null);
+      }),
+    [refreshKey],
+  );
   async function reload() {
     setBusy(true);
     try {
-      const [d, s] = await Promise.all([
-        // A thread with no finished turn has no checkpoint to diff against yet: nothing changed.
-        rpc("threads.diff", { thread_id: threadId, include_patch: false }).catch((e) => {
-          if (/no checkpoints/i.test(rawErrorMessage(e))) return { from: "", to: "", files: [], patch: "" } as Diff;
-          throw e;
-        }),
-        rpc("git.status", { thread_id: threadId }),
-      ]);
-      setDiff(d);
-      setStatus(s);
-      setFailure(null);
-    } catch (e) {
-      fail(e, "load the changes", () => void reload());
+      const result = await gitStatusRefreshes.refresh(
+        refreshKey,
+        async () => {
+          const [diff, status] = await Promise.all([
+            // A thread with no finished turn has no checkpoint to diff against yet: nothing changed.
+            rpc("threads.diff", { thread_id: threadId, include_patch: false }).catch((e) => {
+              if (/no checkpoints/i.test(rawErrorMessage(e))) return { from: "", to: "", files: [], patch: "" } as Diff;
+              throw e;
+            }),
+            rpc("git.status", { thread_id: threadId }),
+          ]);
+          return { diff, status };
+        },
+        () => {},
+      );
+      if ("error" in result && gitStatusRefreshes.committedSequence(refreshKey) < result.sequence) {
+        fail(result.error, "load the changes", () => void reload());
+      }
     } finally {
       setBusy(false);
     }

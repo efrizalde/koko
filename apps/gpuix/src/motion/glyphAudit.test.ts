@@ -17,8 +17,9 @@ function sourceFiles(): string[] {
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
-      if (entry.isDirectory()) walk(path)
-      else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|verify|fixture)\./.test(entry.name) && !path.includes('/gallery/')) files.push(path)
+      if (entry.isDirectory()) {
+        if (entry.name !== 'gallery') walk(path)
+      } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|verify|fixture)\./.test(entry.name)) files.push(path)
     }
   }
   walk(SRC)

@@ -6,7 +6,6 @@ import {
   ClipboardIcon,
   GitCompareIcon,
   Image01Icon,
-  SourceCodeIcon,
   Table01Icon,
   Cancel01Icon,
   RotateLeft01Icon,
@@ -90,7 +89,6 @@ export const T = {
   arrowRight: glyph(ArrowRight01Icon),
   changes: glyph(GitCompareIcon), // ChangesIcon: compare, distinct from the edit pencil
   copyOutput: glyph(ClipboardIcon),
-  copySource: glyph(SourceCodeIcon),
   copyImage: glyph(Image01Icon),
   copyTable: glyph(Table01Icon),
   undo: glyph(ArrowTurnBackwardIcon), // Undo2Icon, BackToParentIcon

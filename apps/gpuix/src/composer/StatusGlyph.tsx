@@ -20,7 +20,7 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { AccountMarkStack, LimitMeter } from '../usage/AccountMark.tsx'
 import { loadAccountLimits, useAccountLimitEntries, useAccounts } from '../usage/accounts.ts'
 import { useComposer } from './store.ts'
-import { popoverStyle, PopupLayer } from './Menu.tsx'
+import { popoverStyle, PopupLayer, PopupPresence } from './Menu.tsx'
 import type { Theme } from '../theme.ts'
 import { ringValue } from '../motion/success.ts'
 import { refreshContext, useRefreshPoint, useRotationPending } from '../coordinator/rotation.ts'
@@ -150,7 +150,7 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
   return (
     <div style={{ display: 'flex', position: 'relative', flexShrink: 0 }}>
       {trigger}
-      {open && (
+      <PopupPresence>{open && (
         <PopupLayer
           testId="composer-status-popover"
           side="top"
@@ -190,7 +190,7 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
             </div> : <UsagePopover draft={draft} turn={turn} usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limitsFor(viewed)} accountName={multi ? viewedName : null} accountColor={(viewed ?? account)?.color ?? null} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />}
           </HoverScopeProvider>
         </PopupLayer>
-      )}
+      )}</PopupPresence>
     </div>
   )
 }

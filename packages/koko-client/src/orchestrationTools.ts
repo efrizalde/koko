@@ -3,6 +3,8 @@
 // for Claude, the bare name for pi) and wraps the daemon's JSON object in its own envelope; this module
 // recognises both. Pure, so the mobile client can reuse it.
 
+import { findToolJson } from "./nativeToolResult.ts";
+export { findToolJson } from "./nativeToolResult.ts";
 import { plainLine } from "./delegations.ts";
 import { clipGraphemesWithin } from "./text.ts";
 import type { DelegationRole, DelegationStatus, DelegationWorkspace, JsonValue, ThreadMessagePurpose } from "./types.ts";
@@ -34,44 +36,6 @@ const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const optional = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
-
-/**
- * The first object in a tool result that `read` accepts, looking through an MCP `content` array,
- * a nested `result`, or the bare JSON text.
- */
-export function findToolJson<T>(output: JsonValue | null | undefined, read: (value: Record<string, unknown>) => T | null): T | null {
-  const seen = new Set<unknown>();
-  const visit = (value: unknown, depth: number): T | null => {
-    if (depth > 6 || value === null || value === undefined || seen.has(value)) return null;
-    if (typeof value === "string") {
-      const text = value.trim();
-      if (!text.startsWith("{") || text.length > 512 * 1024) return null;
-      try {
-        return visit(JSON.parse(text), depth + 1);
-      } catch {
-        return null;
-      }
-    }
-    if (typeof value !== "object") return null;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = visit(item, depth + 1);
-        if (found) return found;
-      }
-      return null;
-    }
-    const object = value as Record<string, unknown>;
-    const direct = read(object);
-    if (direct) return direct;
-    for (const key of ["structuredContent", "structured", "result", "content", "output", "text"] as const) {
-      const found = visit(object[key], depth + 1);
-      if (found) return found;
-    }
-    return null;
-  };
-  return visit(output, 0);
-}
 
 // ---- koko_agent_delegate ----
 

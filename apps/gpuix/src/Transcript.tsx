@@ -932,7 +932,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
             const height = mountWindow.height(row.key, row.estimate)
             const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.selected.has(row.key) || row.turn.running || (threadRunning && row.turn === turns.at(-1)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
             const cached = cacheSlots ? slotCache.get(row.key) : undefined
-            if(cached?.mounted === mounted && cached.height === height && cached.node === row.node) return cached.element
+            // Only an unmounted placeholder uses the measured height.
+            if(cached?.mounted === mounted && (mounted || cached.height === height) && cached.node === row.node) return cached.element
             const element = <TranscriptSlot key={row.key} rowKey={row.key} height={height} mounted={mounted} measure={mountWindow.measure} sync={mountWindow.sync}>{row.node}</TranscriptSlot>
             if(cacheSlots) slotCache.set(row.key, {mounted, height, node:row.node, element})
             return element

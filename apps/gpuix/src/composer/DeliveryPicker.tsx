@@ -5,6 +5,7 @@
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../icons.tsx'
+import { revealTransform } from '../motion/kit.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
 import { observeElementBounds } from '../native/layout.ts'
@@ -36,7 +37,7 @@ export const expandTiming = (expanded: boolean, reduced: boolean): { duration: n
     ? { duration: 0, ease: [...EASE.out] }
     : expanded
       ? { duration: DURATION.fast, ease: [...EASE.smoothOut] }
-      : { duration: DURATION.quick, ease: [...EASE.out] }
+      : { duration: DURATION.quick, ease: [...EASE.linear] }
 
 /** Label widths at 13px/500 before the layout observer measures the real content (first paint and tests only). */
 const LABEL_FALLBACK: Record<string, number> = { Queue: 40, Steer: 34, 'Sending…': 58 }
@@ -70,14 +71,22 @@ export function RunningControls({
   const [hover, setHover] = useState(false)
   const [focus, setFocus] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [contentW, setContentW] = useState<number | null>(null)
+  const text = deliveryLabel(sending, steering)
+  const [measured, setMeasured] = useState<{ text: string; showLabel: boolean; width: number } | null>(null)
+  const contentW = measured?.text === text && measured.showLabel === showLabel ? measured.width : deliveryFallbackWidth(text, showLabel)
   const contentRef = useRef<PublicInstance | null>(null)
   useEffect(() => {
     const id = contentRef.current?.id
     if (id == null || !renderer) return
-    return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setContentW(event.rect.width) })
-  }, [renderer, canSteer])
-  const text = deliveryLabel(sending, steering)
+    // This non-shrinking row only changes width when its contents change. Stop observing
+    // before the animated clip and every subsequent composer move can notify JS.
+    const stop = observeElementBounds(renderer, { id }, (event) => {
+      if (!event.rect?.width) return
+      stop()
+      setMeasured({ text, showLabel, width: event.rect.width })
+    })
+    return stop
+  }, [renderer, canSteer, text, showLabel])
   const fg = t.text
   // `steering` already folds in the held modifier, so steering in Queue mode means the modifier is held right now.
   const expanded = deliveryExpanded({ hover, focus, menuOpen, held: steering && mode === 'queue', sending })
@@ -115,6 +124,9 @@ export function RunningControls({
   }
 
   const timing = expandTiming(expanded, REDUCED_MOTION)
+  const lit = expanded || steering
+  const wash = revealTransform(lit, false)
+  if (wash && !lit && !REDUCED_MOTION) wash.transition = timing
   return (
     <PickerMenu
       testId="delivery-menu"
@@ -133,16 +145,20 @@ export function RunningControls({
           onMouseLeave={() => setHover(false)}
           style={{
             display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, borderRadius: RADIUS.pill, cursor: 'pointer',
-            backgroundColor: open ? c.chip.open : steering ? c.ink(0.12) : hover ? c.chip.hover : 'rgba(0, 0, 0, 0)',
+            position: 'relative',
             ...(focus ? { outlineWidth: 2, outlineColor: c.focus, outlineOffset: -2 } : {}),
           }}
         >
+          <div paintTransform={wash} style={{
+            position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: RADIUS.pill, pointerEvents: 'none',
+            backgroundColor: steering ? c.ink(0.12) : c.chip.hover, ...(!wash && !lit ? { opacity: 0 } : {}),
+          }} />
           {/* The word and chevron slide out to the left of the icon: width and opacity tween together, so the pill grows
               from its right edge and the icon stays put. */}
           <motion.div
             testId="delivery-expand"
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: expanded ? (contentW ?? deliveryFallbackWidth(text, showLabel)) : 0, opacity: expanded ? 1 : 0 }}
+            animate={{ width: expanded ? contentW : 0, opacity: expanded ? 1 : 0 }}
             transition={timing}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', height: 28, overflow: 'hidden', flexShrink: 0, pointerEvents: 'none' }}
           >

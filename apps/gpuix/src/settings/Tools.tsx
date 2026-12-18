@@ -21,7 +21,7 @@ import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { Row, Section } from './controls.tsx'
 import { useResource } from './resource.ts'
 import { S } from './glyphs.ts'
-import { emptyForm, formFromServer, GATEWAY_HARNESSES, operationLine, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
+import { emptyForm, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
 
 export function Tools() {
   const t = useTheme()
@@ -66,7 +66,7 @@ export function Tools() {
       {servers.map((entry) => {
         const status = serverStatus(entry, on)
         const name = entry.server.name
-        return <Row key={name} testId={`tools-server-${name}`} title={name} lead={<ServerTile />} description={<StatusLine line={status.line} tone={status.tone} />} status={`${transportSummary(entry.server)} · ${scopeSummary(entry.server, projectName)}`}>
+        return <Row key={name} testId={`tools-server-${name}`} title={name} lead={<ServerTile />} description={<StatusLine line={status.line} tone={status.tone} />} status={[transportSummary(entry.server), processSummary(entry), scopeSummary(entry.server, projectName)].filter(Boolean).join(' · ')}>
           {status.fix === 'add_token' && <Button testId={`tools-fix-${name}`} size="sm" variant="secondary" disabled={!!busy} onClick={() => setEditing(entry)}>Add token</Button>}
           {status.fix === 'check' && on && entry.server.enabled !== false && <Button testId={`tools-check-${name}`} size="sm" variant="ghost" busy={busy === name} disabled={!!busy} onClick={() => check(entry)}>{entry.status.state === 'failed' ? 'Try again' : 'Start now'}</Button>}
           <Button testId={`tools-edit-${name}`} size="sm" variant="ghost" disabled={!!busy} onClick={() => setEditing(entry)}>Edit</Button>
@@ -152,6 +152,9 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
           </Field>
           <Field title="Working folder" hint="Optional. A full path.">
             <TextField testId="tools-form-cwd" label="Working folder" value={form.cwd} onChange={(cwd) => patch({ cwd })} mono />
+          </Field>
+          <Field title="Processes" hint="Automatic runs a browser server once per thread, so chats never share its tabs or sign-ins, and any other server once for every thread.">
+            <Segmented testId="tools-form-process" aria-label="Processes" value={form.process} options={[{ value: 'auto', label: 'Automatic' }, { value: 'shared', label: 'One shared' }, { value: 'per_thread', label: 'One per thread' }]} onChange={(process) => patch({ process: process as ServerForm['process'] })} />
           </Field>
         </> : <Field title="Address" hint="https://, or http:// for a server on this computer.">
           <TextField testId="tools-form-url" label="Address" value={form.url} onChange={(url) => patch({ url })} placeholder="https://example.com/mcp" mono />

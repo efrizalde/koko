@@ -81,6 +81,25 @@ export function ToolPreview({ preview, threadId }: { preview: Preview; threadId:
     }
   };
   switch (preview.kind) {
+    case "records": {
+      const open = (id: string) => {
+        if (preview.target === "thread") router.push({ pathname: "/thread/[id]", params: { id } });
+        if (preview.target === "note") router.push({ pathname: "/note", params: { id } });
+        if (preview.target === "task") router.push({ pathname: "/todo-item", params: { id } });
+      };
+      return (
+        <View style={{ gap: space.sm }}>
+          {!preview.rows.length && <T>No results</T>}
+          {preview.rows.slice(0, 12).map(({ id, label, detail }, i) => (
+            <View key={i}>
+              {id ? <Tap label={label} onPress={() => open(id)}><T tone="accent">{clip(label)}</T></Tap> : <T>{clip(label)}</T>}
+              {!!detail && <T tone="muted">{clip(detail)}</T>}
+            </View>
+          ))}
+          {preview.rows.length > 12 && <T tone="muted">{preview.rows.length - 12} more in full output</T>}
+        </View>
+      );
+    }
     case "read":
       return (
         <View style={{ gap: space.sm, minWidth: 0 }}>

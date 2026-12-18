@@ -175,6 +175,7 @@ function surfaceLabel(surface: ToolSurface, input: JsonValue, complete: boolean,
     case 'observe': return complete ? `Read ${app ?? 'an app window'}` : `Reading ${app ?? 'an app window'}`
     case 'screenshot': return complete ? (app ? `Took a screenshot of ${app}` : 'Took a screenshot') : app ? `Taking a screenshot of ${app}` : 'Taking a screenshot'
     case 'help': return complete ? 'Read computer use help' : 'Reading computer use help'
+    case 'note': return complete ? 'Saved an app note' : 'Saving an app note'
   }
   return complete ? `Used ${target}` : `Using ${target}`
 }
@@ -698,8 +699,8 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
   // Wait for the saved result before falling back to the edit arguments.
   const diff = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
     ? null : toolDiff(activity.kind, block.call.input, block.output), [surface, item, activity.kind, block])
-  const rich = useMemo(() => diff || surface || item || block.outputOmitted || block.streamOmitted
-    ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, item, block])
+  const rich = useMemo(() => diff || surface || block.outputOmitted || block.streamOmitted
+    ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, block])
   const target = useFindTarget(block.seq, 'tool_output')
   const out = useMemo(() => {
     if (raw) return rawToolOutput(block.output, block.stream) || 'No output'
@@ -766,7 +767,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
             <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
-          </div> : diff && !raw ? <DiffChunk text={preview} wrap /> : <code
+          </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap /> : <code
             showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
             code={path && !target && rich?.kind === 'read' && rich.startLine > 1
               ? numberedSource(preview, rich.startLine)

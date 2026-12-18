@@ -11,7 +11,7 @@ import { MachineTitle } from "../src/features/MachineFilter";
 import { MachineChip } from "../src/features/MachineChip";
 import { MachineGlyph } from "../src/features/MachineGlyph";
 import { SpaceSwitcher } from "../src/features/Spaces";
-import { setDraft, useDraft } from "../src/state/draft";
+import { resetDraftChoices, setDraft, useDraft } from "../src/state/draft";
 import { plural } from "../src/state/format";
 import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/protocol";
 import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
@@ -234,8 +234,10 @@ function HomeScreen() {
     threadHasActivity(t, lists.activity),
   ).length;
   useEffect(() => {
+    // Reconciliation, not a choice: the saved defaults may still be loading,
+    // and these fills must not block them (`state/draft.ts`).
     if (project && project.id !== draft.projectId)
-      setDraft({ projectId: project.id });
+      setDraft({ projectId: project.id }, { choice: false });
     if (
       providers.length &&
       !providers.some((p) => p.kind === draft.provider && p.available)
@@ -249,11 +251,11 @@ function HomeScreen() {
           effort: "",
           permission: first.supported_permission_modes.includes(draft.permission)
             ? draft.permission : first.supported_permission_modes[0] ?? "supervised",
-        });
+        }, { choice: false });
     }
     const selected = providers.find((p) => p.kind === draft.provider && p.available);
     if (selected && !selected.supported_permission_modes.includes(draft.permission)) {
-      setDraft({ permission: selected.supported_permission_modes[0] ?? "supervised" });
+      setDraft({ permission: selected.supported_permission_modes[0] ?? "supervised" }, { choice: false });
     }
   }, [project?.id, providers, draft.projectId, draft.provider, draft.permission]);
   async function send(message: UserMessage) {
@@ -294,6 +296,8 @@ function HomeScreen() {
         },
         (first, id) => queueNewChat(chosenMachine.machineId, { ...params, message: first, thread_id: threadId, message_id: id }),
       );
+      // Sent: the next fresh draft takes the saved defaults whole again.
+      resetDraftChoices();
       return { threadId, messageId };
     }
     if (chosenMachine || !supportsOptimisticCreate()) {
@@ -301,6 +305,7 @@ function HomeScreen() {
       const thread = await rpc("threads.create", { ...params, message });
       await refresh(chosenMachine?.machineId).catch(() => {});
       await ensureThread(thread.id).catch(() => {});
+      resetDraftChoices();
       return { threadId: thread.id };
     }
     // Optimistic: the thread id is ours, so the receipt is immediate and the thread opens with the
@@ -326,6 +331,7 @@ function HomeScreen() {
       },
       (first, id) => rpc("threads.create", { ...params, message: first, thread_id: threadId, message_id: id }),
     );
+    resetDraftChoices();
     return { threadId, messageId };
   }
   const pickup = reachable && !outgoing && recent.length > 0;

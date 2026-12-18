@@ -795,7 +795,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsArchive::NAME => {
             let p: ThreadsArchiveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            let archived_child_thread_ids = state.orchestrator.archive_thread(p.thread_id).await.map_err(bad)?;
+            let archived_child_thread_ids = state.orchestrator.archive_thread_seen(p.thread_id, p.seen_last_seq).await.map_err(bad)?;
             // Clean up after it now rather than at the next maintenance pass.
             let state = state.clone();
             tokio::spawn(async move { crate::settle::sweep(&state).await });

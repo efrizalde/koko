@@ -1841,6 +1841,28 @@ impl Store {
         })
     }
 
+    /// Whether message or turn activity landed on the thread after `after`:
+    /// a turn started, resumed, completed (not a quiet scheduled check) or
+    /// failed, a message was queued, steered or held for delivery, or the
+    /// thread started waiting on the person. This is the stale-archive guard
+    /// (#1085): metadata events (`thread_updated` for a pin, rename or tag,
+    /// notes, message pins) and the streaming progress of a turn that had
+    /// already started at `after` (deltas, tool calls) never count, so
+    /// archiving a thread the row showed working still works.
+    pub fn thread_has_new_activity_after(&self, thread_id: ThreadId, after: EventSeq) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE thread_id = ?1 AND seq > ?2 AND kind IN (
+                     'turn_started', 'turn_resumed', 'turn_completed', 'turn_failed', 'message_queued',
+                     'message_steered', 'thread_message_held', 'approval_requested', 'user_input_requested',
+                     'async_questions_requested', 'browser_open_requested', 'history_imported'
+                 ) AND NOT (kind = 'turn_completed' AND COALESCE(json_extract(payload, '$.quiet'), 0) = 1))",
+                params![thread_id.to_string(), after],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// Whether the thread has more than `max_events` events, or more than `max_bytes` of event payload, in
     /// `(after, through]`. Reads at most `max_events + 1` rows, so a huge gap costs no more than a small one.
     pub fn thread_event_gap_exceeds(

@@ -39,7 +39,7 @@ function harness() {
 }
 
 const attachment = (label: string, id: string): AttachmentReference => ({ token: `@${label}`, part: { type: 'attachment', asset_id: id, name: `${label}.png`, media_type: 'image/png', size: 1 } })
-let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean; buildParts: () => unknown[] } | null = null
+let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean, ctrl?: boolean, alt?: boolean, cmd?: boolean) => boolean; buildParts: () => unknown[] } | null = null
 
 /** The composer's shape without the native editor: the text is state, the caret sits at its end. */
 function Probe({ initial, projectId, providers }: { initial: string; projectId?: string; providers?: never[] }) {
@@ -134,5 +134,24 @@ test('escape dismisses the pull-request picker like the mention picker', () => {
   expect(api!.onKey('escape', false)).toBe(true)
   expect(api!.onKey('enter', false)).toBe(false)
   expect(api!.text).toBe('see #4')
+  h.root.unmount()
+})
+
+// #1069: only plain Tab picks. A modified Tab is the system or app chord
+// (switching windows or tabs, moving focus backwards), so it stands down
+// unhandled with the draft and the open menu untouched.
+test('a modified Tab does not accept a completion item, and plain Tab still does', () => {
+  const h = harness()
+  h.render(<Probe initial="look @im" />)
+  expect(h.has('completion')).toBe(true)
+  // Shift, Ctrl, Alt, and Cmd, each on its own.
+  for (const [shift, ctrl, alt, cmd] of [[true, false, false, false], [false, true, false, false], [false, false, true, false], [false, false, false, true]] as const) {
+    expect(api!.onKey('tab', shift, ctrl, alt, cmd)).toBe(false)
+    expect(api!.text).toBe('look @im')
+    expect(h.has('completion')).toBe(true)
+  }
+  // Plain Tab still accepts the highlighted item.
+  flushSync(() => api!.onKey('tab', false))
+  expect(api!.text).toBe('look @image1 ')
   h.root.unmount()
 })

@@ -13,16 +13,14 @@ import { DURATION, EASE, type Ease } from './tokens.ts'
 /** Where a leaving element goes (`to`) and how: seconds and a cubic-bezier (default `--ease-smooth-out`). */
 export type Exit = { to: PaintTransformValue; duration: number; ease?: Ease }
 
-/**
- * The desktop's exits, by role. They share the enter curve and run ~30-40% faster than the matching enter (the desktop keeps
- * one set of easings; do not fork the identity). Keyboard-driven callers pass `{ ...EXIT.menu, duration: 0 }` to unmount at once.
- */
+// A short fade needs the full interval. The arrival curve loses most opacity in the
+// first few frames on exit, making a 150 ms dismissal look almost instantaneous.
 export const EXIT = {
   /** Menu, popover, select popup (`data-ending-style`). */
-  menu: { to: { opacity: 0, scale: 0.99 }, duration: 0.15 },
-  tooltip: { to: { opacity: 0, scale: 0.98 }, duration: 0.08 },
-  dialog: { to: { opacity: 0, scale: 0.98 }, duration: 0.15 },
-  backdrop: { to: { opacity: 0 }, duration: 0.15 },
+  menu: { to: { opacity: 0, scale: 0.99 }, duration: 0.15, ease: EASE.linear },
+  tooltip: { to: { opacity: 0, scale: 0.98 }, duration: 0.08, ease: EASE.linear },
+  dialog: { to: { opacity: 0, scale: 0.98 }, duration: 0.15, ease: EASE.linear },
+  backdrop: { to: { opacity: 0 }, duration: 0.15, ease: EASE.linear },
   /** A work row or card leaving a list: fades and lifts 4 px. */
   row: { to: { opacity: 0, translateY: -4 }, duration: 0.15 },
   /** A hover-revealed control (`t-reveal`, pair with `revealTransform`). */

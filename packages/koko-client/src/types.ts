@@ -3300,7 +3300,12 @@ export interface McpGatewayServer {
   enabled?: boolean;
   transport: McpGatewayTransport;
   scope?: McpGatewayScope;
+  /** Absent means `auto`: one process per thread for a browser-driving local server, one shared process otherwise. */
+  process?: McpGatewayProcess;
 }
+
+/** How many processes a local server runs. */
+export type McpGatewayProcess = "auto" | "shared" | "per_thread";
 
 export type McpGatewayServerState = "connected" | "needs_sign_in" | "failed" | "not_running" | "off" | "unknown";
 
@@ -3317,6 +3322,8 @@ export interface McpGatewayServerStatus {
 export interface McpGatewayServerView {
   server: McpGatewayServer;
   status: McpGatewayServerStatus;
+  /** The process mode in effect, with `auto` decided. */
+  per_thread?: boolean;
 }
 
 export interface McpGatewayView {
@@ -3594,6 +3601,11 @@ export interface ThreadsUpdateParams {
 
 export interface ThreadsArchiveParams {
   thread_id: ThreadId;
+  /** The `last_seq` of the row archived from: the daemon refuses with a conflict
+   * problem (subject `archive_new_activity`) when message or turn activity landed
+   * after that row was drawn, so a stale list cannot bury an unseen reply.
+   * Absent archives as it always has; an older daemon ignores the field. */
+  seen_last_seq?: EventSeq;
 }
 
 /** The finished child threads archived in the same batch (#457), for naming the count. */

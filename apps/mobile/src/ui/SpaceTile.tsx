@@ -2,6 +2,8 @@
 // uploaded image, a curated glyph) on the space's colour, else its initials
 // (or a sparkle when the name has none). An image shows the swatch while it loads, and the initials when it can't load.
 // The image comes from the machine the spaces were read from: the computer the phone is at, or a member while it is away.
+// The curated glyph is the space's identity mark, so it stays monochrome
+// on its swatch in every icon set, like the brand and provider marks.
 import { spaceInitials } from "../../../../packages/koko-client/src/spaces";
 import type { Space, SpaceColor } from "../state/protocol";
 import { useState } from "react";
@@ -105,7 +107,7 @@ export function SpaceTile({
           />
         </>
       ) : glyph ? (
-        <Icon name={glyph} size={size * 0.6} color={swatch.fg} />
+        <Icon name={glyph} size={size * 0.6} color={swatch.fg} monochrome />
       ) : initials ? (
         <T
           variant="caption"
@@ -115,7 +117,7 @@ export function SpaceTile({
           {initials}
         </T>
       ) : (
-        <Icon name="square.stack.3d.up" size={size * 0.6} color={swatch.fg} />
+        <Icon name="square.stack.3d.up" size={size * 0.6} color={swatch.fg} monochrome />
       )}
     </View>
   );
