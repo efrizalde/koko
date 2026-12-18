@@ -5,7 +5,8 @@
 // - every window claims `<client config>/gpuix-windows/<pid>.json` with a Unix socket;
 // - another window can be asked to come to the front (`focus`);
 // - claims of processes that are gone are dropped when read;
-// - a window that changes the interface size tells the others to re-read it (`uiZoom`, `shell/uiZoom.ts`);
+// - a window that changes the interface size or the shared panel width tells the others to re-read it
+//   (`uiZoom`, `shell/uiZoom.ts`; `panelWidth`, `dock/sharedWidth.ts`);
 // - the updater asks every other window to quit before it runs the installer (`quitOtherWindows`), because each
 //   process keeps the install's files locked.
 //
@@ -19,7 +20,7 @@ import path from 'node:path'
 import { configDir } from '../environments/registry.ts'
 
 export interface WindowClaim { pid: number; name?: string; socket: string; at: number }
-type Request = { type: 'focus' } | { type: 'ping' } | { type: 'quit' } | { type: 'uiZoom' }
+type Request = { type: 'focus' } | { type: 'ping' } | { type: 'quit' } | { type: 'uiZoom' } | { type: 'panelWidth' }
 export interface WindowReply { ok: boolean; pid: number; focused: number }
 
 const dir = () => path.join(configDir(), 'gpuix-windows')
@@ -86,6 +87,7 @@ let host: Host | null = null
 let server: Server | null = null
 let focusCount = 0
 let uiZoomListener: (() => void) | null = null
+let panelWidthListener: (() => void) | null = null
 
 /** Hear another window's interface size change (`shell/uiZoom.ts` re-reads the saved value). */
 export function onSiblingUiZoom(listener: () => void) { uiZoomListener = listener }
@@ -93,6 +95,14 @@ export function onSiblingUiZoom(listener: () => void) { uiZoomListener = listene
 /** Tell every other window the interface size changed. Nothing waits for the answers. */
 export function tellOtherWindowsUiZoom() {
   for (const claim of windowClaims()) if (claim.pid !== process.pid) void askWindow(claim, { type: 'uiZoom' }, 1000)
+}
+
+/** Hear another window's shared panel width change (`dock/sharedWidth.ts` re-reads the saved value). */
+export function onSiblingPanelWidth(listener: () => void) { panelWidthListener = listener }
+
+/** Tell every other window the shared panel width changed. Nothing waits for the answers. */
+export function tellOtherWindowsPanelWidth() {
+  for (const claim of windowClaims()) if (claim.pid !== process.pid) void askWindow(claim, { type: 'panelWidth' }, 1000)
 }
 
 /** Claim this process's window and answer focus requests from sibling windows. */
@@ -118,6 +128,7 @@ export function startWindowRegistry(next: Host) {
       connection.end(`${JSON.stringify(reply)}\n`, () => {
         if (request?.type === 'quit') (host!.quit ?? (() => process.exit(0)))()
         else if (request?.type === 'uiZoom') uiZoomListener?.()
+        else if (request?.type === 'panelWidth') panelWidthListener?.()
       })
     })
   })
