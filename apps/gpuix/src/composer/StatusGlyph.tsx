@@ -161,7 +161,8 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
           onMouseDownOutside={() => ctl.hide()}
           onKeyDown={event => { if (event.key === 'escape') { event.preventDefault(); ctl.hide() } }}
           onMouseEnter={() => ctl.popupEnter()}
-          onMouseLeave={() => ctl.popupLeave()}
+          // The shorter account list can move the popup out from under the pointer.
+          onMouseLeave={() => { if (!(picking && multi)) ctl.popupLeave() }}
           style={{ ...popoverStyle(t), borderRadius: RADIUS, boxShadow: shadowXl(t), width: Math.min(WIDTH, windowWidth - 32), maxHeight: Math.max(156, height - 128), overflowY: 'scroll', padding: PAD, display: 'flex', flexDirection: 'column' }}
         >
           <HoverScopeProvider ctl={ctl as never}>
