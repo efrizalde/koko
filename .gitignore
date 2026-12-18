@@ -32,6 +32,7 @@
 !/NETWORK.md
 !/RESOURCE-BUDGETS.md
 !/DESIGN.md
+!/CREDENTIAL-LENDING.md
 /.cursor/skills/
 /apps/gpuix/perf/bench/results/
 .env
