@@ -250,6 +250,23 @@ fn is_polling(name: &str, input: &Value) -> bool {
         {
             return true;
         }
+        // Checking on work that runs elsewhere is polling, however the
+        // agent spells it: CI checks, a rollout, a service coming up.
+        const CHECKS: &[&str] = &[
+            "gh pr checks",
+            "gh run view",
+            "gh run list",
+            "kubectl get",
+            "kubectl describe",
+            "kubectl rollout status",
+            "docker ps",
+            "systemctl status",
+            "systemctl is-active",
+            "service status",
+        ];
+        if CHECKS.iter().any(|check| command.contains(check)) {
+            return true;
+        }
     }
     false
 }
