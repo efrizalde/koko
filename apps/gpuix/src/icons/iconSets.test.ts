@@ -45,7 +45,7 @@ test('fallback is set, then Anime, then Current, never blank', () => {
   const fromCurrent = resolveGlyph(parseIconToken(iconToken(kubaiGap))!, 'current', 'dark', '#888888')
   expect(fromCurrent.kind).toBe('svg')
   for (const [id] of meanings) {
-    for (const set of ['anime', 'kawaii', 'kubai', 'current'] as const) {
+    for (const set of ['anime', 'kawaii', 'kubai', 'current', 'line', 'clay'] as const) {
       const resolved = resolveGlyph(parseIconToken(iconToken(id))!, set, 'dark', '#888888')
       expect(resolved.kind === 'sprite' ? resolved.src.length : resolved.source.length).toBeGreaterThan(50)
     }
@@ -65,6 +65,10 @@ test('identity and inverse-tint glyphs stay Current monochrome', () => {
 
 test('tokens and stored values parse safely', () => {
   expect(parseIconSet('kawaii')).toBe('kawaii')
+  expect(parseIconSet('line')).toBe('line')
+  expect(parseIconSet('clay')).toBe('clay')
+  // A downloadable pack that is not installed cannot draw yet.
+  expect(parseIconSet('glass')).toBe('anime')
   expect(parseIconSet('nope')).toBe('anime')
   expect(parseIconSet(undefined)).toBe('anime')
   expect(parseIconToken(iconToken('home-01', 2))).toEqual({ meaning: 'home-01', stroke: '2', identity: false })
@@ -92,7 +96,11 @@ test('no legacy icon dependency references remain in desktop source', () => {
     }
   }
   walk(src)
+  // The legacy package is not a dependency or an import anywhere; the
+  // downloadable Hugeicons pack references its CDN files by URL only
+  // (iconPacks.ts), which is artwork fetched on demand, not a bundle dep.
   const legacy = ['@huge', 'icons'].join('')
-  const hits = files.filter((f) => readFileSync(f, 'utf8').toLowerCase().includes(legacy))
+  const hits = files.filter((f) => !f.endsWith('iconPacks.ts')
+    && readFileSync(f, 'utf8').toLowerCase().includes(legacy))
   expect(hits).toEqual([])
 })

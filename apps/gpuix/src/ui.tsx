@@ -19,7 +19,8 @@ import { useWindowMaterial } from './shell/windowMaterial.ts'
 import { REDUCED_MOTION } from './platform/reducedMotion.ts'
 import { readSystemVariant } from './platform/systemPrefs.ts'
 import { Icon } from './icons.tsx'
-import { reportIconVariant } from './icons/iconSets.ts'
+import { reportIconVariant, savedIconSet } from './icons/iconSets.ts'
+import { ensureActivePackLoaded } from './icons/iconPackStore.ts'
 import { PROVIDER_IMAGES, PROVIDER_VECTORS } from './providerMarks.ts'
 import { EASE } from './motion/tokens.ts'
 
@@ -47,6 +48,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   const system = useSystemVariant(VARIANT)
   const forced = process.env.KOKO_APPEARANCE === 'light' || process.env.KOKO_APPEARANCE === 'dark'
   const variant = forced ? VARIANT : prefs.theme === 'system' ? system : prefs.theme
+  ensureActivePackLoaded(savedIconSet())
   reportIconVariant(variant)
   // The window material is per theme variant (`platform/translucency.ts`); Reduce transparency and Increase contrast win.
   const a11y = useAccessibilityDisplay()

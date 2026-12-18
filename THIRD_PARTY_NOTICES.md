@@ -304,10 +304,12 @@ For WPE WebKit and the GNU-licensed components in this table, Koko offers the co
 
 ## Icon artwork
 
-The desktop and mobile icon sets bundle only the glyphs named in their meaning registries, rendered from these MIT-licensed packages; the packages themselves are not runtime dependencies.
+The desktop and mobile icon sets bundle only the glyphs named in their meaning registries, rendered from these MIT-licensed packages; the packages themselves are not runtime dependencies. Downloadable icon packs fetch the same registry glyphs from the pinned package versions below on demand and verify them against a bundled SHA-256 manifest before installing.
 
-- Anime and Kawaii artwork: `@withicons/static` 0.6.0. Copyright (c) 2026 with icons contributors.
-- Kubai artwork: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
+- Anime, Kawaii, and Line artwork, and the downloadable with-icons styles: `@withicons/static` 0.6.0. Copyright (c) 2026 with icons contributors.
+- Clay artwork and the downloadable with-icons plus styles: `@withicons/static-plus` 0.6.0. Copyright (c) 2026 with icons contributors.
+- Kubai artwork and its downloadable variants: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
+- Downloadable Hugeicons artwork: `@hugeicons/core-free-icons` 4.5.0, Stroke Rounded style. Copyright (c) Hugeicons.
 - Current artwork: duotone silhouettes vendored from the previously bundled MIT-licensed glyph package, version 4.3.3.
 
 ```text
