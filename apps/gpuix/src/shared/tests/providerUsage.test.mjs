@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { limitFamily, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsageScreenReaderText, normalizeLimitFillMode, resetIn, staleCaption, staleFix, staleReason, windowLabel } from "../lib/providerUsage.ts"
+import { limitFamily, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsageScreenReaderText, normalizeLimitFillMode, resetIn, resetLabel, staleCaption, staleFix, staleReason, windowLabel } from "../lib/providerUsage.ts"
 
 const now = Date.UTC(2026, 10, 19, 15, 0, 0)
 
