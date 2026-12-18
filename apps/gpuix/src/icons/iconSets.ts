@@ -1,45 +1,67 @@
 // Icon sets: which artwork draws every meaning in meanings.ts.
 //
-// Anime is the default. Kawaii and Kubai are bundled alternatives, and
-// Current keeps the duotone silhouettes Koko shipped before sets existed
-// (vendored in current.ts). The choice is saved per device
+// Six sets are predownloaded and ship in the app (Anime by default,
+// Kawaii, Kubai, Current, Line, Clay); every other catalogue style is a
+// downloadable pack (iconPacks.ts, iconPackStore.ts) so unchosen styles
+// cost no bundle bytes. The choice is saved per device
 // (shell/persist.ts) and applies live everywhere: glyph() hands out a
 // meaning token, and the Icon primitive resolves it against the active
 // set on every render, so a switch repaints the whole app with no
-// call-site changes.
+// call-site changes. A saved set that is unknown, deleted, or corrupt
+// reads as Anime, never as blank glyphs.
 //
 // Bundled colour artwork lives in artwork/, one module per set, required
 // only when that set is first drawn: unchosen sets cost bundle bytes but
-// no parse or memory, and everything works offline because the artwork
-// ships in the app. GPUIX paints an <svg> as a monochrome alpha mask, so
-// colour artwork is a PNG sprite on an <img> (one quad, like the provider
-// colour marks) and bypasses the caller's tint; a quiet tint dims it
-// instead, so selected and primary glyphs still lead. Contrast-critical
-// glyphs (near-white on a filled disc) and identity marks stay Current
-// monochrome in every set. A meaning a set cannot draw falls back to the
-// Anime artwork, then to Current, so a glyph is never blank.
+// no parse or memory, and predownloaded sets work offline. GPUIX paints
+// an <svg> as a monochrome alpha mask, so colour artwork rides an <img>
+// (one quad, like the provider colour marks): PNG sprites for Anime,
+// Kawaii, and Kubai, sanitized SVG data URIs for Line, Clay, and
+// downloaded packs, which GPUI resvg rasterizes once and caches.
+// Colour artwork bypasses the caller's tint; a quiet tint dims it
+// instead, so selected and primary glyphs still lead. Tintable packs
+// (currentColor ink) take the caller's tint by substitution.
+// Contrast-critical glyphs (near-white on a filled disc) and identity
+// marks stay Current monochrome in every set. A meaning a set cannot
+// draw falls back to the Anime artwork, then to Current.
 import { useSyncExternalStore } from 'react'
 import { load, save } from '../shell/persist.ts'
 import { currentArtwork, currentStrokeVariants } from './current.ts'
+import {
+  PREDOWNLOADED_PACKS, downloadedArtwork, getInstalledIndex, iconPack,
+  iconRegistryVersion, resolveIconPackPref,
+} from './iconPacks.ts'
 import { iconMeanings, type MeaningId } from './meanings.ts'
 
-export type IconSetId = 'anime' | 'kawaii' | 'kubai' | 'current'
+/** A pack id from iconPacks.ts: a predownloaded set or a downloaded pack. */
+export type IconSetId = string
 
 export const DEFAULT_ICON_SET: IconSetId = 'anime'
 
-export const ICON_SETS: readonly { id: IconSetId; label: string; subtitle: string }[] = [
-  { id: 'anime', label: 'Anime', subtitle: 'Cel colour with ink outlines' },
-  { id: 'kawaii', label: 'Kawaii', subtitle: 'Pastel shapes with tiny faces' },
-  { id: 'kubai', label: 'Kubai', subtitle: 'Layered blue with soft depth' },
-  { id: 'current', label: 'Current', subtitle: 'Duotone silhouettes' },
-]
+/** The six predownloaded sets, in picker order. */
+export const ICON_SETS: readonly { id: IconSetId; label: string; subtitle: string }[] =
+  PREDOWNLOADED_PACKS.map(pack => ({ id: pack.id, label: pack.name, subtitle: pack.subtitle }))
 
-/** A stored or unknown value reads as the default, never as a blank set. */
+/**
+ * A stored value reads as itself only when that set can actually draw:
+ * predownloaded, or downloaded and installed. Anything else reads as
+ * the default, never as a blank set.
+ */
 export function parseIconSet(value: unknown): IconSetId {
-  return value === 'kawaii' || value === 'kubai' || value === 'current' ? value : DEFAULT_ICON_SET
+  return resolveIconPackPref(value, getInstalledIndex())
+}
+
+/** Repaint every icon after the pack registry changes (install, delete). */
+export function refreshIconAppearance() {
+  for (const listener of listeners) listener()
 }
 
 const KEY = 'koko.iconSet'
+
+/** The saved set id before resolution, for the startup pack loader. */
+export function savedIconSet(): string {
+  const value = load(KEY, DEFAULT_ICON_SET)
+  return typeof value === 'string' ? value : DEFAULT_ICON_SET
+}
 let active: IconSetId | null = null
 const listeners = new Set<() => void>()
 
@@ -49,9 +71,10 @@ export function iconSet(): IconSetId {
 }
 
 export function setIconSet(next: IconSetId) {
-  if (next === iconSet()) return
-  active = next
-  save(KEY, next)
+  const resolved = parseIconSet(next)
+  if (resolved === iconSet()) { refreshIconAppearance(); return }
+  active = resolved
+  save(KEY, resolved)
   for (const listener of listeners) listener()
 }
 
@@ -78,9 +101,9 @@ export function iconVariant(): 'dark' | 'light' { return variant }
 export function useIconAppearance(): { set: IconSetId; variant: 'dark' | 'light' } {
   const snapshot = useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    () => `${iconSet()}:${variant}`,
+    () => `${iconSet()}:${variant}:${iconRegistryVersion()}`,
   )
-  const [set, v] = snapshot.split(':') as [IconSetId, 'dark' | 'light']
+  const [set, v] = snapshot.split(':') as [IconSetId, 'dark' | 'light', string]
   return { set, variant: v }
 }
 
@@ -100,25 +123,39 @@ export function parseIconToken(source: string): ParsedToken | null {
 
 type Artwork = Partial<Record<MeaningId, string | readonly [string, string]>>
 const cache = new Map<IconSetId, Artwork | null>()
+const BUNDLED = ['anime', 'kawaii', 'kubai', 'line', 'clay'] as const
 
-function loadArtwork(set: Exclude<IconSetId, 'current'>): Artwork | null {
+function loadArtwork(set: string): Artwork | null {
+  if (!(BUNDLED as readonly string[]).includes(set)) return downloadedArtwork(set)
   const hit = cache.get(set)
   if (hit !== undefined) return hit
   let artwork: Artwork | null = null
   try {
     // Required lazily, on first draw of the set, so unchosen sets are
     // never parsed. The modules ship in the bundle either way, which is
-    // what keeps every set available offline.
-    artwork = (set === 'anime'
-      ? require('./artwork/anime.ts')
-      : set === 'kawaii'
-        ? require('./artwork/kawaii.ts')
-        : require('./artwork/kubai.ts')).artwork as Artwork
+    // what keeps predownloaded sets available offline.
+    artwork = require(`./artwork/${set}.ts`).artwork as Artwork
   } catch {
     artwork = null
   }
   cache.set(set, artwork)
   return artwork
+}
+
+/** Sanitized SVG artwork as an <img> source, encoded once per glyph and
+ * tint. Tintable packs carry currentColor ink, substituted with the
+ * caller's tint so hierarchy survives; other packs keep their colours. */
+const svgUriCache = new Map<string, string>()
+export function svgDataUri(svg: string, tintable: boolean, color: string): string {
+  const key = tintable ? `${color}\n${svg}` : svg
+  let uri = svgUriCache.get(key)
+  if (!uri) {
+    const inked = tintable ? svg.replaceAll('currentColor', color) : svg
+    uri = `data:image/svg+xml;base64,${Buffer.from(inked, 'utf8').toString('base64')}`
+    if (svgUriCache.size > 4096) svgUriCache.clear()
+    svgUriCache.set(key, uri)
+  }
+  return uri
 }
 
 /** Test hook: forget loaded artwork so fallback paths can be exercised. */
@@ -173,9 +210,18 @@ export function resolveGlyph(
   color: string,
 ): ResolvedGlyph {
   if (set !== 'current' && !token.identity && !isInverseTint(color)) {
-    const artwork = loadArtwork(set)?.[token.meaning] ?? loadArtwork('anime')?.[token.meaning]
+    const pack = iconPack(set)
+    const artwork = loadArtwork(set)?.[token.meaning]
     if (artwork) {
-      const src = typeof artwork === 'string' ? artwork : artwork[variant === 'dark' ? 0 : 1]
+      const raw = typeof artwork === 'string' ? artwork : artwork[variant === 'dark' ? 0 : 1]
+      const src = raw.startsWith('<svg')
+        ? svgDataUri(raw, pack?.tintable ?? false, color)
+        : raw
+      return { kind: 'sprite', src, opacity: pack?.tintable ? 1 : tintOpacity(color) }
+    }
+    const fallback = loadArtwork('anime')?.[token.meaning]
+    if (fallback) {
+      const src = typeof fallback === 'string' ? fallback : fallback[variant === 'dark' ? 0 : 1]
       return { kind: 'sprite', src, opacity: tintOpacity(color) }
     }
   }

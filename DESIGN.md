@@ -852,12 +852,19 @@ highlight, frost classes, readability floors), not a blur filter.
   (all / hide-successful / hide-all / minimal) fold tool work;
   approvals, questions, and errors always show.
 - **Icons.** Pickable icon sets in Settings › Appearance › Icons, saved
-  per device and applied live: Anime (default), Kawaii, Kubai, and
-  Current. Every glyph is a meaning in `icons/meanings.ts`; one meaning
-  owns one shape per set, and a meaning a set cannot draw falls back to
-  Anime, then Current, never blank. Colour artwork is a PNG sprite that
-  bypasses the caller's tint (quiet tints dim it instead), because the
-  native SVG leaf paints a monochrome alpha mask; Current keeps the
+  per device and applied live. Six sets are predownloaded and work
+  offline: Anime (default), Kawaii, Kubai, Current, Line, and Clay.
+  Every other catalogue style (35 packs) downloads on demand from the
+  collapsed More icon packs list, so unchosen styles cost no bundle
+  bytes; downloads are sanitized, hash-verified against a pinned
+  manifest, installed atomically under a storage quota, and deletable,
+  with progress and size on the row. Every glyph is a meaning in
+  `icons/meanings.ts`; one meaning owns one shape per set, and a meaning
+  a set cannot draw falls back to Anime, then Current, never blank.
+  Colour artwork rides an image quad that bypasses the caller's tint
+  (quiet tints dim it instead), because the native SVG leaf paints a
+  monochrome alpha mask; tintable packs take the tint by substitution.
+  Current keeps the
   duotone silhouettes, a bold stroke over a soft fill of every closed
   shape, monochrome tinted by token. Contrast-critical glyphs on filled
   discs, inline text chips, loaders, and identity marks (provider,
