@@ -146,11 +146,80 @@ test('external URL never starts or shuts down a daemon, including incompatible v
     expect(methods).toEqual(['daemon.info'])
   }
 }))
+const quiet = { running_threads: 0, queued_messages: 0, live_sessions: 1, idle_sessions: 1, terminals: 0 }
+const proof = { version: '0.9.2', protocol_version: 1, verified_versions: ['0.9.1'], min_daemon_version: '0.9.1', requires_coordinated_restart: false }
+test('an unverified update cannot attach to a busy daemon even on the same protocol', () => fixture(async (root, binary) => {
+  await writeFile(path.join(root, 'daemon.port'), '4321')
+  await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.2', allowRestart: true }, {
+    rpc: (async (_endpoint, method) => method === 'daemon.info' ? info : { ...quiet, running_threads: 1 }) as typeof daemonRpc,
+  })
+  await expect(resolver()).rejects.toThrow('Reconnect once running work finishes')
+}))
+test('reopening after an update preserves work, including a turn admitted during the probe', () => fixture(async (root, binary) => {
+  await writeFile(path.join(root, 'daemon.port'), '4321')
+  await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  for (const activity of [{ running_threads: 1 }, { queued_messages: 1 }, { idle_sessions: 0 }, { terminals: 1 }, { sign_ins: 1 }, null, quiet]) {
+    const methods: string[] = []
+    const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.2', allowRestart: true, compatibility: proof }, {
+      sleep: () => new Promise<void>(() => {}),
+      rpc: (async (_endpoint, method) => {
+        methods.push(method)
+        if (method === 'daemon.info') return info
+        if (method === 'daemon.activity') return activity && { ...quiet, ...activity }
+        return { settled: false }
+      }) as typeof daemonRpc,
+    })
+    expect((await resolver()).url).toBe('ws://127.0.0.1:4321/ws')
+    expect(methods).toEqual(['daemon.info', 'daemon.activity', ...(activity === quiet ? ['daemon.drain'] : []), 'daemon.activity'])
+  }
+}))
+test('a verified daemon is replaced automatically after its work finishes', () => fixture(async (root, binary) => {
+  await writeFile(path.join(root, 'daemon.port'), '4321')
+  await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  let running = true, stopped = false, clock = 0
+  const finished = Promise.withResolvers<void>()
+  const launched = Promise.withResolvers<void>()
+  const resolver = createLocalDaemonResolver({ root, binary, version: proof.version, allowRestart: true, compatibility: proof }, {
+    now: () => clock,
+    sleep: async ms => { await finished.promise; clock += ms },
+    rpc: (async (_endpoint, method) => {
+      if (stopped) throw Error('closed')
+      if (method === 'daemon.activity') return { ...quiet, running_threads: Number(running) }
+      if (method === 'daemon.drain') return { settled: !running }
+      if (method === 'daemon.shutdown') {
+        stopped = true
+        await rm(path.join(root, 'daemon.port'))
+        return {}
+      }
+      return info
+    }) as typeof daemonRpc,
+    launch: async (_binary, args) => {
+      await writeFile(path.join(root, `.desktop-startup-${args.at(-1)}.json`), JSON.stringify({ port: 4321, protocol_version: 1 }))
+      launched.resolve()
+      return fakeChild()
+    },
+  })
+  expect((await resolver()).url).toBe('ws://127.0.0.1:4321/ws')
+  expect(stopped).toBe(false)
+  running = false
+  finished.resolve()
+  await launched.promise
+  await resolver()
+  expect(clock).toBeGreaterThanOrEqual(30000)
+  expect(stopped).toBe(true)
+}))
 test('stale managed daemon must finish discovery-file cleanup before successor launch', () => fixture(async (root, binary) => {
   await writeFile(path.join(root, 'daemon.port'), '4321'); await writeFile(path.join(root, 'daemon.listen'), 'fixture'); await writeFile(path.join(root, 'daemon.token'), 'fixture')
   let stopped = false, launched = false, slept = false
   const dependencies: Partial<DaemonDependencies> = {
-    rpc: (async (_endpoint, method) => { if (method === 'daemon.shutdown') { stopped = true; return {} }; if (stopped) throw Error('closed'); return { ...info, version: '0.0.0' } }) as typeof daemonRpc,
+    rpc: (async (_endpoint, method) => {
+      if (method === 'daemon.activity') return quiet
+      if (method === 'daemon.drain') return { settled: true }
+      if (method === 'daemon.shutdown') { stopped = true; return {} }
+      if (stopped) throw Error('closed')
+      return { ...info, version: '0.0.0' }
+    }) as typeof daemonRpc,
     sleep: async () => { expect(stopped).toBe(true); expect(launched).toBe(false); slept = true; await rm(path.join(root, 'daemon.port')); await rm(path.join(root, 'daemon.listen')) },
     launch: async (_binary, args) => { launched = true; expect(slept).toBe(true); await writeFile(path.join(root, `.desktop-startup-${args.at(-1)}.json`), JSON.stringify({ port: 4321, protocol_version: 1 })); return fakeChild() },
   }

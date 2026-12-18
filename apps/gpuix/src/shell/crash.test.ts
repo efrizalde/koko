@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { appLogTail, crashFilePath, crashText, recordCrash, takeCrash } from './crash.ts'
+import { appLogTail, crashFilePath, crashText, offerCrashReport, recordCrash, takeCrash } from './crash.ts'
 
 function scratch() {
   const dir = mkdtempSync(path.join(tmpdir(), 'koko-crash-'))
@@ -10,6 +10,15 @@ function scratch() {
 }
 
 describe('crash file', () => {
+  test('an update consumes the previous build’s record without opening a dialog', async () => {
+    const { dir, file, done } = scratch()
+    try {
+      expect(recordCrash(Error('old error'), { file, version: 'previous-build' })).toBe(true)
+      expect(await offerCrashReport(dir)).toBe(false)
+      expect(existsSync(file)).toBe(false)
+    } finally { done() }
+  })
+
   test('a main-thread crash is written once and offered once', () => {
     const { file, done } = scratch()
     try {

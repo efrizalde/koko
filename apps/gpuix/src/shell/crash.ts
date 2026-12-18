@@ -134,6 +134,10 @@ export function appLogTail(dir: string = localDataDir, maxBytes: number = LOG_TA
 export async function offerCrashReport(dir: string = localDataDir): Promise<boolean> {
   const record = takeCrash(crashFilePath(dir))
   if (!record) return false
+  // A recovered error can survive until an update. Do not present the previous
+  // build's record as a failed launch of this one.
+  const version = appVersion()
+  if (record.version && version && record.version !== version) return false
   const context = await reportContext()
   const draft = buildCrashReport(
     { crash: crashText(record), log: appLogTail(dir), titleHint: record.message },

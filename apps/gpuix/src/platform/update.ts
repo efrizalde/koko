@@ -9,15 +9,9 @@
 // manual path. Remind me tomorrow is persisted per version for one day and
 // a newer version still surfaces; dismissing the toast only hides it for
 // the session. The settings page always shows the pending update.
-// The packaged daemon is restarted by the shell on the next launch because its
-// version no longer matches (`shell/daemon.ts`), so an install the person
-// asked for first drains that daemon (`daemon.drain`, issue #305): admission
-// closes, in-flight work gets the daemon's bounded wait to finish, and a
-// deferred or cancelled drain leaves the verified download cached and names
-// what is still running instead of restarting into it. A settled drain keeps
-// admission closed for the swap; a failed swap cancels it so the daemon
-// takes new work again. No local connection yet, or a daemon too old to
-// drain, installs as before.
+// Verified releases may reuse a busy local daemon. Other releases wait for
+// idle and drain before the swap. The new desktop checks its bundled evidence
+// independently before attaching to the previous daemon.
 //
 // What Tauri's updater did natively is done here: fetch `latest.json`, pick
 // this build's platform entry, download it, verify the minisign signature
@@ -83,6 +77,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { useSyncExternalStore } from 'react'
 import updater from './updater.json'
+import { safeToRestart, verifiedDaemon, waitForIdle } from '../shell/compatibility.ts'
 import { desktopVersion, relaunchEnv } from '../shell/daemon.ts'
 import { compareVersions } from '../shell/platform.ts'
 import { readPref, writePref } from './prefs.ts'
@@ -99,6 +94,7 @@ const run = promisify(execFile)
 
 export type AppUpdatePhase = 'idle' | 'checking' | 'current' | 'available' | 'installing' | 'error'
 export interface AppUpdateState {
+  waitingForIdle?: boolean
   phase: AppUpdatePhase
   appVersion: string | null
   version: string | null
@@ -140,7 +136,7 @@ export const platformKey = (platform: NodeJS.Platform, arch: string) =>
 export const PLATFORM_KEY = platformKey(process.platform, process.arch)
 
 interface FeedEntry { url: string; signature: string }
-interface Pending { version: string; notes: string | null; entry: FeedEntry }
+interface Pending { compatibility?: unknown; version: string; notes: string | null; entry: FeedEntry }
 let pending: Pending | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let checkInFlight: Promise<void> | null = null
@@ -237,7 +233,7 @@ export function checkForAppUpdate(options: { manual?: boolean } = {}): Promise<v
   return checkInFlight
 }
 
-type FeedRelease = { version: string; notes: string | null; entry: FeedEntry | null }
+type FeedRelease = { compatibility?: unknown; version: string; notes: string | null; entry: FeedEntry | null }
 
 /** The release one feed announces, from the first endpoint that answers; null when it answers 204. */
 async function readManifest(endpoints: string[], fetcher: typeof fetch): Promise<FeedRelease | null> {
@@ -247,12 +243,12 @@ async function readManifest(endpoints: string[], fetcher: typeof fetch): Promise
       const response = await fetcher(endpoint, { signal: AbortSignal.timeout(30_000), headers: { Accept: 'application/json' } })
       if (response.status === 204) return null
       if (!response.ok) throw Error(`release JSON request failed (${response.status})`)
-      const data = await response.json() as { version?: unknown; notes?: unknown; platforms?: Record<string, Partial<FeedEntry>> }
+      const data = await response.json() as { daemon_compatibility?: unknown; version?: unknown; notes?: unknown; platforms?: Record<string, Partial<FeedEntry>> }
       if (typeof data.version !== 'string') throw Error('The update manifest is incomplete. Try again later.')
       const version = data.version.replace(/^v/, '')
       const raw = data.platforms?.[PLATFORM_KEY]
       const entry = raw && typeof raw.url === 'string' && typeof raw.signature === 'string' ? { url: raw.url, signature: raw.signature } : null
-      return { version, notes: typeof data.notes === 'string' ? data.notes : null, entry }
+      return { ...(data.daemon_compatibility ? { compatibility: data.daemon_compatibility } : {}), version, notes: typeof data.notes === 'string' ? data.notes : null, entry }
     } catch (error) { lastError = error }
   }
   throw lastError
@@ -330,7 +326,7 @@ async function runUpdateCheck(options: { manual?: boolean }) {
       set({ phase: 'current', version: null, notes: null, checkedAt: Date.now(), announcementOpen: false, detailsOpen: false, unpublished: result?.version ?? null, manual: null, downloading: false, downloaded: false, progress: null })
       return
     }
-    pending = { version: result.version, notes: result.notes, entry: result.entry }
+    pending = { version: result.version, notes: result.notes, entry: result.entry, compatibility: result.compatibility }
     const manual = manualUpdate(result.entry)
     if (!cacheMatches(pending)) cached = null
     set({ phase: 'available', version: result.version, notes: result.notes, checkedAt: Date.now(), unpublished: null, manual, downloaded: !!cacheMatches(pending), announcementOpen: dismissedInSession !== result.version && !reminderSuppresses(storedReminder(), result.version, Date.now()) })
@@ -575,19 +571,33 @@ export async function drainBeforeUpdate(client: Pick<KokoClient, 'call'> | null 
     : `Work is still running on this machine (${blockers}), so the update waited. Try again when it finishes.`)
 }
 
+export async function applyWithDaemon(update: Pending, client: Pick<KokoClient, 'call'> | null, apply: () => Promise<void>) {
+  if (!client) throw Error('Reconnect to this machine before installing the update.')
+  const info = await client.call('daemon.info', {})
+  if (verifiedDaemon(update.version, info, update.compatibility ?? null)) return apply()
+
+  const activity = () => client.call('daemon.activity', {})
+  if (!safeToRestart(await activity())) {
+    set({ waitingForIdle: true })
+    try {
+      await waitForIdle(activity, ms => new Promise(resolve => setTimeout(resolve, ms)))
+    } finally { set({ waitingForIdle: false }) }
+  }
+  const drained = await drainBeforeUpdate(client)
+  try { await apply() } catch (error) {
+    if (drained) await client.call('daemon.drain_cancel', {}).catch(() => {})
+    throw error
+  }
+}
+
 async function runUpdateInstall(update: Pending) {
   set({ phase: 'installing', error: null, errorKind: null, ...(cacheMatches(update) ? { progress: null } : {}) })
-  let drained = false
   try {
     const apply = await ensurePrepared(update, { silentFailure: true })
     if (!apply) throw Error('The update could not be downloaded. Try again.')
     set({ progress: null })
-    drained = await drainBeforeUpdate()
-    await apply()
+    await applyWithDaemon(update, localDaemon, apply)
   } catch (error) {
-    // A settled drain closed admission for a swap that did not happen: reopen it, or the daemon
-    // would refuse every new message until it restarts. Best effort; the install error is the news.
-    if (drained) await localDaemon?.call('daemon.drain_cancel', {}).catch(() => {})
     set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' })
     void import('../shell/toasts.tsx').then(({ toast }) => toast.error('Unable to install the update', { description: describe(error) }))
   }
@@ -808,7 +818,7 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
       // A cached verified download for the offered version needs no feed read.
       if (pending && cacheMatches(pending)) return pending
       const result = await readTrack(desktopVersion(), await currentTrack(), feed())
-      return result?.entry ? { version: result.version, notes: result.notes, entry: result.entry } : null
+      return result?.entry ? { version: result.version, notes: result.notes, entry: result.entry, compatibility: result.compatibility } : null
     },
     prepare: async (update) => {
       pending = update
@@ -827,7 +837,7 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
         if (!apply) throw Error('The update could not be downloaded. Try again.')
         await reports
         await report({ phase: 'installing', version: update.version })
-        return apply
+        return () => applyWithDaemon(update, client, apply)
       }
       catch (error) { await reports; set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' }); throw error }
     },
