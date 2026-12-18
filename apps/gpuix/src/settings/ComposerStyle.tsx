@@ -17,7 +17,7 @@ function Preview({ shape }: { shape: ComposerShape }) {
   const fill = t.variant === 'dark' ? '#414142' : '#ffffff'
   const plus = <Icon name="plus" size={13} color={t.textSecondary} />
   const send = <div style={{ display: 'flex', width: 18, height: 18, borderRadius: 9, justifyContent: 'center', alignItems: 'center', backgroundColor: c.send.bg }}>
-    <Icon name="send" size={14} color={c.send.fg} />
+    <Icon set="current" name="send" size={14} color={c.send.fg} />
   </div>
   const lock = <Icon source={G.lock} size={11} color={t.textSecondary} />
   return <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 236,
@@ -83,7 +83,7 @@ export function ComposerStyle({ onSelect }: { onSelect: (value: ComposerShape) =
               <div style={{ flexGrow: 1 }} />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: 8,
                 ...(selected ? { backgroundColor: c.send.bg } : { borderWidth: 1, borderColor: c.ink(0.26) }) }}>
-                {selected && <Icon source={G.check} size={12} color={c.send.fg} />}
+                {selected && <Icon set="current" source={G.check} size={12} color={c.send.fg} />}
               </div>
             </div>
           </div>

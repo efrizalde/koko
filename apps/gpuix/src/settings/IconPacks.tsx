@@ -9,11 +9,11 @@ import { useEffect, useState } from 'react'
 import { Label, useTheme } from '../ui.tsx'
 import { glyph, Icon } from '../icons.tsx'
 import {
-  DEFAULT_ICON_SET, ICON_SETS, refreshIconAppearance, setIconSet, svgDataUri, useIconSet,
+  DEFAULT_ICON_SET, ICON_SETS, refreshIconAppearance, setIconSet, resolvePackSvg, useIconSet,
 } from '../icons/iconSets.ts'
 import {
   DOWNLOADABLE_PACKS, ICON_PACK_QUOTA_BYTES, formatPackSize, installedBytes,
-  packUpdateAvailable, type IconPack, type InstalledIndex, type PackDownloadProgress,
+  registerDownloadedArtwork, packUpdateAvailable, type IconPack, type InstalledIndex, type PackDownloadProgress,
 } from '../icons/iconPacks.ts'
 import {
   deleteInstalledPack, downloadAndInstallPack, fetchPackPreview, loadInstalledIndex,
@@ -40,9 +40,11 @@ function PackPreview({ pack, svg }: { pack: IconPack; svg: string | null }) {
       <Icon source={glyph('home-01')} set="current" size={18} color={t.textSecondary} />
     </div>
   }
+  const preview = resolvePackSvg(svg, pack, t.text)
   return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, pointerEvents: 'none' }}>
-    <img src={svgDataUri(svg, pack.tintable, t.text)} alt="" objectFit="contain"
-      style={{ width: 20, height: 20, pointerEvents: 'none' }} />
+    {preview.kind === 'svg'
+      ? <Icon source={preview.source} size={20} color={t.text} />
+      : <img src={preview.src} alt="" objectFit="contain" style={{ width: 20, height: 20, opacity: preview.opacity, pointerEvents: 'none' }} />}
   </div>
 }
 
@@ -94,10 +96,13 @@ export function IconSetPicker() {
     }))
     void downloadAndInstallPack(pack, index, progress =>
       setDownloading(current => ({ ...current, [pack.id]: progress })))
-      .then(next => {
-        setIndex(next)
-        if (selectAfter) setIconSet(pack.id)
-        else refreshIconAppearance()
+      .then(({ index, artwork }) => {
+        setIndex(index)
+        // Updating an inactive pack must not evict the active artwork.
+        if (selectAfter) {
+          registerDownloadedArtwork(pack.id, artwork)
+          setIconSet(pack.id)
+        } else refreshIconAppearance()
         toast.success(`${pack.name} icons installed${selectAfter ? ' and applied' : ''}.`)
       })
       .catch((error: unknown) => {
@@ -128,7 +133,7 @@ export function IconSetPicker() {
 
   const chooseInstalled = (pack: IconPack) => {
     if (!loadInstalledPack(pack, index)) {
-      toast.error(`${pack.name} icons could not be read, so Anime is showing. Download the pack again to repair it.`)
+      toast.error(`${pack.name} icons could not be read. Delete and download the pack again to repair it.`)
       return
     }
     setIconSet(pack.id)

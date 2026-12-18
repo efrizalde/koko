@@ -3008,7 +3008,7 @@ export function SendButton({ running, stopping, sending, canSend, steering, disa
       <RoundButton fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
         {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
         <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
-          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon source={G.stopOutline} size={16} color={glyph} /> : <Icon name="send" size={20} color={glyph} />}
+          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon set="current" source={G.stopOutline} size={16} color={glyph} /> : <Icon set="current" name="send" size={20} color={glyph} />}
         </SwapOnChange>
       </RoundButton>
     </Tip>

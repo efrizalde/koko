@@ -85,6 +85,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
   const run = () => { if (!off) onClick?.() }
   const hasIcon = !!icon || busy
   const hasAfter = !!iconAfter || chevron || !!trailing
+  const iconSet = variant === 'primary' || variant === 'destructive' ? 'current' : undefined
   const weight = variant === 'primary' || variant === 'destructive' ? 600 : 500
   const labelNode = typeof children === 'string' || typeof children === 'number'
     ? swap && typeof children === 'string'
@@ -119,12 +120,12 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...style,
       }}
     >
-      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
+      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon set={iconSet} source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
       {labelNode}
       {kbd && <Label color={fg} size={g.font - 1} lineHeight={g.line} weight={500} style={{ opacity: 0.55, marginLeft: 2, pointerEvents: 'none' }}>{shortcutLabel(kbd)}</Label>}
       {trailing}
-      {iconAfter && <Icon source={glyphSource(iconAfter)} size={13} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
-      {chevron && <Icon source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
+      {iconAfter && <Icon set={iconSet} source={glyphSource(iconAfter)} size={13} color={fg} paintTransform={iconMotionTransform(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
+      {chevron && <Icon set={iconSet} source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
     </div>
   )
 }
