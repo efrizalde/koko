@@ -528,6 +528,47 @@ async fn outgoing_background_service_keeps_original_native_owner_and_suppresses_
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
 }
 
+#[tokio::test]
+async fn codex_switch_forks_a_retained_writer_and_switching_back_keeps_new_history() {
+    let (fixture, launches) = scripted_claude_with(ScriptedClaude { kind: Some(ProviderKind::Codex), ..Default::default() });
+    let actor = &fixture.orchestrator;
+    let original = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Codex);
+    let (outgoing, closes) = fixture.park(&original, Instant::now()).await;
+    let mut task = background_agent(&original);
+    task.kind = RuntimeTaskKind::Process;
+    outgoing.tasks.lock().await.insert(task.id.clone(), task.clone());
+    fixture.store.meta_set(&format!("live_identity:{}", original.id), &actor.session_identity(&original).unwrap()).unwrap();
+    fixture.store.meta_set(&format!("live_owner:{}", original.id), &serde_json::to_string(&original.provider).unwrap()).unwrap();
+
+    add_test_account(&fixture, ProviderKind::Codex, "work");
+    let mut receiving = original.clone();
+    receiving.provider.instance = "work".into();
+    let receiving = actor.update_thread(receiving).unwrap();
+    let (incoming, reused) = actor.ensure_session(&receiving).await.unwrap();
+    assert!(!reused);
+    assert_eq!(closes.load(Ordering::SeqCst), 0);
+    assert!(Arc::ptr_eq(&actor.task_session(original.id, &task.id).await.unwrap(), &outgoing));
+    {
+        let launches = launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        assert_eq!(launches[0].config.resume_session_id, original.provider_session_id);
+        assert!(launches[0].config.fork);
+    }
+
+    actor
+        .handle_driver_event(original.id, &incoming, DriverEvent::SessionBound { session_id: "new-native".into(), model: None })
+        .await
+        .unwrap();
+    let switching_back = actor.update_thread(Thread { provider_session_id: Some("new-native".into()), ..original }).unwrap();
+    let (_, reused) = actor.ensure_session(&switching_back).await.unwrap();
+    assert!(!reused);
+    let launches = launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert_eq!(launches[1].config.resume_session_id.as_deref(), Some("new-native"));
+    assert!(!launches[1].config.fork);
+    assert_eq!(closes.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn incompatible_target_permissions_fail_before_transition_mutation() {
     let fixture = Fixture::new();

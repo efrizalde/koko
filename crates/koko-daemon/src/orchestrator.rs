@@ -797,6 +797,8 @@ struct PlanApprovalFlip {
 struct LiveSession {
     /// Daemon-local identity for one spawned process. Native tool credentials bind to it.
     session_instance_id: Uuid,
+    /// Native conversation ID, independent of the thread's current foreground binding.
+    native_session_id: std::sync::Mutex<Option<String>>,
     session: Box<dyn AgentSession>,
     /// Whether this process was spawned with the computer-use tools.
     computer_tools: bool,
@@ -1784,6 +1786,15 @@ impl PendingTurnCompletion {
 }
 
 impl LiveSession {
+    // A Codex account can still own background work on an older native ID
+    // after the foreground conversation has moved to a fork.
+    fn retained_identity(identity: &str, provider: ProviderKind, native_id: Option<&str>) -> String {
+        match (provider, native_id) {
+            (ProviderKind::Codex, Some(id)) => format!("{identity}:{id}"),
+            _ => identity.to_owned(),
+        }
+    }
+
     fn touch(&self) {
         *self.last_activity.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = SessionActivityTime::now();
     }
@@ -7269,9 +7280,10 @@ impl Orchestrator {
         // background work; it is never handed a turn again.
         let retained = {
             let mut retained = self.inner.retained_sessions.lock().await;
-            match retained.get(&(thread.id, expected.clone())) {
+            let key = (thread.id, LiveSession::retained_identity(&expected, thread.provider.kind, thread.provider_session_id.as_deref()));
+            match retained.get(&key) {
                 Some((_, live)) if live.catalog_broken.load(Ordering::Relaxed) => None,
-                _ => retained.remove(&(thread.id, expected.clone())),
+                _ => retained.remove(&key),
             }
         };
         if let Some((owner, live)) = retained {
@@ -7613,6 +7625,18 @@ impl Orchestrator {
                 provider_settings.env.insert("KOKO_CURSOR_CATALOG".into(), serde_json::to_string(&status.models)?);
             }
         }
+        // Codex allows only one writer per native conversation. When a local
+        // process still owns it for background work, fork the saved history
+        // under a new native ID while keeping the same Koko thread.
+        let fork_for_background = rewind.is_none()
+            && thread.provider.kind == ProviderKind::Codex
+            && thread.provider_session_id.is_some()
+            && self.inner.retained_sessions.lock().await.iter().any(|((id, _), (owner, live))| {
+                *id == thread.id
+                    && owner.kind == ProviderKind::Codex
+                    && *live.native_session_id.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) == thread.provider_session_id
+            });
+        let fork = rewind.is_some() || fork_for_background;
         let config = SessionConfig {
             cwd: session_cwd,
             model: thread.model.clone(),
@@ -7620,7 +7644,7 @@ impl Orchestrator {
             permission_mode: thread.permission_mode,
             resume_session_id: thread.provider_session_id.clone(),
             resume_lacks_instructions,
-            fork: rewind.is_some(),
+            fork,
             rewind,
             binary: provider_settings.binary.map(PathBuf::from),
             env: provider_settings.env.into_iter().collect(),
@@ -7654,6 +7678,7 @@ impl Orchestrator {
         }
         let live = Arc::new(LiveSession {
             session_instance_id,
+            native_session_id: std::sync::Mutex::new(if fork { None } else { thread.provider_session_id.clone() }),
             session,
             computer_tools,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -8565,6 +8590,7 @@ impl Orchestrator {
                 }
             }
             DriverEvent::SessionBound { session_id, model } => {
+                *live.native_session_id.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session_id.clone());
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let changed = t.provider_session_id.as_deref() != Some(&session_id) || (model.is_some() && t.model != model);
                 t.provider_session_id = Some(session_id.clone());
@@ -11130,6 +11156,7 @@ mod tests {
         };
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(TestSession::default()),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -11585,6 +11612,7 @@ mod tests {
             let messages = session.messages.clone();
             let live = Arc::new(LiveSession {
                 session_instance_id: Uuid::now_v7(),
+                native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
@@ -11625,6 +11653,7 @@ mod tests {
         async fn active_session(&self, thread: &Thread, session: TestSession) -> Arc<LiveSession> {
             let live = Arc::new(LiveSession {
                 session_instance_id: Uuid::now_v7(),
+                native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -13317,6 +13346,7 @@ mod tests {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -13407,6 +13437,7 @@ mod tests {
         let messages = Arc::new(Mutex::new(Vec::new()));
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -16275,6 +16306,7 @@ for line in sys.stdin:
         let stopped = Arc::new(Mutex::new(Vec::new()));
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(TestSession { stopped_tasks: stopped.clone(), ..Default::default() }),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),

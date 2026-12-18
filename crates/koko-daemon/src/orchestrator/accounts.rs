@@ -528,7 +528,7 @@ impl Orchestrator {
         if reusable {
             // Its quiet time (`close_quiet_retained_sessions`) counts from here.
             live.touch();
-            let owner =
+            let owner: ProviderInstance =
                 self.inner.store.meta_get(&format!("live_owner:{thread_id}"))?.map(|s| serde_json::from_str(&s)).transpose()?.ok_or_else(
                     || anyhow!("The outgoing background session has no account identity. Stop its background work before switching."),
                 )?;
@@ -540,6 +540,11 @@ impl Orchestrator {
                 sessions.remove(&thread_id);
             }
             drop(sessions);
+            let identity = LiveSession::retained_identity(
+                &identity,
+                owner.kind,
+                live.native_session_id.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref(),
+            );
             self.inner.retained_sessions.lock().await.insert((thread_id, identity), (owner, live));
         } else {
             live.mark_released();
