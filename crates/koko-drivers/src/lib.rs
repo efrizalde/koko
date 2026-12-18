@@ -10,6 +10,7 @@ mod acp;
 pub mod acp_agent;
 pub mod antigravity;
 pub mod binary;
+pub mod catastrophic;
 pub mod coordinator_mcp;
 #[cfg(test)]
 mod test_process;

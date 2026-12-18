@@ -384,3 +384,39 @@ async fn a_folder_the_project_drops_is_gone_from_the_next_launch() {
     assert!(first_launch(&configs).await.additional_dirs.is_empty(), "a removed folder is never handed to the agent");
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().roots.len(), 1, "the thread's record is history");
 }
+
+#[tokio::test]
+async fn full_access_still_asks_before_a_catastrophic_recursive_delete_and_names_the_target() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::FullAccess).await;
+    let request = |id: &str, command: &str| DriverEvent::PermissionRequest {
+        request_id: id.into(),
+        tool_call_id: Some(format!("call-{id}")),
+        tool_name: "Bash".into(),
+        input: json!({ "command": command }),
+        summary: format!("Bash: {command}"),
+        suggestions: vec![],
+    };
+    // Claude Code's hook reported the call, with the target resolved from the shell's own folder.
+    let notice = DriverEvent::Notice {
+        level: NoticeLevel::Warning,
+        text: "Asking before this command runs: it recursively deletes /srv/data.".into(),
+        data: Some(json!({ koko_drivers::catastrophic::NOTICE_KEY: { "tool_call_id": "call-held", "target": "/srv/data" } })),
+    };
+    fixture.orchestrator.handle_driver_event(thread.id, &live, notice).await.unwrap();
+    fixture.orchestrator.handle_driver_event(thread.id, &live, request("held", "rm -rf *")).await.unwrap();
+    // A harness without the hook: the command alone, resolved from the thread's folder.
+    fixture.orchestrator.handle_driver_event(thread.id, &live, request("parent", "cd .. && rm -rf *")).await.unwrap();
+    // An ordinary delete inside the workspace is still allowed without asking.
+    fixture.orchestrator.handle_driver_event(thread.id, &live, request("build", "rm -rf ./target")).await.unwrap();
+
+    assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce], "only the ordinary delete is answered for the person");
+    let pending = fixture.store.approvals_pending(Some(thread.id)).unwrap();
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    let parent = std::path::Path::new(&thread.cwd).parent().unwrap().to_string_lossy().replace('\\', "/");
+    let summaries: Vec<_> = pending.iter().map(|approval| approval.summary.replace('\\', "/")).collect();
+    assert!(summaries.iter().any(|summary| summary.contains("recursively deletes /srv/data")), "{summaries:?}");
+    assert!(summaries.iter().any(|summary| summary.contains(&format!("recursively deletes {parent}"))), "{summaries:?}");
+    assert!(summaries.iter().all(|summary| summary.contains("even in Full access")), "{summaries:?}");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::AwaitingApproval);
+}

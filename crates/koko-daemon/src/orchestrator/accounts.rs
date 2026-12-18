@@ -4,6 +4,9 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Held calls remembered at once (`note_catastrophic_call`).
+const CATASTROPHIC_CALLS_KEPT: usize = 64;
+
 #[derive(Serialize, Deserialize)]
 struct Binding {
     session_id: Option<String>,
@@ -89,6 +92,48 @@ impl Orchestrator {
     /// Whether harness permission requests on this thread are allowed without
     /// asking: it is in Full access, or the user chose Full access for this
     /// harness and the change waits for the running turn to finish.
+    /// Record a shell call a harness held for confirmation (#746, `koko_drivers::catastrophic::NOTICE_KEY`), so
+    /// its permission request is not answered by Full access.
+    pub(super) fn note_catastrophic_call(&self, data: Option<&serde_json::Value>) {
+        let Some(entry) = data.and_then(|data| data.get(koko_drivers::catastrophic::NOTICE_KEY)) else { return };
+        let (Some(id), Some(target)) = (entry["tool_call_id"].as_str(), entry["target"].as_str()) else { return };
+        let mut calls = self.inner.catastrophic_calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A held call whose permission request never came (the person stopped the turn) must not pile up.
+        if calls.len() >= CATASTROPHIC_CALLS_KEPT {
+            calls.clear();
+        }
+        calls.insert(id.to_string(), target.to_string());
+    }
+
+    /// The catastrophic target of a permission request (#746): the one its harness reported for this call, else the
+    /// one its shell command resolves to from the thread's folder. `None` for anything else.
+    pub(super) fn catastrophic_target(&self, thread: &Thread, tool_call_id: Option<&str>, input: &serde_json::Value) -> Option<String> {
+        if let Some(id) = tool_call_id
+            && let Some(target) = self.inner.catastrophic_calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id)
+        {
+            return Some(target);
+        }
+        let command = match input.get("command")? {
+            serde_json::Value::String(command) => command.clone(),
+            // An argument vector (`["bash", "-lc", "rm -rf ~"]`): quoted back into one line.
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(
+                    |part| if part.contains(char::is_whitespace) { format!("'{}'", part.replace('\'', "'\\''")) } else { part.to_string() },
+                )
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => return None,
+        };
+        let scope = koko_drivers::catastrophic::DeleteScope {
+            cwd: thread.cwd.clone(),
+            home: Some(crate::usage::user_home().to_string_lossy().into_owned()),
+            workspace: Some(thread.cwd.clone()),
+        };
+        koko_drivers::catastrophic::catastrophic_delete(&command, &scope)
+    }
+
     pub(super) fn allows_without_asking(&self, thread: &Thread) -> Result<bool> {
         Ok(thread.permission_mode == PermissionMode::FullAccess
             || self.pending_permission_for(thread, &thread.provider)? == Some(PermissionMode::FullAccess))

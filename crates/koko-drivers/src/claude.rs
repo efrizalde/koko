@@ -398,6 +398,11 @@ impl AgentDriver for ClaudeDriver {
             catalog,
             decline_resume_prompt: config.compaction.decline_resume_prompt,
             background_opted_out,
+            delete_scope: crate::catastrophic::DeleteScope {
+                cwd: config.cwd.to_string_lossy().into_owned(),
+                home: std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|home| !home.is_empty()),
+                workspace: Some(config.cwd.to_string_lossy().into_owned()),
+            },
             _native_mcp_config: native_mcp_config,
         });
 
@@ -1642,6 +1647,51 @@ mod child_message_tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_catastrophic_recursive_delete_is_held_for_confirmation_and_reported_first() {
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            session_id: Mutex::new("native-session".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            model_generation: Default::default(),
+            delete_scope: crate::catastrophic::DeleteScope {
+                cwd: "/home/ana/code/app".into(),
+                home: Some("/home/ana".into()),
+                workspace: Some("/home/ana/code/app".into()),
+            },
+            _native_mcp_config: None,
+        });
+        let hook = |command: &str, cwd: &str| {
+            json!({"request_id":"hook", "request":{"subtype":"hook_callback", "callback_id":CHILD_MESSAGE_HOOK, "tool_use_id":"toolu-1",
+                "input":{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":cwd,"tool_input":{"command":command}}}})
+        };
+        // The shell's own folder, as Claude Code reports it, resolves the target: `cd /` happened in an earlier call.
+        session.handle_control_request(&hook("rm -rf *", "/")).await;
+        let notice = rx.try_recv().expect("the held call is reported before the hook answers");
+        let DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) } = notice else { panic!("{notice:?}") };
+        assert!(text.contains("recursively deletes /"), "{text}");
+        assert_eq!(data[crate::catastrophic::NOTICE_KEY], json!({"tool_call_id":"toolu-1","target":"/"}));
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), child.lines.lock().await.recv()).await.unwrap().unwrap();
+        let output = frame.pointer("/response/response/hookSpecificOutput").cloned().unwrap_or_default();
+        assert_eq!(output["permissionDecision"], "ask", "{frame}");
+        assert_eq!(output["hookEventName"], "PreToolUse");
+        assert!(output["permissionDecisionReason"].as_str().is_some_and(|reason| reason.contains("recursively deletes /")), "{frame}");
+        // An ordinary delete in the workspace is left to the permission mode.
+        session.handle_control_request(&hook("rm -rf node_modules", "/home/ana/code/app")).await;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), child.lines.lock().await.recv()).await.unwrap().unwrap();
+        assert_eq!(frame.pointer("/response/response"), Some(&json!({"continue": true})), "{frame}");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn native_child_callback_routes_once_and_never_drains_root_or_another_child() {
         let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
         let (events, mut rx) = mpsc::channel(32);
@@ -1657,6 +1707,7 @@ mod child_message_tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -1711,6 +1762,7 @@ mod child_message_tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         };
         session.child_inbox.lock().await.active.insert("child".into());
@@ -1764,6 +1816,8 @@ struct ClaudeSession {
     /// "Compact in the background" is on, but the user's Claude Code settings turn
     /// background summaries off (`precomputeCompactionEnabled: false`).
     background_opted_out: bool,
+    /// The session's folder and the user's home, for spotting a recursive delete no mode may run unasked (#746).
+    delete_scope: crate::catastrophic::DeleteScope,
     _native_mcp_config: Option<NativeMcpConfig>,
 }
 
@@ -2081,11 +2135,34 @@ impl ClaudeSession {
                 && inbox.active.contains(*id)
         });
         let pending = target.and_then(|id| inbox.pending.get(id)).cloned().unwrap_or_default();
-        let response = if pending.is_empty() {
+        let catastrophic = self.catastrophic_delete(req);
+        let mut output = serde_json::Map::new();
+        if !pending.is_empty() {
+            let text = pending.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
+            output.insert(
+                "additionalContext".into(),
+                json!(format!("The user sent this message to you while you were working. Follow it within your task:\n\n{text}")),
+            );
+        }
+        if let Some(target) = &catastrophic {
+            // Claude Code asks even under bypassPermissions when a hook says "ask"; the notice comes first so the
+            // daemon knows this call's permission request is one Full access must not answer for the person.
+            let reason = crate::catastrophic::confirmation_reason(target);
+            output.insert("permissionDecision".into(), json!("ask"));
+            output.insert("permissionDecisionReason".into(), json!(reason));
+            let tool_call_id = req.pointer("/input/tool_use_id").or_else(|| req.get("tool_use_id")).and_then(Value::as_str);
+            self.emit(DriverEvent::Notice {
+                level: NoticeLevel::Warning,
+                text: format!("Asking before this command runs: it recursively deletes {target}."),
+                data: Some(json!({ crate::catastrophic::NOTICE_KEY: { "tool_call_id": tool_call_id, "target": target } })),
+            })
+            .await;
+        }
+        let response = if output.is_empty() {
             json!({"continue": true})
         } else {
-            let text = pending.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
-            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": format!("The user sent this message to you while you were working. Follow it within your task:\n\n{text}")}})
+            output.insert("hookEventName".into(), json!("PreToolUse"));
+            json!({ "hookSpecificOutput": output })
         };
         // Successful write to this actual native callback is the acknowledgment boundary.
         // If it fails, keep pending until the daemon settles the ended session.
@@ -2101,6 +2178,23 @@ impl ClaudeSession {
                 self.emit(DriverEvent::SubagentMessageDelivered { task_id: task_id.into(), message_id }).await;
             }
         }
+    }
+
+    /// The catastrophic target a PreToolUse call to the shell tool recursively deletes, resolved from the shell's
+    /// current folder as Claude Code reports it.
+    fn catastrophic_delete(&self, req: &Value) -> Option<String> {
+        let input = &req["input"];
+        if input.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse")
+            || !matches!(input.get("tool_name").and_then(Value::as_str), Some("Bash" | "PowerShell"))
+        {
+            return None;
+        }
+        let command = input.pointer("/tool_input/command").and_then(Value::as_str)?;
+        let mut scope = self.delete_scope.clone();
+        if let Some(cwd) = input.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+            scope.cwd = cwd.to_string();
+        }
+        crate::catastrophic::catastrophic_delete(command, &scope)
     }
 
     async fn respond_control(&self, request_id: &str, result: std::result::Result<Value, String>) -> Result<()> {
@@ -3315,6 +3409,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -3353,6 +3448,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -3443,6 +3539,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         for line in include_str!("../tests/fixtures/claude-hook-no-verdict.ndjson").lines() {
@@ -3516,6 +3613,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         for line in include_str!("../tests/fixtures/claude-subagent-frames.ndjson").lines() {
@@ -3581,6 +3679,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let frame = |parent: Option<&str>, event: Value| json!({"type":"stream_event", "parent_tool_use_id":parent, "event":event});
@@ -3626,6 +3725,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(session.child.clone()));
@@ -3997,6 +4097,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         };
         let command = "for d in a; do rm -f $P/$d/*-[0-9].png; done";
@@ -4271,6 +4372,7 @@ mod tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let launch = |id: &str, role: Option<&str>| {
@@ -4517,6 +4619,7 @@ mod compaction_tests {
             catalog: None,
             decline_resume_prompt,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         (session, child, rx)
@@ -4694,6 +4797,7 @@ pub(crate) mod harness_gap_tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         (session, rx)
@@ -5404,6 +5508,7 @@ mod live_target_tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         tokio::spawn(answer_like_claude(session.clone(), child.clone(), "ultra"));

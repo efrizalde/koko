@@ -685,6 +685,9 @@ struct Inner {
     /// How long a direct send waits for a harness update to finish before
     /// giving up (milliseconds). Tests shrink it.
     harness_wait_ms: std::sync::atomic::AtomicU64,
+    /// Shell calls a harness held for confirmation because they recursively delete a root, system, home or workspace
+    /// folder (#746), by tool call id, with the resolved target: Full access does not answer their permission request.
+    catastrophic_calls: std::sync::Mutex<HashMap<String, String>>,
     /// How long a computer use consent card ignores answers (milliseconds, `computer::ANSWER_FLOOR`). Tests shrink it.
     computer_answer_floor_ms: std::sync::atomic::AtomicU64,
     /// How long a turn's "before" snapshot may take before the turn starts
@@ -1897,6 +1900,7 @@ impl Orchestrator {
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
+                catastrophic_calls: std::sync::Mutex::new(HashMap::new()),
                 computer_answer_floor_ms: std::sync::atomic::AtomicU64::new(crate::computer::ANSWER_FLOOR.as_millis() as u64),
                 checkpoint_baseline_budget_ms: std::sync::atomic::AtomicU64::new(CHECKPOINT_BASELINE_BUDGET.as_millis() as u64),
                 pending_rewinds: Mutex::new(HashMap::new()),
@@ -8801,6 +8805,14 @@ impl Orchestrator {
                 // about; everything else, commands included, stays refused
                 // without a card. The refusal is recorded like any resolved
                 // approval, with the reason the agent reads.
+                // A recursive delete of a root, system, home or workspace folder (#746) always asks: the card names
+                // the resolved target, and Full access never answers it for the person.
+                let catastrophic =
+                    (!asks_user(&tool_name)).then(|| self.catastrophic_target(&thread, tool_call_id.as_deref(), &input)).flatten();
+                let summary = match &catastrophic {
+                    Some(target) => koko_drivers::catastrophic::confirmation_reason(target),
+                    None => summary,
+                };
                 let in_plan =
                     !asks_user(&tool_name) && turn_id.is_some_and(|turn| !self.turn_interaction_mode(turn, &thread).allows_mutation());
                 let plan_read = in_plan && plan_read_only(thread.provider.kind, &tool_name, &input);
@@ -8842,7 +8854,7 @@ impl Orchestrator {
                 }
                 // A Plan read asks even in Full access: approving it is a
                 // one-time choice, never the mode answering for the person.
-                if !asks_user(&tool_name) && !plan_read && self.allows_without_asking(&thread)? {
+                if !asks_user(&tool_name) && !plan_read && catastrophic.is_none() && self.allows_without_asking(&thread)? {
                     let anchor = match turn_id {
                         Some(turn_id) => Some(turn_id),
                         None => *live.last_turn_id.lock().await,
@@ -9248,6 +9260,7 @@ impl Orchestrator {
             }
             DriverEvent::Notice { level, text, data } => {
                 crate::pi_sessions::note_switch(&self.inner.store, thread_id, turn_id, data.as_ref())?;
+                self.note_catastrophic_call(data.as_ref());
                 // The conversation now starts from a summary that may have dropped the apps' notes: send them again.
                 if text.starts_with(koko_drivers::mcp_apps::CONTEXT_COMPACTED) {
                     self.inner.store.mcp_app_context_forget_delivery(thread_id)?;
