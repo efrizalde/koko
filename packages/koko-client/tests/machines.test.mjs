@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MachineSet, OfflineError, RELAY_AUTH_HEADER, UnknownMachineError, kokoClientFactory, randomNonce, relayHeadersFor } from "../src/machines.ts";
+import { MachineSet, OfflineError, RELAY_AUTH_HEADER, UnknownMachineError, fetchProbe, kokoClientFactory, randomNonce, relayHeadersFor } from "../src/machines.ts";
 import { MachineCache } from "../src/machineCache.ts";
 import { scopedKey } from "../src/machineMerge.ts";
 import { routeId } from "../src/machineRoutes.ts";
@@ -208,6 +208,10 @@ test("a machine only reachable through a member is relayed, and shown as relayin
   assert.equal(b.relayVia, "a");
   assert.equal(b.route.kind, "relay");
   assert.ok(world.probes.some((u) => u.startsWith("https://100.64.0.1:4173/relay/b/http/.well-known/koko/machine?nonce=")));
+  const relayProbe = world.probeCalls.find((call) => call.url.startsWith("https://100.64.0.1:4173/relay/b/http/"));
+  assert.deepEqual(relayProbe.headers, { [RELAY_AUTH_HEADER]: "Bearer tok-a" }, "the identity check carries the relay member's token, and no other credential");
+  const directProbe = world.probeCalls.find((call) => call.url.startsWith("https://100.64.0.1:4173/.well-known/"));
+  assert.equal(directProbe.headers, undefined, "a direct identity check carries no credential");
   assert.deepEqual(urlsOf(world, "b"), ["https://100.64.0.1:4173/relay/b"]);
   assert.equal(world.clients.find((c) => c.machineId === "b").token, "tok-b", "the relay carries b's own token; the member never sees it as its own");
   assert.equal(set.merged().threads.all.length, 1);
@@ -258,7 +262,7 @@ test("cleartext relay consent follows only the member's saved underlying route",
 });
 
 test("a relay route without a token for its member does not open", async () => {
-  const { world, set } = setup({
+  const { world, set, creds } = setup({
     records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [], { signingKey: "key-b" })],
     credentials: { a: "tok-a", b: "tok-b" },
     localMachineId: "a",
@@ -268,20 +272,60 @@ test("a relay route without a token for its member does not open", async () => {
   world.lists("a", [], []);
   await set.ensureAll();
   assert.equal(set.connection("b").status, "relaying");
-  set.dispose();
 
-  const missing = setup({
-    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [], { signingKey: "key-b" })],
-    credentials: { b: "tok-b" },
+  // The member stays connected, but its stored token is gone: the relay route
+  // answers unreachable and sends no identity probe at all.
+  creds.tokens.delete("a");
+  const probesBefore = world.probes.filter((u) => u.includes("/relay/b/")).length;
+  const clientsBefore = world.clients.filter((c) => c.machineId === "b").length;
+  await set.setPaused("b", true);
+  await set.setPaused("b", false);
+  assert.equal(world.probes.filter((u) => u.includes("/relay/b/")).length, probesBefore, "no identity probe is sent without the member's token");
+  assert.equal(world.clients.filter((c) => c.machineId === "b").length, clientsBefore, "no client is made without the member's token");
+  assert.notEqual(set.connection("b").status, "relaying");
+  assert.equal(set.connection("b").error.code, "unreachable");
+  set.dispose();
+});
+
+test("a relay route naming another address is not probed with the member's token", async () => {
+  const { world, set } = setup({
+    records: [
+      rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }),
+      rec("b", [{ kind: "relay", url: "https://100.64.0.9:4173/relay/b", via: "a" }], { signingKey: "key-b" }),
+    ],
+    credentials: { a: "tok-a", b: "tok-b" },
     localMachineId: "a",
   });
-  missing.world.host("https://100.64.0.1:4173", "a");
-  missing.world.host("https://100.64.0.1:4173/relay/b", "b");
-  missing.world.lists("a", [], []);
-  await missing.set.ensureAll();
-  assert.equal(missing.world.clients.some((c) => c.machineId === "b" && c.relayToken), false, "no client is made without the member's token");
-  assert.notEqual(missing.set.connection("b").status, "relaying");
-  missing.set.dispose();
+  world.host("https://100.64.0.1:4173", "a");
+  // The member's own relay address does not answer for b; another address claims to relay to it.
+  world.host("https://100.64.0.1:4173/relay/b", "b", { online: false });
+  world.host("https://100.64.0.9:4173/relay/b", "b");
+  world.lists("a", [], []);
+  await set.ensureAll();
+  assert.equal(world.probes.some((u) => u.startsWith("https://100.64.0.9:4173/")), false, "the member's token is only sent to the member that minted it");
+  assert.equal(world.clients.some((c) => c.machineId === "b"), false);
+  assert.equal(set.connection("b").status, "offline");
+  set.dispose();
+});
+
+test("fetchProbe sends the relay header beside accept, and nothing extra on a direct probe", async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, json: async () => ({ machine_id: "b" }) };
+  };
+  try {
+    await fetchProbe("https://100.64.0.1:4173/relay/b/http/.well-known/koko/machine?nonce=n", {
+      timeoutMs: 1000,
+      headers: { [RELAY_AUTH_HEADER]: "Bearer tok-a" },
+    });
+    await fetchProbe("https://100.64.0.2:4173/.well-known/koko/machine?nonce=n", { timeoutMs: 1000 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(calls[0].init.headers, { accept: "application/json", [RELAY_AUTH_HEADER]: "Bearer tok-a" });
+  assert.deepEqual(calls[1].init.headers, { accept: "application/json" });
 });
 
 test("the default client sends the relay member's token in X-Koko-Relay-Auth and the target's in Authorization", () => {

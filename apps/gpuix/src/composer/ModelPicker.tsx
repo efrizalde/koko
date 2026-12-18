@@ -60,7 +60,7 @@ import { useFooterFit } from './footerWidth.tsx'
 import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { G } from './glyphs.ts'
-import { CheckMark, muted, PickerItem, PickerMenu, PopupLayer, popoverStyle } from './Menu.tsx'
+import { CheckMark, muted, PickerItem, PickerMenu, PopupLayer, PopupPresence, popoverStyle } from './Menu.tsx'
 import { EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
@@ -205,6 +205,9 @@ export function ModelPicker(props: ModelPickerProps) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const [open, setOpen] = useState(false)
+  // A reopen can interrupt the exit. Keep the animated surface, but start a fresh
+  // search on the committed provider instead of reusing the dismissed preview.
+  const panelSession = useRef(0)
   const favoriteSource = useRef<string | null>(null)
   const pressedWhileOpen = useRef(false)
   const dismissedByOutside = useRef(false)
@@ -221,6 +224,7 @@ export function ModelPicker(props: ModelPickerProps) {
     })
   }, [props.onRegisterOpen, enabled])
   const close = () => {
+    panelSession.current++
     setOpen(false)
     props.onOpenChange?.(false)
     if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
@@ -232,6 +236,7 @@ export function ModelPicker(props: ModelPickerProps) {
           triggerRef.current = el
         }}
         testId="model-picker"
+        aria-expanded={open}
         onKeyDown={props.trigger ? e => {
           if (enabled && (e.key === 'enter' || e.key === 'space' || e.key === 'down')) {
             e.preventDefault()
@@ -263,7 +268,7 @@ export function ModelPicker(props: ModelPickerProps) {
           {props.label(t.text)}
         </PickerChip>}
       </div>
-      {open && (
+      <PopupPresence>{open && (
         // The desktop popover's open (`ModelPicker.tsx:129`): 250 ms smooth-out fade from the trigger.
         <PopupLayer
           side={props.side ?? 'top'}
@@ -281,11 +286,11 @@ export function ModelPicker(props: ModelPickerProps) {
           }}
           style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: props.canPickModel ? PANEL_WIDTH : RAIL_WIDTH + 2 }}
         >
-          <ModelPickerPanel {...props} close={close}
+          <ModelPickerPanel key={panelSession.current} {...props} close={close}
             fromFavorites={favoriteSource.current === (props.chatKey ?? '')}
             rememberSource={(starred) => { favoriteSource.current = starred ? props.chatKey ?? '' : null }} />
         </PopupLayer>
-      )}
+      )}</PopupPresence>
     </div>
   )
 }

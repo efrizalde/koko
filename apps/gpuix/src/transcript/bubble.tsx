@@ -64,9 +64,10 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
   useTranscriptRowLease(copied)
   return (
     <MessageAction
+      tipLabel={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       testId={testId}
       label={code ? 'Copy code' : 'Copy message'}
-      icon={code ? T.copySource : T.copy}
+      icon={T.copy}
       motion={code ? 'copyCode' : 'copyMessage'}
       size="sm"
       disabled={!text}
@@ -77,7 +78,7 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
       }}
     >
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
-        <Icon source={copied ? T.check : code ? T.copySource : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
     </MessageAction>
   )

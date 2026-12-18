@@ -97,6 +97,7 @@ fn fake(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope, token: Op
     }
     McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -234,6 +235,7 @@ async fn refuses_bad_names_and_insecure_addresses() {
     let (gateway, _, _) = gateway(dir.path());
     let server = |name: &str, url: &str| McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Http { url: url.into(), headers: BTreeMap::new() },
@@ -298,6 +300,7 @@ fn missing_variables_name_each_unset_reference_once() {
         std::env::set_var("KOKO_GATEWAY_SET_VALUE", "present");
     }
     let server = McpGatewayServer {
+        process: Default::default(),
         name: "refs".into(),
         enabled: true,
         transport: McpGatewayTransport::Stdio {
@@ -366,6 +369,7 @@ async fn an_http_server_with_an_unset_reference_saves_but_does_not_start() {
     gateway.set_enabled(true).await.unwrap();
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: "webby".into(),
             enabled: true,
             transport: McpGatewayTransport::Http {
@@ -427,6 +431,7 @@ async fn stopping_a_server_stops_everything_it_started() {
         .save_server(
             McpGatewaySaveServerParams {
                 server: McpGatewayServer {
+                    process: Default::default(),
                     name: "launched".into(),
                     enabled: true,
                     transport: McpGatewayTransport::Stdio {
@@ -508,6 +513,7 @@ async fn a_token_on_stderr_reaches_settings_only() {
         std::fs::write(&path, script).unwrap();
         McpGatewaySaveServerParams {
             server: McpGatewayServer {
+                process: Default::default(),
                 name: name.into(),
                 enabled: true,
                 transport: McpGatewayTransport::Stdio {
@@ -623,6 +629,7 @@ for line in sys.stdin:
     .unwrap();
     let params = || McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: "loopy".into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -816,6 +823,7 @@ fn delayed(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope) -> (Mc
     ]);
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -1061,6 +1069,7 @@ async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
         .save_server(
             McpGatewaySaveServerParams {
                 server: McpGatewayServer {
+                    process: Default::default(),
                     name: "batch".into(),
                     enabled: true,
                     transport: McpGatewayTransport::Stdio {
@@ -1155,6 +1164,7 @@ async fn a_tool_list_change_refreshes_the_cached_tools_once() {
     let lists = dir.path().join("lists.txt");
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: "dyn".into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -1222,6 +1232,7 @@ async fn case_variant_headers_and_oversized_values_are_refused() {
     let dir = crate::network::testutil::TempDir::new("mcp-gateway");
     let (gateway, _, _) = gateway(dir.path());
     let http = |headers: BTreeMap<String, McpGatewayValue>| McpGatewayServer {
+        process: Default::default(),
         name: "web".into(),
         enabled: true,
         transport: McpGatewayTransport::Http { url: "https://example.com/mcp".into(), headers },
@@ -1239,7 +1250,7 @@ async fn case_variant_headers_and_oversized_values_are_refused() {
         .to_string();
     assert!(error.contains("Authorization") && error.contains("authorization"), "{error}");
     // A configuration stored before the check fails at endpoint time and sends nothing.
-    let error = gateway.endpoint(&colliding).unwrap_err().to_string();
+    let error = gateway.endpoint(&colliding, false).unwrap_err().to_string();
     assert!(error.contains("Authorization") && error.contains("authorization"), "{error}");
     // A value over the cap is refused; a normal long token still saves.
     let oversized = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(MAX_HEADER_VALUE_BYTES + 1)))]));
@@ -1249,7 +1260,7 @@ async fn case_variant_headers_and_oversized_values_are_refused() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("too long"), "{error}");
-    assert!(gateway.endpoint(&oversized).is_err());
+    assert!(gateway.endpoint(&oversized, false).is_err());
     let long_token = http(BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("x".repeat(4096)))]));
     assert!(gateway.save_server(McpGatewaySaveServerParams { server: long_token, previous_name: None, found: None }, None).await.is_ok());
 }
@@ -1620,6 +1631,7 @@ async fn an_expired_http_session_reinitializes_and_retries_once() {
     gateway.set_enabled(true).await.unwrap();
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
+            process: Default::default(),
             name: "web".into(),
             enabled: true,
             transport: McpGatewayTransport::Http { url: server.url.clone(), headers: BTreeMap::new() },
@@ -1731,6 +1743,7 @@ async fn shutdown_deletes_every_http_session_without_stacking_silent_servers() {
     for name in ["web-a", "web-b", "web-c"] {
         let fake = fake_http("delete-hang").await;
         let server = McpGatewayServer {
+            process: Default::default(),
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Http { url: fake.url.clone(), headers: BTreeMap::new() },
@@ -1950,4 +1963,102 @@ async fn a_timed_out_http_call_posts_a_cancellation_with_the_session() {
     assert_eq!(echoed["content"][0]["text"], "echo");
     let hangs = recorded.lock().unwrap().iter().filter(|(m, _)| m["params"]["name"] == "hang").count();
     assert_eq!(hangs, 1, "the timed-out call was sent again");
+}
+
+#[cfg(target_os = "linux")]
+/// A stdio MCP server with one tool, `whoami`, that answers with its process id and arguments.
+const WHOAMI_SERVER: &str = r#"
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "whoami", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "whoami", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": json.dumps({"pid": os.getpid(), "args": sys.argv[1:]})}]}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}) + "\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+#[cfg(target_os = "linux")]
+fn whoami(dir: &Path, python: &Path, name: &str, extra: &[&str], process: McpGatewayProcess) -> McpGatewaySaveServerParams {
+    let script = dir.join("whoami_server.py");
+    std::fs::write(&script, WHOAMI_SERVER).unwrap();
+    let mut args = vec![script.to_string_lossy().into_owned()];
+    args.extend(extra.iter().map(|arg| arg.to_string()));
+    McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio { command: python.to_string_lossy().into_owned(), args, cwd: None, env: BTreeMap::new() },
+            scope: McpGatewayScope::default(),
+            process,
+        },
+        previous_name: None,
+        found: None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn ask_whoami(gateway: &McpGateway, thread: &Thread, server: &str) -> (u32, Vec<String>) {
+    let call = Uuid::now_v7().to_string();
+    let answer = gateway.call(thread, "session", &call, &format!("{server}__whoami"), json!({})).await.unwrap();
+    let said: serde_json::Value = serde_json::from_str(answer[crate::computer::CONTENT_KEY][0]["text"].as_str().unwrap()).unwrap();
+    (said["pid"].as_u64().unwrap() as u32, said["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_owned()).collect())
+}
+
+// Process liveness is read from /proc.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_server_runs_once_per_thread_on_its_own_profile_and_others_share_one_process() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    // Recognised by its package name: per thread unless told otherwise.
+    let view = gateway
+        .save_server(whoami(dir.path(), &python, "browser", &["chrome-devtools-mcp@latest"], McpGatewayProcess::Auto), None)
+        .await
+        .unwrap();
+    assert!(view.servers[0].per_thread, "a browser-driving server defaults to a process per thread");
+    let view = gateway.save_server(whoami(dir.path(), &python, "plain", &[], McpGatewayProcess::Auto), None).await.unwrap();
+    assert!(!view.servers.iter().find(|s| s.server.name == "plain").unwrap().per_thread, "any other server shares one");
+    let view = gateway
+        .save_server(whoami(dir.path(), &python, "forced", &["chrome-devtools-mcp"], McpGatewayProcess::Shared), None)
+        .await
+        .unwrap();
+    assert!(!view.servers.iter().find(|s| s.server.name == "forced").unwrap().per_thread, "the override wins");
+
+    let (a, b) = (thread(Uuid::now_v7()), thread(Uuid::now_v7()));
+    let (a_pid, a_args) = ask_whoami(&gateway, &a, "browser").await;
+    let (b_pid, b_args) = ask_whoami(&gateway, &b, "browser").await;
+    assert_ne!(a_pid, b_pid, "each thread drives a browser process of its own");
+    assert!(a_args.contains(&"--isolated".to_string()) && b_args.contains(&"--isolated".to_string()), "{a_args:?}");
+    assert_eq!(ask_whoami(&gateway, &a, "browser").await.0, a_pid, "a thread keeps its process between calls");
+    assert_eq!(ask_whoami(&gateway, &a, "plain").await.0, ask_whoami(&gateway, &b, "plain").await.0);
+    let (forced_pid, forced_args) = ask_whoami(&gateway, &a, "forced").await;
+    assert_eq!(ask_whoami(&gateway, &b, "forced").await.0, forced_pid);
+    assert!(!forced_args.contains(&"--isolated".to_string()), "a shared process is started as configured");
+
+    // Ending a's session stops a's browser process only.
+    gateway.release_thread(a.id, Instant::now()).await;
+    assert!(stopped(a_pid).await, "the released thread's process is stopped");
+    assert!(running(b_pid), "another thread's process keeps running");
+    assert_eq!(ask_whoami(&gateway, &b, "browser").await.0, b_pid);
+    // A release recorded before a newer process started leaves that process alone.
+    let before = Instant::now();
+    let (fresh, _) = ask_whoami(&gateway, &a, "browser").await;
+    assert_ne!(fresh, a_pid);
+    gateway.release_thread(a.id, before).await;
+    assert!(running(fresh));
+    gateway.shutdown().await;
+    assert!(stopped(b_pid).await && stopped(fresh).await);
 }

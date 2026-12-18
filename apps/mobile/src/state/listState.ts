@@ -257,6 +257,18 @@ export function markUnread(id: string) {
       if (unsupported(error)) publish({ automaticUnread: { ...state.automaticUnread, [id]: true } });
     });
 }
+/**
+ * The daemon refused a stale archive (#1085): activity landed that this
+ * phone never saw, and its turn-completed event may never have arrived
+ * here, so the row reads unread until the thread is opened. A thread on
+ * screen, a child thread and an already-unread row are left as they are.
+ */
+export function noteUnseenActivity(id: string) {
+  if (isThreadOpen(id) || state.automaticUnread[id]) return;
+  const thread = getState().threads.find((t) => t.id === id);
+  if (thread?.parent_thread_id || thread?.status === "archived") return;
+  publish({ automaticUnread: { ...state.automaticUnread, [id]: true } });
+}
 export function markRead(id: string) {
   if (state.automaticUnread[id]) {
     const automaticUnread = { ...state.automaticUnread };

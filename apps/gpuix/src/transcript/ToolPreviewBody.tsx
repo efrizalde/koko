@@ -10,6 +10,9 @@ import { openTabFromPane } from '../tabs/open.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { resolveWorkspaceFile } from './fileLinks.ts'
 import { reportError } from './store.ts'
+import { openNote } from '../notes/store.ts'
+import { goPage, openThread } from '../nav/history.ts'
+import { openTask } from '../tasks/store.ts'
 
 const limit = (s: string, n = 500) => (s.length > n ? `${s.slice(0, n)}…` : s)
 const linkStyle = { alignSelf: 'flex-start', justifyContent: 'flex-start', maxWidth: '100%', paddingLeft: 0 } as const
@@ -105,6 +108,26 @@ function JsonNode({ name, value, depth = 0 }: { name: string; value: unknown; de
 export function ToolPreviewBody({ preview, threadId, commandShown }: { preview: ToolPreview; threadId: ThreadId; commandShown?: boolean }) {
   const t = useTheme()
   switch (preview.kind) {
+    case 'records': {
+      const open = (id: string) => {
+        if (preview.target === 'thread') openThread(id)
+        if (preview.target === 'note') openNote(id)
+        if (preview.target === 'task') { goPage('tasks'); openTask(id) }
+      }
+      return (
+        <div style={{ ...column, gap: 8 }}>
+          {!preview.rows.length && <Text>No results</Text>}
+          {preview.rows.slice(0, 12).map(({ id, label, detail }, i) => (
+            <div key={i} style={column}>
+              {id ? <Button variant="ghost" size="sm" style={linkStyle} accent onClick={() => open(id)}>{limit(label, 150)}</Button>
+                : <Text color={t.text}>{limit(label)}</Text>}
+              {!!detail && <Text>{limit(detail)}</Text>}
+            </div>
+          ))}
+          {preview.rows.length > 12 && <Text>{`${preview.rows.length - 12} more in full output`}</Text>}
+        </div>
+      )
+    }
     case 'command': {
       const output = preview.text.slice(-8192).trimEnd().split('\n').slice(-32).join('\n')
       return (

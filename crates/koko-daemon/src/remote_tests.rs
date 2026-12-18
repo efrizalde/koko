@@ -2499,7 +2499,7 @@ async fn the_coordinator_and_project_brief_work_over_rpc() {
     assert!(!client.call::<ProjectsUpdate>(update(Some(false))).await.unwrap().brief_in_all_threads);
 
     // Archiving the Coordinator frees the slot; the old collaboration methods are gone.
-    client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: opened.thread.id }).await.unwrap();
+    client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: opened.thread.id, seen_last_seq: None }).await.unwrap();
     assert!(client.call::<CoordinatorGet>(CoordinatorGetParams { project_id }).await.unwrap().is_none());
     let gone =
         client.call_raw("collaboration.coordinator.get", serde_json::json!({"project_id": project_id})).await.unwrap_err().to_string();

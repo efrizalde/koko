@@ -3,6 +3,7 @@
 
 import type { JsonValue, ToolCall } from "./types.ts"
 import { isPreviewOpenTool, previewToolLabel } from "./previewTool.ts"
+import { nativeName } from "./nativeToolResult.ts"
 import { orchestrationLabel, orchestrationTool } from "./orchestrationTools.ts"
 import { agentItemLabel, agentItemTool } from "./agentItemTools.ts"
 import { clipGraphemesWithin } from "./text.ts"
@@ -1524,6 +1525,40 @@ function changedPaths(input: JsonValue): string[] {
   return locationPaths(input).map(compactPath)
 }
 
+const nativeActions: Record<string, [string, string]> = {
+  html_preview: ["Previewing HTML", "Previewed HTML"],
+  html_publish: ["Publishing visual", "Published visual"],
+  workspace_diff: ["Checking workspace changes", "Checked workspace changes"],
+  project_map: ["Reading project map", "Read project map"],
+  list_terminals: ["Listing terminals", "Listed terminals"],
+  read_terminal: ["Reading terminal output", "Read terminal output"],
+  runtime_tasks: ["Checking background tasks", "Checked background tasks"],
+  thread_context: ["Reading thread context", "Read thread context"],
+  thread_read: ["Reading conversation", "Read conversation"],
+  threads_search: ["Searching threads", "Searched threads"],
+  thread_snooze: ["Updating thread reminder", "Updated thread reminder"],
+  ask_user: ["Asking a question", "Asked a question"],
+  pending_questions: ["Checking agent questions", "Checked agent questions"],
+  answer_question: ["Responding to agent", "Responded to agent"],
+  request_login: ["Requesting sign-in", "Requested sign-in"],
+  request_secret: ["Requesting a secret", "Requested a secret"],
+  request_permission: ["Requesting permission", "Requested permission"],
+  request_pick: ["Requesting a selection", "Requested a selection"],
+  schedule_propose: ["Proposing schedule", "Proposed schedule"],
+  coordinator_propose_brief: ["Proposing project brief", "Proposed project brief"],
+  coordinator_propose_settings: ["Proposing project settings", "Proposed project settings"],
+  coordinator_propose_note_changes: ["Proposing note changes", "Proposed note changes"],
+  git: ["Running Git", "Ran Git"],
+  machines: ["Checking machines", "Checked machines"],
+  project_add_to_machine: ["Requesting project setup", "Requested project setup"],
+  computer_note: ["Saving an app note", "Saved an app note"],
+  computer_apps: ["Checking windows", "Checked windows"],
+  computer_observe: ["Reading app window", "Read app window"],
+  computer_screenshot: ["Taking screenshot", "Took screenshot"],
+  computer_help: ["Reading computer use help", "Read computer use help"],
+  computer_act: ["Using computer", "Used computer"],
+}
+
 /** Provider-agnostic, tense-aware activity for a tool call. */
 export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   const name = call.name
@@ -1538,6 +1573,13 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   const orchestration = orchestrationTool(name)
   if (orchestration) return line("delegate", "", complete, false, orchestrationLabel(orchestration, complete, false))
   if (isPreviewOpenTool(name)) return line("other", "", complete, false, previewToolLabel(input, complete, false))
+  const native = nativeName(name)
+  if (native === "read_file") return line("read", inputString(input, ["path"]) ?? "", complete)
+  if (native === "list_files") return line("list", inputString(input, ["path"]) || ".", complete)
+  if (native && Object.hasOwn(nativeActions, native)) {
+    const detail = inputString(input, ["title", "path", "section", "query", "app"]) || ""
+    return line("other", detail, complete, false, nativeActions[native]![complete ? 1 : 0])
+  }
 
   if (!WEB_SEARCH_TOOLS.has(tool) && (matchesTool(COMMAND_TOOLS, tool, leaf) || leaf === "execcommand")) {
     const actions = commandActions(input)
@@ -1710,6 +1752,10 @@ export function toolVisualKind(
     inputString(call.input, ["command", "cmd"])
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
+  const native = nativeName(name)
+  if (native === "html_preview" || native === "html_publish" || native === "preview_open") return "web"
+  if (native === "git") return "github"
+  if (native === "read_file" || native === "list_files") return activity.kind
   const item = agentItemTool(call.name)
   if (item) return item.kind
   const orchestration = orchestrationTool(call.name)

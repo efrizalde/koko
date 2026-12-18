@@ -152,6 +152,7 @@ export function fakeWorld(clock) {
     hosts: new Map(),
     handlers: {},
     probes: [],
+    probeCalls: [],
     clients: [],
     nonceCount: 0,
     host(url, machineId, options = {}) {
@@ -189,9 +190,17 @@ export function fakeWorld(clock) {
     },
     transport: {
       nonce: () => `nonce-${world.nonceCount++}`,
-      async probe(url) {
+      async probe(url, options = {}) {
         world.probes.push(url);
+        world.probeCalls.push({ url, headers: options.headers });
         const parsed = new URL(url);
+        // A relay member authenticates every caller, the identity check included: a probe
+        // through /relay/<id>/ without its token in the relay header is refused, as the daemon does.
+        if (/^\/relay\/[^/]+\/http\//.test(parsed.pathname)) {
+          const relayAuth = Object.entries(options.headers ?? {}).find(([name]) => name.toLowerCase() === "x-koko-relay-auth")?.[1];
+          if (!relayAuth?.startsWith("Bearer ") || relayAuth.length <= "Bearer ".length)
+            throw new Error("the relay needs a device token for this machine in X-Koko-Relay-Auth");
+        }
         // A relay's identity document is served under /relay/<id>/http/.
         const path = parsed.pathname.replace(/\/http\/\.well-known\/koko\/machine$/, "").replace(/\/\.well-known\/koko\/machine$/, "");
         const host = world.hosts.get(`${parsed.protocol}//${parsed.host}${path}`);

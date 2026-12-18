@@ -21,7 +21,7 @@ import {
 import type { UnrecognizedEventEntry } from '../../../../packages/koko-client/src/types.ts'
 import { getClient } from '../state.ts'
 import { contentHash } from '../composer/attached.ts'
-import { clipboardAttachments } from '../composer/clipboard.ts'
+import { clipboardAttachments, EMPTY_IMAGE_NOTICE } from '../composer/clipboard.ts'
 import { isStrayPaste } from '../composer/strayTyping.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
@@ -143,7 +143,8 @@ function ReportSheet({ draft, close }: { draft: ProblemReport; close: () => void
         if (!isStrayPaste(event) || !renderer) return false
         try {
           const payload = clipboardAttachments(renderer)
-          if (payload.paths.length) void stagePathsRef.current(payload.paths)
+          if (payload.emptyImage) toast.error(EMPTY_IMAGE_NOTICE)
+          else if (payload.paths.length) void stagePathsRef.current(payload.paths)
           else if (payload.image) stageRef.current(payload.image.name ?? 'Pasted image', payload.image.data)
         } catch {
           // No readable clipboard image: the paste belongs to the field.
