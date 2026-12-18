@@ -10,6 +10,8 @@ import { CHIP_ICON_SIZE, CHIP_PAD, editTokenText, snapToChips, tokenDisplayOffse
 import { writeClipboardText, writeClipboardTextSync } from '../platform/os.ts'
 import { pasteInk } from './token-icons.ts'
 import { chordKeys } from '../native/local-build.ts'
+import { sensitiveRanges } from '../privacy/mask.ts'
+import { useMaskSensitive } from '../privacy/setting.ts'
 
 export interface TokenTextareaHandle {
   selection(): InputSelection
@@ -160,17 +162,24 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   }
   const ownKeys = props.interceptKeys?.join('\u0000') ?? ''
   const interceptKeys = useMemo(() => [...new Set([...(props.interceptKeys ?? []), ...EDITOR_KEYS])], [ownKeys])
+  const masking = useMaskSensitive()
   const decorations = useMemo(() => {
     const washMarks = washDecoration(projection, wash, accent)
-    if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
+    // Masking paints detected secrets in the draft as a redacted bar: the value, caret offsets,
+    // selection, and copied text are exactly what was typed.
+    const maskMarks = masking ? sensitiveRanges(projection.text).map(range => ({
+      start: range.start, end: range.end,
+      style: { color: 'rgba(0, 0, 0, 0)', backgroundColor: alpha(t.text, 0.55), borderRadius: 4, backgroundOutsetX: 1 },
+    })) : []
+    if (projection.spans.length === 0 && washMarks.length === 0 && maskMarks.length === 0) return EMPTY_DECORATIONS
     return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
       const style = /^@(?:image|file|audio|pasted)\d+$/.test(span.token)
         ? { color: pasteColor, fontWeight: 500, backgroundColor: alpha(pasteColor, 0.14), borderRadius: 4, backgroundOutsetX: 1 }
         : { color: accent, fontWeight: 500 }
       return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
-    }), ...washMarks]
-  }, [projection, references, wash, accent, pasteColor])
+    }), ...washMarks, ...maskMarks]
+  }, [projection, references, wash, accent, pasteColor, masking, t.text])
   return <DecoratedTextarea {...props} value={projection.text}
     ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
     decorations={decorations}

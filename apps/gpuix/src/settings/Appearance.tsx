@@ -34,6 +34,7 @@ import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from 
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
+import { setMaskSensitive, useMaskSensitive } from '../privacy/setting.ts'
 import { setOpenAtLastMessage, useOpenAtLastMessage } from '../transcript/openAtLast.ts'
 import { setProactivePanels, useProactivePanels } from '../dock/proactive.ts'
 import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
@@ -263,6 +264,16 @@ function TranscriptDensitySetting() {
   </Section>
 }
 
+/** Masking for sharing or recording (`privacy/setting.ts`): display-only, with its limits stated here. */
+function PrivacySection() {
+  const masking = useMaskSensitive()
+  return <Section id="privacy" title="Privacy">
+    <Row searchId="mask-sensitive" title="Mask sensitive details" testId="settings-mask-sensitive-row" customized={customizedProp(masking, false, setMaskSensitive)} description="Hide detected keys, tokens, emails, and pairing codes in drafts, replies, and settings while you share or record your screen, and hide pairing details and paired-device names. Stored, sent, and copied text is unchanged. Detection can miss secrets, and images, terminals, embedded browsers, and mobile are not covered.">
+      <Switch aria-label="Mask sensitive details" testId="settings-mask-sensitive" checked={masking} onCheckedChange={setMaskSensitive} />
+    </Row>
+  </Section>
+}
+
 /** Math typesetting (#75): display formulas in replies and Markdown previews render as math; off keeps the plain text. */
 function MathSection() {
   const mathOn = useMathEnabled()
@@ -384,6 +395,7 @@ export function Appearance() {
     <PanelMotionSetting />
     <ComposerStyle onSelect={value => run(() => setComposerShape(value))} />
     <TranscriptDensitySetting />
+    <PrivacySection />
     <MathSection />
     <EditorSection />
     <DiffSection />

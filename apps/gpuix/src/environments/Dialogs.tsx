@@ -49,6 +49,7 @@ import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Spinner } from '../shell/Connection.tsx'
+import { useMaskSensitive } from '../privacy/setting.ts'
 
 type Screen = { kind: 'add' | 'pair'; target?: string; name?: string }
 let screen: Screen | null = null
@@ -425,6 +426,9 @@ function DeviceAccess({ close }: { close: () => void }) {
   const needsApproval = elevatedRole(role) && !allowElevated
   const loopback = !!address && isLoopbackAddress(address)
   const expiresAt = invitation ? new Date(invitation.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+  // Masking for sharing/recording: pairing details and device names stay hidden, and the
+  // actions that need a visible identity are disabled while they are.
+  const masking = useMaskSensitive()
   const deviceCaption = (device: TokenInfo) => [device.role ? ROLES.find(r => r.value === device.role)?.label ?? device.role : null, device.last_used_at ? `used ${relativeTime(device.last_used_at)}${relativeTime(device.last_used_at) === 'now' ? '' : ' ago'}` : 'never used', device.expires_at ? `expires ${new Date(device.expires_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : null].filter(Boolean).join(' · ')
   return <>
     <DialogHeader title="Pair a device" description={`Give a phone or another computer access to ${activeEnvironment().name}${machineHub().machineCount > 1 ? ' and, through it, your other machines' : ''}.`} onClose={close} />
@@ -474,6 +478,7 @@ function DeviceAccess({ close }: { close: () => void }) {
           <Button size="sm" variant="ghost" testId="pairing-new" onClick={() => { setInvitation(null); setError(null) }}>Change access</Button>
         </GroupTitle>
         <Group testId="pairing-invitation">
+          {masking ? <Caption>Pairing details are hidden while sensitive details are masked. Turn masking off in Settings to show the code.</Caption> : <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             {qr && <div ref={thumb} testId="pairing-qr-open" role="button" aria-label="Enlarge pairing QR code" tabIndex={0} onClick={() => openZoom(false)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') openZoom(true) }}
               onMouseEnter={() => setThumbHot(true)} onMouseLeave={() => setThumbHot(false)} onFocus={() => setThumbHot(true)} onBlur={() => setThumbHot(false)}
@@ -501,6 +506,7 @@ function DeviceAccess({ close }: { close: () => void }) {
             {!address && <Caption color={t.warning}>Enter an address the other device can reach, such as your Tailscale HTTPS address.</Caption>}
             {loopback && <Caption color={t.warning}>{`This address only works on this machine.${exposure?.tailscale_ip && !exposure.tailscale ? ' Turn on Reachable over Tailscale to get one other devices can use.' : ' Enter one the other device can reach.'}`}</Caption>}
           </div>
+          </>}
         </Group>
       </div> : <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Access" />
@@ -531,20 +537,20 @@ function DeviceAccess({ close }: { close: () => void }) {
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Paired devices" detail={active.length ? String(active.length) : undefined}>
-          {access.writes && active.length > 1 && <Button variant="ghost" size="sm" danger testId="revoke-all" onClick={() => void run('revoke the paired devices', async () => { await client.call('access.tokens.revoke_all', { except_self: true }); setDevices(list => list.map(d => d.label === 'bootstrap' ? d : { ...d, revoked: true })) })}>Revoke all</Button>}
+          {access.writes && active.length > 1 && <Button variant="ghost" size="sm" danger testId="revoke-all" disabled={masking} onClick={() => void run('revoke the paired devices', async () => { await client.call('access.tokens.revoke_all', { except_self: true }); setDevices(list => list.map(d => d.label === 'bootstrap' ? d : { ...d, revoked: true })) })}>Revoke all</Button>}
         </GroupTitle>
         {active.length
-          ? <Group testId="paired-devices">{active.map(device => <GroupRow key={device.id} icon={PHONE} title={device.label} caption={deviceCaption(device)}>
-              {access.writes && <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} onClick={() => void run('revoke the device', async () => { await client.call('access.tokens.revoke', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: true } : d)) })}>Revoke</Button>}
+          ? <Group testId="paired-devices">{active.map(device => <GroupRow key={device.id} icon={PHONE} title={masking ? 'Hidden device' : device.label} caption={deviceCaption(device)}>
+              {access.writes && <Button variant="ghost" size="sm" danger testId={`revoke-${device.id}`} disabled={masking} onClick={() => void run('revoke the device', async () => { await client.call('access.tokens.revoke', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: true } : d)) })}>Revoke</Button>}
             </GroupRow>)}</Group>
           : <div style={{ display: 'flex', paddingLeft: 2 }}><Caption>No devices yet. Create an invitation, then open it on the device you want to connect.</Caption></div>}
         {!access.writes && <Caption color={t.textTertiary}>This connection can see paired devices but cannot change access. Manage paired devices on that computer.</Caption>}
         {revoked.length > 0 && <>
           <Disclosure testId="paired-devices-revoked" label={`${revoked.length} revoked`} open={showRevoked} toggle={() => setShowRevoked(!showRevoked)} />
-          {showRevoked && <Group testId="paired-devices-revoked-list">{revoked.map(device => <GroupRow key={device.id} icon={PHONE} title={device.label} caption={device.role ? ROLES.find(r => r.value === device.role)?.label ?? device.role : undefined}>
+          {showRevoked && <Group testId="paired-devices-revoked-list">{revoked.map(device => <GroupRow key={device.id} icon={PHONE} title={masking ? 'Hidden device' : device.label} caption={device.role ? ROLES.find(r => r.value === device.role)?.label ?? device.role : undefined}>
             {access.writes && <>
-              <Button variant="ghost" size="sm" testId={`restore-${device.id}`} onClick={() => void run('restore the device', async () => { await client.call('access.tokens.restore', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: false } : d)) })}>Restore</Button>
-              <Button variant="ghost" size="sm" danger testId={`delete-${device.id}`} onClick={() => void run('delete the device', async () => { await client.call('access.tokens.delete', { token_id: device.id }); setDevices(list => list.filter(d => d.id !== device.id)) })}>Delete</Button>
+              <Button variant="ghost" size="sm" testId={`restore-${device.id}`} disabled={masking} onClick={() => void run('restore the device', async () => { await client.call('access.tokens.restore', { token_id: device.id }); setDevices(list => list.map(d => d.id === device.id ? { ...d, revoked: false } : d)) })}>Restore</Button>
+              <Button variant="ghost" size="sm" danger testId={`delete-${device.id}`} disabled={masking} onClick={() => void run('delete the device', async () => { await client.call('access.tokens.delete', { token_id: device.id }); setDevices(list => list.filter(d => d.id !== device.id)) })}>Delete</Button>
             </>}
           </GroupRow>)}</Group>}
         </>}
@@ -552,7 +558,7 @@ function DeviceAccess({ close }: { close: () => void }) {
     </DialogBody>
     {/* The card's box, for the lightbox's geometry: absolute children of the dialog card cover it. */}
     <div ref={cardProbe} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, pointerEvents: 'none' }} />
-    {zoom && qr && invitation && <QrLightbox qr={qr} code={invitation.code} expired={expired} from={zoom.from} card={zoom.card} source={() => boundsOf(thumb.current)} onClose={() => setZoom(null)} />}
+    {zoom && qr && invitation && !masking && <QrLightbox qr={qr} code={invitation.code} expired={expired} from={zoom.from} card={zoom.card} source={() => boundsOf(thumb.current)} onClose={() => setZoom(null)} />}
   </>
 }
 
