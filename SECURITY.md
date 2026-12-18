@@ -32,4 +32,4 @@ A fresh phone pairing normally gets the `agent` role. It can supervise threads a
 
 Koko’s project scopes protect RPC access. Processes still run with the host user’s applicable permissions. For host isolation, use a dedicated user, VM, container, or firewall. Treat connected machines and full-access provider processes as trusted for the data they can see, and revoke access when a device changes hands.
 
-Read [permission boundaries](GUIDE.md#security-boundaries-and-untrusted-inputs), [network destinations](NETWORK.md), and [release verification](RELEASING.md#update-behavior-and-installers) for the separate controls.
+Read [permission boundaries](GUIDE.md#security-boundaries-and-untrusted-inputs), [network destinations](NETWORK.md), [credential lending](CREDENTIAL-LENDING.md), and [release verification](RELEASING.md#update-behavior-and-installers) for the separate controls.
