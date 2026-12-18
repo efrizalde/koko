@@ -39,16 +39,19 @@ export function thumbnailSource(part: ContentPart, owner?: RequestOwner) {
 function TextAttachmentLine({
   part,
   owner,
+  onOpenAttachment,
 }: {
   part: Extract<ContentPart, { type: "attachment" }>;
   owner?: RequestOwner;
+  /** The message pages its attachments together; opening starts at this one. */
+  onOpenAttachment?: () => void;
 }) {
   const [previewing, setPreviewing] = useState(false);
   return (
     <>
       <Tap
         label={`Preview ${part.name}`}
-        onPress={() => setPreviewing(true)}
+        onPress={() => (onOpenAttachment ? onOpenAttachment() : setPreviewing(true))}
         style={[styles.line, { paddingHorizontal: 2 }]}
       >
         <Icon name="doc.plaintext" size={15} />
@@ -76,9 +79,11 @@ export function MessagePart({
   selectable = true,
   fillImage = false,
   owner,
+  onOpenAttachment,
 }: {
   part: ContentPart;
   owner?: RequestOwner;
+  onOpenAttachment?: () => void;
   localUri?: string;
   selectable?: boolean;
   fillImage?: boolean;
@@ -107,7 +112,7 @@ export function MessagePart({
   if (part.type === "text") return <T selectable={selectable}>{part.text}</T>;
   if (part.type === "image" || part.type === "media") return null;
   if (part.type === "attachment" && isTextAttachment(part.name, part.media_type))
-    return <TextAttachmentLine part={part} owner={owner} />;
+    return <TextAttachmentLine part={part} owner={owner} onOpenAttachment={onOpenAttachment} />;
   if (part.type === "thread_message") return <ThreadMessageCard part={part} />;
   if (part.type === "agent_results") return <AgentResultsList items={part.items} />;
   if (part.type === "system_row") return <SystemRowLine text={part.text} />;
