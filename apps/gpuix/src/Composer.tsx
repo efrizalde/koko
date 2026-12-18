@@ -5,7 +5,7 @@ import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
 import { ComposerShortcuts } from './composer/Shortcuts.tsx'
-import { ComposerJoint } from './composer/ComposerJoint.tsx'
+import { ComposerJoint, EditorTop, EditorBottom } from './composer/ComposerJoint.tsx'
 import { COMPOSER_RADIUS, composerFade, useComposerSurface } from './composer/surface.ts'
 import { FooterRow } from './composer/footerWidth.tsx'
 import { TokenTextarea, type TokenTextareaHandle } from './composer/TokenTextarea.tsx'
@@ -2454,9 +2454,10 @@ export function ComposerView(input: ComposerViewProps) {
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
           borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
-          ...(!legacy && { borderWidth: 1, borderColor: t.border }),
+          ...(!legacy && !surface.attached && { borderWidth: 1, borderColor: t.border }),
           backgroundColor: legacy ? undefined : surface.fill,
         }}>
+          {surface.attached && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}
           {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
@@ -2919,26 +2920,28 @@ const ComposerFooter = memo(function ComposerFooter({
   // On renderers without edge fades, protect only the controls themselves.
   const backing = !legacyControls && currentThreadId && !composerFade ? t.surface : undefined
   return (
-    <FooterRow style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: attached ? 14 : 4, minHeight: 36, minWidth: 0, ...(legacyControls && { paddingLeft: 6, paddingRight: 6, paddingBottom: 10 }) }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 1, minWidth: 0, paddingLeft: 6, paddingRight: 4, borderRadius: COMPOSER_RADIUS, backgroundColor: backing }}>
-        {legacyControls?.add}
-        {legacyControls && stash}
-        {legacyControls && permission}
-        {interactionMode !== undefined && (
-          <InteractionPicker locked={lockMode} mode={interactionMode} onChange={(m) => actionsRef.current.changeInteractionMode(m)} />
-        )}
-        <FooterActivity />
-        {!legacyControls && stash}
-        {attachmentToggle}
-        <ComposerShortcuts launch={launch} running={running} canSteer={!!canSteer} steer={deliveryMode === 'steer'} />
-        {machinePicker}
+    <FooterRow style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: attached ? COMPOSER_RADIUS : 4, minHeight: 36, minWidth: 0, ...(legacyControls && { paddingLeft: 6, paddingRight: 6, paddingBottom: 10 }) }}>
+      <div style={{ position: 'relative', display: 'flex', alignSelf: 'stretch', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+        {attached && <EditorBottom size={COMPOSER_RADIUS} border={t.border} />}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 1, minWidth: 0, paddingLeft: 6, paddingRight: 4, borderRadius: COMPOSER_RADIUS, backgroundColor: backing }}>
+          {legacyControls?.add}
+          {legacyControls && stash}
+          {legacyControls && permission}
+          {interactionMode !== undefined && (
+            <InteractionPicker locked={lockMode} mode={interactionMode} onChange={(m) => actionsRef.current.changeInteractionMode(m)} />
+          )}
+          <FooterActivity />
+          {!legacyControls && stash}
+          {attachmentToggle}
+          <ComposerShortcuts launch={launch} running={running} canSteer={!!canSteer} steer={deliveryMode === 'steer'} />
+          {machinePicker}
+        </div>
       </div>
       <div testId="composer-model-tab" style={{
         display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'flex-end',
         gap: 2, paddingLeft: attached ? 10 : 4, paddingRight: 6, minHeight: 36, minWidth: 0, flexShrink: 1,
         borderTopLeftRadius: attached ? 0 : COMPOSER_RADIUS, borderTopRightRadius: attached ? 0 : COMPOSER_RADIUS,
         borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: COMPOSER_RADIUS,
-        ...(attached && { borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: t.border }),
         backgroundColor: attached ? fill : backing,
       }}>
         {attached && <ComposerJoint size={COMPOSER_RADIUS} fill={fill} border={t.border} />}
