@@ -14,6 +14,7 @@ import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
+import { currentSvgFor } from '../icons/iconSets.ts'
 
 /** Tailwind's `animate-spin`. */
 export const SPIN_PERIOD_MS = 1000
@@ -57,5 +58,5 @@ export function SpinIcon({
     [run, periodMs],
   )
   // The still glyph is the same element without the motion, so a test id and layout survive hiding.
-  return <svg ref={loop.ref} testId={testId} source={source} {...(motion ? ({ motion } as object) : run ? { paintAnimation: { kind: 'rotate', cycleMs: periodMs } } : {})} style={{ width: size, height: size, flexShrink: 0, color, ...style }} />
+  return <svg ref={loop.ref} testId={testId} source={currentSvgFor(source)} {...(motion ? ({ motion } as object) : run ? { paintAnimation: { kind: 'rotate', cycleMs: periodMs } } : {})} style={{ width: size, height: size, flexShrink: 0, color, ...style }} />
 }

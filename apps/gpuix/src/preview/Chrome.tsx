@@ -2,7 +2,6 @@
 import { toastProblem } from '../problems/toast.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuix, motion, type PublicInstance } from '@gpuix/react'
-import { Alert02Icon, Cursor01Icon, FlashIcon, LinkSquare02Icon, ReloadIcon, SmartPhone01Icon, StopIcon, PictureInPictureIcon, ZoomCircleIcon, ZoomInIcon, ZoomOutIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
@@ -36,8 +35,8 @@ import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '
 import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
 import { previewCommand, previewDocumentId } from './Surface.tsx'
 import { A } from '../motion/actionGlyphs.ts'
-const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon), pickIcon = glyph(Cursor01Icon)
-const reloadIcon = glyph(ReloadIcon), stopIcon = glyph(StopIcon), zoomInIcon = glyph(ZoomInIcon), zoomOutIcon = glyph(ZoomOutIcon), zoomResetIcon = glyph(ZoomCircleIcon)
+const deviceIcon = glyph('smart-phone-01'), floatIcon = glyph('picture-in-picture'), externalIcon = glyph('link-square-02'), warningIcon = glyph('alert-02'), fastIcon = glyph('flash'), pickIcon = glyph('cursor-01')
+const reloadIcon = glyph('reload'), stopIcon = glyph('stop'), zoomInIcon = glyph('zoom-in'), zoomOutIcon = glyph('zoom-out'), zoomResetIcon = glyph('zoom-circle')
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId), entry = s.entries[s.index], environment = activeEnvironment()

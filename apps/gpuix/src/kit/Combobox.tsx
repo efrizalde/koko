@@ -22,7 +22,6 @@
 // and closes; multiple: toggles a chip and keeps the list open). Escape closes the list (innermost overlay
 // first, `useEscapeLayer`), Tab closes it, Backspace in an empty chips input removes the last chip. Leaving a
 // single combobox restores the input to its selected value.
-import { Tick02Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { muted } from '../composer/Menu.tsx'
@@ -39,8 +38,8 @@ import { useEscapeLayer } from './AlertDialog.tsx'
 import { IconButton } from './IconButton.tsx'
 import { TokenChip } from './TokenChip.tsx'
 
-const UNFOLD = glyph(UnfoldMoreIcon)
-const CHECK = glyph(Tick02Icon)
+const UNFOLD = glyph('unfold-more')
+const CHECK = glyph('tick-02')
 const ROW = 24
 const MAX_HEIGHT = 368
 

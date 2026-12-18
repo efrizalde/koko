@@ -18,10 +18,9 @@ import { AgentTile } from '../kit/AgentTile.tsx'
 import { useControls } from '../kit/controls.ts'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { Icon } from '../icons.tsx'
-import { AddCircleIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const ADD_AGENT = glyph(AddCircleIcon)
+const ADD_AGENT = glyph('add-circle')
 import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse } from '../motion/kit.tsx'
 import { Button } from '../kit/Button.tsx'

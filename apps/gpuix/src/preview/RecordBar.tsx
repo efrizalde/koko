@@ -7,7 +7,6 @@ import { browserOwner } from './identity.ts'
 import { useEffect, useState } from 'react'
 import { useGpuix } from '@gpuix/react'
 import { fadeTo } from '../shell/motion.ts'
-import { RecordIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
@@ -20,7 +19,7 @@ import { formatBytes, formatDuration } from './recordTimeline.ts'
 import { dismissRecording, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
-const recordIcon = glyph(RecordIcon)
+const recordIcon = glyph('record')
 
 function useElapsed(startedAt: number, active: boolean): number {
   const [now, setNow] = useState(Date.now)

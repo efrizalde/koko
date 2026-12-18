@@ -19,10 +19,9 @@ import { discoveredServers, projectRootsOnMachines, serverTestId, startServerDis
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Menu, MenuItem } from '../nav/overlay.tsx'
-import { CancelCircleIcon, ChevronDownIcon, HistoryIcon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const DISMISS_ICON = glyph(CancelCircleIcon), RECENT_REMOVE_ICON = glyph(HistoryIcon), HIDE_BAR_ICON = glyph(ChevronDownIcon)
+const DISMISS_ICON = glyph('cancel-circle'), RECENT_REMOVE_ICON = glyph('history'), HIDE_BAR_ICON = glyph('chevron-down')
 import { ink, Label, useTheme } from '../ui.tsx'
 import { revealTransform } from '../motion/kit.tsx'
 import { pressRow } from '../shell/motion.ts'
@@ -54,8 +53,7 @@ import { recoverRecordings } from './recorder.ts'
 import { addressPath } from './remote.ts'
 import { shortMachineName } from '../../../../packages/koko-client/src/forkMachine.ts'
 import { PreviewStateView } from './States.tsx'
-import { PictureInPictureIcon } from '@hugeicons/core-free-icons'
-const PIP = glyph(PictureInPictureIcon)
+const PIP = glyph('picture-in-picture')
 
 /** Desktop `DockEmpty` in the preview body: a block parent, so it sits at the top (`py-10`), not centred. */
 function FloatingState({ children }: { children: ReactNode }) {

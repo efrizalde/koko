@@ -7,7 +7,6 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { copyText } from '../transcript/store.ts'
 import { chooseTab, setDock } from '../dock/store.ts'
-import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -27,7 +26,7 @@ export function PreviewStateView({ threadId }: { threadId: string }) {
   </State>
   if (load.phase === 'error') {
     const body = load.error === 'dns' ? "The address couldn't be found." : load.error === 'tls' ? "The certificate isn't trusted." : load.error === 'http_status' ? `The server returned ${load.status ?? 'an error'}.` : load.error === 'not_http' ? "This port doesn't serve web pages." : load.message ?? "The page didn't load. Try again."
-    return <State icon={glyph(Alert02Icon)} title={entry.kind === 'file' ? "Can't open this page" : `Can't open ${host}`} body={body}>{load.error === 'tls' && <Button variant="primary" size="sm" onClick={() => void launchPreview(threadId)}>Open in browser</Button>}<Button size="sm" testId="preview-retry" onClick={() => void retryPreview(threadId)}>Try again</Button></State>
+    return <State icon={glyph('alert-02')} title={entry.kind === 'file' ? "Can't open this page" : `Can't open ${host}`} body={body}>{load.error === 'tls' && <Button variant="primary" size="sm" onClick={() => void launchPreview(threadId)}>Open in browser</Button>}<Button size="sm" testId="preview-retry" onClick={() => void retryPreview(threadId)}>Try again</Button></State>
   }
   if (entry.kind === 'external') return <State title={entry.query ? `Searching for “${entry.query}” opens in your browser` : `${host} opens in your browser`} body="Koko previews local files and dev servers. Other websites open in your default browser."><Button variant="primary" size="sm" testId="preview-open-browser" onClick={() => void launchPreview(threadId)}>{entry.query ? 'Search in browser' : 'Open in browser'}</Button></State>
   if (load.phase === 'not-found') return <State icon={N.folder} title={`${load.name} isn't there anymore`} body="It may have been moved or deleted."><Button variant="primary" size="sm" onClick={() => { chooseTab(threadId, 'explorer'); setDock(threadId, { open: true }) }}>Show folder in Explorer</Button></State>
@@ -63,7 +62,7 @@ function Waiting({ threadId, url, startedAt, error }: { threadId: string; url: s
     return () => { clearTimeout(timeout); clearInterval(retry) }
   }, [threadId, startedAt, visible, stopped])
   const u = new URL(url), port = u.port || (u.protocol === 'https:' ? '443' : '80'), hostname = u.hostname === 'localhost' ? '127.0.0.1' : u.hostname
-  return <State icon={glyph(Alert02Icon)} title={`Can't reach ${u.host}`} body={error === 'timed_out' ? "The server didn't answer within 1.5 seconds." : `Nothing is answering on port ${port}. Start the dev server and the page opens here when it's ready.`}>
+  return <State icon={glyph('alert-02')} title={`Can't reach ${u.host}`} body={error === 'timed_out' ? "The server didn't answer within 1.5 seconds." : `Nothing is answering on port ${port}. Start the dev server and the page opens here when it's ready.`}>
     <Label color={t.textSecondary} size={11}>{stopped ? 'Stopped waiting.' : 'Waiting for the server…'}</Label><Label color={t.textSecondary} size={11}>{`${error === 'timed_out' ? 'ETIMEDOUT' : 'ECONNREFUSED'} ${hostname}:${port}`}</Label><Button size="sm" testId="preview-retry" onClick={() => { setStopped(false); void openPreview(threadId, url, false, false, true) }}>{stopped ? 'Try again' : 'Try now'}</Button>
   </State>
 }

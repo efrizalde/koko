@@ -18,9 +18,6 @@ importers:
       '@gpuix/react':
         specifier: 0.11.0
         version: 0.11.0(patch_hash=082db6102100af424624056555eb327d13d983f9759e14e116e3c900f5bc5fc8)(react@19.2.8)
-      '@hugeicons/core-free-icons':
-        specifier: 4.3.3
-        version: 4.3.3
       html-url-attributes:
         specifier: 3.0.1
         version: 3.0.1
@@ -123,8 +120,6 @@ packages:
     peerDependencies:
       react: ^19.2.0
 
-  '@hugeicons/core-free-icons@4.3.3':
-    resolution: {integrity: sha512-rpCPwJXhIjEKhMYb2AbNU6nS1HD2vXjeT65LL8SOaEHoN0cI57UTgnroU8q/TlocQQfnxeGz9C3KiyIausfzxg==}
 
   '@iconify/types@2.0.0':
     resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
@@ -1124,7 +1119,6 @@ snapshots:
       react: 19.2.8
       react-reconciler: 0.33.0(react@19.2.8)
 
-  '@hugeicons/core-free-icons@4.3.3': {}
 
   '@iconify/types@2.0.0': {}
 

@@ -5,7 +5,6 @@
 import { readFile } from 'node:fs/promises'
 import { useState } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
-import { Download04Icon } from '@hugeicons/core-free-icons'
 import { imageSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -15,7 +14,7 @@ import { SwapOnChange } from '../transcript/motion.tsx'
 import { useTheme } from '../ui.tsx'
 import { copyImage, saveImageFile, sniffImage } from './files.ts'
 
-const DOWNLOAD = glyph(Download04Icon)
+const DOWNLOAD = glyph('download-04')
 
 /** The image's bytes, from a data URL, a local path or the network. */
 export async function imageBytes(source: string): Promise<Uint8Array> {

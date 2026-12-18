@@ -1,5 +1,4 @@
 import { useGpuix, type ImgInstance } from '@gpuix/react'
-import { SmartPhone01Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useRef, useState } from 'react'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,7 +21,7 @@ import { deviceHub, devices, screenshot, startDevice, streamDevice, type Device,
 import { getDock, subscribeDock } from '../dock/store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
-export const deviceIcon = glyph(SmartPhone01Icon)
+export const deviceIcon = glyph('smart-phone-01')
 const row = { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 } as const
 const column = { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 } as const
 interface Connection { hub: Hub; device: Device }

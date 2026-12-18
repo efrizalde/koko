@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 // Duplicate-glyph audit: no single icon looks the same for two distinct
 // actions. Every icon-bearing control is inventoried with its action (the
-// pinned motion name, else its label) and resolved to the Hugeicons shape
+// pinned motion name, else its label) and resolved to the meaning
 // it renders; a shape may repeat only for the same action, a state variant
 // of it (filled pin), an identity (provider, file type, space mark, tab
 // kind) or a status mark, each listed below with its reason. A new shared
@@ -26,8 +26,8 @@ function sourceFiles(): string[] {
   return files
 }
 
-// Registry entries: `key: glyph(HugeIcon)` inside an exported object, plus
-// standalone `const NAME = glyph(HugeIcon)` marks.
+// Registry entries: `key: glyph('meaning-id')` inside an exported object,
+// plus standalone `const NAME = glyph('meaning-id')` marks.
 function registries(files: string[]) {
   const reg = new Map<string, string>()
   const standalone = new Map<string, Set<string>>()
@@ -42,11 +42,11 @@ function registries(files: string[]) {
         i++
       }
       const block = text.slice(m.index + m[0].length, i)
-      for (const km of block.matchAll(/(?:^|\n)\s*(?:'([^']+)'|(\w+)):\s*(?:glyph|filled)\((\w+Icon)/g)) {
+      for (const km of block.matchAll(/(?:^|\n)\s*(?:'([^']+)'|(\w+)):\s*(?:glyph|identityGlyph)\('([^']+)'/g)) {
         reg.set(`${m[1]}.${km[1] ?? km[2]}`, km[3]!)
       }
     }
-    for (const m of text.matchAll(/^(?:export )?const (\w+) = (?:glyph|filled)\((\w+Icon)/gm)) {
+    for (const m of text.matchAll(/^(?:export )?const (\w+) = (?:glyph|identityGlyph)\('([^']+)'/gm)) {
       if (!standalone.has(m[1]!)) standalone.set(m[1]!, new Set())
       standalone.get(m[1]!)!.add(m[2]!)
     }
@@ -60,7 +60,7 @@ function resolve(expr: string, reg: Map<string, string>, standalone: Map<string,
   const named = e.match(/^'(\w+)'$/)
   if (named && reg.has(`ICONS.${named[1]}`)) return reg.get(`ICONS.${named[1]}`)
   if (/^\w+$/.test(e) && standalone.get(e)?.size === 1) return [...standalone.get(e)!][0]
-  return e.match(/^(?:glyph|filled)\((\w+Icon)\)$/)?.[1]
+  return e.match(/^(?:glyph|identityGlyph)\('([^']+)'\)$/)?.[1]
 }
 
 interface Usage { shape: string; action: string; file: string }
@@ -117,51 +117,51 @@ function usages(files: string[]): Usage[] {
 // the action names allowed to share it.
 const ALLOWED: Record<string, string[]> = {
   // Review is one action whether it opens the dock panel or the popover.
-  MessageSquareQuoteIcon: ['panelReview', 'reviewPull', 'Review'],
+  'message-square-quote': ['panelReview', 'reviewPull', 'Review'],
   // Destinations keep their identity in the rail, dock panel and tab strip.
-  Note01Icon: ['notes', 'Notes', 'Open Notes'],
-  CheckListIcon: ['tasks', 'Tasks', 'Numbered list', 'Open Tasks'],
-  GitPullRequestIcon: ['pulls', 'Open pull request…', 'Show PRs and issues'],
-  CommandLineIcon: ['panelTerminal', 'New terminal', 'New terminal on…', 'Open terminal here', 'Shell', 'Open an agent CLI'],
-  AppWindowMacIcon: ['panelBrowser', 'Browser'],
-  BubbleChatIcon: ['panelSideChat'],
+  'note-01': ['notes', 'Notes', 'Open Notes'],
+  'check-list': ['tasks', 'Tasks', 'Numbered list', 'Open Tasks'],
+  'git-pull-request': ['pulls', 'Open pull request…', 'Show PRs and issues'],
+  'command-line': ['panelTerminal', 'New terminal', 'New terminal on…', 'Open terminal here', 'Shell', 'Open an agent CLI'],
+  'app-window-mac': ['panelBrowser', 'Browser'],
+  'bubble-chat': ['panelSideChat'],
   // Same action, label in one surface and motion name in another.
-  Cancel01Icon: ['closeFind', 'Close find', 'Close', 'Stays open until you stop it'],
-  LinkSquare02Icon: ['openBrowser', 'Open in browser'],
-  GitBranchPlusIcon: ['forkThread', 'Fork thread…'],
-  ArrowDataTransferHorizontalIcon: ['handoff', 'Continue on another machine…'],
-  Folder01Icon: ['addRepository', 'Workspace folder'],
-  GitCompareIcon: ['openDiff', 'Changes', 'All changes'],
-  Archive02Icon: ['archive', 'Open'],
-  GitBranchIcon: ['branchInfo', 'Open'],
+  'cancel-01': ['closeFind', 'Close find', 'Close', 'Stays open until you stop it'],
+  'link-square-02': ['openBrowser', 'Open in browser'],
+  'git-branch-plus': ['forkThread', 'Fork thread…'],
+  'arrow-data-transfer-horizontal': ['handoff', 'Continue on another machine…'],
+  'folder-01': ['addRepository', 'Workspace folder'],
+  'git-compare': ['openDiff', 'Changes', 'All changes'],
+  'archive-02': ['archive', 'Open'],
+  'git-branch': ['branchInfo', 'Open'],
   // Status and identity marks, not actions: alert toast, member alert.
-  Alert02Icon: ['memberAlert', 'Keep here anyway'],
+  'alert-02': ['memberAlert', 'Keep here anyway'],
   // File identity in the tab strip and the attach menu.
-  File01Icon: ['envFile', 'File…'],
+  'file-01': ['envFile', 'File…'],
   // Clock identity: resume, schedule time field.
-  Clock01Icon: ['resume', 'Time', 'Resume session'],
+  'clock-01': ['resume', 'Time', 'Resume session'],
   // Settings destination identity.
-  Settings01Icon: ['settings', 'Settings'],
-  Analytics01Icon: ['usage'],
+  'settings-01': ['settings', 'Settings'],
+  'analytics-01': ['usage'],
   // Palette rows reuse the destination/action glyph they invoke.
-  PencilEdit02Icon: ['newThread', 'New thread'],
-  SquareSplitHorizontalIcon: ['splitRight', 'Split right'],
-  ArrowLeft01Icon: ['back', 'Go back', 'previewBack'],
-  ArrowRight01Icon: ['forward', 'Go forward', 'previewForward'],
-  Sun03Icon: ['Toggle theme'],
-  Moon02Icon: ['Toggle theme', 'snooze'],
-  CancelCircleIcon: ['Close terminal', 'Close active terminal tab'],
-  HistoryIcon: ['recap', 'Recap'],
-  CalendarSetting01Icon: ['Manage schedule', 'Manage schedules'],
-  SidebarRightIcon: ['toggleDock', 'Toggle right sidebar', 'returnTab'],
-  PlusSignIcon: ['add'],
-  SmartPhone01Icon: ['panelDevices'],
-  NoteAddIcon: ['newNote', 'New note'],
-  CalendarAdd01Icon: ['newTask', 'New task'],
-  GitBranchMinusIcon: ['removeWorktree', 'Remove worktree…'],
-  CancelSquareIcon: ['closePane', 'Close pane'],
-  Mail01Icon: ['markUnread', 'Mark thread unread'],
-  TimeScheduleIcon: ['schedules'],
+  'pencil-edit-02': ['newThread', 'New thread'],
+  'square-split-horizontal': ['splitRight', 'Split right'],
+  'arrow-left-01': ['back', 'Go back', 'previewBack'],
+  'arrow-right-01': ['forward', 'Go forward', 'previewForward'],
+  'sun-03': ['Toggle theme'],
+  'moon-02': ['Toggle theme', 'snooze'],
+  'cancel-circle': ['Close terminal', 'Close active terminal tab'],
+  'history': ['recap', 'Recap'],
+  'calendar-setting-01': ['Manage schedule', 'Manage schedules'],
+  'sidebar-right': ['toggleDock', 'Toggle right sidebar', 'returnTab'],
+  'plus-sign': ['add'],
+  'smart-phone-01': ['panelDevices'],
+  'note-add': ['newNote', 'New note'],
+  'calendar-add-01': ['newTask', 'New task'],
+  'git-branch-minus': ['removeWorktree', 'Remove worktree…'],
+  'cancel-square': ['closePane', 'Close pane'],
+  'mail-01': ['markUnread', 'Mark thread unread'],
+  'time-schedule': ['schedules'],
 }
 
 // Canonical verb shapes: one contour per verb family (more, close, trash,
@@ -169,15 +169,15 @@ const ALLOWED: Record<string, string[]> = {
 // Inventing a near-identical variant per motion was the 0.3.0 failure:
 // name-distinct, shape-identical at 14px. Same verb, same shape, everywhere.
 const CANONICAL = new Set([
-  'MoreHorizontalIcon', 'Cancel01Icon', 'TrashIcon', 'RefreshIcon', 'Edit03Icon',
-  'Folder01Icon', 'Copy01Icon', 'ArrowLeft02Icon', 'ArrowUp02Icon', 'ArrowDown02Icon',
-  'ArrowUpRight01Icon', 'LinkSquare02Icon', 'Search01Icon', 'PinIcon', 'Tag01Icon',
-  'Tick02Icon', 'EyeOffIcon', 'CheckCheckIcon', 'Notification03Icon', 'CalendarRangeIcon',
-  'ListTreeIcon', 'FilterIcon', 'ShieldCheckIcon', 'ChevronUpIcon', 'ChevronDownIcon',
-  'FeatherIcon', 'CheckListIcon', 'GitCompareIcon', 'GitPullRequestIcon', 'Tree01Icon',
-  'RewindIcon', 'CommandLineIcon', 'Settings01Icon', 'Moon02Icon', 'PlusSignIcon',
-  'MinusSignIcon', 'ViewIcon', 'Unlink01Icon', 'Link01Icon', 'Bookmark01Icon',
-  'Activity01Icon', 'MessageSquareCheckIcon', 'GitCommitIcon', 'MessageAdd01Icon', 'ArrowRight02Icon',
+  'more-horizontal', 'cancel-01', 'trash', 'refresh', 'edit-03',
+  'folder-01', 'copy-01', 'arrow-left-02', 'arrow-up-02', 'arrow-down-02',
+  'arrow-up-right-01', 'link-square-02', 'search-01', 'pin', 'pin-filled', 'tag-01',
+  'tick-02', 'eye-off', 'check-check', 'notification-03', 'calendar-range',
+  'list-tree', 'filter', 'shield-check', 'chevron-up', 'chevron-down',
+  'feather', 'check-list', 'git-compare', 'git-pull-request', 'tree-01',
+  'rewind', 'command-line', 'settings-01', 'moon-02', 'plus-sign',
+  'minus-sign', 'view', 'unlink-01', 'link-01', 'bookmark-01',
+  'activity-01', 'message-square-check', 'git-commit', 'message-add-01', 'arrow-right-02',
 ])
 
 test('no glyph shape is shared by two distinct desktop actions', () => {
@@ -204,7 +204,7 @@ test('no glyph shape is shared by two distinct desktop actions', () => {
 
 test('action glyph duplicates are canonical verb shapes only', () => {
   const text = readFileSync(join(SRC, 'motion', 'actionGlyphs.ts'), 'utf8')
-  const entries = [...text.matchAll(/^  (\w+): (?:glyph|filled)\((\w+Icon)\)/gm)]
+  const entries = [...text.matchAll(/^  (\w+): (?:glyph|identityGlyph)\('([^']+)'\)/gm)]
     .filter(([, key]) => !key!.endsWith('Filled'))
   expect(entries.length).toBeGreaterThan(100)
   const counts = new Map<string, number>()
@@ -216,7 +216,7 @@ test('action glyph duplicates are canonical verb shapes only', () => {
 test('thread status states own distinct silhouettes, never coloured dots', () => {
   const glyphs = readFileSync(join(SRC, 'nav', 'glyphs.ts'), 'utf8')
   const shapes = ['statusPending', 'statusFailed', 'statusMonitoring', 'statusUnread'].map((key) => {
-    const m = glyphs.match(new RegExp(`${key}: glyph\\((\\w+Icon)\\)`))
+    const m = glyphs.match(new RegExp(`${key}: glyph\\('([^']+)'\\)`))
     expect(m).not.toBeNull()
     return m![1]
   })
@@ -227,8 +227,8 @@ test('thread status states own distinct silhouettes, never coloured dots', () =>
   expect(status).not.toContain('AttentionDot')
 })
 
-test('desktop glyphs render as duotone silhouettes, not thin outlines', () => {
-  const icons = readFileSync(join(SRC, 'icons.tsx'), 'utf8')
-  expect(icons).toContain('opacity="0.34"')
-  expect(icons).toContain('stroke * 1.18')
+test('Current glyphs render as duotone silhouettes, not thin outlines', () => {
+  const current = readFileSync(join(SRC, 'icons', 'current.ts'), 'utf8')
+  expect(current).toContain('opacity 0.34')
+  expect(current).toContain('1.18')
 })

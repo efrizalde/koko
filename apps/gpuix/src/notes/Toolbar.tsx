@@ -3,7 +3,6 @@
 // bullets, code block, quote, link and image, then the outline. It is the page's
 // only formatting control; strikethrough and inline code keep their shortcuts and
 // Markdown rules. The link button turns the bar into the link field.
-import { CheckListIcon, Image01Icon, LeftToRightListBulletIcon, Link01Icon, QuoteDownIcon, SourceCodeSquareIcon, TextAlignLeftIcon, TextBoldIcon, TextItalicIcon } from '@hugeicons/core-free-icons'
 import { useState } from 'react'
 import { glyph } from '../icons.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
@@ -19,7 +18,7 @@ import { notesTokens } from './kit.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 
-const icons = { bold: glyph(TextBoldIcon), italic: glyph(TextItalicIcon), checklist: glyph(CheckListIcon), bullet: glyph(LeftToRightListBulletIcon), code: glyph(SourceCodeSquareIcon), quote: glyph(QuoteDownIcon), outline: glyph(TextAlignLeftIcon), link: glyph(Link01Icon), image: glyph(Image01Icon) }
+const icons = { bold: glyph('text-bold'), italic: glyph('text-italic'), checklist: glyph('check-list'), bullet: glyph('left-to-right-list-bullet'), code: glyph('source-code-square'), quote: glyph('quote-down'), outline: glyph('text-align-left'), link: glyph('link-01'), image: glyph('image-01') }
 
 export function Toolbar({ state, command, outlineOn, toggleOutline, image }: {
   state: EditorState | null

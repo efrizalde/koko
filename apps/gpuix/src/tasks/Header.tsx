@@ -1,6 +1,5 @@
 // The Tasks title-bar row (desktop `SurfaceHeader` + `ListControls`): the current
 // view's name, then the List/Board switch and Display.
-import { ArrowDown01Icon, ArrowUp01Icon, KanbanIcon, LeftToRightListBulletIcon } from '@hugeicons/core-free-icons'
 import { useSyncExternalStore } from 'react'
 import { filterLabel } from '@/state/tasksModel'
 import { glyph } from '../icons.tsx'
@@ -25,8 +24,8 @@ import { A } from '../motion/actionGlyphs.ts'
 let detailSequence: string[] = []
 const detailListeners = new Set<() => void>()
 export function setDetailSequence(next: string[]) { detailSequence = next; detailListeners.forEach((l) => l()) }
-const UP = glyph(ArrowUp01Icon)
-const DOWN = glyph(ArrowDown01Icon)
+const UP = glyph('arrow-up-01')
+const DOWN = glyph('arrow-down-01')
 
 function Crumb({ id }: { id: string }) {
   const t = useTheme()
@@ -54,8 +53,8 @@ function Crumb({ id }: { id: string }) {
   )
 }
 
-const LIST = glyph(LeftToRightListBulletIcon)
-const BOARD = glyph(KanbanIcon)
+const LIST = glyph('left-to-right-list-bullet')
+const BOARD = glyph('kanban')
 
 export function TasksBar() {
   const t = useTheme()

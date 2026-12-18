@@ -301,3 +301,33 @@ The distribution also carries supporting Ubuntu 22.04 versions of ICU, libsoup 3
 | bubblewrap | LGPL 2 or later, as a separate sandbox executable |
 
 For WPE WebKit and the GNU-licensed components in this table, Koko offers the complete corresponding source for the exact shipped versions on physical media upon request, for no more than distribution cost, for three years after release. The packages keep the dynamically linked libraries as separate, replaceable files.
+
+## Icon artwork
+
+The desktop and mobile icon sets bundle only the glyphs named in their meaning registries, rendered from these MIT-licensed packages; the packages themselves are not runtime dependencies.
+
+- Anime and Kawaii artwork: `@withicons/static` 0.6.0. Copyright (c) 2026 with icons contributors.
+- Kubai artwork: `kubai-icons-static` 0.28.1. Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
+- Current artwork: duotone silhouettes vendored from the previously bundled MIT-licensed glyph package, version 4.3.3.
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

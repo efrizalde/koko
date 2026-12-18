@@ -4,7 +4,6 @@
 // While the figure is out of view, a stub above the composer says what is waiting. Once answered, the bar becomes a
 // one-line receipt and the picture is redrawn in the page's answered look (`koko-visual-lock`).
 import { useSyncExternalStore, type ReactNode } from 'react'
-import { DashboardSquare01Icon, Hold04Icon, SlidersHorizontalIcon, ArrowTurnBackwardIcon, ArrowUp02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import type { ApprovalRequest, HtmlVisual, JsonValue, UserMessage, VisualAnswerRecord } from '../../../../packages/koko-client/src/types.ts'
 import { ANSWER_COPY, answerAction, answerKind, answerReceipt, answerStubTitle, answerTitle, draftLabel, lateAnswerMessage, visualAnswerInput, type AnswerKind } from '../../../../packages/koko-client/src/visualAnswer.ts'
 import { getState, useApp } from '../state.ts'
@@ -22,8 +21,8 @@ import { HOVER_FADE, EASE } from '../motion/kit.tsx'
 import { webHost } from '../native/webview.ts'
 import { answerBarCopy, answerStubHint } from '../transcript/visualFallback.ts'
 
-const GLYPH: Record<AnswerKind, string> = { choice: glyph(DashboardSquare01Icon), settings: glyph(SlidersHorizontalIcon), answer: glyph(Hold04Icon) }
-const REPLY = glyph(ArrowTurnBackwardIcon), SKIPPED = glyph(Cancel01Icon), UP = glyph(ArrowUp02Icon)
+const GLYPH: Record<AnswerKind, string> = { choice: glyph('dashboard-square-01'), settings: glyph('sliders-horizontal'), answer: glyph('hold-04') }
+const REPLY = glyph('arrow-turn-backward'), SKIPPED = glyph('cancel-01'), UP = glyph('arrow-up-02')
 
 // ---- module state: drafts and which figures are on screen (the composer and the stub read them) ----
 
