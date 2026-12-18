@@ -12,6 +12,8 @@ import { byPinnedThenNewest } from '../machines/merged.ts'
 import { getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
+import { isArchiveNewActivity } from '../../../../packages/koko-client/src/problems.ts'
+import { toast } from '../shell/toasts.tsx'
 import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
@@ -132,9 +134,23 @@ export async function archiveThread(threadId: ThreadId) {
   let archivedChildren = 0
   try {
     // Finished children archived with it (#457): the Undo toast names them.
-    const result = await owner.call('threads.archive', { thread_id: threadId })
+    // The archive names the listed row's `last_seq`, so activity that landed
+    // after a stale sidebar row was drawn refuses it instead of being buried
+    // unseen (#1085). An older daemon ignores the sequence.
+    const result = await owner.call('threads.archive', { thread_id: threadId, ...(listed ? { seen_last_seq: listed.last_seq } : {}) })
     archivedChildren = result.archived_child_thread_ids?.length ?? 0
   } catch (error) {
+    // The row stays, the lists refresh to what actually landed, and one
+    // short notice says why; this is not a failure to report again.
+    if (isArchiveNewActivity(error)) {
+      // Its turn-completed event may never have arrived here either: the
+      // row reads unread until opened, unless it is the open thread.
+      if (listed && !listed.parent_thread_id && getState().selectedId !== threadId && !getNav().automaticUnread[threadId])
+        setNav({ automaticUnread: { ...getNav().automaticUnread, [threadId]: true } })
+      void refreshLists()
+      toast('Not archived: this thread has new activity')
+      return
+    }
     // A failed create may have saved its row before failing. Dismiss only when its owner confirms it is missing.
     if (!(error instanceof RpcCallError) || error.code !== codes.NOT_FOUND ||
       attempt?.state !== 'failed' || attempt.outboxId || newChats.get(threadId) !== attempt) throw error
