@@ -47,7 +47,8 @@ export const ICON_SETS: readonly { id: IconSetId; label: string; subtitle: strin
  * the default, never as a blank set.
  */
 export function parseIconSet(value: unknown): IconSetId {
-  return resolveIconPackPref(value, getInstalledIndex())
+  const id = resolveIconPackPref(value, getInstalledIndex())
+  return iconPack(id)?.predownloaded || downloadedArtwork(id) ? id : DEFAULT_ICON_SET
 }
 
 /** Repaint every icon after the pack registry changes (install, delete). */
@@ -72,10 +73,9 @@ export function iconSet(): IconSetId {
 
 export function setIconSet(next: IconSetId) {
   const resolved = parseIconSet(next)
-  if (resolved === iconSet()) { refreshIconAppearance(); return }
   active = resolved
   save(KEY, resolved)
-  for (const listener of listeners) listener()
+  refreshIconAppearance()
 }
 
 export function useIconSet(): IconSetId {
@@ -122,24 +122,18 @@ export function parseIconToken(source: string): ParsedToken | null {
 }
 
 type Artwork = Partial<Record<MeaningId, string | readonly [string, string]>>
-const cache = new Map<IconSetId, Artwork | null>()
-const BUNDLED = ['anime', 'kawaii', 'kubai', 'line', 'clay'] as const
 
+// Bun must see literal module paths to include the artwork in a compiled
+// desktop executable. require keeps initialization lazy and caches the module.
 function loadArtwork(set: string): Artwork | null {
-  if (!(BUNDLED as readonly string[]).includes(set)) return downloadedArtwork(set)
-  const hit = cache.get(set)
-  if (hit !== undefined) return hit
-  let artwork: Artwork | null = null
-  try {
-    // Required lazily, on first draw of the set, so unchosen sets are
-    // never parsed. The modules ship in the bundle either way, which is
-    // what keeps predownloaded sets available offline.
-    artwork = require(`./artwork/${set}.ts`).artwork as Artwork
-  } catch {
-    artwork = null
+  switch (set) {
+    case 'anime': return require('./artwork/anime.ts').artwork
+    case 'kawaii': return require('./artwork/kawaii.ts').artwork
+    case 'kubai': return require('./artwork/kubai.ts').artwork
+    case 'line': return require('./artwork/line.ts').artwork
+    case 'clay': return require('./artwork/clay.ts').artwork
+    default: return downloadedArtwork(set)
   }
-  cache.set(set, artwork)
-  return artwork
 }
 
 /** Sanitized SVG artwork as an <img> source, encoded once per glyph and
@@ -158,9 +152,6 @@ export function svgDataUri(svg: string, tintable: boolean, color: string): strin
   return uri
 }
 
-/** Test hook: forget loaded artwork so fallback paths can be exercised. */
-export function resetArtworkCache() { cache.clear() }
-
 export type ResolvedGlyph =
   | { kind: 'sprite'; src: string; opacity: number }
   | { kind: 'svg'; source: string }
@@ -177,19 +168,6 @@ export function tintOpacity(color: string): number {
   return 1
 }
 
-/** Near-white tints sit on filled discs (send, primary buttons): colour
- * artwork there fails contrast, so those glyphs stay monochrome. */
-export function isInverseTint(color: string): boolean {
-  const hex = color.match(/^#([0-9a-f]{6})$/i)
-  if (hex) {
-    const n = parseInt(hex[1]!, 16)
-    const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
-    return r > 235 && g > 235 && b > 235
-  }
-  const rgba = color.match(/^rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/)
-  return !!rgba && Number(rgba[1]) > 235 && Number(rgba[2]) > 235 && Number(rgba[3]) > 235
-}
-
 function currentSvg(token: ParsedToken): string {
   if (token.stroke) {
     const variant = currentStrokeVariants[`${token.meaning}@${token.stroke}`]
@@ -201,7 +179,8 @@ function currentSvg(token: ParsedToken): string {
 /**
  * Resolve one glyph token for one set. `variant` picks the Kawaii ink
  * (its outline follows the theme); `color` is the caller's tint, which
- * colour artwork bypasses except for dimming and the inverse-tint rule.
+ * colour artwork bypasses except for dimming. Filled controls opt into
+ * Current explicitly. White is also ordinary text and rail ink in dark themes.
  */
 export function resolveGlyph(
   token: ParsedToken,
@@ -209,7 +188,7 @@ export function resolveGlyph(
   variant: 'dark' | 'light',
   color: string,
 ): ResolvedGlyph {
-  if (set !== 'current' && !token.identity && !isInverseTint(color)) {
+  if (set !== 'current' && !token.identity) {
     const pack = iconPack(set)
     const artwork = loadArtwork(set)?.[token.meaning]
     if (artwork) {

@@ -122,16 +122,18 @@ export async function downloadAndInstallPack(
   pack: IconPack,
   index: InstalledIndex,
   onProgress?: (progress: PackDownloadProgress) => void,
-): Promise<InstalledIndex> {
+) {
   if (!writeAllowed(packDir())) {
     throw new IconPackError('unsupported', 'Icon packs cannot be downloaded in this run.')
   }
   assertPackQuota(index, pack)
   const artwork = await downloadPackArtwork(pack, { fetchText, digest, onProgress })
-  const next = installPackAtomically(adapter(), pack, artwork, index, Date.now())
+  // Other downloads or deletions may have completed while we fetched.
+  const latest = getInstalledIndex()
+  assertPackQuota(latest, pack)
+  const next = installPackAtomically(adapter(), pack, artwork, latest, Date.now())
   registerInstalledIndex(next)
-  registerDownloadedArtwork(pack.id, artwork)
-  return next
+  return { index: next, artwork }
 }
 
 /** Delete a downloaded pack; predownloaded sets cannot be deleted. */

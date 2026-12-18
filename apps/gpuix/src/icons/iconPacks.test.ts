@@ -14,6 +14,7 @@ import {
   iconPack,
   installPackAtomically,
   packMeanings,
+  packPayloadText,
   packUpdateAvailable,
   parseInstalledIndex,
   parsePackPayload,
@@ -123,6 +124,15 @@ test("Hugeicons modules are parsed into sanitized SVG, never evaluated", () => {
   assert.equal(hugeIconSvg('[["script", { d: "x", key: "0" }]]'), null);
   assert.equal(hugeIconSvg('[["path", { d: "M1 1", onload: "x", key: "0" }]]'), null);
   assert.equal(hugeIconSvg(""), null);
+});
+
+test("Hugeicons clip rules and polygon points survive installation and Use", () => {
+  const pack = iconPack("hugeicons")!;
+  const svg = hugeIconSvg('[["path", { d: "M5 6V12", clipRule: "evenodd", stroke: "currentColor" }], ["polygon", { points: "1,2 3,4 5,6" }]]');
+  assert.ok(svg);
+  assert.match(svg, /clip-rule="evenodd"/);
+  const artwork = { "home-01": svg };
+  assert.deepEqual(parsePackPayload(packPayloadText(pack, artwork), pack), artwork);
 });
 
 // A fake pack over the real registry, so download assembly runs the

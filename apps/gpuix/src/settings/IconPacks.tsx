@@ -13,7 +13,7 @@ import {
 } from '../icons/iconSets.ts'
 import {
   DOWNLOADABLE_PACKS, ICON_PACK_QUOTA_BYTES, formatPackSize, installedBytes,
-  packUpdateAvailable, type IconPack, type InstalledIndex, type PackDownloadProgress,
+  registerDownloadedArtwork, packUpdateAvailable, type IconPack, type InstalledIndex, type PackDownloadProgress,
 } from '../icons/iconPacks.ts'
 import {
   deleteInstalledPack, downloadAndInstallPack, fetchPackPreview, loadInstalledIndex,
@@ -94,10 +94,13 @@ export function IconSetPicker() {
     }))
     void downloadAndInstallPack(pack, index, progress =>
       setDownloading(current => ({ ...current, [pack.id]: progress })))
-      .then(next => {
-        setIndex(next)
-        if (selectAfter) setIconSet(pack.id)
-        else refreshIconAppearance()
+      .then(({ index, artwork }) => {
+        setIndex(index)
+        // Updating an inactive pack must not evict the active artwork.
+        if (selectAfter) {
+          registerDownloadedArtwork(pack.id, artwork)
+          setIconSet(pack.id)
+        } else refreshIconAppearance()
         toast.success(`${pack.name} icons installed${selectAfter ? ' and applied' : ''}.`)
       })
       .catch((error: unknown) => {
@@ -128,7 +131,7 @@ export function IconSetPicker() {
 
   const chooseInstalled = (pack: IconPack) => {
     if (!loadInstalledPack(pack, index)) {
-      toast.error(`${pack.name} icons could not be read, so Anime is showing. Download the pack again to repair it.`)
+      toast.error(`${pack.name} icons could not be read. Delete and download the pack again to repair it.`)
       return
     }
     setIconSet(pack.id)
