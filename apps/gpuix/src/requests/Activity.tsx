@@ -3,7 +3,7 @@ import { problemSentence } from '../problems/sentence.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { observeElementBounds } from '../native/layout.ts'
 import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { RuntimeTask, Thread, ThreadMessageRecord } from '../../../../packages/koko-client/src/types.ts'
+import type { PermissionMode, RuntimeTask, Thread, ThreadMessageRecord, ThreadTargetState } from '../../../../packages/koko-client/src/types.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { heldHeadline, messageSenderName, plainLine, purposeLabel } from '../../../../packages/koko-client/src/delegations.ts'
 import { stripSubagents } from '../../../../packages/koko-client/src/subagents.ts'
@@ -15,15 +15,30 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { machineOfThreadId, requireThreadClient, threadClient, useApp, type StateThread } from '../state.ts'
 import { awaySentence } from '../machines/away.ts'
 import { loadTarget, useComposer } from '../composer/store.ts'
+import { G } from '../composer/glyphs.ts'
 import { useAccountsView } from '../accounts/store.ts'
 import { accountAway, daemonSaysUnavailable } from '../accounts/limit.ts'
 import { AccountAwayCard, LimitRecovery } from './AccountCards.tsx'
 import { Para, muted } from '../transcript/kit.tsx'
 import { Button } from '../kit/Button.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { Tip } from '../nav/overlay.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
 import { reportError } from '../transcript/store.ts'
 import { useTheme } from '../ui.tsx'
 import { PanelEnter, PanelPresence } from './Panel.tsx'
+
+/** Pending permission mode that differs from the current thread mode (or targets another agent/account). */
+export function pendingPermissionMode(
+  thread: Pick<Thread, 'provider' | 'permission_mode'> | null | undefined,
+  target: ThreadTargetState | null | undefined,
+): PermissionMode | null {
+  const changed = !!target && !!thread && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
+  const effectiveMode = target?.effective_permission_mode ?? thread?.permission_mode
+  return target?.pending_permission_mode && (changed || !effectiveMode || target.pending_permission_mode !== effectiveMode)
+    ? target.pending_permission_mode
+    : null
+}
 
 function ActivityBody({ children, testId }: { children: ReactNode; testId?: string }) {
   const t = useTheme()
@@ -82,18 +97,54 @@ export function useRequestActivity(threadId: string | null) {
   const awayMachine = machineId ?? accounts.primaryId
   const awayFeatures = accounts.machines.find((m) => m.machineId === awayMachine)?.features
   const away = own ? accountAway(accounts.machines, accounts.groups, awayMachine, target?.target.provider ?? own.provider, daemonSaysUnavailable(target, awayFeatures)) : null
-  return { held, setHeld, helpers, strip, active, target, thread, away, visible: !!(held.length || helpers.length || strip || active.length || target?.pending_permission_mode || target?.quota_limited || away) }
+  const pendingPermission = pendingPermissionMode(thread, target)
+  return { held, setHeld, helpers, strip, active, target, thread, away, machineId, visible: !!(held.length || helpers.length || strip || active.length || pendingPermission || target?.quota_limited || away) }
 }
 
 export function ActivityPanels({ threadId, data }: { threadId: string; data: ReturnType<typeof useRequestActivity> }) {
   const { held, setHeld, target, thread, away } = data
   const t = useTheme()
   const changed = !!target && !!thread && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
-  const [applying, setApplying] = useState(false)
+  const effectiveMode = target?.effective_permission_mode ?? thread?.permission_mode
+  const pendingMode = pendingPermissionMode(thread, target)
+  const shownModeRef = useRef<{ threadId: string; mode: PermissionMode } | null>(null)
+  if (pendingMode) shownModeRef.current = { threadId, mode: pendingMode }
+  const shownMode = pendingMode ?? (shownModeRef.current?.threadId === threadId ? shownModeRef.current.mode : null)
+  const machineId = data.machineId ?? (thread?.id === threadId ? (thread as { machineId?: string }).machineId : undefined) ?? machineOfThreadId(threadId)
+  const [busy, setBusy] = useState<'apply' | 'cancel' | null>(null)
+  const runPermissionAction = (kind: 'apply' | 'cancel', errorTitle: string, run: (client: ReturnType<typeof requireThreadClient>) => Promise<unknown>) => {
+    setBusy(kind)
+    const owner = activeEnvironment()
+    let client: ReturnType<typeof requireThreadClient>
+    try { client = requireThreadClient(threadId, machineId) }
+    catch (e) { setBusy(null); reportError(errorTitle, e); return }
+    void run(client)
+      .then(() => { if (owner === activeEnvironment()) return loadTarget(threadId, machineId) })
+      .catch(e => { if (owner === activeEnvironment()) reportError(errorTitle, e) })
+      .finally(() => setBusy(null))
+  }
+  const applyPending = () => runPermissionAction('apply', 'Unable to apply permissions', client => client.call('threads.permissions.apply', { thread_id: threadId }))
+  const cancelPending = () => {
+    if (!effectiveMode) return
+    runPermissionAction('cancel', 'Unable to cancel permission change', client => client.call('threads.update', { thread_id: threadId, permission_mode: effectiveMode }))
+  }
   return <>
-    <PanelPresence show={!!target?.pending_permission_mode}><PanelEnter><ActivityBody testId="permission-change-panel"><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-      <Para color={t.textSecondary} size={12} style={{ flexGrow: 1 }}>{`${changed ? 'Selected agent uses' : 'Permissions change to'} ${target?.pending_permission_mode === 'full-access' ? 'Full access' : target?.pending_permission_mode} ${changed ? 'with your next message.' : 'after this turn.'}`}</Para>
-      {!changed && <Button variant="primary" size="sm" testId="permission-apply" disabled={applying} onClick={() => { setApplying(true); const owner = activeEnvironment(); const machineId = (thread as { machineId?: string } | null)?.machineId; let client: ReturnType<typeof requireThreadClient>; try { client = requireThreadClient(threadId, machineId) } catch (e) { setApplying(false); reportError('Unable to apply permissions', e); return } void client.call('threads.permissions.apply', { thread_id: threadId }).then(() => { if (owner === activeEnvironment()) return loadTarget(threadId, machineId) }).catch(e => { if (owner === activeEnvironment()) reportError('Unable to apply permissions', e) }).finally(() => setApplying(false)) }}>Stop and apply now</Button>}
+    <PanelPresence show={!!pendingMode}><PanelEnter><ActivityBody testId="permission-change-panel"><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <Para color={t.textSecondary} size={12} style={{ flexGrow: 1 }}>{`${changed ? 'Selected agent uses' : 'Permissions change to'} ${shownMode === 'full-access' ? 'Full access' : shownMode} ${changed ? 'with your next message.' : 'after this turn.'}`}</Para>
+      {!changed && <Button variant="primary" size="sm" testId="permission-apply" disabled={busy !== null} onClick={applyPending}>Stop and apply now</Button>}
+      {!changed && effectiveMode && (
+        <Tip label="Cancel permission change" side="top" size={24}>
+          <IconButton
+            size="sm"
+            icon={G.x}
+            glyph={12}
+            label="Cancel permission change"
+            testId="permission-cancel"
+            disabled={busy !== null}
+            onClick={cancelPending}
+          />
+        </Tip>
+      )}
     </div></ActivityBody></PanelEnter></PanelPresence>
     <PanelPresence show={!!target?.quota_limited && !!thread}>{thread && <LimitRecovery thread={thread} />}</PanelPresence>
     <PanelPresence show={!!away && !!thread}>{thread && away && <AccountAwayCard thread={thread} away={away} />}</PanelPresence>
