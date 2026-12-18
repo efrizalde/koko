@@ -6492,6 +6492,10 @@ pub struct FileEntry {
     /// Bytes, for files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// When the entry last changed, on the machine that owns the files.
+    /// Absent from older daemons and when the time cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

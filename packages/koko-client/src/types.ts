@@ -5591,6 +5591,8 @@ export interface FileEntry {
   path: string;
   kind: FileEntryKind;
   size?: number | null;
+  /** When the entry last changed, on the machine that owns the files. Absent from older daemons. */
+  modified_at?: string | null;
 }
 
 export interface FilesListParams {
