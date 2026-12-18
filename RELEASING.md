@@ -91,6 +91,16 @@ The destination must enforce protected tags, separate deployment reviewers, and 
 - Supply `KOKO_RELEASE_SIGNING_KEY` only through the publication environment. Supply `TAURI_SIGNING_PRIVATE_KEY`, its optional password, and the `MACOS_SIGNING_P12_BASE64` / `MACOS_SIGNING_P12_PASSWORD` pair only through desktop signing. Keep all of them outside broad repository or organization secret scope.
 - Grant the protected publisher `contents: write`, `id-token: write`, and `attestations: write` as needed for publication and attestations.
 
+### The publish gate
+
+The `plan` job runs [check-release-protection.mjs](scripts/check-release-protection.mjs) for every stable and nightly tag, before anything is built. Staging tags are not gated. The gate reads the repository with the workflow token and refuses the release unless all of these are visible:
+
+1. `main` has classic branch protection, or an **active** branch ruleset targeting the default branch with the *Require a pull request*, *Block force pushes* and *Restrict deletions* rules.
+2. An **active** tag ruleset whose targets include `refs/tags/release-v*` and `refs/tags/nightly-v*`, with the *Restrict creations*, *Restrict updates* and *Restrict deletions* rules. Add release maintainers to its bypass list so they can still push tags.
+3. The `koko-release-publication` environment has *Required reviewers* with at least one reviewer and *Prevent self-review* turned on.
+
+Anything it cannot read counts as missing. To publish one tag before these exist, set the repository variable `KOKO_RELEASE_PROTECTION_WAIVER` (Settings → Secrets and variables → Actions → Variables) to that exact tag, for example `release-v0.3.1`. The waiver matches one tag only and the run summary records that it was used; clear it afterwards.
+
 For SSH installs, provision the separate RSA public key in `~/.config/koko/release-public.pem` or through `KOKO_RELEASE_PUBLIC_KEY`. Set `KOKO_REPO` to the real release destination. Trust the signed archive after verification using that independently provisioned key. A daemon build needs a trusted source before the production feed can be enabled.
 
 The Mac bundles use the persistent self-signed Koko identity. macOS may ask about access again after an update. Both Mac architectures and the manifest are mandatory. If a Windows or Linux beta fails, its updater entry is omitted. On cold runners, provide approved read access to the pinned GPUIX and Zed forks. Do not substitute source or expose signing secrets to solve a fork fetch.
