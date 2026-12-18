@@ -550,6 +550,7 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                tool_loop: Default::default(),
             });
         }
         live.touch();
