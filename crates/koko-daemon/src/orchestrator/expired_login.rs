@@ -84,7 +84,8 @@ impl Orchestrator {
             let carried = PendingTurnCompletion {
                 stop_reason: StopReason::Completed,
                 usage: accounting.usage.clone(),
-                cost_usd: accounting.cost_usd,
+                // A negative reported cost reads as unreported, as in segment merging.
+                cost_usd: accounting.cost_usd.filter(|cost| *cost >= 0.0),
                 duration_ms: accounting.duration_ms,
                 anchors: TurnAnchors::default(),
             };
@@ -252,7 +253,7 @@ impl Orchestrator {
         }
         if let Some(accounting) = accounting {
             usage.add(&accounting.usage);
-            cost_usd = match (cost_usd, accounting.cost_usd) {
+            cost_usd = match (cost_usd, accounting.cost_usd.filter(|cost| *cost >= 0.0)) {
                 (Some(left), Some(right)) => Some(left + right),
                 (left, right) => left.or(right),
             };

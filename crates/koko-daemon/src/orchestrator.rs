@@ -1779,6 +1779,9 @@ impl PendingTurnCompletion {
     fn merge(&mut self, stop_reason: StopReason, usage: Usage, cost_usd: Option<f64>, duration_ms: u64, anchors: TurnAnchors) {
         self.stop_reason = stop_reason;
         self.usage.add(&usage);
+        // A segment's negative reported cost is bad data, not a refund:
+        // drop it here so it cannot net against another segment's charge.
+        let cost_usd = cost_usd.filter(|cost| *cost >= 0.0);
         self.cost_usd = match (self.cost_usd, cost_usd) {
             (Some(left), Some(right)) => Some(left + right),
             (left, right) => left.or(right),
