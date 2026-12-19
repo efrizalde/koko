@@ -41,6 +41,7 @@ import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } 
 import { agentImageSource, agentImageThumbnailSource } from "../state/machineRequests";
 import { type Block, type ThreadState } from "../state/transcript";
 import type { TurnRow } from "../state/turnRows";
+import { MemoryReceiptsRow } from "./Pals";
 import { turnFooterText } from "../state/format";
 import { regenerableTurnId, workDuration } from "../state/turnRows";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
@@ -296,6 +297,7 @@ export const TranscriptRow = memo(function TranscriptRow({
         <EditedFilesCard threadId={row.threadId} turnId={row.turnId} />
       </View>
     );
+  if (row.kind === "memory") return <MemoryReceiptsRow threadId={row.threadId} receipts={row.receipts} />;
   return (
     <View
       style={[

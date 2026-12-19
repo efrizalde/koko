@@ -142,6 +142,7 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "pencil", // Edit / Edit from here
   "person.2", // Agent / Agents / Models and configuration
   "person.crop.circle", // Account / Accounts
+  "pin.slash", // Unpin / Unpin message
   "play.fill", // Run now / Run in terminal
   "point.topleft.down.to.point.bottomright.curvepath", // Commit changes
   "puzzlepiece.extension", // Connectors and plugins …

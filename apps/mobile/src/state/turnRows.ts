@@ -11,6 +11,7 @@ import { orchestrationTool } from "../../../../packages/koko-client/src/orchestr
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes.ts";
 import { visualAnswerInput } from "../../../../packages/koko-client/src/visualAnswer.ts";
 import { plural } from "./format.ts";
+import { hasReceipts, memoryReceipts, type MemoryReceipts } from "./palsModel.ts";
 import {
   densityBlockVisible,
   densityTaskFailed,
@@ -91,6 +92,13 @@ export type TurnRow =
       threadId: string;
       /** Shell and monitor tasks still running; never agents (they keep their own rows). */
       tasks: RuntimeTaskBlock["task"][];
+    }
+  | {
+      /** A Pal's "Remembered" and "Read N memories" lines under its reply (#248), from the turn's memory calls. */
+      kind: "memory";
+      key: string;
+      threadId: string;
+      receipts: MemoryReceipts;
     };
 
 export function workDuration(milliseconds: number) {
@@ -340,6 +348,8 @@ export function createTurnRows(threadId: string) {
         group.pages?.forEach((block) => add(block));
         group.images.forEach((block) => add(block));
         if (group.answer) add(group.answer);
+        const receipts = memoryReceipts(group.work);
+        if (hasReceipts(receipts)) rows.push({ kind: "memory", key: `${group.key}:memory`, threadId, receipts });
         // The edited-files card acts on the whole turn: once, under its last segment.
         if (groups[groupIndex + 1]?.turnId !== group.turnId && groups.some((segment) => segment.turnId === group.turnId && segment.work.some(edits)))
           rows.push({ kind: "files", key: `${group.key}:files`, threadId, turnId: group.turnId });
