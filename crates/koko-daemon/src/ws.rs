@@ -1737,7 +1737,7 @@ async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, ord
     drop(ticket);
     let result = match crate::policy::authorize(state, &ctx.principal, &req.method) {
         Err(error) => Err(error),
-        Ok(()) => crate::rpc::dispatch(state, ctx, &req.method, req.params).await,
+        Ok(()) => crate::rpc::dispatch_with_command(state, ctx, req.command_id.as_deref(), &req.method, req.params).await,
     };
     let resp = match result {
         Ok(v) => RpcResponse::ok(req.id, v),

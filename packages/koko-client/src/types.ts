@@ -47,6 +47,10 @@ export interface RpcRequest {
   id: RpcId;
   method: string;
   params?: JsonValue;
+  /** Client-minted id for one mutating request, resent unchanged when its
+   * reply is lost. The daemon runs it at most once per caller and replays
+   * the original outcome. Absent on reads. */
+  command_id?: string;
 }
 
 export interface RpcNotification {
@@ -128,6 +132,11 @@ export const codes = {
   CAPACITY_EXCEEDED: -32014,
   /** A sensitive remote operation requires recent local step-up confirmation. */
   STEP_UP_REQUIRED: -32015,
+  /** A resent mutating request may already have run, but its outcome is no
+   * longer recorded. It is never run again under the same command id. */
+  OUTCOME_UNKNOWN: -32016,
+  /** An approval or question ticket was already answered by someone else. */
+  ALREADY_RESOLVED: -32017,
 } as const;
 
 // ---- auth ----

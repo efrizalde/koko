@@ -26,6 +26,7 @@ import { httpBase } from "./address.ts";
 import { routeRefusal } from "./machineRoutes.ts";
 import { problemOf } from "./problem.ts";
 import { normalizeSettings } from "./settingsShape.ts";
+import { isMutatingMethod, mintCommandId } from "./commandId.ts";
 import {
   BUSY_RETRY_ATTEMPTS,
   BUSY_RETRY_WINDOW_MS,
@@ -386,6 +387,11 @@ export class KokoClient {
     const timeoutMs = explicitTimeoutMs ?? requestTimeoutFor(method, this.options.requestTimeoutMs);
     if (!this.canSend(method)) return Promise.reject(this.notConnected());
     const lane = laneFor(method, params);
+    // One command id per logical mutating call, resent unchanged on every
+    // retry below: the daemon runs it at most once and replays the outcome
+    // when a reply is lost. Reads mint none and always read fresh state.
+    const commandId = isMutatingMethod(method) ? mintCommandId() : undefined;
+    let resends = 0;
     const started = Date.now();
     const deadline = started + timeoutMs;
     const retryUntil = Math.min(deadline, started + (this.options.busyRetry?.windowMs ?? BUSY_RETRY_WINDOW_MS));
@@ -396,7 +402,7 @@ export class KokoClient {
           lane,
           deadline,
           (release) => {
-            this.send(method, params, deadline - Date.now()).then(
+            this.send(method, params, deadline - Date.now(), commandId).then(
               (value) => {
                 release();
                 resolve(value);
@@ -408,6 +414,18 @@ export class KokoClient {
                   ? busyDelay(n, (error.data as { retry_after_ms?: number } | undefined)?.retry_after_ms)
                   : undefined;
                 if (delay === undefined || n + 1 >= attempts || Date.now() + delay >= retryUntil) {
+                  // Sent but never answered, and the call carries a command
+                  // id: resending the same id after reconnect cannot run it
+                  // twice, so recover the outcome instead of failing. The
+                  // deadline still bounds the whole call.
+                  if (commandId && isOutcomeUnknown(error) && resends < 3 && Date.now() < deadline) {
+                    resends++;
+                    void this.waitForOpen(deadline - Date.now()).then((open) => {
+                      if (open && !this.stopped && Date.now() < deadline) attempt(n);
+                      else reject(error);
+                    });
+                    return;
+                  }
                   reject(error);
                   return;
                 }
@@ -441,8 +459,30 @@ export class KokoClient {
     );
   }
 
+  /** Resolves true when the connection is open again, false at the bound. */
+  private waitForOpen(timeoutMs: number): Promise<boolean> {
+    if (this._status === "open") return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        off();
+        resolve(false);
+      }, Math.max(1, timeoutMs));
+      const off = this.onStatus((status) => {
+        if (status === "open") {
+          clearTimeout(timer);
+          off();
+          resolve(true);
+        } else if (status === "closed" || status === "failed") {
+          clearTimeout(timer);
+          off();
+          resolve(false);
+        }
+      });
+    });
+  }
+
   /** Writes one request to the socket and waits for its answer, at most `timeoutMs`. */
-  private send(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+  private send(method: string, params: unknown, timeoutMs: number, commandId?: string): Promise<unknown> {
     if (!this.canSend(method)) return Promise.reject(this.notConnected());
     const socket = this.ws!;
     const id = this.nextId++;
@@ -456,7 +496,7 @@ export class KokoClient {
       );
       this.pending.set(id, { resolve, reject, timer });
       try {
-        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params, ...(commandId ? { command_id: commandId } : {}) }));
       } catch (e) {
         clearTimeout(timer);
         this.pending.delete(id);

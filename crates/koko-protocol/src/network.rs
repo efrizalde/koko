@@ -26,6 +26,9 @@ pub const WELL_KNOWN_PROOF_DOMAIN: &str = "koko-wk-v1\0";
 /// Feature names a daemon lists in `DaemonInfo.features` and `peer.presence`.
 pub mod features {
     pub const PREFERENCES_SYNC_V1: &str = "preferences.sync.v1";
+    /// Mutating requests may carry a `command_id` the daemon runs at most
+    /// once per caller, replaying the original outcome on a resend.
+    pub const COMMAND_ID_V1: &str = "commands.idempotency.v1";
     /// `peer.groups.sync` and `peer.groups.bundle`: group projects keep the same member repositories on every machine,
     /// copied from another machine when this one can't clone them.
     pub const GROUPS_SYNC_V1: &str = "groups.sync.v1";
