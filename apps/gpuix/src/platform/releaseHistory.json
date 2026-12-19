@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.3.6",
+    "channel": "Stable",
+    "date": "2026-12-20",
+    "summary": "Hotfix for native subagent lineage and rendering, failed turn timing, icon toggle pairs, model alias changes, and silent turn attention.",
+    "links": [
+      {
+        "label": "fix(attention): persist a silent turn's policy on the thread",
+        "url": "https://github.com/efrizalde/koko/pull/1255"
+      },
+      {
+        "label": "fix(transcript): time a failed turn instead of showing 0s",
+        "url": "https://github.com/efrizalde/koko/pull/1261"
+      },
+      {
+        "label": "fix(icons): match solid toggle pairs and fix visually wrong icon mappings",
+        "url": "https://github.com/efrizalde/koko/pull/1262"
+      },
+      {
+        "label": "fix(settings): stop marking a model alias as a model change",
+        "url": "https://github.com/efrizalde/koko/pull/1263"
+      },
+      {
+        "label": "fix(subagents): native subagent lineage and rendering",
+        "url": "https://github.com/efrizalde/koko/pull/1264"
+      }
+    ]
+  },
+  {
     "version": "0.3.5",
     "channel": "Stable",
     "date": "2026-12-19",
