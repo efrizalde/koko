@@ -165,4 +165,53 @@ describe('composer drafts', () => {
     expect(saved).toEqual([])
     expect(listed.at(-1)).toEqual({})
   })
+
+  test('a moved thread carries its draft to the continued thread, in the same pane, once', () => {
+    const { drafts, saved } = store()
+    const quote = { id: 'quote-1', text: 'earlier words', role: 'assistant' as const, truncated: false, sourceThreadId: 'thread-1', sourceSeq: 3, comment: 'note', destination: { threadId: 'thread-1', machineId: 'machine-1' } }
+    drafts.keep('main:thread:thread-1', 'half a thought', ['a.png'], [quote], { id: 'q1', fingerprint: 'abc-3' })
+    drafts.keep('side:thread:thread-1', 'other pane words', [])
+    drafts.keep('main:thread:thread-9', 'unrelated', [])
+    expect(drafts.carryThread('thread-1', 'thread-2', 'machine-2')).toBe(true)
+    expect(drafts.get('main:thread:thread-1')).toBeUndefined()
+    // Text, attachments and the quote arrive; the queued edit stays with the old machine's queue,
+    // and the quote is re-pinned so the continued composer keeps it.
+    expect(drafts.get('main:thread:thread-2')).toEqual({
+      text: 'half a thought',
+      attachments: ['a.png'],
+      quotes: [{ ...quote, destination: { threadId: 'thread-2', machineId: 'machine-2' } }],
+    })
+    expect(drafts.get('side:thread:thread-2')?.text).toBe('other pane words')
+    expect(drafts.get('main:thread:thread-9')?.text).toBe('unrelated')
+    expect(sidebarDraftKeys(drafts.keys())).toEqual({ 'thread:thread-2': true, 'thread:thread-9': true })
+    // A replayed move (reconnect, list reload) finds nothing under the old id.
+    expect(drafts.carryThread('thread-1', 'thread-2', 'machine-2')).toBe(false)
+    expect(drafts.get('main:thread:thread-2')?.text).toBe('half a thought')
+    expect(saved().map(([key]) => key).sort()).toEqual(['main:thread:thread-2', 'main:thread:thread-9', 'side:thread:thread-2'])
+  })
+
+  test('when the continued thread already has a draft, both survive the carry', () => {
+    interface Attachment { id: string; name: string }
+    let saved: [string, StoredDraft<Attachment>][] = []
+    const drafts = createDraftStore<Attachment>(() => saved, (entries) => { saved = entries })
+    const held = { id: 'quote-1', text: 'held words', role: 'user' as const, truncated: false, sourceThreadId: 'thread-2', sourceSeq: 1, comment: '' }
+    const carried = { id: 'quote-2', text: 'carried words', role: 'assistant' as const, truncated: false, sourceThreadId: 'thread-1', sourceSeq: 2, comment: '' }
+    drafts.keep('main:thread:thread-2', 'already typing here', [{ id: 'asset-2', name: 'b.png' }], [held], { id: 'q2', fingerprint: 'def-1' })
+    drafts.keep('main:thread:thread-1', 'typed before the move', [{ id: 'asset-1', name: 'a.png' }, { id: 'asset-2', name: 'b.png' }], [carried, held])
+    expect(drafts.carryThread('thread-1', 'thread-2', 'machine-2')).toBe(true)
+    expect(drafts.get('main:thread:thread-2')).toEqual({
+      text: 'already typing here\n\ntyped before the move',
+      attachments: [{ id: 'asset-2', name: 'b.png' }, { id: 'asset-1', name: 'a.png' }],
+      quotes: [held, carried],
+      queuedEdit: { id: 'q2', fingerprint: 'def-1' },
+    })
+  })
+
+  test('carrying with no draft, or to the same thread, changes nothing', () => {
+    const { drafts } = store()
+    drafts.keep('main:thread:thread-1', 'stay', [])
+    expect(drafts.carryThread('thread-404', 'thread-2')).toBe(false)
+    expect(drafts.carryThread('thread-1', 'thread-1')).toBe(false)
+    expect(drafts.get('main:thread:thread-1')?.text).toBe('stay')
+  })
 })
