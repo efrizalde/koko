@@ -1,6 +1,6 @@
 // Sidebar, rail and title-bar glyphs by meaning (`icons/meanings.ts`).
 // Pass to `<Icon source={…}>`.
-import { glyph } from '../icons.tsx'
+import { glyph, identityGlyph } from '../icons.tsx'
 
 export const N = {
   home: glyph('home-01'),
@@ -48,10 +48,10 @@ export const N = {
   external: glyph('link-square-02'),
   chevronRight: glyph('chevron-right'),
   chevronDown: glyph('chevron-down'),
-  arrowLeft: glyph('arrow-left-02'),
-  arrowRight: glyph('arrow-right-02'),
-  arrowUp: glyph('arrow-up-02'),
-  arrowDown: glyph('arrow-down-02'),
+  arrowLeft: glyph('arrow-left-01'),
+  arrowRight: glyph('arrow-right-01'),
+  arrowUp: glyph('arrow-up-01'),
+  arrowDown: glyph('arrow-down-01'),
   /** `ArchiveIcon` = Archive02. */
   archive: glyph('archive-02'),
   /** Export a thread as a ZIP. */
@@ -89,7 +89,7 @@ export const N = {
   stop: glyph('stop-filled'),
   copy: glyph('copy-01'),
   check: glyph('tick-02'),
-  x: glyph('cancel-01'),
+  x: identityGlyph('cancel-01'),
   /** `Columns2Icon` = LayoutTwoColumn. */
   columns: glyph('layout-two-column'),
   command: glyph('command'),

@@ -1,5 +1,5 @@
 // Composer glyphs by meaning (`icons/meanings.ts`). Pass to `<Icon source={…}>`.
-import { glyph, ICONS } from '../icons.tsx'
+import { glyph, identityGlyph, ICONS } from '../icons.tsx'
 
 export const G = {
   folder: ICONS.folder,
@@ -41,7 +41,7 @@ export const G = {
   reset: glyph('refresh-01')
     .replace(/(<svg[^>]*>)/, '$1<g transform="translate(24 0) scale(-1 1)">')
     .replace('</svg>', '</g></svg>'),
-  x: glyph('cancel-01'),
+  x: identityGlyph('cancel-01'),
   bolt: glyph('flash-filled'),
   boltOutline: glyph('flash'),
   skill: glyph('mortarboard-01'),

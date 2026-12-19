@@ -19,9 +19,9 @@ import { discoveredServers, projectRootsOnMachines, serverTestId, startServerDis
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Menu, MenuItem } from '../nav/overlay.tsx'
-import { glyph } from '../icons.tsx'
+import { glyph, identityGlyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const DISMISS_ICON = glyph('cancel-01'), RECENT_REMOVE_ICON = glyph('cancel-01'), HIDE_BAR_ICON = glyph('chevron-down')
+const DISMISS_ICON = identityGlyph('cancel-01'), RECENT_REMOVE_ICON = identityGlyph('cancel-01'), HIDE_BAR_ICON = glyph('chevron-down')
 import { ink, Label, useTheme } from '../ui.tsx'
 import { revealTransform } from '../motion/kit.tsx'
 import { pressRow } from '../shell/motion.ts'
