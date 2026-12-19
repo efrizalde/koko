@@ -63,9 +63,11 @@ export interface ButtonProps {
   block?: boolean
   testId?: string
   style?: StyleDesc
+  /** Takes focus when it mounts (a confirmation's Cancel, so Enter cannot confirm by accident). */
+  autoFocus?: boolean
 }
 
-export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
+export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style, autoFocus }: ButtonProps) {
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const c = useControls()
@@ -99,6 +101,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
       testId={testId}
       role="button"
       tabIndex={off || !onClick ? -1 : 0}
+      autoFocus={autoFocus && !off && !!onClick ? true : undefined}
       aria-label={label ?? (typeof children === 'string' ? children : undefined)}
       aria-disabled={off || undefined}
       onClick={onClick ? run : undefined}

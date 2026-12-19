@@ -14,6 +14,7 @@ const TABS: SettingsTabEntry[] = [
   { id: 'appearance', label: 'Appearance', description: 'Make Koko feel at home on your desktop.', keywords: 'look feel' },
   { id: 'notifications', label: 'Notifications', description: 'Choose when Koko gets your attention.', keywords: '' },
   { id: 'keyboard', label: 'Keyboard', description: 'Record, unassign, and reset keyboard shortcuts.', keywords: 'shortcuts keybindings hotkeys' },
+  { id: 'memory', label: 'Memory', description: 'What your Pals saved about you and your work.', keywords: 'pals remember forget saved memories about you' },
   { id: 'agents', label: 'Agent providers', description: 'Manage the coding agents on your connected machine.', keywords: 'providers' },
   { id: 'accounts', label: 'Accounts', description: '', keywords: 'login sign in out email plan' },
   { id: 'integrations', label: 'Integrations', description: 'Plugins and connectors for your agents.', keywords: 'tools mcp skills authentication' },
