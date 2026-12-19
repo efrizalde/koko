@@ -1,0 +1,528 @@
+//! Koko Pals (#248): long-lived named agents with a soul, durable memory and one
+//! continuous conversation.
+//!
+//! A Pal is daemon-owned state. Its profile (name, description, avatar, soul, what
+//! it knows about the user, an optional system prompt and its capabilities) is
+//! stored as immutable versions; every content change makes a new version and a
+//! write must name the version it started from. Each Pal also has a folder on its
+//! home machine (`SOUL.md`, `memories/USER.md`, `system_prompt.md`, `config.json`,
+//! `memories/`, `skills/`, `workspace/`) that the user may edit by hand; a changed
+//! file becomes a new version the next time the Pal's session starts.
+//!
+//! Memory (`memory.*`) is plain Markdown entries with a derived index: an
+//! account-level "About you" scope shared by every Pal, and one private scope
+//! per Pal. The methods are in `methods.rs`.
+//!
+//! The behavior follows the companion implementation of Cindy
+//! (<https://github.com/makecindy/cindy>, Apache-2.0); see `THIRD_PARTY_NOTICES.md`.
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::model::{ProviderInstance, ThreadId};
+
+pub type PalId = uuid::Uuid;
+
+/// Notification sent to every orchestration reader after a Pal changed, was
+/// created or was deleted. Clients re-read `pals.list`.
+pub const PALS_CHANGED_NOTIFICATION: &str = "pals.changed";
+
+/// Longest display name, in characters.
+pub const PAL_NAME_MAX_CHARS: usize = 200;
+/// Longest self-introduction, in characters.
+pub const PAL_DESCRIPTION_MAX_CHARS: usize = 2_000;
+/// Longest soul (`SOUL.md`), in characters.
+pub const PAL_SOUL_MAX_CHARS: usize = 12_000;
+/// Longest "what you know about me" (`memories/USER.md`), in characters.
+pub const PAL_USER_CONTEXT_MAX_CHARS: usize = 12_000;
+/// Longest system prompt override (`system_prompt.md`), in characters.
+pub const PAL_SYSTEM_PROMPT_MAX_CHARS: usize = 12_000;
+/// Largest uploaded avatar image, in bytes.
+pub const PAL_AVATAR_MAX_BYTES: usize = 5 * 1024 * 1024;
+
+/// Where a Pal is in its life.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalStatus {
+    #[default]
+    Active,
+    /// The user paused it: new turns and routines wait until it resumes.
+    Paused,
+    /// Its last start failed; `attention` says why.
+    Error,
+    Archived,
+    Deleting,
+}
+
+/// How a Pal looks in lists and its chat header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PalAvatar {
+    /// One of the shipped portraits, by id.
+    Preset { id: String },
+    /// A single emoji grapheme.
+    Emoji { emoji: String },
+    /// An uploaded image kept in the Pal's folder. `revision` changes with every
+    /// upload; read the bytes with `pals.avatar.get`.
+    Image { revision: u32 },
+}
+
+impl Default for PalAvatar {
+    fn default() -> Self {
+        PalAvatar::Emoji { emoji: "\u{1F642}".into() }
+    }
+}
+
+/// The model a Pal runs on. Absent fields fall back to the app default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderInstance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// What a Pal may do. Every switch is read again at the start of each session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalCapabilities {
+    /// The Pal keeps and reads its own long-term memory.
+    #[serde(default = "yes")]
+    pub memory: bool,
+    /// The Pal may start ordinary tasks and message other Pals.
+    #[serde(default = "yes")]
+    pub tasks: bool,
+    /// The Pal may create schedules (routines) for itself.
+    #[serde(default = "yes")]
+    pub automations: bool,
+    /// The Pal may save methods as its own skills when asked.
+    #[serde(default = "yes")]
+    pub own_skills: bool,
+    #[serde(default)]
+    pub model: PalModel,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for PalCapabilities {
+    fn default() -> Self {
+        Self { memory: true, tasks: true, automations: true, own_skills: true, model: PalModel::default() }
+    }
+}
+
+/// The versioned part of a Pal: everything that shapes who it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalProfile {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub avatar: PalAvatar,
+    /// Hue for the avatar ring and accents, 0 to 359.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<u16>,
+    /// The soul: identity, personality, role and manner (`SOUL.md`).
+    #[serde(default)]
+    pub soul: String,
+    /// What the Pal knows about the user (`memories/USER.md`).
+    #[serde(default)]
+    pub user_context: String,
+    /// Advanced: extra instructions appended after Koko's guidance (`system_prompt.md`).
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub capabilities: PalCapabilities,
+}
+
+/// Why a Pal needs the user, when it does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalAttention {
+    pub reason: PalAttentionReason,
+    pub message: String,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalAttentionReason {
+    Blocked,
+    MissingConfig,
+    Auth,
+    Quota,
+}
+
+/// A Pal as clients see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Pal {
+    pub id: PalId,
+    pub profile: PalProfile,
+    /// The current profile version; name it as `expected_version` when updating.
+    pub version: u32,
+    pub status: PalStatus,
+    /// Riri, the first Pal: Koko creates her once, on first use. It cannot be duplicated; deleting it
+    /// is final, and the same starting point stays available as a preset.
+    #[serde(default)]
+    pub built_in: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    /// The Pal's one continuous conversation. Absent until it is first opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_thread_id: Option<ThreadId>,
+    /// Every thread linked to this Pal (canonical, history, side threads, routines,
+    /// tasks it started). Clients keep these out of the ordinary chat list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_ids: Vec<ThreadId>,
+    /// The Pal's folder on its home machine.
+    pub home_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<PalAttention>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<DateTime<Utc>>,
+}
+
+/// A starting point offered when creating a Pal. Picking one fills only the fields
+/// the user has not changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub avatar: PalAvatar,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<u16>,
+    pub soul: String,
+}
+
+/// Payload of [`PALS_CHANGED_NOTIFICATION`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsChangedNotification {
+    /// The Pal that changed; absent when several did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pal_id: Option<PalId>,
+    /// True when the Pal was deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsListResult {
+    /// Pinned first, then by last activity, newest first.
+    pub pals: Vec<Pal>,
+    pub presets: Vec<PalPreset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalIdParams {
+    pub pal_id: PalId,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsCreateParams {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<PalAvatar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<u16>,
+    /// Empty generates a soul from the name and description.
+    #[serde(default)]
+    pub soul: String,
+    #[serde(default)]
+    pub user_context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<PalCapabilities>,
+}
+
+/// Changes to a Pal's profile. Absent fields stay as they are; any change makes a
+/// new version. Refused with a conflict when `expected_version` is not current.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsUpdateParams {
+    pub pal_id: PalId,
+    pub expected_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<PalAvatar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<PalCapabilities>,
+}
+
+/// List flags that never make a new version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsSetFlagsParams {
+    pub pal_id: PalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalLifecycleAction {
+    /// Stop the running turn and hold new turns and routines.
+    Pause,
+    Resume,
+    /// Close the Pal's session so the next turn starts fresh from its current profile.
+    Restart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsLifecycleParams {
+    pub pal_id: PalId,
+    pub action: PalLifecycleAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsDeleteParams {
+    pub pal_id: PalId,
+    /// Must be true: deleting removes the Pal, its folder, its memory and its routines.
+    pub confirm: bool,
+    /// Keep the conversation threads as ordinary chats instead of deleting them.
+    #[serde(default)]
+    pub keep_threads: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsOpenResult {
+    pub pal: Pal,
+    /// The canonical conversation, created when the Pal had none.
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsAvatarSetParams {
+    pub pal_id: PalId,
+    pub expected_version: u32,
+    /// `image/png`, `image/jpeg` or `image/webp`.
+    pub mime: String,
+    /// Standard base64, at most [`PAL_AVATAR_MAX_BYTES`] once decoded. Crop on the client.
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalAvatarImage {
+    pub mime: String,
+    pub data_base64: String,
+    pub revision: u32,
+}
+
+/// Where a version came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalVersionSource {
+    Create,
+    Edit,
+    /// The user edited `SOUL.md` or `memories/USER.md` in the Pal's folder.
+    Folder,
+    Duplicate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalVersionSummary {
+    pub version: u32,
+    pub source: PalVersionSource,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalVersionsResult {
+    /// Newest first.
+    pub versions: Vec<PalVersionSummary>,
+}
+
+// ---- memory ----
+
+/// Notification sent after a memory entry changed, from a tool or from the user.
+pub const MEMORY_CHANGED_NOTIFICATION: &str = "memory.changed";
+
+/// Largest entry body before a warning, in bytes.
+pub const MEMORY_BODY_SOFT_BYTES: usize = 2 * 1024;
+/// Largest entry body, in bytes; longer writes are refused.
+pub const MEMORY_BODY_HARD_BYTES: usize = 8 * 1024;
+/// Index size before a warning, in bytes.
+pub const MEMORY_INDEX_SOFT_BYTES: usize = 4 * 1024;
+/// Index size limit for the shared scope; writes that would grow it further are refused.
+pub const MEMORY_INDEX_HARD_BYTES: usize = 12 * 1024;
+pub const MEMORY_TITLE_MAX_CHARS: usize = 100;
+pub const MEMORY_DESCRIPTION_MAX_CHARS: usize = 200;
+pub const MEMORY_SLUG_MAX_CHARS: usize = 64;
+
+/// Which memory store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemoryScope {
+    /// "About you": account-level facts and preferences every Pal may read.
+    User,
+    /// One Pal's own memory.
+    Pal { pal_id: PalId },
+}
+
+/// What an entry is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryType {
+    /// Who the user is and what they prefer.
+    User,
+    /// A reusable correction: what to do differently, why and when.
+    Feedback,
+    /// Background on ongoing work.
+    Project,
+    /// Where something lives or how to find it.
+    Reference,
+}
+
+impl MemoryType {
+    pub const ALL: [MemoryType; 4] = [MemoryType::User, MemoryType::Feedback, MemoryType::Project, MemoryType::Reference];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemoryType::User => "user",
+            MemoryType::Feedback => "feedback",
+            MemoryType::Project => "project",
+            MemoryType::Reference => "reference",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryEntrySummary {
+    /// The file name without `.md`, such as `feedback_short_answers`.
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: MemoryType,
+    pub title: String,
+    pub description: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryEntry {
+    #[serde(flatten)]
+    pub summary: MemoryEntrySummary,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryScopeInfo {
+    pub scope: MemoryScope,
+    /// "About you", or the Pal's name.
+    pub label: String,
+    pub entries: u32,
+    pub index_bytes: u32,
+    /// The Pal's memory switch; always true for the shared scope.
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryScopesResult {
+    pub scopes: Vec<MemoryScopeInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryListParams {
+    pub scope: MemoryScope,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryListResult {
+    pub entries: Vec<MemoryEntrySummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryReadParams {
+    pub scope: MemoryScope,
+    pub name: String,
+}
+
+/// A user's edit from the Saved Memories surface. The description is refreshed
+/// from the body's first sentence. `expected_updated_at` is the time the editor
+/// opened the entry; a later change by a session is a conflict unless `force`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryUpdateParams {
+    pub scope: MemoryScope,
+    pub name: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryDeleteParams {
+    pub scope: MemoryScope,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryClearParams {
+    pub scope: MemoryScope,
+    /// Must be true.
+    pub confirm: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearchParams {
+    /// Absent searches every scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<MemoryScope>,
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearchHit {
+    pub scope: MemoryScope,
+    #[serde(flatten)]
+    pub summary: MemoryEntrySummary,
+    /// A short excerpt with matches wrapped in `**`.
+    pub snippet: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearchResult {
+    pub hits: Vec<MemorySearchHit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryChangedNotification {
+    pub scope: MemoryScope,
+    /// Absent when the whole scope changed (cleared).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The name of the tool Pal sessions use for memory. Clients render a reply's
+/// "Remembered" and "Read N memories" lines from its calls.
+pub const PAL_MEMORY_TOOL: &str = "koko_memory";

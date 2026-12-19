@@ -1,0 +1,128 @@
+// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+
+//! Koko Pals work that needs threads (#248): the canonical conversation, lifecycle
+//! actions and deletion. Ported from Cindy's `botCanonicalSessionEnsure.ts` and
+//! `botLifecycleCore.ts`.
+
+use anyhow::{Result, anyhow};
+use koko_protocol::methods::ThreadsCreateParams;
+use koko_protocol::{PalId, PalLifecycleAction, PalStatus, PalsDeleteParams, PalsOpenResult, ProviderInstance, ThreadId, ThreadStatus};
+
+use super::Orchestrator;
+use crate::pals::{LinkRole, PalError, PalService};
+
+impl Orchestrator {
+    pub(crate) fn pals(&self) -> &PalService {
+        &self.inner.pals
+    }
+
+    /// The Pal's canonical conversation, created in free chat when it has none (or its
+    /// thread was archived or deleted). One create at a time per daemon.
+    pub(crate) async fn pal_open(&self, pal_id: PalId) -> Result<PalsOpenResult> {
+        let _guard = self.inner.pal_opens.lock().await;
+        let pal = self.inner.pals.get(pal_id)?;
+        if let Some(thread_id) = pal.canonical_thread_id
+            && let Some(thread) = self.inner.store.thread_get(thread_id)?
+            && thread.status != ThreadStatus::Archived
+        {
+            return Ok(PalsOpenResult { pal, thread_id });
+        }
+        let model = self.inner.pals.capabilities(pal_id)?.model;
+        let settings = self.inner.settings.get();
+        let provider = model.provider.unwrap_or_else(|| ProviderInstance::default_for(settings.default_provider));
+        // Every other field takes its default, as a client's bare create would.
+        let params: ThreadsCreateParams = serde_json::from_value(serde_json::json!({
+            "provider": provider,
+            "model": model.model,
+            "effort": model.effort,
+            "title": pal.profile.name,
+        }))?;
+        let thread = match self.create_thread(params).await {
+            Ok(thread) => thread,
+            Err(error) => {
+                self.inner.pals.set_attention(pal_id, Some(&error.to_string()));
+                return Err(error);
+            }
+        };
+        if pal.attention.is_some() {
+            self.inner.pals.set_attention(pal_id, None);
+        }
+        if let Some(old) = pal.canonical_thread_id {
+            self.inner.pals.unlink(old)?;
+        }
+        self.inner.pals.link(pal_id, thread.id, LinkRole::Canonical)?;
+        self.inner.pals.record_event(pal_id, "canonical_created", Some(&thread.id.to_string()));
+        Ok(PalsOpenResult { pal: self.inner.pals.get(pal_id)?, thread_id: thread.id })
+    }
+
+    /// Pause holds new turns (the running one stops); restart closes the session so the
+    /// next turn starts from the current profile.
+    pub(crate) async fn pal_lifecycle(&self, pal_id: PalId, action: PalLifecycleAction) -> Result<koko_protocol::Pal> {
+        let pal = self.inner.pals.get(pal_id)?;
+        match action {
+            PalLifecycleAction::Pause => {
+                let pal = self.inner.pals.set_status(pal_id, PalStatus::Paused)?;
+                for thread_id in &pal.thread_ids {
+                    if let Some(thread) = self.inner.store.thread_get(*thread_id)?
+                        && matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+                        && let Err(error) = self.stop_thread(*thread_id, "the user paused this Pal").await
+                    {
+                        tracing::warn!(%pal_id, %thread_id, %error, "could not stop a paused Pal's turn");
+                    }
+                }
+                Ok(pal)
+            }
+            PalLifecycleAction::Resume => Ok(self.inner.pals.set_status(pal_id, PalStatus::Active)?),
+            PalLifecycleAction::Restart => {
+                if let Some(thread_id) = pal.canonical_thread_id
+                    && let Err(error) = self.release_session(thread_id).await
+                {
+                    // Nothing running is already a fresh start; real work in progress is the user's to stop first.
+                    if !error.to_string().contains("no live agent process") {
+                        return Err(error);
+                    }
+                }
+                self.inner.pals.record_event(pal_id, "restarted", None);
+                if pal.status == PalStatus::Error {
+                    return Ok(self.inner.pals.set_status(pal_id, PalStatus::Active)?);
+                }
+                Ok(self.inner.pals.get(pal_id)?)
+            }
+        }
+    }
+
+    /// Delete a Pal: its conversations (or keep them as ordinary chats), memory and folder.
+    pub(crate) async fn pal_delete(&self, params: PalsDeleteParams) -> Result<()> {
+        if !params.confirm {
+            return Err(PalError::Invalid("Confirm to delete this Pal.".into()).into());
+        }
+        let pal = self.inner.pals.get(params.pal_id)?;
+        self.inner.pals.set_status(pal.id, PalStatus::Deleting)?;
+        for (thread_id, _) in self.inner.pals.threads(pal.id)? {
+            self.inner.pals.unlink(thread_id)?;
+            if params.keep_threads {
+                continue;
+            }
+            if self.inner.store.thread_get(thread_id)?.is_some()
+                && let Err(error) = self.delete_thread(thread_id).await
+            {
+                tracing::warn!(pal_id = %pal.id, %thread_id, %error, "could not delete a Pal's conversation; it stays as a chat");
+            }
+        }
+        self.inner.pals.forget(pal.id)?;
+        Ok(())
+    }
+
+    /// Whether `thread_id` belongs to a paused Pal, whose new turns wait for Resume.
+    pub(crate) fn pal_paused(&self, thread_id: ThreadId) -> bool {
+        self.inner.pals.link_of(thread_id).is_some_and(|(pal_id, _)| self.inner.pals.status(pal_id) == Some(PalStatus::Paused))
+    }
+
+    /// Refuse a new message to a paused Pal's conversation.
+    pub(crate) fn ensure_pal_awake(&self, thread_id: ThreadId) -> Result<()> {
+        if self.pal_paused(thread_id) {
+            return Err(anyhow!("This Pal is paused. Resume it to continue the conversation."));
+        }
+        Ok(())
+    }
+}

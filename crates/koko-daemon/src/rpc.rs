@@ -13,8 +13,10 @@ use crate::problem::internal_rpc as internal;
 use crate::state::AppState;
 use crate::ws::ConnectionCtx;
 use machine::{dispatch_part_17, dispatch_part_utilities};
+use pals::dispatch_part_pals;
 
 mod machine;
+mod pals;
 
 /// Dispatch with exactly-once semantics when the request carries a
 /// command id: a resend replays the original outcome instead of running
@@ -85,7 +87,7 @@ async fn dispatch_method(state: &AppState, ctx: &ConnectionCtx, method: &str, pa
             $last(state, ctx, method, &mut slot).await
         }};
     }
-    try_parts!(dispatch_part_1, dispatch_part_2, dispatch_part_3, dispatch_part_4, dispatch_part_5, dispatch_part_6, dispatch_part_7, dispatch_part_8, dispatch_part_9, dispatch_part_10, dispatch_part_11, dispatch_part_12, dispatch_part_13, dispatch_part_14, dispatch_part_15, dispatch_part_utilities, dispatch_part_16; dispatch_part_17)
+    try_parts!(dispatch_part_1, dispatch_part_2, dispatch_part_3, dispatch_part_4, dispatch_part_5, dispatch_part_6, dispatch_part_7, dispatch_part_8, dispatch_part_9, dispatch_part_10, dispatch_part_11, dispatch_part_12, dispatch_part_13, dispatch_part_14, dispatch_part_15, dispatch_part_pals, dispatch_part_utilities, dispatch_part_16; dispatch_part_17)
 }
 
 async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, slot: &mut Option<Value>) -> Result<Value, RpcError> {
@@ -839,6 +841,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsSendParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
+            state.orchestrator.ensure_pal_awake(p.thread_id).map_err(|e| RpcError::new(codes::CONFLICT, e.to_string()))?;
             let sent = state.orchestrator.send_client_message(p).await.map_err(|e| {
                 let msg = e.to_string();
                 // A refusal that says what to do keeps its words (a file named `busy.png` is not a busy thread).

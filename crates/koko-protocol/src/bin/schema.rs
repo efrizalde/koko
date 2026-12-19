@@ -533,6 +533,25 @@ fn main() {
     method::<LoginBrokerSet>(&mut methods);
     method::<LoginBrokerRevoke>(&mut methods);
     method::<SecretsPush>(&mut methods);
+    method::<PalsList>(&mut methods);
+    method::<PalsGet>(&mut methods);
+    method::<PalsCreate>(&mut methods);
+    method::<PalsUpdate>(&mut methods);
+    method::<PalsSetFlags>(&mut methods);
+    method::<PalsLifecycle>(&mut methods);
+    method::<PalsDuplicate>(&mut methods);
+    method::<PalsDelete>(&mut methods);
+    method::<PalsOpen>(&mut methods);
+    method::<PalsVersions>(&mut methods);
+    method::<PalsAvatarGet>(&mut methods);
+    method::<PalsAvatarSet>(&mut methods);
+    method::<MemoryScopes>(&mut methods);
+    method::<MemoryList>(&mut methods);
+    method::<MemoryRead>(&mut methods);
+    method::<MemorySearch>(&mut methods);
+    method::<MemoryUpdate>(&mut methods);
+    method::<MemoryDelete>(&mut methods);
+    method::<MemoryClear>(&mut methods);
 
     let doc = json!({
         "protocol_version": PROTOCOL_VERSION,

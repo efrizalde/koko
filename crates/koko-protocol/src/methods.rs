@@ -20,6 +20,7 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
 use crate::schedule::*;
@@ -8546,6 +8547,28 @@ method!(SkillsCopy, "skills.copy", Some(Scope::OrchestrationOperate), SkillsCopy
 method!(PeerSkillsInventory, "peer.skills.inventory", Some(Scope::MachineFiles), Empty, SkillInventory);
 method!(PeerSkillsCopy, "peer.skills.copy", Some(Scope::MachineFiles), SkillsCopyParams, SkillsCopyResult);
 
+// ---- pals (#248) ----
+
+method!(PalsList, "pals.list", Some(Scope::OrchestrationRead), Empty, PalsListResult);
+method!(PalsGet, "pals.get", Some(Scope::OrchestrationRead), PalIdParams, Pal);
+method!(PalsCreate, "pals.create", Some(Scope::OrchestrationOperate), PalsCreateParams, Pal);
+method!(PalsUpdate, "pals.update", Some(Scope::OrchestrationOperate), PalsUpdateParams, Pal);
+method!(PalsSetFlags, "pals.set_flags", Some(Scope::OrchestrationOperate), PalsSetFlagsParams, Pal);
+method!(PalsLifecycle, "pals.lifecycle", Some(Scope::OrchestrationOperate), PalsLifecycleParams, Pal);
+method!(PalsDuplicate, "pals.duplicate", Some(Scope::OrchestrationOperate), PalIdParams, Pal);
+method!(PalsDelete, "pals.delete", Some(Scope::OrchestrationOperate), PalsDeleteParams, Empty);
+method!(PalsOpen, "pals.open", Some(Scope::OrchestrationOperate), PalIdParams, PalsOpenResult);
+method!(PalsVersions, "pals.versions", Some(Scope::OrchestrationRead), PalIdParams, PalVersionsResult);
+method!(PalsAvatarGet, "pals.avatar.get", Some(Scope::OrchestrationRead), PalIdParams, PalAvatarImage);
+method!(PalsAvatarSet, "pals.avatar.set", Some(Scope::OrchestrationOperate), PalsAvatarSetParams, Pal);
+method!(MemoryScopes, "memory.scopes", Some(Scope::OrchestrationRead), Empty, MemoryScopesResult);
+method!(MemoryList, "memory.list", Some(Scope::OrchestrationRead), MemoryListParams, MemoryListResult);
+method!(MemoryRead, "memory.read", Some(Scope::OrchestrationRead), MemoryReadParams, MemoryEntry);
+method!(MemorySearch, "memory.search", Some(Scope::OrchestrationRead), MemorySearchParams, MemorySearchResult);
+method!(MemoryUpdate, "memory.update", Some(Scope::OrchestrationOperate), MemoryUpdateParams, MemoryEntry);
+method!(MemoryDelete, "memory.delete", Some(Scope::OrchestrationOperate), MemoryDeleteParams, Empty);
+method!(MemoryClear, "memory.clear", Some(Scope::OrchestrationOperate), MemoryClearParams, Empty);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9000,6 +9023,25 @@ registry!(
     SkillsCopy,
     PeerSkillsInventory,
     PeerSkillsCopy,
+    PalsList,
+    PalsGet,
+    PalsCreate,
+    PalsUpdate,
+    PalsSetFlags,
+    PalsLifecycle,
+    PalsDuplicate,
+    PalsDelete,
+    PalsOpen,
+    PalsVersions,
+    PalsAvatarGet,
+    PalsAvatarSet,
+    MemoryScopes,
+    MemoryList,
+    MemoryRead,
+    MemorySearch,
+    MemoryUpdate,
+    MemoryDelete,
+    MemoryClear,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {

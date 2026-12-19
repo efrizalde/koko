@@ -91,6 +91,10 @@ impl Orchestrator {
             missed: ScheduleMissed::default(),
             enabled: false,
         };
+        // A Pal's routine runs in its own conversation, with its persona and memory (#248),
+        // as Cindy's persistent-session routines do.
+        let pal_routine = self.pals().link_of(caller.id).is_some();
+        let draft = if pal_routine { ScheduleDraft { thread_policy: ScheduleThreadPolicy::Continue, ..draft } } else { draft };
         let now = Utc::now();
         let schedule = match args.schedule_id {
             Some(id) => self.revise_proposal(caller, id, draft, now)?,
@@ -121,6 +125,9 @@ impl Orchestrator {
             );
         }
         let mut schedule = self.new_schedule(draft)?;
+        if self.pals().link_of(caller.id).is_some() {
+            schedule.thread_id = Some(caller.id);
+        }
         schedule.proposal = Some(ScheduleProposal {
             thread_id: caller.id,
             proposed_at: now,
