@@ -63,6 +63,7 @@ import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signedOutRecipe, type LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
 import { commandOf, printedText } from '../../../../packages/koko-client/src/signIn.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { PalMemoryReceipts } from '../pals/Receipts.tsx'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -481,6 +482,8 @@ export const TurnFooter = memo(function TurnFooter({
   // Fork from here (#277): any settled assistant turn still in the conversation.
   const canFork = lastOfTurn && !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
+          {/* A Pal's reply: what it remembered and read (`pals/Receipts.tsx`); nothing for other threads. */}
+          <PalMemoryReceipts group={group} threadId={threadId} />
           {!hideEditedFiles && group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {!hideEditedFiles && group.end?.error && (
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
