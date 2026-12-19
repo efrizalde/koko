@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  overscrollCollapseDetent,
   QUESTION_BAR_HEIGHT,
   questionSheetHeights,
   resetQuestionDetent,
@@ -65,4 +66,12 @@ test("scrolling the transcript collapses the sheet once", () => {
   assert.equal(scrollCollapseDetent("half"), "collapsed");
   assert.equal(scrollCollapseDetent("full"), "collapsed");
   assert.equal(scrollCollapseDetent("collapsed"), null);
+});
+
+test("pulling the body down past its top collapses; a small bounce does not", () => {
+  assert.equal(overscrollCollapseDetent("half", -70), "collapsed");
+  assert.equal(overscrollCollapseDetent("full", -56), "collapsed");
+  assert.equal(overscrollCollapseDetent("half", -20), null);
+  assert.equal(overscrollCollapseDetent("half", 120), null);
+  assert.equal(overscrollCollapseDetent("collapsed", -70), null);
 });

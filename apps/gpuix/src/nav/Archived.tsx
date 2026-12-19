@@ -1,3 +1,4 @@
+import { sideOwner } from '../dock/sideNavigation.ts'
 // A project's archived threads, opened from the last row of its sidebar list, with search: titles and settled message
 // text (`threads.search`, bounded pages), project/date/has-changes filters, and a line saying why each hit matched.
 // Archiving keeps everything: a thread opens here read-only (its page offers Unarchive in place of the composer), and
@@ -79,7 +80,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
     if (!hit) return
     close()
     // A message hit opens at the matched message; a title hit opens plainly.
-    openThread(hit.thread.id, undefined, searchJumpTarget(hit, filters.query))
+    openThread(hit.thread.id, undefined, searchJumpTarget(hit, filters.query), sideOwner(hit.thread))
   }
   const loadMore = () => {
     if (load.state !== 'ready' || !load.nextCursor || load.searching) return

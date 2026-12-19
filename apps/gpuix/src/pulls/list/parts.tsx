@@ -10,7 +10,7 @@ import { useApp } from '../../state.ts'
 import { repoHue } from './model.ts'
 
 const REASON_ICONS = {
-  conflicts: glyph('git-merge'),
+  conflicts: glyph('git-fork'),
   failing: glyph('cancel-circle'),
   changes: glyph('message-edit-01'),
   warning: glyph('alert-02'),

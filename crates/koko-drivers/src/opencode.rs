@@ -2036,7 +2036,8 @@ impl OpencodeSession {
                     "retry" => {
                         let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying").to_string();
                         drop(st);
-                        self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: msg, data: None }).await;
+                        let data = Some(crate::retry_notice_data(&msg));
+                        self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: msg, data }).await;
                     }
                     _ => {}
                 }

@@ -978,7 +978,8 @@ export class MachineSet {
 
   /**
    * The app returned to the foreground: restart the grace for every machine that is not live (the
-   * suspended stretch does not count against it), then reconnect what dropped. A final state
+   * suspended stretch does not count against it), give every live machine the short resume check
+   * so a half-dead socket is replaced in seconds, then reconnect what dropped. A final state
    * (revoked, paused, unpaired) shows at once however often the app resumes.
    */
   async foreground(): Promise<void> {
@@ -991,7 +992,25 @@ export class MachineSet {
       this.armPhaseTimer(slot);
       if (this.phaseOf(slot) !== before) this.touch(slot, "status");
     }
-    await this.networkChanged();
+    const live = [...this.slots.values()].filter((slot) => slot.inner && LIVE.has(slot.status) && !slot.record.paused);
+    await Promise.all([
+      ...live.map((slot) => slot.inner!.checkConnection("resume").catch(() => {})),
+      this.networkChanged(),
+    ]);
+  }
+
+  /**
+   * The person asked this machine to reconnect now (the offline screen's
+   * Reconnect): a manual attempt, so a machine whose background retries
+   * stopped after a revocation refusal is tried again instead of the
+   * action doing nothing. A paused machine stays paused and reads so.
+   */
+  async retry(machineId: MachineId): Promise<void> {
+    const slot = this.slots.get(machineId);
+    if (!slot || this.phaseOf(slot) === "live") return;
+    slot.failures = 0;
+    this.cancelRetry(slot);
+    await this.connectSlot(slot, true);
   }
 
   /** The OS reported a network change: retry offline machines now and look for better routes. */
@@ -1046,11 +1065,14 @@ export class MachineSet {
    * machine (its port moved, or an old daemon still holds the address and refuses sessions): the app reopens it on one of
    * these. A member's routes pass the identity check before they are returned, so no credential goes to an address that
    * did not prove it is the machine. Relay and SSH routes are left out: the app's own client cannot use them.
+   * A paused machine, or one whose access was confirmed revoked, is not probed at all: handing the
+   * app a fresh address to reopen would restart the knocking both states exist to stop. A manual
+   * reconnect or re-enable clears the state first, and only then are alternates looked for again.
    */
   async alternateRoutes(machineId: MachineId, except: readonly string[] = []): Promise<Route[]> {
     await this.load();
     const slot = this.slots.get(machineId);
-    if (!slot || this.disposed) return [];
+    if (!slot || this.disposed || slot.record.paused || slot.deauthorized) return [];
     const skip = new Set(except.map((url) => baseUrl(url)));
     const routes = orderRoutes(slot.record.routes, slot.record.learned).filter(
       (route) =>
@@ -1061,7 +1083,7 @@ export class MachineSet {
     );
     const verified: Route[] = [];
     for (const route of routes) {
-      if (this.disposed || this.slots.get(machineId) !== slot) return [];
+      if (this.disposed || this.slots.get(machineId) !== slot || slot.record.paused || slot.deauthorized) return [];
       if ((await this.verifyRoute(slot, route)).ok) verified.push(route);
     }
     return verified;
@@ -2451,7 +2473,9 @@ export class MachineSet {
         if (!current() || this.syncAgain) return;
       }
     for (const slot of this.slots.values()) {
-      if (!slot.record.member || slot === source) continue;
+      // No background route refresh for a paused machine or one whose access was confirmed
+      // revoked: its addresses are learned again only after a manual reconnect or re-enable.
+      if (!slot.record.member || slot === source || slot.record.paused || slot.deauthorized) continue;
       try {
         const result = await inner.call("network.routes", { machine_id: slot.record.machineId });
         if (!current() || this.syncAgain) return;

@@ -17,6 +17,7 @@ import { editableHasFocus } from '../platform/editableFocus.ts'
 import { editorHasFocus } from '../dock/editorFocus.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { cleanedBoundaryCopy } from './selectionCopy.ts'
+import { armedPreviewCopy } from '../dock/previewCopy.ts'
 import { copyText } from './store.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { focusPane, getPaneState } from '../state.ts'
@@ -80,6 +81,10 @@ export function installSelectionKeys(): () => void {
       // an editable, editor, or terminal selection is the user's own text and stays native.
       if (menu || event.key !== 'c' || !isPrimaryChord(event.modifiers)) return false
       if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
+      // Select All in a long Markdown preview copies the whole file, not only
+      // the sections that happen to be painted (#773).
+      const whole = armedPreviewCopy(nativeSelectedText())
+      if (whole) { copyText(whole); return true }
       const cleaned = cleanedBoundaryCopy(nativeSelectedText())
       if (!cleaned) return false
       copyText(cleaned)

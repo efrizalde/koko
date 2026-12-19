@@ -157,13 +157,13 @@ export const liveMachines = () => machineHub().set.connections().filter((c) => L
  * Agent-role phone pairing carries no `access:*` scope, so it cannot list or revoke paired
  * devices; network administration is also intentionally absent.
  */
-export async function listPairedDevices(): Promise<{ machineId: MachineId; machineName: string; token: TokenInfo }[]> {
+export async function listPairedDevices(): Promise<{ machineId: MachineId; machineName: string; writes: boolean; token: TokenInfo }[]> {
   const hub = machineHub();
   const live = liveMachines().filter((c) => parityOn(c.info?.version) && deviceAccess(c.info?.scopes).read);
   const results = await Promise.allSettled(live.map((c) => hub.clientFor(c.record.machineId).call("access.tokens.list", {})));
   return results.flatMap((result, index) =>
     result.status === "fulfilled"
-      ? result.value.tokens.map((token) => ({ machineId: live[index]!.record.machineId, machineName: live[index]!.record.name, token }))
+      ? result.value.tokens.map((token) => ({ machineId: live[index]!.record.machineId, machineName: live[index]!.record.name, writes: deviceAccess(live[index]!.info?.scopes).writes, token }))
       : [],
   );
 }

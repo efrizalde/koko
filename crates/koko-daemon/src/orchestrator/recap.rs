@@ -205,7 +205,7 @@ impl Orchestrator {
 /// One transcript entry as recap source text, or `None` for entries a recap
 /// does not describe (approvals, browser opens, task rows). Only the
 /// transcript is read: tool output bodies and reasoning never enter a recap.
-fn recap_block(entry: &TranscriptEntry) -> Option<String> {
+pub(super) fn recap_block(entry: &TranscriptEntry) -> Option<String> {
     match entry {
         TranscriptEntry::User { message, .. } => {
             let text = message.plain_text();
@@ -294,7 +294,7 @@ fn split_chars(text: &str, max_chars: usize) -> Vec<String> {
     pieces
 }
 
-fn cap_chars(text: &str, max_chars: usize) -> String {
+pub(super) fn cap_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         text.to_string()
     } else {

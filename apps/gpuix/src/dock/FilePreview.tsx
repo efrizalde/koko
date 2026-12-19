@@ -44,7 +44,7 @@ export function TablePreview({ source, path, copy = writeClipboardText }: {
     () => (parsed.ok && sort ? sortTableRows(parsed.table.rows, sort.column, sort.direction) : parsed.ok ? parsed.table.rows : []),
     [parsed, sort],
   )
-  if (!parsed.ok) return <DockEmpty icon={N.note} title="Couldn't preview this table" body={parsed.error} />
+  if (!parsed.ok) return <DockEmpty icon={N.alert} title="Couldn't preview this table" body={parsed.error} />
   const { header, columns, droppedRows } = parsed.table
   const pages = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_ROWS))
   const current = Math.min(page, pages - 1)
@@ -181,7 +181,7 @@ export function SvgFilePreview({ source, path }: { source: string; path: string 
       : result.kind === 'source' && result.reason === 'empty'
         ? 'Nothing drawable was found in this SVG. Switch to Source to read it.'
         : "This SVG couldn't be drawn safely. Switch to Source to read it."
-    return <DockEmpty icon={N.note} title="Couldn't preview this SVG" body={body} />
+    return <DockEmpty icon={N.alert} title="Couldn't preview this SVG" body={body} />
   }
   const room = { width: Math.max(40, box.width - 48), height: Math.max(40, box.height - 72) }
   // The file's own size until it outgrows the pane; only then does it scale down.

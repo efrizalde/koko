@@ -280,6 +280,14 @@ pub(crate) fn assistant_block_text(block: &Value) -> Option<&str> {
     }
 }
 
+/// The identity a retry notice merges under when the harness reports a
+/// reason but no attempt or wait: repeats of the same reason fold into one
+/// row, a changed reason starts a new one. Nothing is guessed.
+pub(crate) fn retry_notice_data(reason: &str) -> Value {
+    let key: String = reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(reason).chars().take(120).collect();
+    serde_json::json!({ "kind": "provider_retry", "key": key })
+}
+
 pub(crate) fn scaled_keep_recent(trigger_tokens: u64, default_keep_tokens: u64) -> Option<u64> {
     if trigger_tokens == 0 || trigger_tokens > default_keep_tokens {
         return None;
