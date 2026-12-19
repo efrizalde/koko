@@ -789,7 +789,7 @@ function EditorForm({
           <InsetGroup>
             <ListRow
               title="Enabled"
-              subtitle={draft.enabled ? timingLine({ ...draft, time_zone: draftZone }, PHONE_ZONE) : "Paused; it will not run"}
+              subtitle={draft.enabled ? timingLine({ ...draft, time_zone: draftZone }, PHONE_ZONE) : schedule?.paused_reason ?? "Paused; it will not run"}
               trailing={
                 <Toggle
                   value={draft.enabled}

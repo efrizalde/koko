@@ -77,6 +77,15 @@ test("#200: a live schedule offers pause and run now; a paused one offers resume
   assert.equal(failed.line.tone, "danger");
 });
 
+test("#460: a permission pause says so on the row, ahead of the failed run that caused it", () => {
+  const failed = { id: "r", schedule_id: "s1", occurrences: 1, trigger: "timer", started_at: "2026-12-15T02:00:00Z", machine_name: "", outcome: "failed", thread_id: "t1" };
+  const permission = scheduleRow(schedule({ enabled: false, next_run_at: undefined, last_run: failed, paused_reason: "Paused after two scheduled runs in a row needed permission nobody answered." }), "fedora", "Asia/Jakarta");
+  assert.deepEqual(permission.line, { text: "Paused · needs permission", tone: "danger" });
+  assert.deepEqual([permission.canResume, permission.canRun], [true, true]);
+  const moved = scheduleRow(schedule({ enabled: false, next_run_at: undefined, last_run: failed, paused_reason: "The thread this schedule continues moved to fedora." }), "fedora", "Asia/Jakarta");
+  assert.deepEqual(moved.line, { text: "Paused · its thread moved", tone: "muted" });
+});
+
 test("a late last run says when it was due and how late it ran", () => {
   const note = "Ran after sleep: due 2026-12-15 09:00 Asia/Jakarta, started 2026-12-15 12:00 Asia/Jakarta, 3 hours late.";
   const row = scheduleRow(schedule({ last_run: { id: "r", schedule_id: "s1", occurrences: 1, trigger: "catch_up", started_at: "2026-12-15T05:00:00Z", machine_name: "", outcome: "started", late_note: note, after_sleep: true } }), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
