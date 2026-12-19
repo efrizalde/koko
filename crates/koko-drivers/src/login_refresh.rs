@@ -109,6 +109,11 @@ async fn stored_expiry(context: &ProbeContext) -> Option<u64> {
 /// produces. Revoked and invalid credentials are never candidates, so the
 /// caller can fail those fast without holding the turn open.
 pub fn is_recovery_candidate(error: &str) -> bool {
+    // A temporary network-edge block is not an expired login, however it is
+    // labelled: refreshing the token cannot clear it.
+    if crate::failure::is_network_edge_block(error) {
+        return false;
+    }
     let lower = error.to_ascii_lowercase();
     !lower.contains("revoked") && !lower.contains("invalid api key") && (is_expired_token_failure(error) || is_generic_auth_failure(&lower))
 }

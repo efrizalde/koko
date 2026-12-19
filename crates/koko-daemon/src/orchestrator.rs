@@ -63,6 +63,7 @@ mod mcp_apps;
 mod messaging;
 mod model_catalog;
 pub(crate) mod move_thread;
+mod network_edge;
 mod note_claims;
 mod note_staleness;
 mod note_tidy;
@@ -1761,6 +1762,9 @@ struct ActiveTurn {
     /// This turn already recovered once from an expired login; a second
     /// authentication failure surfaces instead of looping.
     login_recovery_attempted: bool,
+    /// Network-edge retries this turn has already scheduled (`network_edge.rs`);
+    /// a further labelled block after the cap fails the turn instead.
+    network_edge_attempts: u8,
     /// Watches this turn's tool calls for a stable loop (`tool_loop.rs`).
     /// A new user turn builds a new `ActiveTurn`, so counting resets there.
     tool_loop: tool_loop::ToolLoopGuard,
@@ -5168,6 +5172,7 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
                 tool_loop: Default::default(),
             });
         }
@@ -9257,6 +9262,11 @@ impl Orchestrator {
             }
             DriverEvent::TurnFailed { error, problem, accounting } => {
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
+                // A temporary network-edge block wearing an auth label: retry the turn in place, never
+                // refresh or re-borrow a login that is fine (`network_edge.rs`).
+                if !retiring && self.plan_network_edge_retry(thread_id, live, turn, &error, &accounting) {
+                    return Ok(());
+                }
                 // The turn's own stored login token may have expired: hold the turn open while Claude Code
                 // refreshes it, then continue in place once (`expired_login.rs`). A lent login is excluded
                 // there and recovered by the resend below instead.
@@ -9365,7 +9375,11 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = if catalog_broken {
+                let problem = if koko_drivers::failure::is_network_edge_block(&error) {
+                    // Still blocked after the retries (or never labelled for
+                    // one): a named temporary block, never a sign-out.
+                    Some(koko_drivers::failure::network_edge_problem(t.provider.kind, &error))
+                } else if catalog_broken {
                     Some(koko_drivers::failure::model_catalog_problem(t.provider.kind, &error))
                 } else {
                     problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error))
@@ -11369,6 +11383,7 @@ mod tests {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
                 tool_loop: Default::default(),
             })),
             continuation: Mutex::new(None),
@@ -15553,6 +15568,7 @@ mod tests {
             rotation_seed: None,
             login_recovery: None,
             login_recovery_attempted: false,
+            network_edge_attempts: 0,
             tool_loop: Default::default(),
         });
         fixture
@@ -16115,6 +16131,7 @@ mod tests {
             rotation_seed: None,
             login_recovery: None,
             login_recovery_attempted: false,
+            network_edge_attempts: 0,
             tool_loop: Default::default(),
         });
 
@@ -17142,6 +17159,7 @@ for line in sys.stdin:
     include!("orchestrator/media_tests.rs");
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/expired_login_tests.rs");
+    include!("orchestrator/network_edge_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/oversized_tests.rs");
     include!("orchestrator/rewind_tests.rs");

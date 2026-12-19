@@ -4430,6 +4430,11 @@ pub enum LimitsStale {
     /// Read from the cache file of an earlier daemon run, and no live read has
     /// succeeded since. Shown until the first one does.
     FromLastRun,
+    /// A temporary network-edge block refused the read (a 403 challenge
+    /// page): the login is fine, the last values stand, and the next read
+    /// waits out a cooldown (`retry_at`) instead of refreshing a token.
+    /// Absent from older daemons, whose clients show no caption for it.
+    NetworkEdge,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageLimitsResult {

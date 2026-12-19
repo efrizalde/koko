@@ -86,6 +86,9 @@ export const MODEL_AUDIO_INPUT_SUBJECT = "model_audio_input"
 /** `Problem.subject` of a turn the provider refused because the request was too large; the next ordinary message continues without the oversized attachments. */
 export const REQUEST_TOO_LARGE_SUBJECT = "request_too_large"
 
+/** `Problem.subject` of a temporary network-edge block (a 403 challenge page): the login is fine and sending a message continues, so no sign-in is offered. */
+export const NETWORK_EDGE_SUBJECT = "network_edge"
+
 /** `Problem.subject`s of a send refused by its agent's update, and of an update request refused because one is already running or the agent is off. The daemon names the agent in its title and hint; the send stays retryable under the same message id. */
 export const AGENT_UPDATE_FAILED_SUBJECT = "agent_update_failed"
 export const AGENT_UPDATE_TIMED_OUT_SUBJECT = "agent_update_timed_out"
@@ -263,6 +266,16 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
         return { title: "GitHub refused access", body: "The signed-in GitHub account can’t see or change this repository. Check its access on GitHub, then try again.", secondary: retry(), retryable: true }
       return { title: `Koko isn't allowed to ${context.action}`, body: plain ?? `${capitalize(where)} refused access. Check the permissions, then try again.`, action: retry(), secondary: copyDetail, retryable: true }
     case "offline": {
+      // A temporary network-edge block: the daemon words it, and the fix is
+      // sending again once it clears, never signing in or machine settings.
+      if (subject === NETWORK_EDGE_SUBJECT)
+        return {
+          title: problem.title ?? "Temporarily blocked by the network",
+          body: plainSentence(problem.hint ?? "") ?? "This is a temporary network block, not a login problem. Send a message to continue.",
+          action: retry(),
+          secondary: copyDetail,
+          retryable: true,
+        }
       const machine = subject ?? context.machine
       return {
         title: machine ? `${machine} is offline` : `Can't reach Koko to ${context.action}`,
@@ -593,6 +606,13 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
       body: "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
       secondary: copyDetail,
       retryable: false,
+    })
+  }
+  if (problem.kind === "offline" && problem.subject === NETWORK_EDGE_SUBJECT) {
+    return view({
+      title: `${label} was temporarily blocked by the network${where}`,
+      body: "This is a temporary network block, not a login problem: your login is fine. Send a message to continue.",
+      action: retry(),
     })
   }
   if (problem.kind === "offline" && problem.subject === "network") {
