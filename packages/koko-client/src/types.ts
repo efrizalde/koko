@@ -7482,6 +7482,9 @@ export interface PalGroupPlan {
   current_step?: number | null;
   steps: PalGroupPlanStep[];
   work_dir?: string | null;
+  created_at: string;
+  updated_at: string;
+}
 export type PalGroupPlanAction = "start" | "dismiss" | "continue" | "retry" | "stop";
 export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string; action: PalGroupPlanAction }
 export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
