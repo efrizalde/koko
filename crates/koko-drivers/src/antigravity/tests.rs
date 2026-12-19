@@ -391,6 +391,18 @@ fn tool_names_and_inputs_are_normalised_with_the_original_kept() {
         normalize("call_mcp_tool", &json!({"ServerName": "git hub", "ToolName": "list_issues", "Arguments": {"repo": "x"}}), none);
     assert_eq!(name, "mcp__git_hub__list_issues");
     assert_eq!(input["repo"], "x");
+    let (name, input) = normalize(
+        "invoke_subagent",
+        &json!({"Role": "Docs & Overview Scout", "TypeName": "research", "Model": "inherit", "Prompt": "check README"}),
+        none,
+    );
+    assert_eq!(name, "Task");
+    assert_eq!(input["description"], "Docs & Overview Scout");
+    assert_eq!(input["subagent_type"], "research");
+    assert_eq!(input["prompt"], "check README");
+    assert!(input.get("model").is_none(), "inherit is not a concrete model name");
+    let (_, input) = normalize("invoke_subagent", &json!({"Role": "Builder", "Model": "gemini-4-neon-high", "Prompt": "build"}), none);
+    assert_eq!(input["model"], "gemini-4-neon-high");
     let (name, input) = normalize("generate_image", &json!({"Prompt": "a cat"}), none);
     assert_eq!((name.as_str(), input["Prompt"].as_str()), ("generate_image", Some("a cat")));
     // The edit-path guard understands the mapped calls.

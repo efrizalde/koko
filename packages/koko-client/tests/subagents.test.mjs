@@ -149,6 +149,8 @@ test("launches find their child by task id or tool call id", () => {
   assert.equal(findSubagentFor(children, { taskId: "task-b" })?.id, "b");
   assert.equal(findSubagentFor(children, { toolCallId: "nope", taskId: "nope" }), undefined);
   assert.equal(findSubagentFor(children, {}), undefined);
+  const shared = [child("a", "running", { tool_call_id: "shared" }), child("b", "running", { tool_call_id: "shared", task_id: "second" })];
+  assert.equal(findSubagentFor(shared, { toolCallId: "shared", taskId: "second" })?.id, "b");
 });
 
 test("children are the direct subagents of a thread in launch order", () => {
@@ -180,6 +182,7 @@ test("the sidebar lists working subagents, the viewed one and any that just sett
   const archived = child("gone", "running", {}, { status: "archived" });
   const list = [longDone, viewed, justDone, working, archived];
   const ids = (selectedId, dismissed = none) => visibleSubagentThreads(list, { selectedId, dismissed, now }).map((t) => t.id);
+  assert.deepEqual(ids("root").sort(), ["just-done", "long-done", "viewed", "working"]);
   assert.deepEqual(ids(null), ["just-done", "working"].sort());
   assert.deepEqual(ids("viewed").sort(), ["just-done", "viewed", "working"]);
   assert.deepEqual(ids("viewed", new Set(["viewed", "working"])).sort(), ["just-done"], "a dismissed row stays gone, even while selected");

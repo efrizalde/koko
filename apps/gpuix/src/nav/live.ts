@@ -257,7 +257,7 @@ function onEvent(event: ThreadEvent) {
     case 'runtime_task_started':
     case 'runtime_task_updated':
     case 'runtime_task_completed':
-      if (event.task.kind === 'agent' && event.kind === 'runtime_task_started') void loadChildren(event.thread_id)
+      if (event.task.kind === 'agent' && event.kind !== 'runtime_task_updated') void loadChildren(event.thread_id)
       scheduleActivity()
       return
   }
@@ -511,13 +511,16 @@ export function startLive() {
   }))
   // An open thread here reads what its daemon records of its children on other machines.
   let openedHere = ''
-  stops.push(subscribe(() => {
+  const loadSelectedChildren = () => {
     const { selectedId, selectedMachineId } = getState()
     const id = selectedId && !selectedMachineId ? selectedId : ''
     if (id === openedHere) return
     openedHere = id
+    if (id) void loadChildren(id)
     if (id && machineHub().machineCount > 1) void delegations?.ensure(id)
-  }))
+  }
+  stops.push(subscribe(loadSelectedChildren))
+  loadSelectedChildren()
   // A listed child on another machine that still says it works: its parent's records say whether it really does (its
   // machine may be offline here, its end missed while the app was closed).
   let childrenSeen: NavState['children'] | undefined
