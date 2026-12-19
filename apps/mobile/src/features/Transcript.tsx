@@ -32,7 +32,7 @@ import { displayCommand } from "../../../../packages/koko-client/src/displayComm
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { sendFollowUp } from "../state/followUp";
-import { clearQuestionDraft } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
 import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
@@ -390,7 +390,8 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
           disabled={!!sent}
           onPress={() => {
             setSent(option.label);
-            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraft(approval.id)).catch((e) => {
+            const sentDraft = questionDraft(approval.id)?.answers;
+            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraftIfUnchanged(approval.id, sentDraft)).catch((e) => {
               setSent("");
               failedToast(e, "send your answer", { params: { thread_id: threadId } });
             });
