@@ -221,8 +221,8 @@ const HUGE_EXCEPTIONS: Partial<Record<MeaningId, string>> = {
   flowchart: 'Flowchart01Icon',
   shield: 'Shield02Icon',
   'pin-filled': 'Pin02Icon',
-  'star-filled': 'StarCircleIcon',
-  'flash-filled': 'FlashOffIcon',
+  'star-filled': 'StarIcon',
+  'flash-filled': 'FlashIcon',
   'stop-filled': 'SquareStopIcon',
 }
 

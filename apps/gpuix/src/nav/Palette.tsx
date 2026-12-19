@@ -283,7 +283,7 @@ function PaletteDialog() {
         label: 'Resume session',
         keywords: 'resume sessions import saved external conversation',
         group: 'Suggested',
-        icon: <Icon source={N.clock} size={15} color={muted(t, 1)} />,
+        icon: <Icon source={N.resume} size={15} color={muted(t, 1)} />,
         run: openCurrentSessions,
       },
       {

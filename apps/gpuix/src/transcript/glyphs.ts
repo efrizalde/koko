@@ -34,7 +34,7 @@ export const T = {
   check: glyph('tick-02'), // CheckIcon
   copy: glyph('copy-01'), // CopyIcon
   share: glyph('share-01'), // ShareIcon
-  quote: glyph('quote-down'),
+  quote: glyph('message-square-quote'),
   chevronRight: glyph('chevron-right'), // ChevronRightIcon (DisclosureChevron closed)
   chevronDown: glyph('chevron-down'), // DisclosureChevron open (rotate-90)
   chevronLeft: glyph('chevron-left'),

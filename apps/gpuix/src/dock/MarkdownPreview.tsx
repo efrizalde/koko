@@ -19,10 +19,10 @@ import { canToggleTasks, splitTaskSegments, toggleTask, type TaskItem } from './
 import { N } from '../nav/glyphs.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
-const OUTLINE_ICON = glyph('text-align-left')
+const OUTLINE_ICON = glyph('check-list')
 const HIDE_ICON = glyph('panel-right-close')
-const COLLAPSE_ICON = glyph('list-collapse')
-const EXPAND_ICON = glyph('list-chevrons-down-up')
+const COLLAPSE_ICON = glyph('chevron-up')
+const EXPAND_ICON = glyph('chevron-down')
 /** Below this preview width the outline rail would squeeze the document, so it hides until there is room again. */
 const OUTLINE_MIN_WIDTH = 500
 const OUTLINE_WIDTH = 184

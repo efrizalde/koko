@@ -17,8 +17,8 @@ export const N = {
   laptop: glyph('laptop'),
   server: glyph('server-stack-01'),
   globe: glyph('globe-02'),
-  /** `NewThreadIcon` = PencilEdit02. */
-  newThread: glyph('message-add-01'),
+  /** `NewThreadIcon`: chat bubble with plus. */
+  newThread: glyph('chat-add-01'),
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph('edit-03'),
   clock: glyph('clock-01'),
@@ -63,11 +63,11 @@ export const N = {
   pin: glyph('pin'),
   pinFilled: glyph('pin-filled'),
   /** `WorktreeIcon` = GitFork. */
-  worktree: glyph('tree-01'),
+  worktree: glyph('git-fork'),
   branch: glyph('git-branch'),
   /** `UsersIcon` = UserGroup (Create coordinator). */
   users: glyph('user-group'),
-  filter: glyph('filter'),
+  filter: glyph('filter-add'),
   tag: glyph('tag-01'),
   plus: glyph('plus-sign'),
   /** `HandoffIcon`. */
@@ -101,8 +101,8 @@ export const N = {
   moon: glyph('moon-02'),
   /** Wake a snoozed thread: an alarm clock, not the notifications bell. */
   wake: glyph('alarm-clock'),
-  /** Mark unread: mail, not the bell. */
-  markUnread: glyph('mail-01'),
+  /** Mark unread: closed mail, not the open mail envelope. */
+  markUnread: glyph('inbox-unread'),
   /** Activity view: a pulse line, not the resume clock. */
   activity: glyph('activity-01'),
   /** Recap: history, not the clock. */
@@ -121,8 +121,8 @@ export const N = {
   projectsView: glyph('folder-library',2),
   /** A mention of you: a notification bubble, not the bell. */
   mention: glyph('notification-bubble'),
-  /** Dismiss mentions: a double tick, not dismiss-all's single tick. */
-  dismissMentions: glyph('tick-double-01'),
+  /** Dismiss mentions: double check, not an award badge. */
+  dismissMentions: glyph('check-check'),
   /** Custom snooze: a calendar clock, not the resume clock. */
   snoozeCustom: glyph('calendar-clock'),
   /** Fork a thread: a branch sprouting, not the worktree fork. */
@@ -132,7 +132,7 @@ export const N = {
   statusFailed: glyph('octagon-x'),
   statusMonitoring: glyph('radar-02'),
   statusUnread: glyph('inbox-unread'),
-  zoomIn: glyph('search-add'),
-  zoomOut: glyph('search-minus'),
+  zoomIn: glyph('zoom-in'),
+  zoomOut: glyph('zoom-out'),
   actualSize: glyph('search-focus'),
 } as const

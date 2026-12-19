@@ -50,7 +50,7 @@ export const G = {
   pullRequest: glyph('git-pull-request'),
   /** `CpuIcon`: a model reference for delegation. */
   model: glyph('ai-chip'),
-  terminal: glyph('command-line'),
+  terminal: glyph('computer-terminal-01'),
   search: glyph('search-01'),
   clock: glyph('clock-01'),
   /** `Key01Icon`: a stored secret's chip and the catcher's strip. */

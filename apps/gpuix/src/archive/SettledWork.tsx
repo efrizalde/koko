@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import type { MachineId, Thread, ThreadCleanup, ThreadProcess } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
-import { Icon } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
 import { S } from '../settings/glyphs.ts'
 import { useSettings } from '../settings/store.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -61,7 +61,7 @@ export function SettledWorkView({ cleanup, busy, onStop }: { cleanup: ThreadClea
   return (
     <div testId="settled-work" style={{ display: 'flex', flexDirection: 'column', width: '100%', padding: 8, paddingLeft: 16, borderRadius: 19.2, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32 }}>
-        <Icon source={S.terminal} size={14} color={muted(t)} />
+        <Icon source={glyph('command-line')} size={14} color={muted(t)} />
         <Label color={t.text} size={13} truncate>{settledHeadline(cleanup.processes)}</Label>
         <div style={{ flexGrow: 1 }} />
         <Button size="sm" testId="settled-work-stop-all" busy={busy === 'all'} disabled={busy !== null && busy !== 'all'} onClick={() => onStop()}>Stop all</Button>
