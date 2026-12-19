@@ -108,6 +108,7 @@ export function Sidebar() {
   const children = useNav(selectChildren)
   const sidebarView = useNav(s => s.sidebarView)
   const hideEmptyProjects = useNav(s => s.hideEmptyProjects)
+  const heldProjects = useNav(s => s.heldProjects)
   const activityCollapsed = useNav(s => s.activityCollapsed)
   const settled = useNav(s => s.settled)
   const pending = useNav((s) => s.pending)
@@ -143,13 +144,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending },
+        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -688,7 +689,7 @@ function NotificationBell() {
               <MenuItem
                 key={reminder.id}
                 id={`mention-${reminder.id}`}
-                icon={N.mention}
+                icon={A.mentionJump}
                 motion="mentionJump"
                 label={reminder.preview}
                 description={thread?.title || 'Group thread'}

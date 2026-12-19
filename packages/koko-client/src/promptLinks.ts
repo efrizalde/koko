@@ -13,8 +13,9 @@ export interface PromptLink {
 }
 
 export const PROMPT_LINK_MAX = 8000
-// Zero-width, bidi-control, BOM, and soft-hyphen characters hide inside pasted prompts.
-const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g
+// Zero-width, bidi-control, BOM, soft-hyphen, and tag characters hide inside pasted prompts.
+// Tag characters (U+E0001, U+E0020 to U+E007F) can spell a whole hidden instruction.
+const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0001}\u{e0020}-\u{e007f}]/gu
 const clean = (value: string | null, max: number) => {
   const text = (value ?? "").replace(INVISIBLE, "").trim().slice(0, max)
   return text || undefined

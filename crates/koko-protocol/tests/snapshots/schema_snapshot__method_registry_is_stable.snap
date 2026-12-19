@@ -106,6 +106,7 @@ expression: names
 - threads.notes.set
 - threads.recap.get
 - threads.recap.generate
+- threads.aside
 - notes.list
 - notes.get
 - notes.create

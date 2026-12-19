@@ -824,11 +824,13 @@ impl Orchestrator {
         // container a committed thread owns is never touched (#597).
         self.wait_worktree_settling(thread_id).await;
         if container.exists() && !self.thread_owns_worktrees(thread_id, &[], Some(&container)) {
-            let trees = members
-                .iter()
-                .filter(|m| m.included)
-                .map(|m| (PathBuf::from(&m.source_path), Some(member_dir(&container, &m.path)), Some(branch.clone())))
-                .collect::<Vec<_>>();
+            let mut trees = Vec::new();
+            for member in members.iter().filter(|m| m.included) {
+                // This identity's own uncommitted leftover, as in
+                // `reclaim_unreferenced_worktree`: current tip is expected.
+                let tip = Repo::new(&member.source_path).rev_parse(&format!("refs/heads/{branch}")).await.ok();
+                trees.push((PathBuf::from(&member.source_path), Some(member_dir(&container, &member.path)), Some(branch.clone()), tip));
+            }
             self.discard_uncommitted_worktrees(thread_id, &trees, Some(&container)).await;
         }
         ensure!(!container.exists(), "{} already exists. Remove it, or start the chat again.", container.display());
@@ -849,13 +851,22 @@ impl Orchestrator {
         // Dropping this future from here on removes what it made.
         let mut guard_trees = Vec::new();
         for member in members.iter().filter(|m| m.included) {
-            let had_branch = Repo::new(&member.source_path).rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
+            let repo = Repo::new(&member.source_path);
+            let had_branch = repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
+            // The source commit this member's branch will point at.
+            let source = repo.rev_parse(starts.get(&member.path).map(String::as_str).unwrap_or("HEAD")).await.ok();
             guard_trees.push((
                 PathBuf::from(&member.source_path),
                 Some(member_dir(&container, &member.path)),
                 (!had_branch).then(|| branch.clone()),
+                (!had_branch).then_some(source).flatten(),
             ));
         }
+        // Rollback below needs the same proof per member folder.
+        let rollback: std::collections::BTreeMap<PathBuf, (Option<String>, Option<String>)> = guard_trees
+            .iter()
+            .filter_map(|(_, dir, branch, source)| dir.clone().map(|dir| (dir, (branch.clone(), source.clone()))))
+            .collect();
         let mut guard = worktree_create::WorktreeCreateGuard::arm(self, thread_id, guard_trees, Some(container.clone()));
         let source = PathBuf::from(&project.path);
         let mut created: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -925,7 +936,13 @@ impl Orchestrator {
                 if let Err(e) = git.worktree_remove(tree, true).await {
                     tracing::warn!(tree = %tree.display(), %e, "rollback: could not remove a member worktree");
                 }
-                let _ = git.delete_branch(&branch, true).await;
+                let _ = std::fs::remove_dir_all(tree);
+                let _ = git.worktree_prune().await;
+                // Only a branch this call created, still at its source
+                // commit, is undone; a pre-existing or moved one stays.
+                if let Some((Some(branch), Some(source))) = rollback.get(tree) {
+                    git.delete_created_branch(branch, source, Some(tree)).await;
+                }
             }
             let _ = std::fs::remove_dir_all(&container);
             progress.finish(0);

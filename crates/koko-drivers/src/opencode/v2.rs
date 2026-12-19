@@ -1173,14 +1173,19 @@ impl OpencodeSession {
             }
             "session.retry.scheduled" => {
                 let text = data.pointer("/error/message").or_else(|| data.get("message")).and_then(Value::as_str).unwrap_or("retrying");
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: text.to_string(), data: None }).await;
+                let notice_data = Some(crate::retry_notice_data(text));
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: text.to_string(), data: notice_data }).await;
             }
             "session.compaction.ended" => {
                 self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "context compacted".into(), data: None }).await
             }
             "session.compaction.failed" => {
-                let text = data.pointer("/error/message").and_then(Value::as_str).unwrap_or("compaction failed");
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Error, text: text.to_string(), data: Some(data.clone()) }).await
+                // Name the failure, not just its error.
+                let text = match data.pointer("/error/message").and_then(Value::as_str) {
+                    Some(error) => format!("Context compaction failed: {error}"),
+                    None => "Context compaction failed".to_string(),
+                };
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Error, text, data: Some(data.clone()) }).await
             }
             "session.execution.succeeded" => self.finish_turn(StopReason::Completed).await,
             "session.execution.interrupted" => self.finish_turn(StopReason::Interrupted).await,

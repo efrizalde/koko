@@ -13,6 +13,8 @@ import { column, row } from '../../usage/controls.tsx'
 import { DiffStat, Reason, RepoBadge } from './parts.tsx'
 import { memberName, type Row } from './model.ts'
 import { A } from '../../motion/actionGlyphs.ts'
+import { useFollowing } from '../follow.ts'
+import { machineOfProjectId } from '../../state.ts'
 
 /**
  * One pull request: the title (two lines at most) with its number, then the repository, why it is where it is, and the
@@ -29,11 +31,13 @@ export const PrListRow = memo(function PrListRow({ item: { pr, project }, select
   const openTabItem = onOpenInTab && <MenuItem id="open-tab" testId="pr-row-open-tab" label="Open in tab" onSelect={onOpenInTab} />
   const number = (isGitLabMergeRequest(pr.url) ? '!' : '#') + pr.number
   const reason = rowReason(pr)
+  const machine = machineOfProjectId(project.id)
+  const following = useFollowing({ projectId: project.id, number: pr.number, ...(pr.repo ? { repo: pr.repo } : {}), ...(machine ? { machine } : {}) })
   const repo = memberName(project, pr.repo)
   const badge = repo ?? project.name
   return <div onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} style={{ display: 'flex', position: 'relative', alignItems: 'center', paddingLeft: 8, paddingRight: 8 }}>
     <HoverCard testId="pr-card-row" side="right" align="start" sideOffset={10} rootStyle={{ flexGrow: 1 }} style={{ padding: 10, gap: 2, maxWidth: 320 }} trigger={
-      <div ref={ref} testId={pr.repo ? `pr-row-${pr.repo}-${pr.number}` : `pr-row-${pr.number}`} role="button" aria-current={selected ? 'page' : undefined} aria-label={`${repo ? `${repo}: ` : ''}${pr.title} ${number}, ${reason.label}`} tabIndex={0} onFocus={onFocus} onClick={e => { if (onOpenInTab && isPrimary(e.modifiers)) onOpenInTab(); else onOpen() }}
+      <div ref={ref} testId={pr.repo ? `pr-row-${pr.repo}-${pr.number}` : `pr-row-${pr.number}`} role="button" aria-current={selected ? 'page' : undefined} aria-label={`${repo ? `${repo}: ` : ''}${pr.title} ${number}, ${reason.label}${following ? ', following' : ''}`} tabIndex={0} onFocus={onFocus} onClick={e => { if (onOpenInTab && isPrimary(e.modifiers)) onOpenInTab(); else onOpen() }}
         onAuxClick={e => { if (onOpenInTab && (e.isRightClick || e.button === 2)) setAt({ x: e.x ?? 0, y: e.y ?? 0 }) }} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onOpen(); else onKey(e.key ?? '') }}
         style={{ ...column, flexGrow: 1, gap: 5, paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 9, borderRadius: RADIUS.md, backgroundColor: selected ? ink(t, .07) : hovered ? t.hover : 'transparent', hover: { backgroundColor: selected ? ink(t, .07) : t.hover } }}>
         <div style={{ ...row, alignItems: 'flex-start', gap: 8 }}>
@@ -45,6 +49,7 @@ export const PrListRow = memo(function PrListRow({ item: { pr, project }, select
         <div style={{ ...row, gap: 6 }}>
           <RepoBadge testId="pr-badge-repo" name={badge} projectId={project.id} {...(pr.repo ? { repo: pr.repo } : {})} />
           <Reason testId="pr-badge-reason" reason={reason} />
+          {following && <div testId="pr-following" style={{ display: 'flex' }}><Label color={t.textSecondary} size={12}>Following</Label></div>}
           <DiffStat additions={pr.additions} deletions={pr.deletions} />
         </div>
       </div>

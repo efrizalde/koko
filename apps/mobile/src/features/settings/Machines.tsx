@@ -384,7 +384,7 @@ export function MachinesSettings() {
         <ListRow title="Pair another computer" subtitle="With a pairing code, QR code or access token" leading="qrcode.viewfinder" chevron onPress={() => router.push("/connect")} />
       </Section>
       {gated && devices.length ? (
-        <Section title={MACHINES_COPY.devices} footer="Swipe or touch and hold a device to revoke, restore or delete it on every machine it reaches.">
+        <Section title={MACHINES_COPY.devices} footer={devices.some((group) => group.writes) ? "Swipe or touch and hold a device to revoke, restore or delete it on every machine it reaches." : null}>
           {devices.map((group) => (
             <ListRow
               key={group.label}
@@ -393,21 +393,27 @@ export function MachinesSettings() {
               subtitleLines={2}
               leading="lock.shield"
               menu={
-                group.revoked
-                  ? [
-                      { title: "Restore access", icon: "arrow.uturn.left.circle", onPress: () => restoreGroup(group) },
-                      { title: "Delete device", icon: "trash", destructive: true, onPress: () => deleteGroup(group) },
-                    ]
-                  : [{ title: "Revoke access", icon: "key.slash", destructive: true, onPress: () => revokeGroup(group) }]
+                !group.writes
+                  ? undefined
+                  : group.revoked
+                    ? [
+                        { title: "Restore access", icon: "arrow.uturn.left.circle", onPress: () => restoreGroup(group) },
+                        { title: "Delete device", icon: "trash", destructive: true, onPress: () => deleteGroup(group) },
+                      ]
+                    : [{ title: "Revoke access", icon: "key.slash", destructive: true, onPress: () => revokeGroup(group) }]
               }
-              swipe={{
-                trailing: group.revoked
-                  ? [
-                      { title: "Restore", icon: "arrow.uturn.left.circle", tone: "accent" as const, onPress: () => restoreGroup(group) },
-                      { title: "Delete", icon: "trash", tone: "negative" as const, onPress: () => deleteGroup(group) },
-                    ]
-                  : [{ title: "Revoke", icon: "key.slash", tone: "negative" as const, onPress: () => revokeGroup(group) }],
-              }}
+              swipe={
+                !group.writes
+                  ? undefined
+                  : {
+                      trailing: group.revoked
+                        ? [
+                            { title: "Restore", icon: "arrow.uturn.left.circle", tone: "accent" as const, onPress: () => restoreGroup(group) },
+                            { title: "Delete", icon: "trash", tone: "negative" as const, onPress: () => deleteGroup(group) },
+                          ]
+                        : [{ title: "Revoke", icon: "key.slash", tone: "negative" as const, onPress: () => revokeGroup(group) }],
+                    }
+              }
             />
           ))}
         </Section>

@@ -30,6 +30,24 @@ test('follows a mixed parent chain and keeps renamed side chats and quotes out o
   expect(lineageRows(agents, owner.id, { expanded: { agent: true } }).map(row => row.thread)).toEqual([agent, nested])
 })
 
+test('only side chats link back to a main chat and stay outside lineage', () => {
+  const root = thread('root')
+  const chat = thread('renamed', { forked_from: { ...fork(root.id)!, side_chat: true } })
+  const branch = thread('branch', { forked_from: { ...fork(root.id)!, side_chat: false } })
+  const all = [root, chat, branch]
+  expect(lineageThreads(all, root.id)).toMatchObject({ branches: [branch], sideChats: [chat] })
+  expect(lineageThreads(all, chat.id)).toMatchObject({ ancestors: [], sideParent: root })
+  expect(lineageThreads(all, branch.id).sideParent).toBeUndefined()
+})
+
+test('live siblings supplement a stale project listing without duplicating or regressing agents', () => {
+  const root = thread('root')
+  const first = thread('first', { parent_thread_id: root.id, last_seq: 3 })
+  const second = thread('second', { parent_thread_id: root.id })
+  const { agents } = lineageThreads([root, first], root.id, [{ ...first, last_seq: 1 }, second])
+  expect(agents).toEqual([first, second])
+})
+
 test('cycles cannot put an ancestor back in the tree, and duplicate or hidden links do not appear', () => {
   const owner = thread('owner', { quoted_from: quote('parent') })
   const parent = thread('parent', { parent_thread_id: owner.id })

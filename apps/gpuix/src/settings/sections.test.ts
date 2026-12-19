@@ -109,6 +109,79 @@ describe('searchSettings', () => {
       expect(present, `${entry.id} (${entry.title})`).toBe(true)
     }
   })
+
+  // The guard runs both ways (#863): a row or section added without an index
+  // entry fails here, and the title shown on the page must equal the title
+  // search shows, so the two cannot drift. Keep `searchId` directly before
+  // `title` on a row, and `id` directly before `title` on a section, so this
+  // scan can pair them.
+  const settingsSources = () => {
+    const files = new Map<string, string>()
+    for (const name of readdirSync(import.meta.dir)) {
+      if (name.endsWith('.tsx') && !name.includes('.fixture.') && !name.includes('.test.')) {
+        files.set(name, readFileSync(path.join(import.meta.dir, name), 'utf8'))
+      }
+    }
+    return files
+  }
+
+  test('every row searchId has an index entry with the same title', () => {
+    const byId = new Map(SETTINGS_CONTROLS.map((entry) => [entry.id, entry]))
+    for (const [name, source] of settingsSources()) {
+      const rows = [...source.matchAll(/searchId="([^"]+)" title="([^"]+)"/g)]
+      expect(rows.length, `${name}: keep searchId directly before a literal title`).toBe(source.split('searchId="').length - 1)
+      for (const [, id, title] of rows) {
+        expect(byId.get(id)?.title, `${name}: add a SETTINGS_CONTROLS entry for ${id}`).toBe(title)
+      }
+    }
+  })
+
+  test('every section in the source has an index entry with the same title', () => {
+    const byId = new Map(SETTINGS_SECTIONS.map((entry) => [entry.id, entry]))
+    for (const root of ['.', '../plugins', '../skills', '../machines', '../platform']) {
+      for (const name of readdirSync(path.join(import.meta.dir, root))) {
+        if (!name.endsWith('.tsx') || name.includes('.fixture.') || name.includes('.test.')) continue
+        const source = readFileSync(path.join(import.meta.dir, root, name), 'utf8')
+        const sections = [...source.matchAll(/<Section id="([^"]+)" title=(?:"([^"]+)"|\{[^}]+\})/g)]
+        expect(sections.length, `${name}: keep id directly before title`).toBe(source.split('<Section id="').length - 1)
+        for (const [, id, title] of sections) {
+          // A title from a constant cannot be paired here; the entry must still exist.
+          if (title) expect(byId.get(id)?.title, `${name}: add a SETTINGS_SECTIONS entry for ${id}`).toBe(title)
+          else expect(byId.has(id), `${name}: add a SETTINGS_SECTIONS entry for ${id}`).toBe(true)
+        }
+      }
+    }
+  })
+
+  // Rows without a searchId land on their section: dynamic lists, scoped or
+  // per-item rows, and rows not yet wired. The count per file is pinned, so
+  // adding a control without an index entry fails. Index the new row, or
+  // raise the pin in the same change with the reason it stays unindexed.
+  // Lower the pin when a row gains a searchId.
+  const UNINDEXED_ROWS: Record<string, number> = {
+    'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 3, 'Appearance.tsx': 11,
+    'Compaction.tsx': 6, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
+    'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
+    'InstalledAgents.tsx': 1, 'Keyboard.tsx': 7, 'Machines.tsx': 20,
+    'Notifications.tsx': 2, 'PairedDevices.tsx': 1, 'Projects.tsx': 10,
+    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 26,
+    'secondary.tsx': 4,
+  }
+
+  test('a new unindexed row fails until it is indexed or pinned on purpose', () => {
+    for (const [name, source] of settingsSources()) {
+      const rows = [...source.matchAll(/<Row(?=[\s>])/g)].length
+      const indexed = source.split('searchId="').length - 1
+      expect(rows - indexed, `${name}: give the new row a searchId and a SETTINGS_CONTROLS entry, or pin it in UNINDEXED_ROWS`).toBe(UNINDEXED_ROWS[name] ?? 0)
+    }
+  })
+
+  test('rows and sections that lacked entries now land on themselves', () => {
+    expect(top('event lines')).toMatchObject({ kind: 'control', control: 'event-lines', section: 'transcript', tab: 'appearance' })
+    expect(top('hide secrets')).toMatchObject({ kind: 'control', control: 'mask-sensitive', section: 'privacy', tab: 'appearance' })
+    expect(top('background sync')).toMatchObject({ kind: 'section', section: 'machines-background-sync', tab: 'machines' })
+    expect(top('terminal notifications')).toMatchObject({ kind: 'section', section: 'terminal-activity', tab: 'notifications' })
+  })
 })
 
 describe('landing', () => {

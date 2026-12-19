@@ -417,7 +417,7 @@ function LimitRow({ limit, now }: { limit: Limit; now: number }) {
         {refill && (
           // The agent's own wording, when Koko could not read it as a time, may be long: it gives way to the name.
           <div aria-label={resetLabel(limit, now) ?? refill} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: limit.resets_at == null ? 1 : 0, minWidth: 0 }}>
-            <Icon source={N.refresh} size={11} color={small} />
+            <Icon source={N.clock} size={12} color={small} />
             <Label color={small} size={12} lineHeight={16} truncate style={TABULAR}>{refill}</Label>
           </div>
         )}

@@ -296,6 +296,11 @@ export const PREVIEW_BRIDGE_SOURCE = "koko-preview"
 export const PREVIEW_BRIDGE_MAX_PATH = 2048
 export const PREVIEW_BRIDGE_MAX_TITLE = 256
 
+export const PREVIEW_CONSOLE_LEVELS = ["log", "info", "warn", "error", "debug"] as const
+export type PreviewConsoleLevel = (typeof PREVIEW_CONSOLE_LEVELS)[number]
+export const PREVIEW_BRIDGE_MAX_MESSAGE = 2000
+export const PREVIEW_BRIDGE_MAX_SOURCE = 512
+
 export type PreviewBridgeMessage =
   | { source: "koko-preview"; type: "nav-start" }
   | {
@@ -306,6 +311,14 @@ export type PreviewBridgeMessage =
       back: number
       forward: number
     }
+  | {
+      source: "koko-preview"
+      type: "console"
+      level: PreviewConsoleLevel
+      message: string
+      /** Source location the page reported (file and line, or a failed resource), empty when none. */
+      at: string
+    }
 
 /** Validates a `message` payload from a file preview (spec 5.4); null drops it. */
 export function validateBridgeMessage(data: unknown): PreviewBridgeMessage | null {
@@ -313,6 +326,13 @@ export function validateBridgeMessage(data: unknown): PreviewBridgeMessage | nul
   const m = data as Record<string, unknown>
   if (m.source !== PREVIEW_BRIDGE_SOURCE) return null
   if (m.type === "nav-start") return { source: PREVIEW_BRIDGE_SOURCE, type: "nav-start" }
+  if (m.type === "console") {
+    // Page output is untrusted text: bounded here, rendered as text only.
+    if (!PREVIEW_CONSOLE_LEVELS.includes(m.level as PreviewConsoleLevel)) return null
+    if (typeof m.message !== "string" || m.message.length > PREVIEW_BRIDGE_MAX_MESSAGE) return null
+    if (typeof m.at !== "string" || m.at.length > PREVIEW_BRIDGE_MAX_SOURCE) return null
+    return { source: PREVIEW_BRIDGE_SOURCE, type: "console", level: m.level as PreviewConsoleLevel, message: m.message, at: m.at }
+  }
   if (m.type !== "nav") return null
   const { path, title, back, forward } = m
   if (typeof path !== "string" || path.length > PREVIEW_BRIDGE_MAX_PATH) return null

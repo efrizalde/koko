@@ -108,3 +108,10 @@ export function resetQuestionDetent(previousIds: readonly string[], nextIds: rea
 export function scrollCollapseDetent(current: QuestionSheetDetent): QuestionSheetDetent | null {
   return current === "collapsed" ? null : "collapsed";
 }
+
+/** Pulling the sheet body down past its top chains into a collapse, once the
+ *  pull passes the same commit distance as a header drag. A smaller bounce
+ *  settles back into the card. */
+export function overscrollCollapseDetent(current: QuestionSheetDetent, offsetY: number): QuestionSheetDetent | null {
+  return current !== "collapsed" && offsetY <= -COMMIT_DRAG ? "collapsed" : null;
+}

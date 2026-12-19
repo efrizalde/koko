@@ -20,8 +20,30 @@ export function diagramBody(status: DiagramStatus, source: boolean): DiagramBody
   if (source || status === 'failed' || status === 'unsupported') return 'source'
   return status === 'ready' ? 'image' : 'placeholder'
 }
-/** The box reserved while rendering, so the picture replacing it does not collapse the card:
- *  a wide-diagram ratio, capped at the canvas maximum height. */
-export function diagramPlaceholderHeight(innerWidth: number, maxHeight: number): number {
+export type DiagramSize = { width: number; height: number }
+
+/** The height the picture itself takes in the card: its own ratio, capped at the canvas maximum. */
+export function diagramImageHeight(innerWidth: number, maxHeight: number, size: DiagramSize): number {
+  return Math.min(maxHeight, innerWidth * size.height / size.width)
+}
+
+/** Sizes of diagrams already drawn this session, by source. Layout does not depend on theme, so a
+ *  size learned in one theme reserves the exact box in the other, and on every later mount. */
+const knownSizes = new Map<string, DiagramSize>()
+export function rememberDiagramSize(code: string, size: DiagramSize): void {
+  if (!(size.width > 0 && size.height > 0)) return
+  knownSizes.delete(code)
+  knownSizes.set(code, size)
+  while (knownSizes.size > 64) knownSizes.delete(knownSizes.keys().next().value!)
+}
+export function knownDiagramSize(code: string): DiagramSize | undefined {
+  return knownSizes.get(code)
+}
+
+/** The box reserved while rendering. With a known size it is the picture's exact height, so the
+ *  swap cannot move the card. First time out the size is unknowable before the draw, so reserve a
+ *  wide-diagram ratio instead, floored and capped like the picture, which bounds the one jump. */
+export function diagramPlaceholderHeight(innerWidth: number, maxHeight: number, known?: DiagramSize): number {
+  if (known && known.width > 0 && known.height > 0) return diagramImageHeight(innerWidth, maxHeight, known)
   return Math.max(96, Math.min(maxHeight, Math.round(innerWidth * 9 / 16)))
 }

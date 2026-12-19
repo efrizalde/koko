@@ -8,7 +8,7 @@ import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { approveHeader, approvalNote, assessPullRequest, groupChecks, isGitLabMergeRequest, type CheckGroup } from '../../../../packages/koko-client/src/pullRequests.ts'
 import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import { ownProjectId, useApp } from '../state.ts'
-import { Menu, MenuItem, MenuSeparator, Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
+import { Menu, MenuCheckboxItem, MenuItem, MenuSeparator, Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { popoverStyle, PopupLayer } from '../composer/Menu.tsx'
 import { getNav } from '../nav/store.ts'
 import { ensureLoaded, useComposer } from '../composer/store.ts'
@@ -35,6 +35,7 @@ import { readView, saveView, type PrSection } from './viewState.ts'
 import { useFlash } from './detail/useFlash.ts'
 import { focusActions } from './actions/store.ts'
 import { prCall, usePullMachine } from './client.ts'
+import { followPull, unfollowPull, useFollowing } from './follow.ts'
 import { completeRun } from './knownPulls.ts'
 import { openRunTarget } from './openRun.ts'
 import { bitbucketPipeline, githubPull, resolveActions, reviewLink } from './tabTargets.ts'
@@ -51,6 +52,8 @@ const METHOD_WORDS = { squash: 'Squash merge', merge: 'Merge', rebase: 'Rebase a
 export function Detail({ project, number, repo, onBack, width, onChanged, showBack = true, viewKey }: { viewKey?: string; project: Project; number: number; /** Group projects: the member repository the pull request is in. */ repo?: string; onBack: () => void; width: number; onChanged: () => void; showBack?: boolean }) {
   const t = useTheme()
   const machine = usePullMachine(project.id)
+  const followTarget = { projectId: project.id, number, ...(repo ? { repo } : {}), ...(machine ? { machine } : {}) }
+  const following = useFollowing(followTarget)
   const review = useReview(project.id, number, repo)
   const memberName = repo ? project.members?.find(m => m.path === repo)?.name ?? repo : undefined
   const { detail, loading, error } = review
@@ -168,6 +171,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
           <MenuItem id="refresh" testId="pr-refresh-detail" label="Refresh" disabled={loading} onSelect={review.refresh} />
           <MenuItem id="copy" testId="pr-copy-link" label="Copy link" disabled={!pr} onSelect={() => pr && copy(pr.url)} />
           <MenuItem id="github" testId="pr-open-github" label={`Open on ${forge}`} disabled={!pr} onSelect={() => pr && openUrl(pr.url)} />
+          {(following || (detail && pr?.state === 'OPEN')) && <MenuCheckboxItem id="follow" testId="pr-follow" label="Follow for updates" checked={following} onCheckedChange={checked => checked && detail ? followPull(followTarget, detail) : unfollowPull(followTarget)} />}
           {detail && !repo && !gitlab && !bitbucket && <MenuSeparator />}
           {detail && !repo && !gitlab && !bitbucket && <MenuItem id="send" testId="pr-send" label="Send to agent…" onSelect={() => { setSendOpen(true); setReviewOpen(false) }} />}
           {detail && !repo && !bitbucket && !gitlab && pr?.state === 'OPEN' && <MenuItem id="checkout" testId="pr-checkout" label="Check out in conversation" disabled={review.busy || !linked || busyThread} onSelect={() => openConfirmation({ kind: 'checkout' })} />}
