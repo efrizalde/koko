@@ -186,8 +186,8 @@ fn a_strict_gate_without_lock_signals_still_confirms_on_the_stable_window() {
     assert_eq!(gate.observe(at(4_600, 30)), Some(WakeEvent::Pending));
     assert_eq!(run(&mut gate, 4_605, 35, 90, |s| s), None, "a brief wake is not the window yet");
     assert_eq!(gate.observe(at(8_200, 95)), None, "re-suspending resets the window");
-    assert_eq!(run(&mut gate, 8_205, 100, 185, |s| s), None);
-    assert_eq!(gate.observe(at(8_300, 195)), Some(WakeEvent::Confirmed(WakeRelease::StableAwake)));
+    assert_eq!(run(&mut gate, 8_205, 100, 180, |s| s), None);
+    assert_eq!(gate.observe(at(8_290, 185)), Some(WakeEvent::Confirmed(WakeRelease::StableAwake)));
 }
 
 #[test]
