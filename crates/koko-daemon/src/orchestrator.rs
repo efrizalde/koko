@@ -62,6 +62,7 @@ mod login_request;
 mod mcp_apps;
 mod messaging;
 mod model_catalog;
+mod model_identity;
 pub(crate) mod move_thread;
 mod network_edge;
 mod note_claims;
@@ -5211,7 +5212,11 @@ impl Orchestrator {
                 return Ok(());
             }
             live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-            live.session.compact().await
+            let compacted = live.session.compact().await;
+            if compacted.is_ok() {
+                self.identity_forget(thread.id);
+            }
+            compacted
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
                 Ok((workspace_message, transition)) => {
@@ -5251,6 +5256,9 @@ impl Orchestrator {
                         tracing::warn!(thread_id = %thread.id, %error, "could not read the context refresh seed");
                         None
                     });
+                    // The model and effort line this session has not been
+                    // told yet rides in front, provider copy only.
+                    let identity_update = self.identity_update(&thread, &live);
                     let provider_message = self.provider_message_for(&thread, kickoff.as_ref().unwrap_or(&workspace_message), &live).await;
                     // Plan/Debug steering (#111) rides in front of the
                     // provider's copy only; the transcript keeps the
@@ -5260,6 +5268,7 @@ impl Orchestrator {
                         None => provider_message,
                     };
                     let updates: Vec<&str> = [
+                        identity_update.as_deref(),
                         brief_update.as_ref().map(|(_, text)| text.as_str()),
                         settings_update.as_ref().map(|(_, text)| text.as_str()),
                         // The rotation marked the seed's heads seen, so this holds only
@@ -5302,6 +5311,9 @@ impl Orchestrator {
                     }
                     let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
                     if sent.is_ok() {
+                        if let Some(line) = &identity_update {
+                            self.identity_seen(&thread, &live, line);
+                        }
                         if let Some((revision, _)) = brief_update {
                             self.lead_brief_seen(&live, revision).await;
                         }
@@ -7654,7 +7666,7 @@ impl Orchestrator {
             Vec::new()
         };
         let native_tool_bridge = if thread.provider.kind == ProviderKind::Antigravity && !antigravity_tools {
-            let guide = self.agent_guide(&[], &restrictions);
+            let guide = self.agent_guide(thread, &[], &restrictions);
             (guide.is_some() || coordinator_instructions.is_some()).then(|| koko_drivers::NativeToolBridge {
                 stdio_command: None,
                 server_name: "koko".into(),
@@ -7684,7 +7696,7 @@ impl Orchestrator {
                         tools.extend(lead_proposals::tool_definitions());
                     }
                     self.offer_machine_tools(thread, &mut tools);
-                    let guide = self.agent_guide(&tools, &restrictions);
+                    let guide = self.agent_guide(thread, &tools, &restrictions);
                     let room = crate::mcp_gateway::MAX_SESSION_TOOLS.saturating_sub(tools.len());
                     tools.extend(gateway_tools.into_iter().take(room));
                     gateway.register_coordinator(thread.id, session_instance_id, tools, restrictions, coordinator_instructions, guide)
@@ -7741,6 +7753,13 @@ impl Orchestrator {
         let instructions_unconfirmed = carries_instructions_in_conversation(thread.provider.kind)
             && (thread.provider_session_id.is_none() || resume_lacks_instructions)
             && native_tool_bridge.as_ref().is_some_and(|bridge| bridge.provider_instructions().is_some());
+        // Whether this spawn's instructions carry the model and effort line
+        // to the agent: a system channel always, a conversation channel only
+        // when the block goes into this conversation for the first time.
+        let instructions_carry_identity = native_tool_bridge.as_ref().is_some_and(|bridge| bridge.provider_instructions().is_some())
+            && (!carries_instructions_in_conversation(thread.provider.kind)
+                || thread.provider_session_id.is_none()
+                || resume_lacks_instructions);
         // Cursor's account host reuses the daemon catalog; old entries lacking
         // native max-mode metadata deliberately fall back to one SDK discovery.
         if thread.provider.kind == ProviderKind::Cursor
@@ -7834,6 +7853,7 @@ impl Orchestrator {
             steers: SteerTracker::default(),
             pump_health: Default::default(),
         });
+        self.identity_spawned(thread, &live, instructions_carry_identity);
         let recorded = (|| -> Result<()> {
             self.inner.store.meta_set_many(&[
                 (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
@@ -7949,20 +7969,25 @@ impl Orchestrator {
         }
     }
 
-    /// The "Working in Koko" guide for a session with these tools, or `None`
-    /// when the user turned "Tell agents about Koko" off.
+    /// The "Working in Koko" guide for a session with these tools, ending
+    /// with the model and effort line. Turning "Tell agents about Koko" off
+    /// drops the guide; the line still rides, so the agent can always say
+    /// which model and effort it is running at.
     fn agent_guide(
         &self,
+        thread: &Thread,
         tools: &[koko_drivers::NativeToolDefinition],
         restrictions: &koko_drivers::NativeToolRestrictions,
     ) -> Option<String> {
+        let selected = self.admitted_selection(thread).ok().flatten();
+        let line = model_identity::identity_line(thread, selected.as_ref());
         if !self.inner.settings.get().tell_agents_about_koko {
-            return None;
+            return Some(line);
         }
         let names = tools.iter().map(|tool| tool.name.as_str()).filter(|name| restrictions.permits(name));
         let guide = crate::agent_guide::render(&crate::agent_guide::GuideTools::from_names(names));
         tracing::debug!(version = crate::agent_guide::GUIDE_VERSION, bytes = guide.len(), "attaching the Koko guide to a new session");
-        Some(guide)
+        Some(format!("{guide}\n\n{line}"))
     }
 
     async fn persist_runtime_task_start(
@@ -11942,6 +11967,9 @@ mod tests {
                 steers: SteerTracker::default(),
                 pump_health: Default::default(),
             });
+            // A parked session stands in for a spawned one, whose
+            // instructions already carried the model and effort line.
+            self.orchestrator.identity_spawned(thread, &live, true);
             self.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
             (live, closes, messages)
         }
@@ -11984,6 +12012,7 @@ mod tests {
                 steers: SteerTracker::default(),
                 pump_health: Default::default(),
             });
+            self.orchestrator.identity_spawned(thread, &live, true);
             self.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
             self.orchestrator.send(thread.id, UserMessage::text("inspect workspace")).await.unwrap();
             live.turn_ready.notified().await;
@@ -12749,6 +12778,8 @@ mod tests {
         let guide = first.guide().expect("an ordinary thread gets the guide").to_owned();
         assert_eq!(first.provider_instructions().as_deref(), Some(guide.as_str()), "no coordinator role on an ordinary thread");
         assert!(guide.starts_with("# Working in Koko") && guide.contains("## Notes and tasks"));
+        assert!(guide.contains("Selected model for this turn: the default model"), "{guide}");
+        assert!(guide.contains("Selected reasoning effort for this turn: the default effort"), "{guide}");
         assert!(!guide.contains("The user's Mac"), "Codex has no Koko computer tools");
         assert_eq!(spawn().await.guide(), Some(guide.as_str()), "respawn and resume keep the prefix byte-identical");
 
@@ -12756,8 +12787,10 @@ mod tests {
         settings.tell_agents_about_koko = false;
         fixture.orchestrator.inner.settings.set(settings).unwrap();
         let off = spawn().await;
-        assert_eq!(off.guide(), None);
-        assert_eq!(off.provider_instructions(), None);
+        let off_guide = off.guide().expect("the model and effort line still rides");
+        assert!(!off_guide.contains("# Working in Koko"), "{off_guide}");
+        assert!(off_guide.contains("Selected model for this turn:"), "{off_guide}");
+        assert_eq!(off.provider_instructions().as_deref(), Some(off_guide));
         assert!(off.tools().next().is_some(), "turning the guide off leaves the tools alone");
     }
 
@@ -17344,6 +17377,7 @@ for line in sys.stdin:
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
     include!("orchestrator/harness_switch_tests.rs");
+    include!("orchestrator/model_identity_tests.rs");
     include!("orchestrator/keep_awake_work_tests.rs");
     include!("orchestrator/queue_hold_tests.rs");
 }
