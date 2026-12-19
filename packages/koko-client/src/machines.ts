@@ -994,6 +994,20 @@ export class MachineSet {
     await this.networkChanged();
   }
 
+  /**
+   * The person asked this machine to reconnect now (the offline screen's
+   * Reconnect): a manual attempt, so a machine whose background retries
+   * stopped after a revocation refusal is tried again instead of the
+   * action doing nothing. A paused machine stays paused and reads so.
+   */
+  async retry(machineId: MachineId): Promise<void> {
+    const slot = this.slots.get(machineId);
+    if (!slot || this.phaseOf(slot) === "live") return;
+    slot.failures = 0;
+    this.cancelRetry(slot);
+    await this.connectSlot(slot, true);
+  }
+
   /** The OS reported a network change: retry offline machines now and look for better routes. */
   async networkChanged(): Promise<void> {
     for (const slot of this.slots.values()) {
