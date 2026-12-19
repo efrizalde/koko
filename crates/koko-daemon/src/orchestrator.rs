@@ -11963,6 +11963,9 @@ mod tests {
                 steers: SteerTracker::default(),
                 pump_health: Default::default(),
             });
+            // A parked session stands in for a spawned one, whose
+            // instructions already carried the model and effort line.
+            self.orchestrator.identity_spawned(thread, &live, true);
             self.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
             (live, closes, messages)
         }
@@ -12005,6 +12008,7 @@ mod tests {
                 steers: SteerTracker::default(),
                 pump_health: Default::default(),
             });
+            self.orchestrator.identity_spawned(thread, &live, true);
             self.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
             self.orchestrator.send(thread.id, UserMessage::text("inspect workspace")).await.unwrap();
             live.turn_ready.notified().await;

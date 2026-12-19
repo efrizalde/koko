@@ -8,6 +8,9 @@ async fn the_agent_is_told_its_model_and_effort_once_per_session_and_on_change()
     thread.effort = Some("high".into());
     fixture.store.thread_upsert(&thread).unwrap();
     let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+    // This session's instructions could not carry the line, so the first
+    // turn's provider copy states it instead.
+    fixture.orchestrator.identity_forget(thread.id);
     fixture
         .orchestrator
         .send_client_message(methods::ThreadsSendParams {
@@ -46,5 +49,7 @@ async fn the_agent_is_told_its_model_and_effort_once_per_session_and_on_change()
     fixture.orchestrator.identity_seen(&changed, &live, &update);
     assert_eq!(fixture.orchestrator.identity_update(&changed, &live), None);
     let (respawned, _, _) = fixture.park_recording(&changed, Instant::now()).await;
-    assert!(fixture.orchestrator.identity_update(&changed, &respawned).is_some(), "a new session is told again");
+    assert_eq!(fixture.orchestrator.identity_update(&changed, &respawned), None, "spawn instructions told the new session");
+    fixture.orchestrator.identity_forget(thread.id);
+    assert!(fixture.orchestrator.identity_update(&changed, &respawned).is_some(), "a session that was not told is told on its next turn");
 }
