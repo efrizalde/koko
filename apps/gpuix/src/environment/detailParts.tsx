@@ -6,7 +6,7 @@ import { MatrixLoader } from '../MatrixLoader.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { load, save } from '../shell/persist.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { Label, ProviderMark, useTheme } from '../ui.tsx'
 
 export const DetailVisibility = createContext<{ hidden: Hidden; reportEmpty(id: Section, value: boolean): void } | null>(null)
 
@@ -25,6 +25,8 @@ export function EmptyDetail({ id, message }: { id: Section; message?: string }) 
 interface RowProps {
   label: string
   icon?: string
+  /** A harness kind whose provider logo takes the icon's place. */
+  mark?: string
   testId?: string
   onClick?: () => void
   onHoverChange?: (hover: boolean) => void
@@ -38,7 +40,7 @@ interface RowProps {
   iconBadge?: { icon: string; label: string; testId?: string }
 }
 
-export function DetailRow({ label, icon, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip, iconBadge }: RowProps) {
+export function DetailRow({ label, icon, mark, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip, iconBadge }: RowProps) {
   const t = useTheme()
   const c = useControls()
   const action = !disabled && !decorative ? onClick : undefined
@@ -48,7 +50,7 @@ export function DetailRow({ label, icon, testId, onClick, onHoverChange, trailin
     style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', flexShrink: 0, borderRadius: 6, pointerEvents: decorative && !iconBadge ? 'none' : undefined,
       ...((action || decorative) && { cursor: 'pointer', hover: { backgroundColor: c.ghost.hover }, active: { backgroundColor: c.ghost.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus } }) }}>
     <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 28, gap: 8, paddingLeft: 8, paddingRight: 6 }}>
-      {spinning ? <MatrixLoader variant="orbit" /> : icon && (iconBadge
+      {spinning ? <MatrixLoader variant="orbit" /> : mark ? <ProviderMark kind={mark} size={14} /> : icon && (iconBadge
         ? <Tip side="left" size={22} label={iconBadge.label}><div testId={iconBadge.testId} style={{ position: 'relative', display: 'flex', flexShrink: 0, width: 14, height: 14 }}>
             <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />
             <div style={{ position: 'absolute', right: -5, bottom: -5, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 11, height: 11, borderRadius: 6, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
@@ -59,7 +61,7 @@ export function DetailRow({ label, icon, testId, onClick, onHoverChange, trailin
       <Label color={disabled ? c.disabled.fg : t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{label}</Label>
       {trailing && <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>{trailing}</div>}
     </div>
-    {detail && <Label color={t.textSecondary} size={12} lineHeight={16} style={{ paddingLeft: icon ? 30 : 8, paddingRight: 6, paddingBottom: 4 }}>{detail}</Label>}
+    {detail && <Label color={t.textSecondary} size={12} lineHeight={16} style={{ paddingLeft: icon || mark ? 30 : 8, paddingRight: 6, paddingBottom: 4 }}>{detail}</Label>}
   </div>
   return tooltip ? <Tip side="left" size={28} label={tooltip}>{row}</Tip> : row
 }
