@@ -178,6 +178,10 @@ pub struct Pal {
     /// tasks it started). Clients keep these out of the ordinary chat list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_ids: Vec<ThreadId>,
+    /// The hidden conversation its nightly learning review runs in (one of `thread_ids`).
+    /// Clients leave it out of the Pal's marks: a night's review is not news for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_thread_id: Option<ThreadId>,
     /// The Pal's folder on its home machine.
     pub home_dir: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,6 +244,10 @@ pub struct PalsCreateParams {
     pub user_context: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<PalCapabilities>,
+    /// Apply a draft from `pals.drafts.create`: its soul when `soul` is empty, and its
+    /// skills written into the new Pal's `skills/` folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<String>,
 }
 
 /// Changes to a Pal's profile. Absent fields stay as they are; any change makes a

@@ -467,3 +467,7 @@ expression: names
 - pals.groups.send
 - pals.groups.continue
 - pals.groups.stop
+- pals.drafts.create
+- pals.learning.get
+- pals.learning.set
+- pals.learning.run

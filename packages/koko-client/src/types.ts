@@ -7225,6 +7225,8 @@ export interface Pal {
   pinned?: boolean;
   canonical_thread_id?: ThreadId | null;
   thread_ids?: ThreadId[];
+  /** The hidden conversation its nightly learning review runs in; left out of the Pal's marks. */
+  review_thread_id?: ThreadId | null;
   home_dir: string;
   attention?: PalAttention | null;
   created_at: string;
@@ -7243,6 +7245,8 @@ export interface PalsCreateParams {
   soul?: string;
   user_context?: string;
   capabilities?: PalCapabilities | null;
+  /** Apply a draft from `pals.drafts.create`. */
+  draft_id?: string | null;
 }
 export interface PalsUpdateParams {
   pal_id: PalId;
@@ -7366,6 +7370,56 @@ export interface PalGroupsSendParams {
   mentions?: PalId[];
   mention_all?: boolean;
   client_id?: string | null;
+}
+
+// ---- Koko Pals: learning ----
+// A Pal drafted from a description, the nightly learning review and the weekly memory tidy (#248).
+export const PAL_DRAFT_DESCRIPTION_MAX_CHARS = 4000;
+export const PAL_DRAFT_SKILLS_MAX = 8;
+export interface PalsDraftsCreateParams {
+  description: string;
+  name?: string | null;
+}
+export interface PalDraftSkill {
+  slug: string;
+  name: string;
+  description: string;
+  steps: string;
+}
+export interface PalDraft {
+  draft_id: string;
+  expires_at: string;
+  name: string;
+  description: string;
+  background: string;
+  conversation_style: string;
+  soul: string;
+  avatar: PalAvatar;
+  skills: PalDraftSkill[];
+}
+export type PalLearningJob = "review" | "tidy";
+export type PalLearningOutcome = "running" | "updated" | "no_changes" | "failed";
+export interface PalLearningRun {
+  job: PalLearningJob;
+  started_at: string;
+  finished_at?: string | null;
+  outcome: PalLearningOutcome;
+  manual?: boolean;
+  summary?: string | null;
+}
+export interface PalLearningState {
+  pal_id: PalId;
+  nightly_review: boolean;
+  memory_enabled: boolean;
+  weekly_tidy: boolean;
+  running: boolean;
+  last_review?: PalLearningRun | null;
+  last_tidy?: PalLearningRun | null;
+}
+export interface PalsLearningSetParams {
+  pal_id: PalId;
+  nightly_review?: boolean | null;
+  weekly_tidy?: boolean | null;
 }
 
 export interface Methods {
@@ -7846,6 +7900,10 @@ export interface Methods {
   "pals.groups.send": [PalGroupsSendParams, PalGroupMessage];
   "pals.groups.continue": [PalGroupIdParams, PalGroup];
   "pals.groups.stop": [PalGroupIdParams, PalGroup];
+  "pals.drafts.create": [PalsDraftsCreateParams, PalDraft];
+  "pals.learning.get": [PalIdParams, PalLearningState];
+  "pals.learning.set": [PalsLearningSetParams, PalLearningState];
+  "pals.learning.run": [PalIdParams, PalLearningState];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];
@@ -8108,7 +8166,7 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
 
 /** A feature a one-shot helper model generates text for. */
-export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text";
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "pal_drafts";
 
 /** Why a helper candidate failed, which decides how fast the failure surfaces. */
 export type HelperFailureKind = "configuration" | "deterministic" | "runtime";

@@ -20,6 +20,7 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_learning::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
@@ -1330,6 +1331,8 @@ pub enum HelperTextFeature {
     ThreadRecaps,
     CommitMessages,
     PullRequestText,
+    /// Drafting a Pal from a description (#248).
+    PalDrafts,
 }
 
 impl HelperTextFeature {
@@ -1339,6 +1342,7 @@ impl HelperTextFeature {
             Self::ThreadRecaps => "thread recaps",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalDrafts => "Pal drafts",
         }
     }
 }
@@ -8553,6 +8557,13 @@ method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), Pa
 method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
+// ---- pals: learning ----
+
+method!(PalsDraftsCreate, "pals.drafts.create", Some(Scope::OrchestrationOperate), PalsDraftsCreateParams, PalDraft);
+method!(PalsLearningGet, "pals.learning.get", Some(Scope::OrchestrationRead), PalIdParams, PalLearningState);
+method!(PalsLearningSet, "pals.learning.set", Some(Scope::OrchestrationOperate), PalsLearningSetParams, PalLearningState);
+method!(PalsLearningRun, "pals.learning.run", Some(Scope::OrchestrationOperate), PalIdParams, PalLearningState);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9033,6 +9044,10 @@ registry!(
     PalGroupsSend,
     PalGroupsContinue,
     PalGroupsStop,
+    PalsDraftsCreate,
+    PalsLearningGet,
+    PalsLearningSet,
+    PalsLearningRun,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
