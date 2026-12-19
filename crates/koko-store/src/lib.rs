@@ -2045,6 +2045,22 @@ impl Store {
         })
     }
 
+    /// One turn's tool records, plus its outside-edits marker when one was
+    /// already written: everything settling a turn needs to say whether its
+    /// edits landed outside the thread's folder, without reading the rest
+    /// of the conversation.
+    pub fn turn_tool_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM events
+                 WHERE thread_id=?1 AND turn_id=?2 AND kind IN
+                 ('tool_call_started','tool_call_completed','outside_edits_detected')
+                 ORDER BY seq LIMIT 20001",
+            )?;
+            Ok(st.query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Bounded recovery evidence for one turn. Never read large tool results or
     /// streaming deltas just to restore explicit native message boundaries.
     pub fn omp_recovery_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {

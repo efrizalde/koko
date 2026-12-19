@@ -3971,6 +3971,15 @@ pub enum TranscriptEntry {
         repos: Vec<OutsideRepoChange>,
         at: DateTime<Utc>,
     },
+    /// This turn's tool records show edits outside the thread's folder; the
+    /// turn diff cannot show them, so clients note it under the turn.
+    OutsideEditsDetected {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        edits: OutsideEdits,
+        at: DateTime<Utc>,
+    },
     /// A pull request this turn created or pushed to; clients draw a live card under the turn.
     PullRequestLinked {
         turn_id: TurnId,
@@ -5353,6 +5362,24 @@ pub struct OutsideRepoChange {
     /// HEAD moved during the turn (a commit, checkout or reset).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub head_moved: bool,
+}
+
+/// Files a turn's tool records show it edited outside the thread's folder
+/// (see `EventPayload::OutsideEditsDetected`). The turn diff cannot show
+/// them, so clients say so quietly instead of looking like nothing changed.
+/// Only paths the turn's own tool records named are counted; shell writes
+/// are not tracked, so this is a detected count, never a complete one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideEdits {
+    /// Distinct edited paths outside the thread's folder.
+    pub files: u32,
+    /// The folders those paths sit in, first seen first, capped; the file
+    /// count above is never capped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// More folders than `folders` lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_folders: bool,
 }
 
 /// A GitHub pull request a turn created or pushed to (see `EventPayload::PullRequestLinked`).

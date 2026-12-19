@@ -70,6 +70,7 @@ mod notes;
 mod older;
 mod omp_recovery;
 mod open_work;
+mod outside_edits;
 mod oversized;
 mod pick_request;
 mod picker_refusals;
@@ -6537,6 +6538,11 @@ impl Orchestrator {
     }
 
     async fn checkpoint_locked(&self, thread: &Thread, turn_id: TurnId, which: &str) {
+        if which != "before" {
+            // The snapshot below only covers the thread's own folder; say so
+            // when the turn's tool records show edits somewhere else.
+            self.record_outside_edits(thread, turn_id);
+        }
         if group_git::is_group(thread) {
             return self.group_checkpoint_locked(thread, turn_id, which).await;
         }
@@ -12977,6 +12983,80 @@ mod tests {
         let said = notices(&fixture);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("invalid gitfile format"), "{said:?}");
+    }
+
+    #[tokio::test]
+    async fn a_settled_turn_that_edited_outside_the_folder_is_marked_and_a_quiet_turn_is_not() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let outside = std::env::temp_dir().join(format!("koko-outside-edits-other-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let markers = |fixture: &Fixture| {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    EventPayload::OutsideEditsDetected { edits } => Some((event.turn_id, edits)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let edit = |turn_id: TurnId, id: &str, path: String| {
+            fixture
+                .orchestrator
+                .emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::ToolCallStarted {
+                        call: ToolCall {
+                            id: id.into(),
+                            name: "Edit".into(),
+                            input: serde_json::json!({ "file_path": path }),
+                            parent_id: None,
+                        },
+                        origin: Default::default(),
+                    },
+                )
+                .unwrap();
+            fixture
+                .orchestrator
+                .emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::ToolCallCompleted {
+                        tool_call_id: id.into(),
+                        output: serde_json::json!("ok"),
+                        output_omitted: false,
+                        stream_recoverable: false,
+                        is_error: false,
+                    },
+                )
+                .unwrap();
+        };
+
+        // Outside only: settling marks the turn and names the folder, even
+        // though this folder has no checkpoint diff to show a card from.
+        let turn = Uuid::now_v7();
+        edit(turn, "a", outside.join("a.rs").to_string_lossy().into_owned());
+        fixture.orchestrator.checkpoint_locked(&thread, turn, "after").await;
+        let said = markers(&fixture);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].0, Some(turn));
+        assert_eq!(said[0].1.files, 1);
+        assert_eq!(said[0].1.folders.len(), 1);
+        // Settling again says nothing twice.
+        fixture.orchestrator.checkpoint_locked(&thread, turn, "after").await;
+        assert_eq!(markers(&fixture).len(), 1);
+
+        // In-folder only, and no edits at all: no marker.
+        let turn = Uuid::now_v7();
+        edit(turn, "b", "src/b.rs".into());
+        fixture.orchestrator.checkpoint_locked(&thread, turn, "after").await;
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "after").await;
+        assert_eq!(markers(&fixture).len(), 1);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[tokio::test]

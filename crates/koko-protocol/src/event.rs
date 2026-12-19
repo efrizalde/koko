@@ -501,6 +501,12 @@ pub enum EventPayload {
     OutsideRepoChanged {
         repos: Vec<OutsideRepoChange>,
     },
+    /// After a turn settles: its tool records show file edits outside the
+    /// thread's folder, which the turn diff cannot show. Written once per
+    /// turn; only paths the turn's own tool records named are counted.
+    OutsideEditsDetected {
+        edits: OutsideEdits,
+    },
     /// After a turn: it created or pushed to this pull request. Written once per
     /// pull request per turn, when the turn ends.
     PullRequestLinked {
@@ -627,6 +633,7 @@ impl EventPayload {
             Self::WorkspaceReverted { .. } => "workspace_reverted",
             Self::ThreadForked { .. } => "thread_forked",
             Self::OutsideRepoChanged { .. } => "outside_repo_changed",
+            Self::OutsideEditsDetected { .. } => "outside_edits_detected",
             Self::PullRequestLinked { .. } => "pull_request_linked",
             Self::ContextRotationStarted { .. } => "context_rotation_started",
             Self::ContextRotated { .. } => "context_rotated",
@@ -755,6 +762,9 @@ mod kind_tests {
                     dirty_files: 2,
                     head_moved: false,
                 }],
+            },
+            EventPayload::OutsideEditsDetected {
+                edits: OutsideEdits { files: 2, folders: vec!["/work/other".into()], more_folders: false },
             },
             EventPayload::PullRequestLinked {
                 link: PullRequestLink {
