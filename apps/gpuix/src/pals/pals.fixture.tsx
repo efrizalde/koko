@@ -62,7 +62,7 @@ function Fixture() {
         </div>
       )}
       {mode !== 'sidebar' && (
-        <div testId="fixture-drawer" style={{ display: 'flex', flexDirection: 'column', width: 580, flexShrink: 0, marginLeft: 'auto', backgroundColor: t.v('--popover'), borderLeftWidth: 1, borderColor: t.border }}>
+        <div testId="fixture-drawer" style={{ display: 'flex', flexDirection: 'column', width: 580, flexShrink: 0, backgroundColor: t.v('--popover'), borderLeftWidth: 1, borderColor: t.border }}>
           <PalSettingsView pal={PALS[0]!} page={page} />
         </div>
       )}
