@@ -21,6 +21,7 @@ use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
 use crate::pal_channels::*;
+use crate::pal_group_conversations::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
@@ -1331,6 +1332,7 @@ pub enum HelperTextFeature {
     ThreadRecaps,
     CommitMessages,
     PullRequestText,
+    PalGroupPlans,
 }
 
 impl HelperTextFeature {
@@ -1340,6 +1342,7 @@ impl HelperTextFeature {
             Self::ThreadRecaps => "thread recaps",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalGroupPlans => "Pal group plans",
         }
     }
 }
@@ -8562,6 +8565,10 @@ method!(PalChannelsUpdate, "pals.channels.update", Some(Scope::OrchestrationOper
 method!(PalChannelsDelete, "pals.channels.delete", Some(Scope::OrchestrationOperate), PalChannelIdParams, Empty);
 method!(PalChannelsTest, "pals.channels.test", Some(Scope::OrchestrationOperate), PalChannelIdParams, PalChannelTestResult);
 method!(PalChannelsSetSecrets, "pals.channels.set_secrets", Some(Scope::OrchestrationOperate), PalChannelsSetSecretsParams, PalChannel);
+// ---- pals: group conversations ----
+
+method!(PalGroupsPlanAct, "pals.groups.plan.act", Some(Scope::OrchestrationOperate), PalGroupsPlanActParams, PalGroup);
+method!(PalGroupsPlanEdit, "pals.groups.plan.edit", Some(Scope::OrchestrationOperate), PalGroupsPlanEditParams, PalGroup);
 
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
@@ -9049,6 +9056,8 @@ registry!(
     PalChannelsDelete,
     PalChannelsTest,
     PalChannelsSetSecrets,
+    PalGroupsPlanAct,
+    PalGroupsPlanEdit,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {

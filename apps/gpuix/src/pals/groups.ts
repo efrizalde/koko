@@ -8,6 +8,7 @@ import {
   PALS_CHANGED_NOTIFICATION,
   PAL_GROUPS_CHANGED_NOTIFICATION,
   type PalGroup,
+  type PalGroupAttachment,
   type PalGroupId,
   type PalGroupMessage,
   type PalGroupsChangedNotification,
@@ -81,7 +82,8 @@ function requireClient() {
   return client
 }
 
-function put(group: PalGroup) {
+/** Put a group the daemon answered with into the store (plan actions use it too). */
+export function putGroup(group: PalGroup) {
   const index = state.groups.findIndex((candidate) => candidate.id === group.id)
   const groups = index >= 0 ? state.groups.map((candidate, i) => (i === index ? group : candidate)) : [group, ...state.groups]
   publish({ groups })
@@ -174,14 +176,14 @@ export function usePalGroupsFeed() {
 
 export async function createGroup(params: PalGroupsCreateParams): Promise<PalGroup> {
   const group = await requireClient().call('pals.groups.create', params)
-  put(group)
+  putGroup(group)
   return group
 }
 
 /** Save an edit; throws so the settings view can say what went wrong. */
 export async function updateGroup(params: PalGroupsUpdateParams): Promise<PalGroup> {
   const group = await requireClient().call('pals.groups.update', params)
-  put(group)
+  putGroup(group)
   return group
 }
 
@@ -197,15 +199,31 @@ export async function deleteGroup(group: PalGroup): Promise<boolean> {
   }
 }
 
-/** Send a message; a retry of the same send posts once (`client_id`). Throws so the composer keeps the text. */
-export async function sendGroupMessage(groupId: PalGroupId, text: string, mentions: PalId[], mentionAll: boolean, clientId: string): Promise<void> {
-  const message = await requireClient().call('pals.groups.send', { group_id: groupId, text, mentions, mention_all: mentionAll, client_id: clientId })
+/** Send a message; a retry of the same send posts once (`client_id`). Throws so the composer keeps the text. `splitWork`
+ *  asks the organizer to split the request into a plan. */
+export async function sendGroupMessage(
+  groupId: PalGroupId,
+  text: string,
+  mentions: PalId[],
+  mentionAll: boolean,
+  clientId: string,
+  extra: { attachments?: PalGroupAttachment[]; splitWork?: boolean } = {},
+): Promise<void> {
+  const message = await requireClient().call('pals.groups.send', {
+    group_id: groupId,
+    text,
+    mentions,
+    mention_all: mentionAll,
+    client_id: clientId,
+    ...(extra.attachments?.length ? { attachments: extra.attachments } : {}),
+    ...(extra.splitWork ? { split_work: true } : {}),
+  })
   setTimeline(groupId, { messages: mergeMessages(state.timelines[groupId]?.messages ?? [], [message]) })
 }
 
 export async function continueRound(group: PalGroup): Promise<void> {
   try {
-    put(await requireClient().call('pals.groups.continue', { group_id: group.id }))
+    putGroup(await requireClient().call('pals.groups.continue', { group_id: group.id }))
   } catch (error) {
     toastProblem(error, { action: 'continue the discussion' })
   }
@@ -213,7 +231,7 @@ export async function continueRound(group: PalGroup): Promise<void> {
 
 export async function stopRound(group: PalGroup): Promise<void> {
   try {
-    put(await requireClient().call('pals.groups.stop', { group_id: group.id }))
+    putGroup(await requireClient().call('pals.groups.stop', { group_id: group.id }))
   } catch (error) {
     toastProblem(error, { action: 'stop the Pals' })
   }

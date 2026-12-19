@@ -2,14 +2,15 @@
 
 //! Group chat tables in the Pals database, ported from Cindy's `bot_groups`,
 //! `bot_group_members` and `bot_group_messages`. Created with `IF NOT EXISTS`, so a
-//! database from before groups gains them on its next open.
+//! database from before groups gains them on its next open; columns added later are
+//! added by [`ensure_group_columns`].
 
 use chrono::{DateTime, Utc};
 use koko_protocol::{
-    PalGroupAuthor, PalGroupBotSettings, PalGroupId, PalGroupMember, PalGroupMemberStatus, PalGroupMessage, PalGroupMessageKind,
-    PalGroupNotice, PalGroupReplyMode, PalGroupSpeakingMode, PalId, ThreadId,
+    PalGroupAttachment, PalGroupAuthor, PalGroupBotSettings, PalGroupId, PalGroupMember, PalGroupMemberStatus, PalGroupMessage,
+    PalGroupMessageKind, PalGroupNotice, PalGroupReplyMode, PalGroupSpeakingMode, PalId, ThreadId,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::PalError;
 use super::store::PalDb;
@@ -51,7 +52,50 @@ CREATE TABLE IF NOT EXISTS pal_group_messages (
     UNIQUE (group_id, seq)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pal_group_messages_client ON pal_group_messages(group_id, client_id) WHERE client_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pal_group_plans (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES pal_groups(id) ON DELETE CASCADE,
+    organizer_pal_id TEXT NOT NULL,
+    request_seq INTEGER NOT NULL,
+    request_text TEXT NOT NULL DEFAULT '',
+    request_attachments TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL,
+    current_step INTEGER,
+    steps TEXT NOT NULL DEFAULT '[]',
+    work_dir TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pal_group_plans_group ON pal_group_plans(group_id, created_at);
+CREATE TABLE IF NOT EXISTS pal_group_plan_lanes (
+    thread_id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL,
+    group_id TEXT NOT NULL REFERENCES pal_groups(id) ON DELETE CASCADE,
+    pal_id TEXT NOT NULL
+);
 ";
+
+/// Columns added after the group tables first shipped: (table, column, definition).
+const ADDED_COLUMNS: [(&str, &str, &str); 6] = [
+    ("pal_groups", "organizer_pal_id", "TEXT"),
+    ("pal_groups", "keep_talking", "INTEGER NOT NULL DEFAULT 0"),
+    ("pal_groups", "auto_continue_plan", "INTEGER NOT NULL DEFAULT 0"),
+    ("pal_group_messages", "attachments", "TEXT NOT NULL DEFAULT '[]'"),
+    ("pal_group_messages", "plan_id", "TEXT"),
+    ("pal_group_messages", "files", "TEXT NOT NULL DEFAULT '[]'"),
+];
+
+/// Add the columns a database from before them lacks.
+pub(crate) fn ensure_group_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for (table, column, definition) in ADDED_COLUMNS {
+        let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = statement.query_map([], |row| row.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
+        if !names.iter().any(|name| name == column) {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+        }
+    }
+    Ok(())
+}
 
 /// One member of a group, with what only the daemon keeps.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +126,9 @@ pub(crate) struct GroupRow {
     pub updated_at: DateTime<Utc>,
     /// In answering order.
     pub members: Vec<MemberRow>,
+    pub organizer_pal_id: Option<PalId>,
+    pub keep_talking: bool,
+    pub auto_continue_plan: bool,
 }
 
 /// A message to append; `seq`, `id` and the time are assigned on insert.
@@ -94,19 +141,30 @@ pub(crate) struct NewMessage {
     pub kind: PalGroupMessageKind,
     pub notice: Option<PalGroupNotice>,
     pub client_id: Option<uuid::Uuid>,
+    pub attachments: Vec<PalGroupAttachment>,
+    pub plan_id: Option<uuid::Uuid>,
+    pub files: Vec<String>,
 }
 
 impl NewMessage {
-    pub(crate) fn notice(pal_id: PalId, notice: PalGroupNotice, text: String) -> Self {
+    /// A message of `kind` by `author`, with nothing else set.
+    pub(crate) fn new(author: PalGroupAuthor, kind: PalGroupMessageKind, text: String) -> Self {
         Self {
-            author: PalGroupAuthor::Pal { pal_id },
+            author,
             text,
             mentions: Vec::new(),
             mention_all: false,
-            kind: PalGroupMessageKind::Notice,
-            notice: Some(notice),
+            kind,
+            notice: None,
             client_id: None,
+            attachments: Vec::new(),
+            plan_id: None,
+            files: Vec::new(),
         }
+    }
+
+    pub(crate) fn notice(pal_id: PalId, notice: PalGroupNotice, text: String) -> Self {
+        Self { notice: Some(notice), ..Self::new(PalGroupAuthor::Pal { pal_id }, PalGroupMessageKind::Notice, text) }
     }
 }
 
@@ -136,6 +194,8 @@ fn kind_str(kind: PalGroupMessageKind) -> &'static str {
         PalGroupMessageKind::Message => "message",
         PalGroupMessageKind::Notice => "notice",
         PalGroupMessageKind::RoundEnd => "round_end",
+        PalGroupMessageKind::Plan => "plan",
+        PalGroupMessageKind::PlanEnd => "plan_end",
     }
 }
 
@@ -143,6 +203,8 @@ fn parse_kind(value: &str) -> PalGroupMessageKind {
     match value {
         "notice" => PalGroupMessageKind::Notice,
         "round_end" => PalGroupMessageKind::RoundEnd,
+        "plan" => PalGroupMessageKind::Plan,
+        "plan_end" => PalGroupMessageKind::PlanEnd,
         _ => PalGroupMessageKind::Message,
     }
 }
@@ -156,6 +218,8 @@ fn parse_notice(value: &str) -> Option<PalGroupNotice> {
         "member_unavailable" => Some(PalGroupNotice::MemberUnavailable),
         "member_failed" => Some(PalGroupNotice::MemberFailed),
         "member_timeout" => Some(PalGroupNotice::MemberTimeout),
+        "plan_failed" => Some(PalGroupNotice::PlanFailed),
+        "plan_stopped" => Some(PalGroupNotice::PlanStopped),
         _ => None,
     }
 }
@@ -172,7 +236,8 @@ fn gone() -> PalError {
     PalError::NotFound("This group no longer exists.".into())
 }
 
-const MESSAGE_COLUMNS: &str = "id, group_id, seq, author_kind, author_pal_id, text, mentions, mention_all, kind, notice, created_at";
+const MESSAGE_COLUMNS: &str =
+    "id, group_id, seq, author_kind, author_pal_id, text, mentions, mention_all, kind, notice, created_at, attachments, plan_id, files";
 
 fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<PalGroupMessage> {
     let author_kind: String = row.get(3)?;
@@ -195,6 +260,9 @@ fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<PalGroupMessage> {
         kind: parse_kind(&row.get::<_, String>(8)?),
         notice: notice.as_deref().and_then(parse_notice),
         created_at: time(&row.get::<_, String>(10)?),
+        attachments: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+        plan_id: row.get::<_, Option<String>>(12)?.as_deref().and_then(uuid),
+        files: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
     })
 }
 
@@ -239,10 +307,13 @@ impl PalDb {
             created_at: time(&row.get::<_, String>(5)?),
             updated_at: time(&row.get::<_, String>(6)?),
             members: Vec::new(),
+            organizer_pal_id: row.get::<_, Option<String>>(7)?.as_deref().and_then(uuid),
+            keep_talking: row.get(8)?,
+            auto_continue_plan: row.get(9)?,
         })
     }
 
-    const GROUP_SELECT: &str = "SELECT id, name, reply_mode, speaking_mode, group_prompt, created_at, updated_at FROM pal_groups";
+    const GROUP_SELECT: &str = "SELECT id, name, reply_mode, speaking_mode, group_prompt, created_at, updated_at, organizer_pal_id, keep_talking, auto_continue_plan FROM pal_groups";
 
     pub(crate) fn groups(&self) -> Result<Vec<GroupRow>, PalError> {
         let mut statement = self.conn.prepare(&format!("{} ORDER BY updated_at DESC", Self::GROUP_SELECT))?;
@@ -269,14 +340,18 @@ impl PalDb {
     pub(crate) fn group_insert(&mut self, group: &GroupRow) -> Result<(), PalError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO pal_groups (id, name, reply_mode, speaking_mode, group_prompt, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            "INSERT INTO pal_groups (id, name, reply_mode, speaking_mode, group_prompt, created_at, updated_at, organizer_pal_id, keep_talking, auto_continue_plan)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
             params![
                 group.id.to_string(),
                 group.name,
                 reply_mode_str(group.reply_mode),
                 speaking_mode_str(group.speaking_mode),
                 group.group_prompt,
-                group.created_at.to_rfc3339()
+                group.created_at.to_rfc3339(),
+                group.organizer_pal_id.map(|id| id.to_string()),
+                group.keep_talking,
+                group.auto_continue_plan
             ],
         )?;
         for (position, member) in group.members.iter().enumerate() {
@@ -297,14 +372,18 @@ impl PalDb {
 
     pub(crate) fn group_update(&self, group: &GroupRow) -> Result<(), PalError> {
         let changed = self.conn.execute(
-            "UPDATE pal_groups SET name = ?2, reply_mode = ?3, speaking_mode = ?4, group_prompt = ?5, updated_at = ?6 WHERE id = ?1",
+            "UPDATE pal_groups SET name = ?2, reply_mode = ?3, speaking_mode = ?4, group_prompt = ?5, updated_at = ?6,
+             organizer_pal_id = ?7, keep_talking = ?8, auto_continue_plan = ?9 WHERE id = ?1",
             params![
                 group.id.to_string(),
                 group.name,
                 reply_mode_str(group.reply_mode),
                 speaking_mode_str(group.speaking_mode),
                 group.group_prompt,
-                Utc::now().to_rfc3339()
+                Utc::now().to_rfc3339(),
+                group.organizer_pal_id.map(|id| id.to_string()),
+                group.keep_talking,
+                group.auto_continue_plan
             ],
         )?;
         if changed == 0 {
@@ -345,9 +424,11 @@ impl PalDb {
         Ok(removed)
     }
 
-    /// Delete a group and its timeline, returning its Pals' conversations.
+    /// Delete a group and its timeline, returning its Pals' conversations (plan
+    /// step conversations included).
     pub(crate) fn group_delete(&self, id: PalGroupId) -> Result<Vec<ThreadId>, PalError> {
-        let lanes = self.group_members(id)?.into_iter().filter_map(|member| member.lane_thread_id).collect();
+        let mut lanes: Vec<ThreadId> = self.group_members(id)?.into_iter().filter_map(|member| member.lane_thread_id).collect();
+        lanes.extend(self.plan_lanes_of_group(id)?);
         let changed = self.conn.execute("DELETE FROM pal_groups WHERE id = ?1", [id.to_string()])?;
         if changed == 0 {
             return Err(gone());
@@ -388,8 +469,8 @@ impl PalDb {
             PalGroupAuthor::System => ("system", None),
         };
         tx.execute(
-            "INSERT INTO pal_group_messages (id, group_id, seq, author_kind, author_pal_id, text, mentions, mention_all, kind, notice, client_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO pal_group_messages (id, group_id, seq, author_kind, author_pal_id, text, mentions, mention_all, kind, notice, client_id, created_at, attachments, plan_id, files)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 id.to_string(),
                 group_id.to_string(),
@@ -402,7 +483,10 @@ impl PalDb {
                 kind_str(message.kind),
                 message.notice.map(notice_str),
                 message.client_id.map(|client| client.to_string()),
-                now.to_rfc3339()
+                now.to_rfc3339(),
+                serde_json::to_string(&message.attachments)?,
+                message.plan_id.map(|plan| plan.to_string()),
+                serde_json::to_string(&message.files)?
             ],
         )?;
         tx.execute("UPDATE pal_groups SET updated_at = ?2 WHERE id = ?1", params![group_id.to_string(), now.to_rfc3339()])?;
@@ -419,6 +503,9 @@ impl PalDb {
                 kind: message.kind,
                 notice: message.notice,
                 created_at: now,
+                attachments: message.attachments.clone(),
+                plan_id: message.plan_id,
+                files: message.files.clone(),
             },
             true,
         ))
@@ -490,6 +577,14 @@ impl PalDb {
         Ok(())
     }
 
+    pub(crate) fn member_forget_seen(&self, group_id: PalGroupId, pal_id: PalId) -> Result<(), PalError> {
+        self.conn.execute(
+            "UPDATE pal_group_members SET last_seen_seq = 0 WHERE group_id = ?1 AND pal_id = ?2",
+            params![group_id.to_string(), pal_id.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn member_set_lane(&self, group_id: PalGroupId, pal_id: PalId, thread_id: Option<ThreadId>) -> Result<(), PalError> {
         self.conn.execute(
             "UPDATE pal_group_members SET lane_thread_id = ?3 WHERE group_id = ?1 AND pal_id = ?2",
@@ -498,14 +593,23 @@ impl PalDb {
         Ok(())
     }
 
-    /// The group whose conversation `thread_id` is, and the Pal speaking there.
+    /// The group whose conversation (or plan step conversation) `thread_id` is, and
+    /// the Pal speaking there.
     pub(crate) fn group_of_lane(&self, thread_id: ThreadId) -> Result<Option<(PalGroupId, PalId)>, PalError> {
-        let found: Option<(String, String)> = self
+        let mut found: Option<(String, String)> = self
             .conn
             .query_row("SELECT group_id, pal_id FROM pal_group_members WHERE lane_thread_id = ?1", [thread_id.to_string()], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .optional()?;
+        if found.is_none() {
+            found = self
+                .conn
+                .query_row("SELECT group_id, pal_id FROM pal_group_plan_lanes WHERE thread_id = ?1", [thread_id.to_string()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+        }
         Ok(found.and_then(|(group, pal)| Some((uuid(&group)?, uuid(&pal)?))))
     }
 }

@@ -75,6 +75,10 @@ export function noticeLine(notice: PalGroupNotice | null | undefined, detail: st
       return "Ran out of time and sat out the rest of the round.";
     case "member_failed":
       return detail?.trim() ? `Couldn't answer and sat out the rest of the round: ${detail.trim()}` : "Couldn't answer and sat out the rest of the round.";
+    case "plan_failed":
+      return detail?.trim() ? `Couldn't make a plan: ${detail.trim()}` : "Couldn't make a plan.";
+    case "plan_stopped":
+      return "The plan was stopped.";
     default:
       return detail?.trim() ?? "";
   }
@@ -117,8 +121,15 @@ export function groupPreview(group: PalGroup, nameOf: (palId: PalId) => string):
   const last = group.last_message;
   if (!last) return `${group.members.length} ${group.members.length === 1 ? "Pal" : "Pals"}`;
   if (last.kind === "round_end") return "Round ended";
+  if (last.kind === "plan_end") return "Plan finished";
+  if (last.kind === "plan" && last.author.kind === "pal") return `${nameOf(last.author.pal_id)} proposed a plan`;
   const text = (last.text ?? "").replace(/\s+/g, " ").trim();
-  if (last.author.kind === "user") return `You: ${text}`;
-  if (last.author.kind === "pal") return last.kind === "notice" ? `${nameOf(last.author.pal_id)} couldn't answer` : `${nameOf(last.author.pal_id)}: ${text}`;
+  if (last.author.kind === "user") return `You: ${text || `${last.attachments?.length ?? 0} ${last.attachments?.length === 1 ? "file" : "files"}`}`;
+  if (last.author.kind === "pal") {
+    if (last.kind !== "notice") return `${nameOf(last.author.pal_id)}: ${text}`;
+    if (last.notice === "plan_failed") return `${nameOf(last.author.pal_id)} couldn't make a plan`;
+    if (last.notice === "plan_stopped") return "Plan stopped";
+    return `${nameOf(last.author.pal_id)} couldn't answer`;
+  }
   return text;
 }

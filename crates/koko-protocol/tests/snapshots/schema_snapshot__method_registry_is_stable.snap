@@ -473,3 +473,5 @@ expression: names
 - pals.channels.delete
 - pals.channels.test
 - pals.channels.set_secrets
+- pals.groups.plan.act
+- pals.groups.plan.edit

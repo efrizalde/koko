@@ -152,7 +152,7 @@ fn pal_err(error: PalError) -> RpcError {
 
 /// A Pal operation that also touched threads: a Pal error keeps its code, a thread
 /// error says what went wrong the usual way.
-fn pal_anyhow(error: anyhow::Error) -> RpcError {
+pub(super) fn pal_anyhow(error: anyhow::Error) -> RpcError {
     match error.downcast::<PalError>() {
         Ok(error) => pal_err(error),
         Err(error) => bad(error),

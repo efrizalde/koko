@@ -198,6 +198,7 @@ impl PalDb {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
         conn.execute_batch(super::channels::store::CHANNEL_SCHEMA)?;
+        super::groups_store::ensure_group_columns(&conn)?;
         Ok(Self { conn })
     }
 
@@ -207,6 +208,7 @@ impl PalDb {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
         conn.execute_batch(super::channels::store::CHANNEL_SCHEMA)?;
+        super::groups_store::ensure_group_columns(&conn)?;
         Ok(Self { conn })
     }
 

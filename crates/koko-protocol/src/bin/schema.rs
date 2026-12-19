@@ -565,6 +565,8 @@ fn main() {
     method::<PalChannelsDelete>(&mut methods);
     method::<PalChannelsTest>(&mut methods);
     method::<PalChannelsSetSecrets>(&mut methods);
+    method::<PalGroupsPlanAct>(&mut methods);
+    method::<PalGroupsPlanEdit>(&mut methods);
 
     let doc = json!({
         "protocol_version": PROTOCOL_VERSION,

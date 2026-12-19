@@ -944,3 +944,7 @@ expression: scopes
   - "orchestration:operate"
 - - pals.channels.set_secrets
   - "orchestration:operate"
+- - pals.groups.plan.act
+  - "orchestration:operate"
+- - pals.groups.plan.edit
+  - "orchestration:operate"
