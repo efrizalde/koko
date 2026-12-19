@@ -250,7 +250,7 @@ impl Orchestrator {
     /// A user message while a plan is open (the caller holds the group's lock).
     pub(super) async fn pal_group_route_to_plan(&self, group: &GroupRow, mut plan: PlanRow, request: &PalGroupMessage) -> Result<()> {
         let note = PlanNote { text: request.text.clone(), attachments: request.attachments.clone() };
-        match plan.state.route() {
+        match plan.state.message_route() {
             Some(PlanRoute::Revise) => self.pal_group_start_planning(group, request, PlanMode::Revise, None),
             Some(PlanRoute::Note(position)) => {
                 if let Some(step) = plan.state.steps.get_mut(position) {
