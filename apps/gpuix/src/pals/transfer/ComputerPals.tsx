@@ -8,6 +8,7 @@ import { useRef, useState } from 'react'
 import { useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { palSections } from '../../../../../packages/koko-client/src/pals.ts'
 import type { Pal } from '../../../../../packages/koko-client/src/types.ts'
+import { glyph } from '../../icons.tsx'
 import { IconButton } from '../../kit/IconButton.tsx'
 import { highlightRing } from '../../kit/highlightRing.ts'
 import { useMachines } from '../../machines/index.ts'
@@ -22,6 +23,10 @@ import { PalAvatarView } from '../PalAvatar.tsx'
 import { activityAgo, emptyStateLine, palsEmptyState, type ComputerChoice } from './logic.ts'
 import { openRemotePal, selectComputer } from './remote.ts'
 import { askExportPal, askMovePal, inspectPalPackageFile } from './store.ts'
+
+/** A Pal leaves as a package file, and moves to another computer: neither is a thread export or a fork. */
+const EXPORT_PAL = glyph('package')
+const MOVE_PAL = glyph('computer')
 
 /** The computer whose Pals the list shows, as a small menu beside the section title. */
 export function ComputerFilter({ choices, choice }: { choices: readonly ComputerChoice[]; choice: ComputerChoice }) {
@@ -80,8 +85,8 @@ export function PalTransferItems({ pal, machineId = null }: { pal: Pal; machineI
   const networked = machines.filter((machine) => machine.member || machine.isLocal).length > 1
   return (
     <>
-      <MenuItem id="export" testId="pal-menu-export" icon={N.download} label="Export…" onSelect={() => askExportPal(pal, machineId)} />
-      {networked && !pal.built_in && <MenuItem id="move" testId="pal-menu-move" icon={N.laptop} label="Move to computer…" onSelect={() => askMovePal(pal, machineId)} />}
+      <MenuItem id="export" testId="pal-menu-export" icon={EXPORT_PAL} label="Export…" onSelect={() => askExportPal(pal, machineId)} />
+      {networked && !pal.built_in && <MenuItem id="move" testId="pal-menu-move" icon={MOVE_PAL} label="Move to computer…" onSelect={() => askMovePal(pal, machineId)} />}
     </>
   )
 }
