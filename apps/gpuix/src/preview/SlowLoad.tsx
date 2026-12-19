@@ -12,7 +12,7 @@ export function SlowLoadStrip({ threadId }: { threadId: string }) {
   const detail = entry?.machine ? slowLoadDetail(forwardOf(ports.forwards, entry.machine)?.loading) : null
   return <div testId="preview-slow-load" style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: detail ? 12 : 0, paddingRight: detail ? 12 : 0, height: detail ? 28 : 0, flexShrink: 0, overflow: 'hidden' }}>
     <div testId="preview-slow-load-status" role="status" aria-live="polite" style={{ flexShrink: 0 }}>
-      {detail && <Label color={t.textSecondary} size={11}>{`${SLOW_LOAD_MESSAGE} —`}</Label>}
+      {detail && <Label color={t.textSecondary} size={11}>{`${SLOW_LOAD_MESSAGE}`}</Label>}
     </div>
     {detail && <div testId="preview-slow-load-detail" style={{ flexShrink: 1, minWidth: 0 }}><Label color={t.textSecondary} size={11} truncate>{detail}</Label></div>}
   </div>

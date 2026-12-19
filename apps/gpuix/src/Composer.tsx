@@ -573,7 +573,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             backgroundNote.current = isQueuedCreate(result)
               ? result.queued.held
                 ? `Waiting for ${target?.name ?? 'the other machine'} · keep Koko open to send its attachments`
-                : `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
+                : `Queued for ${target?.name ?? 'the other machine'}, it starts when that machine is back`
               : 'Started in the background'
             await refreshLists()
             return
@@ -1123,7 +1123,7 @@ export function ComposerView(input: ComposerViewProps) {
     // (#1153): words typed after the clear are a new draft, never the edit.
     if (editingQueued && !text.trim() && !attachments.length && !quotes.length) {
       setEditingQueued(null)
-      setFeedback('Queued edit cleared — the follow-up is unchanged')
+      setFeedback('Queued edit cleared, the follow-up is unchanged')
       drafts.keep(props.draftKey, text, attachments, quotes)
       return
     }
@@ -1420,7 +1420,7 @@ export function ComposerView(input: ComposerViewProps) {
     // Already editing this row (including a remembered edit restored after a
     // restart): Edit again must not reload the queued copy over the saved text.
     if (editingQueuedRef.current?.id === item.id) {
-      setFeedback('Already editing this follow-up — Enter saves it in place, Esc cancels')
+      setFeedback('Already editing this follow-up: Enter saves it in place, Esc cancels')
       focusEditor()
       return
     }
@@ -1429,7 +1429,7 @@ export function ComposerView(input: ComposerViewProps) {
     setEditingQueued(queuedEditRef(item))
     setRecall(idleRecall())
     loadPromptDraft(draft, seedAttachments(draft.attachments))
-    setFeedback('Editing queued follow-up — Enter saves it in place, Esc cancels')
+    setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
   }
   // The tray holds merges touching the row being edited; removal stays
   // available, and cancelling (or the row sending or merging away) clears
@@ -1447,10 +1447,10 @@ export function ComposerView(input: ComposerViewProps) {
     const state = queuedEditState(editingQueued, queuedRows)
     if (state === 'gone') {
       setEditingQueued(null)
-      setFeedback('That follow-up left the queue — your text stays here as a draft')
+      setFeedback('That follow-up left the queue, your text stays here as a draft')
     } else if (state === 'changed') {
       setEditingQueued(null)
-      setFeedback('That follow-up changed elsewhere — your text stays here as a draft')
+      setFeedback('That follow-up changed elsewhere, your text stays here as a draft')
     }
   }, [editingQueued, queuedRows, sending])
   const editQueuedLatest = useRef(editQueuedItem)
@@ -2202,7 +2202,7 @@ export function ComposerView(input: ComposerViewProps) {
     addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
     openStash: () => setStashOpen(true),
-    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
+    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
@@ -2413,7 +2413,7 @@ export function ComposerView(input: ComposerViewProps) {
     e.preventDefault()
     e.stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
-    else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft') }
+    else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft') }
     else if (action === 'dismiss-completion') completion.onKey('escape', false)
     else if (action === 'close-stash') setStashOpen(false)
     else if (action === 'clear-selection') { closeMessageMenu(); clearQuoteSelection(); clearNativeSelection() }
@@ -2617,7 +2617,7 @@ export function ComposerView(input: ComposerViewProps) {
                     }
                     if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
                     // Esc leaves a queued edit: the text stays as a normal draft.
-                    if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); return }
+                    if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
                     // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
                     // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
                     if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
@@ -2671,9 +2671,9 @@ export function ComposerView(input: ComposerViewProps) {
             {editingQueued && (
               <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
                 <Icon source={G.pencil} size={13} color={t.textSecondary} />
-                <Label color={t.textSecondary} size={12}>Editing queued follow-up — Enter saves it in place</Label>
+                <Label color={t.textSecondary} size={12}>Editing queued follow-up: Enter saves it in place</Label>
                 <div style={{ flexGrow: 1 }} />
-                <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); focusEditor() }}>Cancel</Button>
+                <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); focusEditor() }}>Cancel</Button>
                 <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
               </div>
             )}

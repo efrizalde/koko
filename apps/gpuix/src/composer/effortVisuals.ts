@@ -278,7 +278,7 @@ export function burstParticles(intensity: number): BurstParticle[] {
 }
 
 const EFFORT_DESCRIPTION: Record<EffortTierId, string> = {
-  none: 'Direct response with no extra reasoning budget — lowest latency.',
+  none: 'Direct response with no extra reasoning budget, lowest latency.',
   low: 'Light reasoning pass for quick edits and straightforward tasks.',
   medium: 'Balanced reasoning depth and speed for everyday engineering.',
   high: 'Thorough multi-step reasoning for refactors, debugging, and design.',
