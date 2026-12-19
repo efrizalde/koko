@@ -5,7 +5,7 @@ import { load, save } from '../shell/persist.ts'
 import { addPending, pendingFor, removePending, updatePending, type PendingSend } from './pending.ts'
 import { asSendFailure, sendFailure } from './failure.ts'
 import { newChats } from './newChats.ts'
-import { queueSend, watchOutbox } from './outbox.ts'
+import { queueSend, readBeforeQueue, watchOutbox } from './outbox.ts'
 import { createHeldChats, MissingAttachmentError } from './heldChat.ts'
 import { exceedsQueuedAttachmentLimit, isQueuedAttachmentRefusal } from '../../../../packages/koko-client/src/attachmentBudget.ts'
 import { machineLive } from '../machines/away.ts'
@@ -1127,7 +1127,9 @@ export async function createOnMachine(target: Pick<MachineChoice, 'machineId' | 
   // At or under the limit it queues through the outbox exactly as before, app closed or not.
   if (params.message && exceedsQueuedAttachmentLimit(params.message.parts)) return holdCreate(target.machineId, params)
   try {
-    const item = await need(localClient()).call('outbox.enqueue', { target: target.machineId, operation: queuedCreate(params) })
+    const client = need(localClient())
+    await readBeforeQueue(client)
+    const item = await client.call('outbox.enqueue', { target: target.machineId, operation: queuedCreate(params) })
     return { queued: { outboxId: item.id } }
   } catch (error) {
     // The daemon refused the queue for its attachment limit (its count of what this machine holds
