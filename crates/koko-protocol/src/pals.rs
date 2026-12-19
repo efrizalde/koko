@@ -526,3 +526,257 @@ pub struct MemoryChangedNotification {
 /// The name of the tool Pal sessions use for memory. Clients render a reply's
 /// "Remembered" and "Read N memories" lines from its calls.
 pub const PAL_MEMORY_TOOL: &str = "koko_memory";
+
+// ---- groups ----
+//
+// A Pal group chat: the user and up to six Pals in one timeline. A user message starts a
+// round in which the responding Pals take turns (Cindy's local bot group engine). Each
+// Pal speaks through its own conversation for the group, so its persona and memory
+// stay its own; only the group timeline below is shared.
+
+pub type PalGroupId = uuid::Uuid;
+
+/// Notification sent after a group, its members, its timeline or its running round changed.
+/// Clients re-read `pals.groups.list` and, for an open group, the messages after the last
+/// `seq` they hold.
+pub const PAL_GROUPS_CHANGED_NOTIFICATION: &str = "pals.groups.changed";
+
+/// Fewest and most Pals in a group.
+pub const PAL_GROUP_MIN_MEMBERS: usize = 1;
+pub const PAL_GROUP_MAX_MEMBERS: usize = 6;
+/// Longest group name, in characters.
+pub const PAL_GROUP_NAME_MAX_CHARS: usize = 40;
+/// Longest user message, in characters.
+pub const PAL_GROUP_MESSAGE_MAX_CHARS: usize = 8_000;
+/// Longest group instructions, in characters.
+pub const PAL_GROUP_PROMPT_MAX_CHARS: usize = 8_000;
+/// Default and largest page of `pals.groups.messages`.
+pub const PAL_GROUP_PAGE_SIZE: u32 = 100;
+/// A Pal reply that is exactly this (or empty) means it chose to stay quiet. Clients
+/// hide streamed text while it is still a prefix of this word.
+pub const PAL_GROUP_NO_REPLY: &str = "NO_REPLY";
+
+/// Who answers a user message that mentions no Pal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalGroupReplyMode {
+    /// Every active Pal.
+    #[default]
+    All,
+    /// Nobody: only mentioned Pals answer.
+    Mentioned,
+}
+
+/// How the first circle of a broadcast round runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalGroupSpeakingMode {
+    /// A message to everyone gets the first answers at once, then Pals take turns.
+    #[default]
+    Auto,
+    /// Pals always answer one after another.
+    Sequential,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalGroupMemberStatus {
+    #[default]
+    Active,
+    /// Stays in the group but does not answer; mentioning it posts a notice.
+    Inactive,
+}
+
+/// Per-Pal settings inside one group (Cindy's per-bot group settings, for a single owner).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupBotSettings {
+    /// The model this Pal uses in this group instead of its own. Applies to the Pal's
+    /// next conversation for the group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<PalModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupMember {
+    pub pal_id: PalId,
+    #[serde(default)]
+    pub status: PalGroupMemberStatus,
+    #[serde(default)]
+    pub settings: PalGroupBotSettings,
+}
+
+/// The round that is running, when one is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupRound {
+    pub id: uuid::Uuid,
+    /// The Pals taking part, in their first order.
+    pub responders: Vec<PalId>,
+    /// The Pals whose turn is running right now.
+    pub speaking: Vec<PalId>,
+    /// Pal messages posted so far in this round.
+    pub posted: u32,
+    pub started_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroup {
+    pub id: PalGroupId,
+    pub name: String,
+    #[serde(default)]
+    pub reply_mode: PalGroupReplyMode,
+    #[serde(default)]
+    pub speaking_mode: PalGroupSpeakingMode,
+    /// In member order, which is also the order Pals answer in.
+    pub members: Vec<PalGroupMember>,
+    /// Rules every Pal follows in this group, with the highest priority.
+    #[serde(default)]
+    pub group_prompt: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<PalGroupRound>,
+    /// The newest message, for lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<PalGroupMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PalGroupAuthor {
+    User,
+    Pal { pal_id: PalId },
+    /// Koko itself (a round-end marker).
+    System,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalGroupMessageKind {
+    #[default]
+    Message,
+    /// A line about a Pal (`notice` says which), authored by that Pal.
+    Notice,
+    /// The round ended; `continue` starts another with the same Pals (listed in `mentions`).
+    RoundEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PalGroupNotice {
+    /// The Pal was mentioned but is inactive, paused or gone.
+    MemberUnavailable,
+    /// The Pal's turn failed; it sits out the rest of the round. `text` says why.
+    MemberFailed,
+    /// The Pal's turn ran out of time.
+    MemberTimeout,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupMessage {
+    pub id: uuid::Uuid,
+    pub group_id: PalGroupId,
+    /// Position in the timeline, from 1, without gaps.
+    pub seq: u64,
+    pub author: PalGroupAuthor,
+    #[serde(default)]
+    pub text: String,
+    /// Pals the message addresses; for a round end, the Pals of that round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<PalId>,
+    /// The user addressed everyone (`@everyone`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mention_all: bool,
+    #[serde(default)]
+    pub kind: PalGroupMessageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PalGroupNotice>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Payload of [`PAL_GROUPS_CHANGED_NOTIFICATION`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsChangedNotification {
+    pub group_id: PalGroupId,
+    /// The newest message, when the timeline grew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsListResult {
+    /// Newest activity first.
+    pub groups: Vec<PalGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupIdParams {
+    pub group_id: PalGroupId,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsCreateParams {
+    pub name: String,
+    /// One to six Pals, in answering order.
+    pub pal_ids: Vec<PalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_mode: Option<PalGroupReplyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaking_mode: Option<PalGroupSpeakingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_prompt: Option<String>,
+}
+
+/// Changes to a group. Absent fields stay as they are; `members` replaces the whole
+/// list (its order is the answering order). A change of members stops a running round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsUpdateParams {
+    pub group_id: PalGroupId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_mode: Option<PalGroupReplyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaking_mode: Option<PalGroupSpeakingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Vec<PalGroupMember>>,
+}
+
+/// A page of the timeline. Without cursors, the newest page. `before_seq` pages back,
+/// `after_seq` reads what came after a message the client already holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsMessagesParams {
+    pub group_id: PalGroupId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    /// At most [`PAL_GROUP_PAGE_SIZE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsMessagesResult {
+    /// Oldest first.
+    pub messages: Vec<PalGroupMessage>,
+    /// More messages exist beyond this page in the direction read.
+    pub has_more: bool,
+}
+
+/// A user message. Mentions picked in the composer win over `@name` text in `text`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalGroupsSendParams {
+    pub group_id: PalGroupId,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<PalId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mention_all: bool,
+    /// Makes a retried send post once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<uuid::Uuid>,
+}

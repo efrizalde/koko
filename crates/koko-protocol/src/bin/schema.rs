@@ -551,6 +551,14 @@ fn main() {
     method::<MemoryUpdate>(&mut methods);
     method::<MemoryDelete>(&mut methods);
     method::<MemoryClear>(&mut methods);
+    method::<PalGroupsList>(&mut methods);
+    method::<PalGroupsCreate>(&mut methods);
+    method::<PalGroupsUpdate>(&mut methods);
+    method::<PalGroupsDelete>(&mut methods);
+    method::<PalGroupsMessages>(&mut methods);
+    method::<PalGroupsSend>(&mut methods);
+    method::<PalGroupsContinue>(&mut methods);
+    method::<PalGroupsStop>(&mut methods);
 
     let doc = json!({
         "protocol_version": PROTOCOL_VERSION,

@@ -7291,6 +7291,83 @@ export interface MemorySearchHit extends MemoryEntrySummary { scope: MemoryScope
 export interface MemorySearchResult { hits: MemorySearchHit[] }
 export interface MemoryChangedNotification { scope: MemoryScope; name?: string | null }
 
+export type PalGroupId = string;
+export const PAL_GROUPS_CHANGED_NOTIFICATION = "pals.groups.changed";
+export const PAL_GROUP_MIN_MEMBERS = 1;
+export const PAL_GROUP_MAX_MEMBERS = 6;
+export const PAL_GROUP_NAME_MAX_CHARS = 40;
+export const PAL_GROUP_MESSAGE_MAX_CHARS = 8000;
+export const PAL_GROUP_PROMPT_MAX_CHARS = 8000;
+export const PAL_GROUP_PAGE_SIZE = 100;
+/** A Pal reply that is exactly this (or empty) means it stayed quiet; hide streamed text while it is a prefix of it. */
+export const PAL_GROUP_NO_REPLY = "NO_REPLY";
+export type PalGroupReplyMode = "all" | "mentioned";
+export type PalGroupSpeakingMode = "auto" | "sequential";
+export type PalGroupMemberStatus = "active" | "inactive";
+export interface PalGroupBotSettings { model?: PalModel | null }
+export interface PalGroupMember { pal_id: PalId; status?: PalGroupMemberStatus; settings?: PalGroupBotSettings }
+export interface PalGroupRound { id: string; responders: PalId[]; speaking: PalId[]; posted: number; started_at: string }
+export type PalGroupAuthor = { kind: "user" } | { kind: "pal"; pal_id: PalId } | { kind: "system" };
+export type PalGroupMessageKind = "message" | "notice" | "round_end";
+export type PalGroupNotice = "member_unavailable" | "member_failed" | "member_timeout";
+export interface PalGroupMessage {
+  id: string;
+  group_id: PalGroupId;
+  seq: number;
+  author: PalGroupAuthor;
+  text?: string;
+  /** Pals the message addresses; for a round end, the Pals of that round. */
+  mentions?: PalId[];
+  mention_all?: boolean;
+  kind?: PalGroupMessageKind;
+  notice?: PalGroupNotice | null;
+  created_at: string;
+}
+export interface PalGroup {
+  id: PalGroupId;
+  name: string;
+  reply_mode?: PalGroupReplyMode;
+  speaking_mode?: PalGroupSpeakingMode;
+  members: PalGroupMember[];
+  group_prompt?: string;
+  created_at: string;
+  updated_at: string;
+  round?: PalGroupRound | null;
+  last_message?: PalGroupMessage | null;
+}
+export interface PalGroupsChangedNotification { group_id: PalGroupId; seq?: number | null; deleted?: boolean }
+export interface PalGroupsListResult { groups: PalGroup[] }
+export interface PalGroupIdParams { group_id: PalGroupId }
+export interface PalGroupsCreateParams {
+  name: string;
+  pal_ids: PalId[];
+  reply_mode?: PalGroupReplyMode | null;
+  speaking_mode?: PalGroupSpeakingMode | null;
+  group_prompt?: string | null;
+}
+export interface PalGroupsUpdateParams {
+  group_id: PalGroupId;
+  name?: string;
+  reply_mode?: PalGroupReplyMode;
+  speaking_mode?: PalGroupSpeakingMode;
+  group_prompt?: string;
+  members?: PalGroupMember[];
+}
+export interface PalGroupsMessagesParams {
+  group_id: PalGroupId;
+  before_seq?: number | null;
+  after_seq?: number | null;
+  limit?: number | null;
+}
+export interface PalGroupsMessagesResult { messages: PalGroupMessage[]; has_more: boolean }
+export interface PalGroupsSendParams {
+  group_id: PalGroupId;
+  text: string;
+  mentions?: PalId[];
+  mention_all?: boolean;
+  client_id?: string | null;
+}
+
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
   "queue.update": [QueuedMessage, Record<string, never>];
@@ -7761,6 +7838,14 @@ export interface Methods {
   "memory.update": [MemoryUpdateParams, MemoryEntry];
   "memory.delete": [MemoryDeleteParams, Record<string, never>];
   "memory.clear": [MemoryClearParams, Record<string, never>];
+  "pals.groups.list": [Record<string, never>, PalGroupsListResult];
+  "pals.groups.create": [PalGroupsCreateParams, PalGroup];
+  "pals.groups.update": [PalGroupsUpdateParams, PalGroup];
+  "pals.groups.delete": [PalGroupIdParams, Record<string, never>];
+  "pals.groups.messages": [PalGroupsMessagesParams, PalGroupsMessagesResult];
+  "pals.groups.send": [PalGroupsSendParams, PalGroupMessage];
+  "pals.groups.continue": [PalGroupIdParams, PalGroup];
+  "pals.groups.stop": [PalGroupIdParams, PalGroup];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];

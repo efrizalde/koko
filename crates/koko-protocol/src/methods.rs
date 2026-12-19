@@ -8544,6 +8544,14 @@ method!(MemorySearch, "memory.search", Some(Scope::OrchestrationRead), MemorySea
 method!(MemoryUpdate, "memory.update", Some(Scope::OrchestrationOperate), MemoryUpdateParams, MemoryEntry);
 method!(MemoryDelete, "memory.delete", Some(Scope::OrchestrationOperate), MemoryDeleteParams, Empty);
 method!(MemoryClear, "memory.clear", Some(Scope::OrchestrationOperate), MemoryClearParams, Empty);
+method!(PalGroupsList, "pals.groups.list", Some(Scope::OrchestrationRead), Empty, PalGroupsListResult);
+method!(PalGroupsCreate, "pals.groups.create", Some(Scope::OrchestrationOperate), PalGroupsCreateParams, PalGroup);
+method!(PalGroupsUpdate, "pals.groups.update", Some(Scope::OrchestrationOperate), PalGroupsUpdateParams, PalGroup);
+method!(PalGroupsDelete, "pals.groups.delete", Some(Scope::OrchestrationOperate), PalGroupIdParams, Empty);
+method!(PalGroupsMessages, "pals.groups.messages", Some(Scope::OrchestrationRead), PalGroupsMessagesParams, PalGroupsMessagesResult);
+method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), PalGroupsSendParams, PalGroupMessage);
+method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
+method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
@@ -9017,6 +9025,14 @@ registry!(
     MemoryUpdate,
     MemoryDelete,
     MemoryClear,
+    PalGroupsList,
+    PalGroupsCreate,
+    PalGroupsUpdate,
+    PalGroupsDelete,
+    PalGroupsMessages,
+    PalGroupsSend,
+    PalGroupsContinue,
+    PalGroupsStop,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
