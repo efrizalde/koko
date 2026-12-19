@@ -304,7 +304,45 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
     if instance.kind == ProviderKind::Pi {
         terminal.write(b"/login\r")?;
     }
+    if instance.kind == ProviderKind::Acp {
+        watch_terminal_sign_in(state, instance, terminal.clone());
+    }
     Ok(terminal.info())
+}
+
+/// A terminal sign-in writes new credentials from its own process and exits. A running
+/// agent process may never re-read them, so a successful exit marks the account: the
+/// next chat starts a fresh process, while live chats keep the old one for their
+/// background work. No authenticate request is sent for the terminal method. A failed
+/// or cancelled sign-in changes nothing.
+fn watch_terminal_sign_in(state: &AppState, instance: ProviderInstance, terminal: std::sync::Arc<crate::terminal::Terminal>) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let (mut output, _) = terminal.subscribe_output(false);
+        let code = loop {
+            if !terminal.info().alive {
+                break terminal.info().exit_code;
+            }
+            match output.recv().await {
+                Ok(event) => {
+                    if let crate::terminal::TerminalEvent::Exited(code) = &*event {
+                        break *code;
+                    }
+                }
+                Err(_) => {
+                    if !terminal.info().alive {
+                        break terminal.info().exit_code;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        };
+        if code == Some(0) {
+            state.orchestrator.note_terminal_sign_in(&instance);
+            state.account_identities.invalidate(&instance);
+            state.provider_catalogs.invalidate().await;
+        }
+    });
 }
 
 /// Whether Koko created this folder, so removing the account may delete it.

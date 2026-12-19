@@ -24,7 +24,10 @@ import {
 } from './iconPacks.ts'
 import { iconMeanings } from './meanings.ts'
 import { artwork as lineArtwork } from './artwork/line.ts'
-import { artwork as clayArtwork } from './artwork/clay.ts' 
+import { artwork as hugeiconsArtwork } from './artwork/hugeicons.ts'
+import { artwork as duoArtwork } from './artwork/duo.ts'
+import { artwork as solidArtwork } from './artwork/solid.ts'
+import { artwork as bauhausArtwork } from './artwork/bauhaus.ts'
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const digest = async (text: string) => sha256(text);
@@ -32,7 +35,7 @@ const digest = async (text: string) => sha256(text);
 test("six sets ship with the app and every other style is downloadable", () => {
   assert.deepEqual(
     PREDOWNLOADED_PACKS.map((pack) => pack.id),
-    ["line", "anime", "kawaii", "kubai", "current", "clay"],
+    ["line", "current", "hugeicons", "duo", "solid", "bauhaus"],
   );
   // 34 with-icons styles, 5 Kubai variants, 1 free Hugeicons style,
   // and Koko Duotone: 41 sets, 35 of them downloadable.
@@ -78,12 +81,14 @@ test("every pack manifest entry is complete and pinned", () => {
   assert.equal(formatPackSize(2534237), "2.4 MB");
 });
 
-test("bundled Line and Clay artwork hashes match the manifest", () => {
-  for (const [id, artwork] of Object.entries({ line: lineArtwork, clay: clayArtwork })) {
+test("bundled SVG artwork hashes match the manifest", () => {
+  for (const [id, artwork] of Object.entries({ line: lineArtwork, hugeicons: hugeiconsArtwork, duo: duoArtwork, solid: solidArtwork, bauhaus: bauhausArtwork })) {
     assert.equal(Object.keys(artwork).length, 347, id);
     assert.equal(sha256(canonicalPackArtwork(artwork)), iconPack(id)!.sha256, id);
-    for (const svg of Object.values(artwork)) {
-      assert.equal(sanitizeIconSvg(svg, iconPack(id)!.source), svg, id);
+    if (id !== "hugeicons") {
+      for (const svg of Object.values(artwork)) {
+        assert.equal(sanitizeIconSvg(svg, iconPack(id)!.source), svg, id);
+      }
     }
   }
 });
@@ -127,7 +132,7 @@ test("Hugeicons modules are parsed into sanitized SVG, never evaluated", () => {
 });
 
 test("Hugeicons clip rules and polygon points survive installation and Use", () => {
-  const pack = iconPack("hugeicons")!;
+  const pack = iconPack("kubai-line")!;
   const svg = hugeIconSvg('[["path", { d: "M5 6V12", clipRule: "evenodd", stroke: "currentColor" }], ["polygon", { points: "1,2 3,4 5,6" }]]');
   assert.ok(svg);
   assert.match(svg, /clip-rule="evenodd"/);
@@ -138,7 +143,7 @@ test("Hugeicons clip rules and polygon points survive installation and Use", () 
 // A fake pack over the real registry, so download assembly runs the
 // exact code path a real pack takes, hash included.
 function fakePack() {
-  const base = iconPack("duo")!;
+  const base = iconPack("sketch")!;
   const glyphSvg = (meaning: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M${meaning.length} 1h2"/></svg>`;
   const artwork: Record<string, string> = {};
@@ -199,7 +204,7 @@ test("hash, corrupt, and network failures install nothing", async () => {
     (error: { code?: string }) => error.code === "network",
   );
   await assert.rejects(
-    downloadPackArtwork(iconPack("anime")!, { fetchText, digest }),
+    downloadPackArtwork(iconPack("bauhaus")!, { fetchText, digest }),
     (error: { code?: string }) => error.code === "unsupported",
   );
 });
@@ -278,14 +283,14 @@ test("corrupt preferences, indexes, and payloads fall back safely", () => {
   assert.equal(resolveIconPackPref("glass", { version: 1, packs: {} }), "line");
   assert.equal(resolveIconPackPref(null, { version: 1, packs: {} }), "line");
   assert.equal(resolveIconPackPref(42, { version: 1, packs: {} }), "line");
-  assert.equal(resolveIconPackPref("clay", { version: 1, packs: {} }), "clay");
+  assert.equal(resolveIconPackPref("bauhaus", { version: 1, packs: {} }), "bauhaus");
   assert.deepEqual(parseInstalledIndex("not json"), { version: 1, packs: {} });
   assert.deepEqual(parseInstalledIndex(null), { version: 1, packs: {} });
   const index = parseInstalledIndex(
     JSON.stringify({
       packs: {
         glass: { version: "0.6.0", size: 10, sha256: "x", preview: "<script>x</script>" },
-        anime: { version: "0.6.0", sha256: "x" },
+        hugeicons: { version: "4.5.0", sha256: "x" },
         nope: { version: "1", sha256: "x" },
       },
     }),
@@ -294,7 +299,7 @@ test("corrupt preferences, indexes, and payloads fall back safely", () => {
   assert.equal(index.packs.glass.preview, null);
   const pack = iconPack("glass")!;
   assert.equal(parsePackPayload("not json", pack), null);
-  assert.equal(parsePackPayload(JSON.stringify({ id: "duo", artwork: {} }), pack), null);
+  assert.equal(parsePackPayload(JSON.stringify({ id: "sketch", artwork: {} }), pack), null);
   assert.equal(
     parsePackPayload(
       JSON.stringify({ id: "glass", artwork: { "home-01": "<svg viewBox=\"0 0 24 24\"><script>x</script></svg>" } }),

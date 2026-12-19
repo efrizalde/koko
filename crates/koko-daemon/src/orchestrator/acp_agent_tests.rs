@@ -308,3 +308,37 @@ async fn an_acp_v2_whole_message_after_a_tool_call_replaces_only_its_own_text() 
     let _ = std::fs::remove_dir_all(&cache);
     fixture.orchestrator.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_sign_in_starts_the_next_chat_on_a_fresh_agent_process() {
+    // The echo recording plus session/load, so the fresh process can resume the chat.
+    let recording: &'static str = Box::leak(
+        include_str!("acp_fixtures/echo-agent.json")
+            .replace("\"loadSession\": false", "\"loadSession\": true")
+            .replace("\"session/prompt\"", "\"session/load\": { \"echo-session-1\": [] }, \"session/prompt\"")
+            .into_boxed_str(),
+    );
+    let (fixture, echo, cache) = acp_fixture(recording, "replay.py");
+    let thread = fixture.orchestrator.create_thread(acp_create(&fixture.project, &echo, PermissionMode::FullAccess)).await.unwrap();
+    let initializes = |fixture: &Fixture| {
+        acp_received(&fixture.root).iter().filter(|message| message["method"] == "initialize").count()
+    };
+    acp_turn(&fixture, &thread, "hello", false).await;
+    acp_turn(&fixture, &thread, "again", false).await;
+    assert_eq!(initializes(&fixture), 1, "the idle process is reused while nothing changed");
+
+    // The terminal sign-in succeeded in its own process: the running agent may never
+    // re-read the credentials it wrote, so the next chat starts a fresh process and no
+    // authenticate request is sent for the terminal method.
+    fixture.orchestrator.note_terminal_sign_in(&echo);
+    acp_turn(&fixture, &thread, "after sign-in", false).await;
+    assert_eq!(initializes(&fixture), 2, "a fresh agent process started after the terminal sign-in");
+    let received = acp_received(&fixture.root);
+    assert!(
+        !received.iter().any(|message| matches!(message["method"].as_str(), Some("authenticate" | "auth/login"))),
+        "no authenticate request for a terminal sign-in: {received:?}"
+    );
+    let _ = std::fs::remove_dir_all(&cache);
+    fixture.orchestrator.shutdown().await;
+}

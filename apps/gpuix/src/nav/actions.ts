@@ -173,6 +173,11 @@ export async function archiveThread(threadId: ThreadId) {
       void unarchiveThread(threadId, owner, listed?.updated_at).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
     )
   }
+  // Hold the project in place (#722): if this was its last visible thread,
+  // hide-empty or a filter would drop the header and shift every row below
+  // it up under the pointer. Navigation clears the hold; more archives add.
+  if (listed && !isFreeChatProject(listed.project_id) && !getNav().heldProjects.includes(listed.project_id))
+    setNav({ heldProjects: [...getNav().heldProjects, listed.project_id] })
   set({ threads: getState().threads.filter((t) => t.id !== threadId) })
   if (getNav().children[threadId]) {
     const children = { ...getNav().children }

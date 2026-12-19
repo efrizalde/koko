@@ -1,12 +1,12 @@
 // Icon packs: the six predownloaded sets that ship in the app (Line,
-// Anime, Kawaii, Kubai, Koko Duotone, Clay) and every other style from the same
+// Koko Duotone, Hugeicons, Duo, Solid, Bauhaus) and every other style from the same
 // catalogues, downloadable on demand so unchosen styles cost no bundle
 // bytes. A download fetches only the glyphs Koko's meaning registry names
 // (351 meanings) from the pinned source package on a CDN, sanitizes each
 // SVG, verifies the assembled pack against the manifest SHA-256, and only
 // then installs it atomically; a corrupt or failed download leaves the
 // current set untouched. A meaning a pack cannot draw falls back to
-// Anime, then to Koko Duotone, so a glyph is never blank. This module is pure
+// Koko Duotone, so a glyph is never blank. This module is pure
 // (no fs or React imports) so tests and the pack generator share the exact
 // sanitizer, canonical form, and install logic the app runs; the fs and
 // network side lives in iconPackStore.ts.
@@ -96,9 +96,6 @@ function kubaiPack(
 // styles are pro-only and not redistributable here), and Koko Duotone.
 export const ICON_PACK_DEFS: readonly IconPackDef[] = [
   withPack("line", "Line", "Tint-following outline", "with", true, true),
-  withPack("anime", "Anime", "Cel colour, ink outlines", "with", true),
-  withPack("kawaii", "Kawaii", "Pastel shapes, tiny faces", "with", true),
-  kubaiPack("kubai", "Kubai", "Layered blue, soft depth", "svg", true),
   {
     id: "current",
     name: "Koko Duotone",
@@ -110,11 +107,26 @@ export const ICON_PACK_DEFS: readonly IconPackDef[] = [
     predownloaded: true,
     tintable: true,
   },
-  withPack("clay", "Clay", "Soft faux-3D clay", "with-plus", true),
-  withPack("bauhaus", "Bauhaus", "Primary-colour geometry", "with"),
+  {
+    id: "hugeicons",
+    name: "Hugeicons",
+    subtitle: "Stroke Rounded outline",
+    version: "4.5.0",
+    license: HUGE_LICENSE,
+    source: "huge",
+    style: "",
+    predownloaded: true,
+    tintable: true,
+  },
+  withPack("duo", "Duo", "Outline over a soft tonal fill", "with", true, true),
+  withPack("solid", "Solid", "Bold filled silhouettes", "with", true, true),
+  withPack("bauhaus", "Bauhaus", "Primary-colour geometry", "with", true),
+  withPack("anime", "Anime", "Cel colour, ink outlines", "with"),
+  withPack("kawaii", "Kawaii", "Pastel shapes, tiny faces", "with"),
+  kubaiPack("kubai", "Kubai", "Layered blue, soft depth", "svg"),
+  withPack("clay", "Clay", "Soft faux-3D clay", "with-plus"),
   withPack("blueprint", "Blueprint", "Drafting-table linework", "with", false, true),
   withPack("coquette", "Coquette", "Ballet-pink romance", "with"),
-  withPack("duo", "Duo", "Outline over a soft tonal fill", "with", false, true),
   withPack("engrave", "Engrave", "Banknote intaglio hatching", "with", false, true),
   withPack("glass", "Glass", "Frosted glass with a colour glow", "with"),
   withPack("gloss", "Gloss", "Inflated glossy vinyl", "with", false, true),
@@ -126,7 +138,6 @@ export const ICON_PACK_DEFS: readonly IconPackDef[] = [
   withPack("retro", "Retro", "Warm 70s chunky colour", "with"),
   withPack("sketch", "Sketch", "Marker ink over pencil", "with", false, true),
   withPack("skeuo", "Skeuo", "Tactile real materials", "with"),
-  withPack("solid", "Solid", "Bold filled silhouettes", "with", false, true),
   withPack("sticker", "Sticker", "Die-cut candy stickers", "with"),
   withPack("bento", "Bento", "Gradient squircle tiles", "with-plus"),
   withPack("brutal", "Brutal", "Neo-brutalist loud colour", "with-plus"),
@@ -145,17 +156,6 @@ export const ICON_PACK_DEFS: readonly IconPackDef[] = [
   kubaiPack("kubai-line", "Kubai Line", "Kubai outline that follows the tint", "svg-line", false, true),
   kubaiPack("kubai-duotone", "Kubai Duotone", "Kubai two-tone blue", "svg-duotone"),
   kubaiPack("kubai-duotone-mono", "Kubai Mono", "Kubai two-tone that follows the tint", "svg-duotone-mono", false, true),
-  {
-    id: "hugeicons",
-    name: "Hugeicons",
-    subtitle: "Stroke Rounded outline",
-    version: "4.5.0",
-    license: HUGE_LICENSE,
-    source: "huge",
-    style: "",
-    predownloaded: false,
-    tintable: true,
-  },
 ];
 
 export const DEFAULT_ICON_PACK = "line";
@@ -216,13 +216,25 @@ export const ICON_MEANINGS = Object.keys(iconMeanings) as MeaningId[]
  * module (home-01 -> Home01Icon). The generator verifies every module
  * exists in the pinned package. */
 const HUGE_EXCEPTIONS: Partial<Record<MeaningId, string>> = {
-  // No module by the meaning's own name in the free Stroke Rounded set;
-  // each stand-in keeps a contour distinct from its state pair.
-  flowchart: 'Flowchart01Icon',
+  // No module by the meaning's own name (or alias collisions / chevron names)
+  // in the free Stroke Rounded set; each pick keeps a distinct contour.
+  'arrow-left-01': 'ArrowLeft02Icon',
+  'arrow-left-02': 'ArrowLeft03Icon',
+  'arrow-right-01': 'ArrowRight02Icon',
+  'arrow-right-02': 'ArrowRight03Icon',
+  'arrow-up-01': 'ArrowUp02Icon',
+  'arrow-up-02': 'ArrowUp03Icon',
+  'arrow-down-01': 'ArrowDown02Icon',
+  'arrow-down-02': 'ArrowDown03Icon',
+  flowchart: 'FlowIcon',
+  more: 'MoreHorizontalCircle01Icon',
+  'rotate-clockwise': 'ArrowReloadHorizontalIcon',
+  'zoom-in': 'ZoomInAreaIcon',
+  'zoom-out': 'ZoomOutAreaIcon',
   shield: 'Shield02Icon',
   'pin-filled': 'Pin02Icon',
   'star-filled': 'StarCircleIcon',
-  'flash-filled': 'FlashOffIcon',
+  'flash-filled': 'EnergyIcon',
   'stop-filled': 'SquareStopIcon',
 }
 

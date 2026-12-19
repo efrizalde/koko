@@ -47,6 +47,10 @@ export interface RpcRequest {
   id: RpcId;
   method: string;
   params?: JsonValue;
+  /** Client-minted id for one mutating request, resent unchanged when its
+   * reply is lost. The daemon runs it at most once per caller and replays
+   * the original outcome. Absent on reads. */
+  command_id?: string;
 }
 
 export interface RpcNotification {
@@ -128,6 +132,11 @@ export const codes = {
   CAPACITY_EXCEEDED: -32014,
   /** A sensitive remote operation requires recent local step-up confirmation. */
   STEP_UP_REQUIRED: -32015,
+  /** A resent mutating request may already have run, but its outcome is no
+   * longer recorded. It is never run again under the same command id. */
+  OUTCOME_UNKNOWN: -32016,
+  /** An approval or question ticket was already answered by someone else. */
+  ALREADY_RESOLVED: -32017,
 } as const;
 
 // ---- auth ----
@@ -2994,6 +3003,17 @@ export interface ThreadRecapState {
   error?: string | null;
 }
 
+/** `threads.aside` (`/btw`): a side question answered from the thread's transcript, running turn included,
+ * by a helper model while the agent keeps working. Nothing reaches the agent or the transcript. */
+export interface ThreadAsideAnswer {
+  /** Markdown. */
+  answer: string;
+  /** The last thread event the answer read: later output is not covered. */
+  through_seq: number;
+  /** A turn was still running when the transcript was read. */
+  running: boolean;
+}
+
 // ---- notes ----
 
 // ---- in-app browser preview ----
@@ -4787,6 +4807,8 @@ export type AccountSwitchReason = "limit" | "unavailable";
 export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 /** The daemon has `threads.session.clear` (`/clear`) and its transcript rows. */
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
+/** The daemon answers side questions about a thread (`threads.aside`, `/btw`). */
+export const THREAD_ASIDE_FEATURE = "thread.aside.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
@@ -7438,6 +7460,7 @@ export interface Methods {
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.aside": [{ thread_id: ThreadId; question: string }, ThreadAsideAnswer];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];
   "notes.create": [NotesCreateParams, Note];
@@ -8169,7 +8192,7 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
 
 /** A feature a one-shot helper model generates text for. */
-export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "pal_group_plans";
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "thread_asides" | "pal_group_plans";
 
 /** Why a helper candidate failed, which decides how fast the failure surfaces. */
 export type HelperFailureKind = "configuration" | "deterministic" | "runtime";

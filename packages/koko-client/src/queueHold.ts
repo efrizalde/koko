@@ -10,6 +10,24 @@ export function queueHoldFor(holds: readonly QueueHold[] | undefined, threadId: 
   return holds?.find((hold) => hold.thread_id === threadId) ?? null;
 }
 
+/**
+ * Whether a thread event can change the daemon's hold, so a client that
+ * renders it should re-read the queue: a settled turn may pause it, a
+ * started or resumed turn supersedes the settlement that paused it (a
+ * manual send, or a resume dispatching), a newly queued follow-up may
+ * join a queue the daemon already holds, and a removal may empty it.
+ */
+export function queueHoldMayChange(kind: string): boolean {
+  return (
+    kind === "turn_completed" ||
+    kind === "turn_failed" ||
+    kind === "turn_started" ||
+    kind === "turn_resumed" ||
+    kind === "message_queued" ||
+    kind === "message_removed"
+  );
+}
+
 /** How many of these follow-ups are paused on their own. */
 export function queuedPausedCount(items: readonly QueuedMessage[]): number {
   return items.filter((item) => item.paused).length;

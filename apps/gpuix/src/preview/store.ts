@@ -17,6 +17,7 @@ import { addressPath, forwardedAddress, forwardPort, localServerOn, sourceAddres
 import { fastAddress, fastKey, wantsFast, type FastMode } from './fast.ts'
 import { machineHub, machineRows } from '../machines/index.ts'
 import { previewUse, type PreviewUse } from './lifetime.ts'
+import { emptyConsole, type ConsoleBuffer, type ConsoleFilter } from './console.ts'
 import { shortMachineName } from '../../../../packages/koko-client/src/forkMachine.ts'
 export type PreviewLoad = { phase: 'idle' | 'resolving' | 'ready' | 'external' } | { phase: 'waiting'; error: 'connection_refused' | 'timed_out'; startedAt: number } | { phase: 'blocked'; header: string; value: string } | { phase: 'error'; error?: string; status?: number; message?: string } | { phase: 'not-found'; name: string } | { phase: 'relay-failed' }
 export interface Entry { target?: PreviewTargetInfo; proxy?: boolean; query?: string; address: string; url: string; frameUrl?: string; closeRelay?: () => void; title: string; ticket?: string; kind: 'file' | 'server' | 'external'; /** A dev server on another machine, shown through a forward of its port. */ machine?: RemoteServer; releaseTicket?: () => void; released?: boolean
@@ -30,6 +31,8 @@ export interface PreviewState { entries: Entry[]; load: PreviewLoad; loading: bo
   appearance?: 'system' | 'light' | 'dark'
   /** Find on page (`controls.ts`): the bar, its query and the live match count. */
   findOpen?: boolean; findQuery?: string; findActive?: number; findTotal?: number; findFocus?: number
+  /** Console panel (#217): open state, the page's bounded buffer, and its level filter. */
+  consoleOpen?: boolean; console?: ConsoleBuffer; consoleFilter?: ConsoleFilter
   /** Fast mode chosen by hand for a server (`fastKey`): true for HTTP/2, false for plain HTTP. Unset follows the round trip. */ fastChoice?: Record<string, boolean> }
 const empty: PreviewState = { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, device: false, width: 390, height: 844, preset: 'iphone-12-pro' }
 const sessions = new Map<string, PreviewState>(), generations = new Map<string, number>()
@@ -67,7 +70,7 @@ function commitEntry(id: string, entry: Entry, replace: boolean, load: PreviewLo
     entries = [...current.entries.slice(0, current.index + 1), entry]
     if (entries.length > 16) entries.splice(0, entries.length - 16).forEach(release)
   }
-  setPreview(id, { entries, index: replacing ? current.index : entries.length - 1, floating: entry.kind === 'external' ? false : current.floating, busy: false, loading: load.phase === 'ready' && webHost.available, load, wsFailed: false, wsNoticeDismissed: false, navigatedAway: false, opened: false, bridge: undefined, pageTitle: undefined, pagePath: undefined })
+  setPreview(id, { entries, index: replacing ? current.index : entries.length - 1, floating: entry.kind === 'external' ? false : current.floating, busy: false, loading: load.phase === 'ready' && webHost.available, load, wsFailed: false, wsNoticeDismissed: false, navigatedAway: false, opened: false, bridge: undefined, pageTitle: undefined, pagePath: undefined, console: emptyConsole })
 }
 const REMOTE_FILE_MESSAGE = "Files on another machine can't be previewed here yet. Ask the agent to serve the page, then open its address."
 export interface OpenOptions { proxy?: boolean; retry?: boolean; suffix?: string; /** A server on another machine; its port is forwarded to this machine first. */ machine?: RemoteServer; /** The forward exists: `raw` is its local address. */ forwarded?: boolean
@@ -238,13 +241,13 @@ export function navigatePreview(id: string, direction: number) {
   if (!entry) return
   generations.set(id, ++nextGeneration)
   release(current.entries[current.index]!)
-  setPreview(id, { index, busy: false, opened: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pageTitle: undefined, pagePath: undefined })
+  setPreview(id, { index, busy: false, opened: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pageTitle: undefined, pagePath: undefined, console: emptyConsole })
   void openPreview(id, entry.address, false, false, true)
 }
 export function closePreview(id: string) {
   generations.set(id, ++nextGeneration)
   previewState(id).entries.forEach(release)
-  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, findOpen: false, findActive: 0, findTotal: 0 })
+  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, findOpen: false, findActive: 0, findTotal: 0, consoleOpen: false, console: emptyConsole, consoleFilter: 'all' })
 }
 
 /** The thread's last browser tab closed (ADE-128): its page, history, relays, tickets and choices (Fast, device, servers

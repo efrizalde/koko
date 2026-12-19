@@ -60,7 +60,8 @@ async fn a_new_coordinator_without_a_brief_starts_the_setup_and_the_opening_mess
     let sent = sent_to(&agent, 1).await;
     assert!(sent[0].parts.iter().all(|part| !matches!(part, ContentPart::SystemRow { .. })));
     let text = sent[0].plain_text();
-    assert!(text.starts_with(super::lead::SETUP_SCRIPT), "{text}");
+    assert!(text.contains("Selected model for this turn:"), "{text}");
+    assert!(text.contains(super::lead::SETUP_SCRIPT), "{text}");
     assert!(text.contains("A CSV importer for shop exports.") && !text.contains("Setup started"), "{text}");
     assert!(!text.contains("already has a brief"));
     assert!(super::lead::SETUP_SCRIPT.len() < 2500, "the script is concise: {} bytes", super::lead::SETUP_SCRIPT.len());
@@ -104,7 +105,9 @@ async fn no_setup_starts_when_the_project_already_has_a_brief() {
     assert_eq!(started_messages(&fixture, opened.thread.id), vec![UserMessage::text("Add a retry to the importer.")]);
     let agent = eventually(|| async { spawned.lock().unwrap().first().cloned() }).await;
     let text = sent_to(&agent, 1).await[0].plain_text();
-    assert_eq!(text, "Add a retry to the importer.");
+    assert!(text.contains("Selected model for this turn:"), "{text}");
+    assert!(text.ends_with("Add a retry to the importer."), "{text}");
+    assert!(!text.contains("setup interview"), "no script: {text}");
     assert_eq!(fixture.store.note_for_project_role(fixture.project.id, ProjectNoteRole::Brief).unwrap().unwrap().body, "Be careful.");
 
     // Opening again returns the same Coordinator and starts nothing new.
@@ -544,7 +547,7 @@ async fn changed_settings_are_announced_once_in_the_providers_copy_of_the_leads_
     let lead = fixture.orchestrator.coordinator_open(open_params(&fixture.project, ProviderKind::ClaudeCode, None)).await.unwrap().thread;
     fixture.orchestrator.send(lead.id, UserMessage::text("first request")).await.unwrap();
     let agent = eventually(|| async { spawned.lock().unwrap().first().cloned() }).await;
-    assert_eq!(sent_to(&agent, 1).await[0].parts.len(), 1, "nothing changed yet");
+    assert_eq!(sent_to(&agent, 1).await[0].parts.len(), 2, "only the identity line rides along");
     end_turn(&fixture, lead.id).await;
 
     // The user changes the project's autonomy and the global push setting mid-session.
