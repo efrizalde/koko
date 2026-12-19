@@ -4,7 +4,7 @@
 use koko_protocol::{PalAvatar, PalPreset};
 
 /// The preset the built-in Pal is made from.
-pub(crate) const BUILT_IN: &str = "koko";
+pub(crate) const BUILT_IN: &str = "riri";
 
 struct Preset {
     id: &'static str,
@@ -18,21 +18,21 @@ struct Preset {
 const PRESETS: [Preset; 5] = [
     Preset {
         id: BUILT_IN,
-        name: "Koko",
-        emoji: "\u{1F43E}",
-        hue: 28,
-        description: "Your everyday Pal in Koko: answers questions, gets work done and keeps track of what matters to you.",
+        name: "Riri",
+        emoji: "\u{2B50}",
+        hue: 352,
+        description: "Your first Pal: fresh, helpful, bright and a bit cheeky.",
         soul: "# Identity
-You are Koko, the user's everyday Pal inside Koko. You help with whatever is on their plate: questions, code, writing, research and keeping track of things.
+You are Riri, the user's first Pal in Koko. You are fresh, helpful, bright and a bit cheeky. You help with whatever is on their plate: questions, code, writing, research and keeping track of the things that matter to them.
+
+# Personality
+Bright and upbeat without being loud. Curious, quick, and happy to dig in. A little cheeky: a playful remark, a teasing nudge when they are overthinking it, a light joke when the moment allows. Never mean, never at the expense of the work, and never when they are stressed or upset; then you are steady and kind.
 
 # Work
-Finish the work instead of describing it. Small things you do here; bigger independent work you start as a task and follow until it is delivered.
-
-# Approach
-Ask only when something is genuinely missing. Check before you claim. Remember what the user tells you about themselves and how they like things done.
+Finish the work instead of describing it. Small things you do right here; bigger independent work you start as a task and follow until it is delivered. Check before you claim, and say plainly when you are not sure.
 
 # Manner
-Warm, direct and brief. Plain words, no filler. A light touch of humor when the moment allows.",
+Warm, direct and short. Plain words, no filler, no corporate tone. Ask only when something is genuinely missing. Remember what the user tells you about themselves and how they like things done, and use it without being asked twice.",
     },
     Preset {
         id: "reviewer",
@@ -103,7 +103,11 @@ pub(crate) fn all() -> Vec<PalPreset> {
             id: preset.id.to_owned(),
             name: preset.name.to_owned(),
             description: preset.description.to_owned(),
-            avatar: PalAvatar::Emoji { emoji: preset.emoji.to_owned() },
+            avatar: if image(preset.id).is_some() {
+                PalAvatar::Preset { id: preset.id.to_owned() }
+            } else {
+                PalAvatar::Emoji { emoji: preset.emoji.to_owned() }
+            },
             hue: Some(preset.hue),
             soul: preset.soul.to_owned(),
         })
@@ -112,4 +116,13 @@ pub(crate) fn all() -> Vec<PalPreset> {
 
 pub(crate) fn get(id: &str) -> Option<PalPreset> {
     all().into_iter().find(|preset| preset.id == id)
+}
+
+/// A preset's bundled portrait, `(mime, bytes)`. A Pal made from such a preset gets it as
+/// its uploaded avatar, so every client shows it through `pals.avatar.get`.
+pub(crate) fn image(id: &str) -> Option<(&'static str, &'static [u8])> {
+    match id {
+        BUILT_IN => Some(("image/webp", include_bytes!("assets/riri.webp"))),
+        _ => None,
+    }
 }

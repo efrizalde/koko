@@ -24,7 +24,11 @@ fn listing_creates_the_built_in_pal_once() {
     let first = s.service.list().unwrap();
     assert_eq!(first.pals.len(), 1);
     let built_in = &first.pals[0];
-    assert!(built_in.built_in && built_in.profile.name == "Koko" && built_in.version == 1);
+    assert!(built_in.built_in && built_in.profile.name == "Riri");
+    assert!(built_in.profile.soul.contains("a bit cheeky"));
+    // Her bundled portrait is her avatar.
+    assert!(matches!(built_in.profile.avatar, PalAvatar::Image { revision: 1 }));
+    assert_eq!(s.service.avatar(built_in.id).unwrap().mime, "image/webp");
     assert!(!first.presets.is_empty());
     assert_eq!(s.service.list().unwrap().pals.len(), 1, "not twice");
     // Deleting it is final.
