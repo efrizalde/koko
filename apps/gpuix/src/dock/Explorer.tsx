@@ -553,12 +553,14 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>
     {(buffer?.conflict || (buffer?.gone && buffer.dirty)) && <div testId="file-conflict" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       {/* One notice (#296): a refused save and the external change never stack; Overwrite and Reload decide.
-          A file the checkout deleted (#591) cannot be overwritten back; Reload discards the edits. */}
-      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout; reload to discard them.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
+          A file the checkout deleted (#591) cannot be overwritten back. Copy keeps the edits before Reload discards them. */}
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
       {confirmReload
         ? <><Button size="sm" testId="file-conflict-reload-cancel" onClick={() => setConfirmReload(false)}>Keep editing</Button>
           <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); reloadFile() } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
-        : <>{!buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
+        : <>{buffer.gone && !buffer.conflict
+            ? <Button size="sm" testId="file-gone-copy" onClick={() => { if (key) copyText(getBuffer(key)?.text ?? '') }}>Copy contents</Button>
+            : !buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
           <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => setConfirmReload(true)}>Reload</Button></>}
     </div>}
     {buffer?.convertPrompt && buffer.dirty && !buffer.conflict && <div testId="file-convert" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
