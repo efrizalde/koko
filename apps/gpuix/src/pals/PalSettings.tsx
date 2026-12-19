@@ -132,12 +132,15 @@ function usePalAutosave(pal: Pal) {
       const next = await updatePal(params)
       version.current = next.version
       const theirs = palForm(next)
-      // Typing that went on while the save was out stays; the saved fields become the new base.
-      const rebased = rebasePalForm(sent, formRef.current, theirs)
+      // The fields just sent keep the user's own text (a name saved mid-word is not trimmed under the caret) and count as saved;
+      // typing that went on while the save was out stays; every other field takes the saved copy.
+      const savedBase: PalForm = { ...theirs }
+      for (const field of changedPalFields(sentBase, sent)) (savedBase as Record<keyof PalForm, unknown>)[field] = sent[field]
+      const rebased = rebasePalForm(sentBase, formRef.current, theirs)
       formRef.current = rebased
-      baseRef.current = theirs
+      baseRef.current = savedBase
       setForm(rebased)
-      setBase(theirs)
+      setBase(savedBase)
       setState('saved')
     } catch (err) {
       if (!isConflict(err)) {
