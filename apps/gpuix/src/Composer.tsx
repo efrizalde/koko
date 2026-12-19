@@ -173,7 +173,7 @@ import { Presence } from './motion/Presence.tsx'
 import { DropHighlight } from './motion/DropHighlight.tsx'
 import { ImageViewer, type MorphSource } from './motion/ImageMorph.tsx'
 import { PATCHED_NATIVE, chordKeys } from './native/local-build.ts'
-import { usePendingSends } from './composer/pending.ts'
+import { subscribePending, usePendingSends } from './composer/pending.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
 
@@ -579,7 +579,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             // machine is accepted locally and starts when that machine returns.
             const result = await create(sent, crypto.randomUUID())
             clearQuotedFrom()
-            drafts.drop(draftKey, false, sentToken)
+            // Dispatched or queued: the draft leaves the list now, flushed.
+            drafts.drop(draftKey, true, sentToken)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
               ? result.queued.held
@@ -592,7 +593,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           if (!optimistic) {
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
             clearQuotedFrom()
-            drafts.drop(draftKey, false, sentToken)
+            drafts.drop(draftKey, true, sentToken)
             if (!id || !live()) return
             extras.onLaunch?.(id, snapshot)
             await refreshLists()
@@ -608,7 +609,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             const result = await create(sent, messageId)
             if (!live()) return
             clearQuotedFrom()
-            drafts.drop(draftKey, false, sentToken)
+            drafts.drop(draftKey, true, sentToken)
             extras.onLaunch?.(threadId, snapshot)
             let first = true
             launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, messageId, machine: { id: target.machineId, name: target.name }, create: async (firstMessage, firstId) => {
@@ -617,11 +618,17 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             } })
             return
           }
-          // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
+          // The create runs behind the page switch and can wait on uploads: retain the
+          // draft, persisted and listed, until it answers. A reload in that window
+          // restores it whole; a dispatched turn drops it, flushed, with no duplicate.
           clearQuotedFrom()
-          drafts.drop(draftKey, false, sentToken)
+          drafts.retain(draftKey, sentToken)
           extras.onLaunch?.(threadId, snapshot)
-          launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, create, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}) })
+          launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}), create: async (first, messageId) => {
+            const result = await create(first, messageId)
+            drafts.drop(draftKey, true, sentToken)
+            return result
+          } })
         }
         const account = draftSendAccount(draft.provider, provider).provider
         const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
@@ -665,9 +672,21 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           // The project has its Coordinator already: the message is an ordinary send to it.
           const existing = getState().threads.find(t => t.coordinator_project_id === projectId)
           if (existing) {
-            drafts.drop(`${pane.id}:coordinator:${projectId}`, false, sentToken)
+            const draftKey = `${pane.id}:coordinator:${projectId}`
+            drafts.retain(draftKey, sentToken)
             void selectPaneThread(pane.id, existing.id)
-            await sendToThread(existing.id, sent, 'send')
+            const sendId = await sendToThread(existing.id, sent, 'send')
+            // The retained draft leaves once the daemon accepts the send (or queues
+            // it); a failure keeps it listed beside the bubble's Retry.
+            const settle = () => {
+              const state = pendingFor(existing.id).find((p) => p.id === sendId)?.state
+              if (state !== 'accepted' && state !== 'waiting' && state !== 'waiting_update') return false
+              drafts.drop(draftKey, true, sentToken)
+              return true
+            }
+            if (!settle()) {
+              const unsubscribe = subscribePending(() => { if (settle()) unsubscribe() })
+            }
             if (task) extras.onTaskSent?.()
             return
           }
@@ -698,7 +717,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           const groupId = uuidv7()
           const runs = compareSelections.map((selection) => resolveCompareRun(selection, accounts))
           patchDraft({ compare: null, ...(draft.quotedFrom ? { quotedFrom: null } : {}) }, pane.id)
-          drafts.drop(`${pane.id}:project:${projectId}`, false, sentToken)
+          // Retained until a run's create answers, like the single launch above.
+          drafts.retain(`${pane.id}:project:${projectId}`, sentToken)
           runs.forEach((run, index) => {
             const runThreadId = uuidv7()
             const runStatus = providers.find((item) => item.kind === run.provider.kind)
@@ -738,9 +758,13 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               paneId: pane.id, threadId: runThreadId, thread, message, worktree: true,
               select: index === 0 && !background,
               ...(target ? { machine: { id: target.machineId, name: target.name } } : {}),
-              create: (_first, messageId) => target
-                ? createOnMachine(target, { ...(target.projectId ? { project_id: target.projectId } : {}), ...params, message: _first, thread_id: runThreadId, message_id: messageId })
-                : client.call('threads.create', { project_id: projectId, ...params, message: _first, thread_id: runThreadId, message_id: messageId }),
+              create: async (_first, messageId) => {
+                const result = target
+                  ? await createOnMachine(target, { ...(target.projectId ? { project_id: target.projectId } : {}), ...params, message: _first, thread_id: runThreadId, message_id: messageId })
+                  : await client.call('threads.create', { project_id: projectId, ...params, message: _first, thread_id: runThreadId, message_id: messageId })
+                drafts.drop(`${pane.id}:project:${projectId}`, true, sentToken)
+                return result
+              },
             })
           })
           if (background) backgroundNote.current = `${runs.length} comparison runs started in the background, each in its own worktree`
@@ -1755,8 +1779,10 @@ export function ComposerView(input: ComposerViewProps) {
         : !textNow.current && attachmentsNow.current.length === 0 && quotesNow.current.length === 0
       if (untouched) completion.reset()
       if (hold) {
-        // The page has usually switched already; clear what this composer saved so the next new chat starts empty.
-        drafts.drop(props.draftKey, true, sentToken)
+        // The page has usually switched already. No flush here: the send may still be
+        // waiting on its create, and the retained draft stays persisted and listed
+        // until that dispatch drops it (`DraftComposer` above).
+        drafts.drop(props.draftKey, false, sentToken)
         if (untouched) {
           setText('')
           setAttachments([])

@@ -35,6 +35,10 @@ export function createDraftStore<A>(
   onChange?: (keys: string[]) => void,
 ) {
   const drafts = new Map<string, StoredDraft<A>>(load())
+  // A new draft whose send is still on its way (`retain`): out of the composer, so no
+  // remount reloads the sent prompt, but still persisted and listed until the turn is
+  // dispatched. A reload in that window restores it as an ordinary draft.
+  const retained = new Map<string, { draft: StoredDraft<A>; token: number }>()
   // Bumped only when a key's stored content actually changes, so an async send can
   // tell its own draft from one typed after it left (`token`/`drop` below).
   const versions = new Map<string, number>()
@@ -57,7 +61,10 @@ export function createDraftStore<A>(
     }
     if (!dirty) return
     dirty = false
-    save([...drafts].slice(-LIMIT))
+    // Retained drafts ride along in every write, so a later keep or a pending
+    // debounce can never erase the persisted copy mid-send.
+    const held = [...retained].filter(([key]) => !drafts.has(key)).map(([key, value]) => [key, value.draft] as [string, StoredDraft<A>])
+    save([...drafts, ...held].slice(-LIMIT))
   }
   const schedule = () => {
     dirty = true
@@ -72,22 +79,38 @@ export function createDraftStore<A>(
     if (timer) clearTimeout(timer)
     timer = setTimeout(persistNow, debounceMs)
   }
-  const changed = () => onChange?.([...drafts.keys()])
+  const keys = () => [...drafts.keys(), ...[...retained.keys()].filter((key) => !drafts.has(key))]
+  const changed = () => onChange?.(keys())
   return {
     get: (key: string) => drafts.get(key),
-    /** Every stored draft key, for listing what a reload restored. */
-    keys: () => [...drafts.keys()],
-    /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
+    /** Every stored draft key, retained ones included, for listing what a reload restored. */
+    keys,
+    /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out.
+     *  New content replaces a retained draft; clearing an empty composer leaves it, since the
+     *  composer cleared because its prompt is on its way, not because the draft was abandoned. */
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = [], queuedEdit?: QueuedEditRef) {
       if (text || attachments.length || quotes.length) {
         if (!same(drafts.get(key), text, attachments, quotes, queuedEdit)) bump(key)
         drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}), ...(queuedEdit ? { queuedEdit } : {}) })
-      } else {
-        if (drafts.has(key)) bump(key)
-        drafts.delete(key)
+        retained.delete(key)
+      } else if (drafts.delete(key)) {
+        bump(key)
       }
       schedule()
       changed()
+    },
+    /** Marks a draft as on its way: the composer lets go of it, but it stays persisted and
+     *  listed until `drop` with a flush confirms the turn was dispatched. The token stays
+     *  valid, so that later drop can still tell this draft from a newer one. */
+    retain(key: string, token?: number) {
+      const draft = drafts.get(key)
+      if (!draft) return false
+      if (token !== undefined && token !== (versions.get(key) ?? 0)) return false
+      drafts.delete(key)
+      retained.set(key, { draft, token: token ?? versions.get(key) ?? 0 })
+      schedule()
+      changed()
+      return true
     },
     /** The draft instance now stored under `key`: capture before an async send, pass to `drop`. */
     token(key: string) { return versions.get(key) ?? 0 },
@@ -95,8 +118,14 @@ export function createDraftStore<A>(
      *  from before the send, a draft typed meanwhile (same key, new instance) is left alone:
      *  a late success must not clear the current draft. Returns whether it dropped. */
     drop(key: string, flushNow = false, token?: number) {
-      if (token !== undefined && token !== (versions.get(key) ?? 0)) return false
-      if (drafts.delete(key)) bump(key)
+      const held = retained.get(key)
+      if (token !== undefined && token !== (versions.get(key) ?? 0) && held?.token !== token) return false
+      if (token === undefined || token === (versions.get(key) ?? 0)) {
+        if (drafts.delete(key)) bump(key)
+      }
+      // A retained draft leaves only on a flushing drop (dispatched) or a tokenless
+      // forget; a plain drop clears the composer copy and keeps it listed.
+      if (held && (token === undefined || (flushNow && held.token === token))) retained.delete(key)
       if (flushNow) {
         dirty = true
         persistNow()
@@ -112,6 +141,7 @@ export function createDraftStore<A>(
       }
       dirty = false
       drafts.clear()
+      retained.clear()
       versions.clear()
       for (const [key, value] of load()) drafts.set(key, value)
       changed()
