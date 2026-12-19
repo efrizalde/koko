@@ -560,6 +560,12 @@ fn main() {
     method::<PalGroupsSend>(&mut methods);
     method::<PalGroupsContinue>(&mut methods);
     method::<PalGroupsStop>(&mut methods);
+    method::<PalChannelsList>(&mut methods);
+    method::<PalChannelsCreate>(&mut methods);
+    method::<PalChannelsUpdate>(&mut methods);
+    method::<PalChannelsDelete>(&mut methods);
+    method::<PalChannelsTest>(&mut methods);
+    method::<PalChannelsSetSecrets>(&mut methods);
     method::<PalGroupsPlanAct>(&mut methods);
     method::<PalGroupsPlanEdit>(&mut methods);
 

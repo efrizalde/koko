@@ -20,6 +20,7 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_channels::*;
 use crate::pal_group_conversations::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
@@ -8580,6 +8581,14 @@ method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), Pa
 method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
+// ---- pals: chat channels ----
+
+method!(PalChannelsList, "pals.channels.list", Some(Scope::OrchestrationRead), PalChannelsListParams, PalChannelsListResult);
+method!(PalChannelsCreate, "pals.channels.create", Some(Scope::OrchestrationOperate), PalChannelsCreateParams, PalChannel);
+method!(PalChannelsUpdate, "pals.channels.update", Some(Scope::OrchestrationOperate), PalChannelsUpdateParams, PalChannel);
+method!(PalChannelsDelete, "pals.channels.delete", Some(Scope::OrchestrationOperate), PalChannelIdParams, Empty);
+method!(PalChannelsTest, "pals.channels.test", Some(Scope::OrchestrationOperate), PalChannelIdParams, PalChannelTestResult);
+method!(PalChannelsSetSecrets, "pals.channels.set_secrets", Some(Scope::OrchestrationOperate), PalChannelsSetSecretsParams, PalChannel);
 // ---- pals: group conversations ----
 
 method!(PalGroupsPlanAct, "pals.groups.plan.act", Some(Scope::OrchestrationOperate), PalGroupsPlanActParams, PalGroup);
@@ -9066,6 +9075,12 @@ registry!(
     PalGroupsSend,
     PalGroupsContinue,
     PalGroupsStop,
+    PalChannelsList,
+    PalChannelsCreate,
+    PalChannelsUpdate,
+    PalChannelsDelete,
+    PalChannelsTest,
+    PalChannelsSetSecrets,
     PalGroupsPlanAct,
     PalGroupsPlanEdit,
 );

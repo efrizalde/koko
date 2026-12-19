@@ -75,6 +75,7 @@ mod omp_recovery;
 mod open_work;
 mod outside_edits;
 mod oversized;
+mod pal_channels;
 mod pal_group_plans;
 mod pal_groups;
 mod pals;
@@ -17404,6 +17405,7 @@ for line in sys.stdin:
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
     include!("orchestrator/pal_groups_tests.rs");
+    include!("orchestrator/pal_channels_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");

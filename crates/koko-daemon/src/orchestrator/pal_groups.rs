@@ -51,7 +51,7 @@ pub(super) const FAILURE_DETAIL_MAX_CHARS: usize = 300;
 /// on its next turn (Cindy archives idle group sub-lanes after 14 days).
 const LANE_IDLE_ARCHIVE: chrono::TimeDelta = chrono::TimeDelta::days(14);
 
-/// How one Pal's turn ended.
+/// How one Pal's turn ended (shared with chat-app lanes, `pal_channels.rs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LaneOutcome {
     Reply(String),

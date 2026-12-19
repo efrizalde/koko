@@ -468,5 +468,11 @@ expression: names
 - pals.groups.send
 - pals.groups.continue
 - pals.groups.stop
+- pals.channels.list
+- pals.channels.create
+- pals.channels.update
+- pals.channels.delete
+- pals.channels.test
+- pals.channels.set_secrets
 - pals.groups.plan.act
 - pals.groups.plan.edit
