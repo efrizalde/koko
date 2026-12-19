@@ -40,7 +40,7 @@ const deviceIcon = glyph('smart-phone-01'), floatIcon = glyph('picture-in-pictur
 const starIcon = glyph('star'), starFilledIcon = glyph('star-filled')
 const reloadIcon = glyph('rotate-clockwise'), stopIcon = glyph('stop'), zoomInIcon = glyph('zoom-in'), zoomOutIcon = glyph('zoom-out'), zoomResetIcon = glyph('search-focus')
 
-export function PreviewChrome({ threadId }: { threadId: string }) {
+export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** The address control, input or rest row, so the bookmark list can land focus on it. */ addressRef?: { current: PublicInstance | null } }) {
   const t = useTheme(), s = usePreview(threadId), entry = s.entries[s.index], environment = activeEnvironment()
   const picking = useSyncExternalStore(subscribeUserPicks, () => isUserPicking(threadId))
   const { renderer } = useGpuix(), input = useRef<PublicInstance | null>(null), ports = usePorts(threadId), forwardFrom = useForwardSources()
@@ -108,8 +108,8 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {!editing && entry?.fast?.on && <Tip label={`Loading over HTTP/2${entry.fast.rttMs !== undefined ? ` · ${entry.fast.rttMs} ms to ${entry.machine?.name ?? 'the machine'}` : ''}. Click to use plain HTTP.`}><div><Badge testId="preview-fast" variant="info" size="sm" icon={fastIcon} onClick={() => setPreviewFast(threadId, false)}>Fast</Badge></div></Tip>}
       {/* A user-muted page says so at rest; hidden pages are silenced on their own and restore on return. */}
       {!editing && s.muted && <Tip label="This page is muted. Click to unmute."><div><Badge testId="preview-muted" variant="secondary" size="sm" onClick={() => setPreview(threadId, { muted: false })}>Muted</Badge></div></Tip>}
-      {editing ? <TextField bare mono size="sm" ref={input} testId="preview-address" label="Address" value={draft} placeholder="Enter a URL or file path" onChange={setDraft} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} shell={{ flexGrow: 1, height: 26 }} style={{ fontSize: 12 }} />
-      : <div testId="preview-address-rest" role="button" aria-label="Address" tabIndex={0} onClick={start} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') start() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, overflow: 'hidden', alignItems: 'center', cursor: 'text' }}>
+      {editing ? <TextField bare mono size="sm" ref={el => { input.current = el; if (addressRef) addressRef.current = el }} testId="preview-address" label="Address" value={draft} placeholder="Enter a URL or file path" onChange={setDraft} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} shell={{ flexGrow: 1, height: 26 }} style={{ fontSize: 12 }} />
+      : <div ref={addressRef} testId="preview-address-rest" role="button" aria-label="Address" tabIndex={0} onClick={start} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') start() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, overflow: 'hidden', alignItems: 'center', cursor: 'text', borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } }}>
         {address?.segments.length ? address.segments.map((part, i) => <Label key={i} color={part.emphasis && !s.navigatedAway ? t.text : t.textSecondary} size={12} truncate style={{ flexShrink: part.emphasis ? 0 : 1, pointerEvents: 'none' }}>{part.text}</Label>) : <Label color={t.textSecondary} size={12} truncate>Enter a URL or file path</Label>}
       </div>}
       {/* Shown while the bar is hovered: `t-reveal` (150 ms in with a 4 px slide, 100 ms out), inert while hidden. */}
