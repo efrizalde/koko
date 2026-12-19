@@ -979,6 +979,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let pals_allowed = ctx.principal.has(Scope::OrchestrationRead) && ctx.principal.allows_project(koko_protocol::FREE_CHAT_PROJECT_ID);
     let mut pals_changed = pals_allowed.then(|| state.orchestrator.pals().subscribe());
     let mut memory_changed = pals_allowed.then(|| state.orchestrator.pals().memory().subscribe());
+    let mut pal_groups_changed = pals_allowed.then(|| state.orchestrator.pals().groups().subscribe());
     let mut usage = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.usage().subscribe());
     let mut harness_updates = ctx.principal.has(Scope::OrchestrationRead).then(|| state.harness_updates.subscribe());
     let mut helper_health = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.helper_health().subscribe());
@@ -1206,6 +1207,21 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                         let _ = ctx.out.notify(koko_protocol::PALS_CHANGED_NOTIFICATION, koko_protocol::PalsChangedNotification::default()).await;
                     }
                     Err(_) => pals_changed = None,
+                }
+            }
+            changed = async {
+                match pal_groups_changed.as_mut() {
+                    Some(groups) => groups.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let _ = ctx.out.notify(koko_protocol::PAL_GROUPS_CHANGED_NOTIFICATION, changed).await;
+                    }
+                    // A missed notice is only a missed refresh; the next one brings the client up to date.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => pal_groups_changed = None,
                 }
             }
             changed = async {

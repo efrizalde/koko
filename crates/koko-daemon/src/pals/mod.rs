@@ -9,8 +9,11 @@
 //! conversation, deleting threads, pausing a turn) lives in `orchestrator/pals.rs`.
 
 mod folder;
+mod groups;
+mod groups_store;
 mod presets;
 pub(crate) mod prompt;
+pub(crate) mod rounds;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -28,6 +31,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::pal_memory::{MemoryEngine, MemoryError, MemoryToolContext};
+pub(crate) use groups::{ActiveRound, GroupRuntime, LaneTurnEnd};
+pub(crate) use groups_store::{GroupRow, MemberRow, NewMessage};
 pub(crate) use store::LinkRole;
 use store::{PalDb, PalRow};
 
@@ -72,6 +77,8 @@ struct Inner {
     /// Opened on first use, so a daemon that never uses Pals creates nothing.
     db: Mutex<Option<PalDb>>,
     changed: broadcast::Sender<PalsChangedNotification>,
+    /// Group chats: change notices and the running rounds.
+    groups: GroupRuntime,
 }
 
 /// The session prompt of a Pal thread, with what it was built from.
@@ -142,6 +149,7 @@ impl PalService {
                 memory,
                 db: Mutex::new(None),
                 changed: broadcast::channel(256).0,
+                groups: GroupRuntime::default(),
             }),
         }
     }
@@ -539,8 +547,9 @@ impl PalService {
     /// The prompt a new session of a Pal thread receives, with folder edits applied first
     /// and a runtime snapshot recorded. `None` for a thread that is not a Pal's.
     pub(crate) fn session_prompt(&self, thread_id: ThreadId) -> Option<SessionPrompt> {
-        let (pal_id, _) = self.link_of(thread_id)?;
-        match self.build_session_prompt(pal_id, thread_id) {
+        let (pal_id, role) = self.link_of(thread_id)?;
+        let group = if role == LinkRole::Group { self.group_of_lane(thread_id) } else { None };
+        match self.build_session_prompt(pal_id, thread_id, group.as_ref()) {
             Ok(prompt) => Some(prompt),
             Err(error) => {
                 tracing::warn!(%pal_id, %thread_id, %error, "could not build the Pal prompt");
@@ -549,7 +558,9 @@ impl PalService {
         }
     }
 
-    fn build_session_prompt(&self, pal_id: PalId, thread_id: ThreadId) -> PalResult<SessionPrompt> {
+    /// `group` is set for a Pal's conversation in a group chat: other Pals speak there, so
+    /// the "About you" index is withheld and the group's instructions are added.
+    fn build_session_prompt(&self, pal_id: PalId, thread_id: ThreadId, group: Option<&GroupRow>) -> PalResult<SessionPrompt> {
         let row = self.with_db(|db| db.get(pal_id))?;
         let row = self.sync_folder(&row);
         let roster = self.with_db(|db| db.list())?;
@@ -564,7 +575,9 @@ impl PalService {
             })
             .collect();
         let memory = if row.profile.capabilities.memory {
-            match self.inner.memory.prompt_block(pal_id, true) {
+            let block =
+                if group.is_some() { self.inner.memory.shared_prompt_block(pal_id) } else { self.inner.memory.prompt_block(pal_id, true) };
+            match block {
                 Ok(block) => Some(block),
                 Err(error) => {
                     tracing::warn!(%pal_id, %error, "could not read the Pal's memory index");
@@ -586,6 +599,7 @@ impl PalService {
             roster,
             skills: folder::own_skills(&home),
             memory,
+            group_instructions: group.and_then(|group| rounds::group_instructions(&group.group_prompt)),
         };
         let text = prompt::build(&input);
         let identity = if row.profile.soul.trim().is_empty() {

@@ -48,6 +48,8 @@ pub(crate) struct PromptInput {
     pub skills: Vec<OwnSkill>,
     /// The memory block from the memory engine, when memory is on.
     pub memory: Option<String>,
+    /// In a group chat conversation: the group's instructions block.
+    pub group_instructions: Option<String>,
 }
 
 /// The identity used when the soul is empty (Cindy's `buildDefaultBotIdentity`).
@@ -199,6 +201,7 @@ pub(crate) fn build(input: &PromptInput) -> String {
     if !input.system_prompt.trim().is_empty() {
         tail.push(input.system_prompt.trim().to_owned());
     }
+    tail.extend(input.group_instructions.clone());
     tail.extend(skill_index(&input.skills));
     if input.capabilities.tasks {
         tail.extend(roster(&input.roster));

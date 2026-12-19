@@ -644,7 +644,9 @@ pub struct PalGroup {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PalGroupAuthor {
     User,
-    Pal { pal_id: PalId },
+    Pal {
+        pal_id: PalId,
+    },
     /// Koko itself (a round-end marker).
     System,
 }
