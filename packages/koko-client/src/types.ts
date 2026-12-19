@@ -7487,6 +7487,7 @@ export type PalChannelSecretState = "set" | "missing";
 export interface PalChannelSecrets { bot_token: PalChannelSecretState; app_token?: PalChannelSecretState | null }
 export interface PalChannel {
   id: PalChannelId;
+  pal_id: PalId;
   provider: PalChannelProvider;
   label: string;
   enabled: boolean;
@@ -7504,14 +7505,17 @@ export interface PalChannel {
   secrets: PalChannelSecrets;
   created_at: string;
   updated_at: string;
+}
 export interface PalChannelsChangedNotification { channel_id?: PalChannelId | null; pal_id?: PalId | null; deleted?: boolean }
 export interface PalChannelsListParams { pal_id?: PalId | null }
 export interface PalChannelsListResult { channels: PalChannel[] }
 export interface PalChannelIdParams { channel_id: PalChannelId }
 export interface PalChannelsCreateParams {
+  pal_id: PalId;
   provider: PalChannelProvider;
   label?: string | null;
   owner_user_ids?: string[];
+}
 export interface PalChannelsUpdateParams {
   channel_id: PalChannelId;
   label?: string;
@@ -7524,6 +7528,7 @@ export interface PalChannelsUpdateParams {
   guest_access?: PalChannelGuestAccess;
   guest_memory?: boolean;
   guest_reply_limit?: number;
+}
 export interface PalChannelsSetSecretsParams { channel_id: PalChannelId; bot_token?: string; app_token?: string }
 export interface PalChannelTestResult { ok: boolean; bot_name?: string | null; problem?: string | null }
 // ---- Koko Pals: group conversations ----
@@ -7545,6 +7550,9 @@ export interface PalGroupPlan {
   current_step?: number | null;
   steps: PalGroupPlanStep[];
   work_dir?: string | null;
+  created_at: string;
+  updated_at: string;
+}
 export type PalGroupPlanAction = "start" | "dismiss" | "continue" | "retry" | "stop";
 export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string; action: PalGroupPlanAction }
 export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
