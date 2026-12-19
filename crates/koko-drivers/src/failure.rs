@@ -611,6 +611,15 @@ pub fn stalled_start_problem(kind: ProviderKind, detail: &str) -> Problem {
         .with_action(ProblemAction::retry("Try again"))
 }
 
+/// Whether an exit is an external `SIGTERM` (#1083): the signal itself, as
+/// a driver's exit text names it, or exit code 143 (128 + 15) where the
+/// platform reports no signal. A stop Koko requested never reaches here as
+/// either: its driver reports no error and no code. `SIGKILL` and crash
+/// signals are not this; they keep their problem.
+pub fn is_external_sigterm_exit(kind: ProviderKind, code: Option<i32>, error: Option<&str>) -> bool {
+    code == Some(143) || error.is_some_and(|error| stopped_by_signal(kind, error) == Some("SIGTERM"))
+}
+
 /// The signal named by a driver's exit text ("Claude Code was stopped by SIGKILL", see `claude::exit_error`).
 fn stopped_by_signal(kind: ProviderKind, text: &str) -> Option<&str> {
     let rest = text.trim_start().strip_prefix(label(kind))?.strip_prefix(" was stopped by ")?;
@@ -660,6 +669,27 @@ mod tests {
         // Only the driver's own exit text, not a sentence that mentions a signal.
         assert_eq!(classify(ProviderKind::ClaudeCode, "the test was stopped by SIGKILL"), None);
         assert_eq!(classify(ProviderKind::Codex, "Claude Code was stopped by SIGKILL"), None);
+    }
+
+    /// An external SIGTERM, by signal or by its 143 exit code, is the one
+    /// signal exit that is not a failure (#1083); every other signal is.
+    #[test]
+    fn an_external_sigterm_exit_is_named_by_signal_or_code_143_only() {
+        let claude = ProviderKind::ClaudeCode;
+        assert!(is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGTERM")));
+        assert!(is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGTERM\nsuspending")));
+        assert!(is_external_sigterm_exit(claude, Some(143), Some("exit code 143")));
+        assert!(is_external_sigterm_exit(claude, Some(143), Some("some stderr tail")));
+        assert!(is_external_sigterm_exit(claude, Some(143), None));
+        // SIGKILL keeps its low-memory problem and crash signals theirs.
+        assert!(!is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGKILL")));
+        assert!(!is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGSEGV")));
+        assert!(!is_external_sigterm_exit(claude, Some(137), Some("exit code 137")));
+        assert!(!is_external_sigterm_exit(claude, Some(1), Some("exit code 1")));
+        // A stop Koko requested reports neither code nor error, and another
+        // harness's words do not name this one's exit.
+        assert!(!is_external_sigterm_exit(claude, None, None));
+        assert!(!is_external_sigterm_exit(ProviderKind::Codex, None, Some("Claude Code was stopped by SIGTERM")));
     }
 
     fn kind_of(provider: ProviderKind, text: &str) -> Option<(ProblemKind, Option<String>)> {

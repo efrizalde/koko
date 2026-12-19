@@ -5013,7 +5013,14 @@ pub(crate) mod harness_gap_tests {
             exit_error(ProcessEnd::Signal { signal: 11, requested: false }, "").as_deref(),
             Some("Claude Code was stopped by SIGSEGV")
         );
+        // An external SIGTERM names itself, so the daemon can end the turn
+        // interrupted instead of failed (#1083); Koko's own stays silent.
+        assert_eq!(
+            exit_error(ProcessEnd::Signal { signal: 15, requested: false }, "").as_deref(),
+            Some("Claude Code was stopped by SIGTERM")
+        );
         assert_eq!(exit_error(ProcessEnd::Signal { signal: 15, requested: true }, "bye"), None, "Koko stopped it");
+        assert_eq!(exit_error(ProcessEnd::Code(143), "").as_deref(), Some("exit code 143"));
         assert_eq!(exit_error(ProcessEnd::Code(1), "").as_deref(), Some("exit code 1"));
         assert_eq!(exit_error(ProcessEnd::Code(1), "No conversation found").as_deref(), Some("No conversation found"));
         assert_eq!(exit_error(ProcessEnd::Code(0), "noise"), None);
