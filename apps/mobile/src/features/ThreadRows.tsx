@@ -32,6 +32,7 @@ import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
 import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions";
 import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
 import { threadMachineWord } from "../state/threadMachineModel";
+import { sameThreadRowShown, threadRowShown } from "../state/threadRowEquality";
 
 const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
 
@@ -274,19 +275,26 @@ function open(thread: Thread, variant: ThreadRowContext["variant"]) {
 export const ThreadListRow = memo(ThreadListRowView, sameRow);
 
 /**
- * `threadRows()` makes fresh row objects on every recompute, so a plain memo never
- * hit and a fold or "Show more" re-rendered every visible row. Compare what the
- * row shows instead.
+ * `threadRows()` makes fresh row objects and the list a fresh context on every
+ * recompute, so identity comparisons never hit and one thread's change
+ * re-rendered every visible row. Compare what the row shows instead: the
+ * context's answers for this thread, not the context object. Callbacks are
+ * not compared; both callers pass stable setters, so a skipped row's handlers
+ * stay correct. Activity the row subscribes to itself re-renders it directly.
  */
 function sameRow(a: { row: ThreadRow; ctx: ThreadRowContext }, b: { row: ThreadRow; ctx: ThreadRowContext }) {
-  return (
-    a.ctx === b.ctx &&
-    a.row.thread === b.row.thread &&
-    a.row.depth === b.row.depth &&
-    a.row.childCount === b.row.childCount &&
-    a.row.open === b.row.open &&
-    a.row.child === b.row.child
-  );
+  const shown = ({ row, ctx }: { row: ThreadRow; ctx: ThreadRowContext }) =>
+    threadRowShown({
+      row,
+      variant: ctx.variant,
+      query: ctx.query,
+      showProject: ctx.showProject,
+      selected: ctx.activeId === row.thread.id,
+      projectName: ctx.projectName(row.thread),
+      machine: ctx.machine?.(row.thread.id),
+      working: ctx.activity ? threadHasActivity(row.thread, ctx.activity) : undefined,
+    });
+  return sameThreadRowShown(shown(a), shown(b));
 }
 
 function ThreadListRowView({

@@ -34,8 +34,12 @@ impl Repo {
         .then(|| Self(path.to_owned()))
     }
 
+    fn api(&self, suffix: &str) -> Url {
+        Url::parse(&format!("https://api.bitbucket.org/2.0/repositories/{}{suffix}", self.0)).expect("validated repository")
+    }
+
     fn endpoint(&self, suffix: &str) -> Url {
-        Url::parse(&format!("https://api.bitbucket.org/2.0/repositories/{}/pullrequests{suffix}", self.0)).expect("validated repository")
+        self.api(&format!("/pullrequests{suffix}"))
     }
 
     async fn request(&self, method: Method, url: Url, body: Option<Value>) -> Result<Vec<u8>> {
@@ -74,7 +78,7 @@ impl Repo {
         }
         let mut buf = Vec::new();
         while let Some(chunk) = res.chunk().await.context("Bitbucket response interrupted")? {
-            ensure!(buf.len() + chunk.len() <= 8 * 1024 * 1024, "Bitbucket response too large. Open this pull request in the browser.");
+            ensure!(buf.len() + chunk.len() <= 8 * 1024 * 1024, "Bitbucket response too large. Open it in the browser.");
             buf.extend_from_slice(&chunk);
         }
         Ok(buf)
@@ -312,8 +316,8 @@ fn check(row: &Value) -> PrCheck {
         is_required: None,
         allow_failure: false,
         workflow_name: None,
-        started_at: None,
-        completed_at: None,
+        started_at: row["created_on"].as_str().map(str::to_owned),
+        completed_at: row["updated_on"].as_str().map(str::to_owned),
     }
 }
 
@@ -347,6 +351,309 @@ fn files(diff: &str) -> Vec<PrFile> {
         .collect()
 }
 
+/// The Bitbucket repository a checkout points at, if any. No credentials are read here.
+pub(crate) async fn repo(cwd: &Path) -> Option<Repo> {
+    if let Ok(url) = crate::github::run(cwd, "git", &["remote", "get-url", "origin"]).await
+        && let Some(repo) = Repo::parse(&url)
+    {
+        return Some(repo);
+    }
+    let names = crate::github::run(cwd, "git", &["remote"]).await.ok()?;
+    let name = names.lines().next().filter(|s| !s.is_empty())?;
+    Repo::parse(&crate::github::run(cwd, "git", &["remote", "get-url", "--", name]).await.ok()?)
+}
+
+const CREDENTIALS: &str = "Bitbucket pipelines need credentials on the daemon. Configure BITBUCKET_EMAIL and BITBUCKET_API_TOKEN or BITBUCKET_ACCESS_TOKEN, then try again.";
+
+fn ensure_credentials() -> Result<()> {
+    let api_token = std::env::var_os("BITBUCKET_API_TOKEN").is_some_and(|v| !v.is_empty());
+    let access_token = std::env::var_os("BITBUCKET_ACCESS_TOKEN").is_some_and(|v| !v.is_empty());
+    ensure!(api_token || access_token, "{CREDENTIALS}");
+    if api_token {
+        ensure!(std::env::var_os("BITBUCKET_EMAIL").is_some_and(|v| !v.is_empty()), "{CREDENTIALS}");
+    }
+    Ok(())
+}
+
+/// Pipeline and step states in the run vocabulary the other providers use.
+fn pipeline_state(v: &Value) -> (&'static str, &'static str) {
+    match (text(v, "/state/name").as_str(), text(v, "/state/result/name").as_str()) {
+        ("COMPLETED", "SUCCESSFUL") => ("completed", "success"),
+        ("COMPLETED", "FAILED" | "ERROR") => ("completed", "failure"),
+        ("COMPLETED", "STOPPED") => ("completed", "cancelled"),
+        ("COMPLETED", _) => ("completed", "skipped"),
+        ("IN_PROGRESS", _) => ("in_progress", ""),
+        _ => ("queued", ""),
+    }
+}
+
+fn pipeline_commit(v: &Value) -> String {
+    text(v, "/target/commit/hash")
+}
+
+impl Repo {
+    fn parse_pipeline(&self, v: &Value) -> Option<WorkflowRun> {
+        let number = v["build_number"].as_u64()?;
+        let (status, conclusion) = pipeline_state(v);
+        let selector = if text(v, "/target/selector/type") == "custom" { text(v, "/target/selector/pattern") } else { String::new() };
+        let branch = [text(v, "/target/ref_name"), text(v, "/target/source"), text(v, "/target/branch")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        Some(WorkflowRun {
+            id: number,
+            provider: Some("bitbucket".into()),
+            number,
+            attempt: 1,
+            workflow_name: "Bitbucket Pipelines".into(),
+            workflow_id: 0,
+            workflow_path: "bitbucket-pipelines.yml".into(),
+            title: if selector.is_empty() { format!("Pipeline #{number}") } else { selector },
+            head_branch: branch,
+            head_sha: pipeline_commit(v),
+            event: text(v, "/trigger/name").to_lowercase(),
+            status: status.into(),
+            conclusion: conclusion.into(),
+            url: format!("https://bitbucket.org/{}/addon/pipelines/home#!/results/{number}", self.0),
+            created_at: text(v, "/created_on"),
+            started_at: v["created_on"].as_str().map(str::to_owned),
+            duration_seconds: v["build_seconds_used"].as_u64().or_else(|| v["duration_in_seconds"].as_u64()),
+            updated_at: [text(v, "/completed_on"), text(v, "/created_on")].into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
+            actor: text(v, "/creator/display_name"),
+            pull_requests: vec![],
+        })
+    }
+
+    /// A pipeline of this repository, verified against the commit a check reports on when one is named.
+    async fn pipeline(&self, number: u64, head_sha: Option<&str>) -> Result<Value> {
+        ensure!(number > 0, "Choose a pipeline number.");
+        let v = self.get(self.api(&format!("/pipelines/{number}"))).await?;
+        ensure!(v["build_number"].as_u64() == Some(number), "Bitbucket returned a different pipeline.");
+        let full_name = text(&v, "/repository/full_name");
+        ensure!(full_name.is_empty() || full_name.eq_ignore_ascii_case(&self.0), "That pipeline belongs to another repository.");
+        if let Some(head_sha) = head_sha.filter(|s| !s.trim().is_empty()) {
+            ensure!(pipeline_commit(&v).eq_ignore_ascii_case(head_sha.trim()), "That pipeline built a different commit than this check.");
+        }
+        Ok(v)
+    }
+
+    async fn steps(&self, number: u64) -> Result<Vec<Value>> {
+        let mut steps = Vec::new();
+        for page in 1..=10 {
+            let data = self.get(self.api(&format!("/pipelines/{number}/steps/?pagelen=100&page={page}"))).await?;
+            steps.extend(values(&data)?.iter().cloned());
+            if data["next"].is_null() {
+                break;
+            }
+        }
+        Ok(steps)
+    }
+
+    fn parse_step(&self, number: u64, index: usize, v: &Value) -> WorkflowJob {
+        let (status, conclusion) = pipeline_state(v);
+        WorkflowJob {
+            id: index as u64 + 1,
+            name: {
+                let name = text(v, "/name");
+                if name.is_empty() { format!("Step {}", index + 1) } else { name }
+            },
+            status: status.into(),
+            conclusion: conclusion.into(),
+            started_at: v["created_on"].as_str().or_else(|| v["started_on"].as_str()).map(str::to_owned),
+            completed_at: v["completed_on"].as_str().map(str::to_owned),
+            url: format!("https://bitbucket.org/{}/addon/pipelines/home#!/results/{number}", self.0),
+            labels: vec![],
+            steps: vec![],
+            stage: None,
+            allow_failure: false,
+            trigger: false,
+            downstream_url: None,
+        }
+    }
+
+    pub async fn actions_runs(&self, p: &ActionsRunsParams) -> Result<ActionsRunsResult> {
+        ensure_credentials()?;
+        let first = p.page.max(1);
+        let mut runs = Vec::new();
+        let mut total_count = 0;
+        let mut has_more = false;
+        for page in first..=first.saturating_add(p.pages.clamp(1, 5) - 1) {
+            let mut url = self.api("/pipelines/");
+            url.query_pairs_mut()
+                .append_pair("pagelen", &p.per_page.clamp(1, 100).to_string())
+                .append_pair("page", &page.to_string())
+                .append_pair("sort", "-created_on");
+            if let Some(branch) = p.branch.as_deref().filter(|s| !s.is_empty()) {
+                url.query_pairs_mut().append_pair("target.ref_name", branch);
+            }
+            let data = self.get(url).await?;
+            total_count = data["size"].as_u64().unwrap_or(total_count);
+            has_more = !data["next"].is_null();
+            runs.extend(values(&data)?.iter().filter_map(|v| self.parse_pipeline(v)));
+            if !has_more {
+                break;
+            }
+        }
+        if let Some(branch) = p.branch.as_deref().filter(|s| !s.is_empty()) {
+            runs.retain(|r| r.head_branch == branch);
+        }
+        if let Some(status) = p.status.as_deref().filter(|s| !s.is_empty()) {
+            runs.retain(|r| r.status == status || r.conclusion == status);
+        }
+        if let Some(event) = p.event.as_deref().filter(|s| !s.is_empty()) {
+            runs.retain(|r| r.event == event);
+        }
+        if p.workflow.as_deref().is_some_and(|w| !is_bitbucket_workflow(w)) {
+            runs.clear();
+        }
+        Ok(ActionsRunsResult { runs, total_count, page: first, has_more, viewer: None, pulls: vec![] })
+    }
+
+    pub async fn actions_run(&self, p: &ActionsRunParams) -> Result<ActionsRunResult> {
+        ensure_credentials()?;
+        let number = if p.run_id == 0 { bail!("Choose a pipeline number.") } else { p.run_id };
+        let (pipeline, steps) = tokio::try_join!(self.pipeline(number, p.head_sha.as_deref()), self.steps(number))?;
+        let run = self.parse_pipeline(&pipeline).context("Bitbucket returned an invalid pipeline")?;
+        let jobs = steps.iter().enumerate().map(|(i, v)| self.parse_step(number, i, v)).collect();
+        Ok(ActionsRunResult { run, jobs, workflow_jobs: vec![], stage_order: vec![], attempts: vec![] })
+    }
+
+    pub async fn actions_log(&self, p: &ActionsLogParams) -> Result<ActionsLogResult> {
+        ensure_credentials()?;
+        let number = p.run_id.filter(|n| *n > 0).context("Choose the pipeline this step belongs to.")?;
+        ensure!(p.job_id > 0, "Choose a pipeline step.");
+        let (pipeline, steps) = tokio::try_join!(self.pipeline(number, None), self.steps(number))?;
+        let step = steps.get((p.job_id - 1) as usize).context("That step is not in this pipeline.")?;
+        let pipeline_uuid = text(&pipeline, "/uuid");
+        let step_uuid = text(step, "/uuid");
+        ensure!(!pipeline_uuid.is_empty() && !step_uuid.is_empty(), "Bitbucket returned no step log.");
+        let encode = |uuid: &str| uuid.replace('{', "%7B").replace('}', "%7D");
+        let bytes = self
+            .request(Method::GET, self.api(&format!("/pipelines/{}/steps/{}/log", encode(&pipeline_uuid), encode(&step_uuid))), None)
+            .await?;
+        let raw = String::from_utf8_lossy(&bytes);
+        let all: Vec<&str> = raw.lines().collect();
+        let total_lines = all.len() as u32;
+        let limit = p.limit.clamp(1, 2000);
+        let offset = if p.excerpt { total_lines.saturating_sub(limit) } else { p.offset.min(total_lines) };
+        let mut clipped = false;
+        let lines = all
+            .iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .map(|line| {
+                if line.len() > 4096 {
+                    clipped = true;
+                    line.chars().take(4096).collect()
+                } else {
+                    (*line).to_owned()
+                }
+            })
+            .collect::<Vec<_>>();
+        let error_lines = all
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains("ERROR") || line.contains("error:"))
+            .map(|(i, _)| i as u32)
+            .take(50)
+            .collect();
+        let (status, _) = pipeline_state(step);
+        Ok(ActionsLogResult { available: status == "completed" || !all.is_empty(), lines, offset, total_lines, error_lines, clipped })
+    }
+
+    pub async fn actions_action(&self, p: &ActionsActionParams) -> Result<ActionsActionResult> {
+        ensure_credentials()?;
+        let pipeline = self.pipeline(p.run_id, p.head_sha.as_deref()).await?;
+        if matches!(p.action, ActionsActionKind::Cancel) {
+            let uuid = text(&pipeline, "/uuid").replace('{', "%7B").replace('}', "%7D");
+            ensure!(!uuid.is_empty(), "Bitbucket returned no pipeline to stop.");
+            self.request(Method::POST, self.api(&format!("/pipelines/{uuid}/stopPipeline")), None).await?;
+            return Ok(ActionsActionResult { run_id: Some(p.run_id) });
+        }
+        // Bitbucket has no re-run call: start a new pipeline on the same target.
+        let target = rerun_target(&pipeline).context("Bitbucket did not say what this pipeline ran, so it cannot be run again here.")?;
+        let variables: Vec<Value> = pipeline["variables"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["secured"] != true && !text(v, "/key").is_empty())
+            .map(|v| json!({"key": text(v, "/key"), "value": text(v, "/value")}))
+            .collect();
+        let mut body = json!({"target": target});
+        if !variables.is_empty() {
+            body["variables"] = json!(variables);
+        }
+        let bytes = self.request(Method::POST, self.api("/pipelines/"), Some(body)).await?;
+        let created: Value = serde_json::from_slice(&bytes).context("Bitbucket returned an invalid pipeline")?;
+        Ok(ActionsActionResult { run_id: created["build_number"].as_u64() })
+    }
+
+    pub async fn actions_workflows(&self) -> Result<ActionsWorkflowsResult> {
+        ensure_credentials()?;
+        let data = self.get(self.api("")).await?;
+        Ok(ActionsWorkflowsResult {
+            workflows: vec![Workflow {
+                id: 0,
+                name: "Bitbucket Pipelines".into(),
+                path: "bitbucket-pipelines.yml".into(),
+                state: "active".into(),
+            }],
+            default_branch: text(&data, "/mainbranch/name"),
+        })
+    }
+
+    pub async fn actions_workflow(&self, p: &ActionsWorkflowParams) -> Result<ActionsWorkflowResult> {
+        ensure_credentials()?;
+        Ok(ActionsWorkflowResult { dispatchable: is_bitbucket_workflow(&p.workflow), inputs: vec![] })
+    }
+
+    pub async fn actions_dispatch(&self, p: &ActionsDispatchParams) -> Result<()> {
+        ensure_credentials()?;
+        ensure!(is_bitbucket_workflow(&p.workflow), "Bitbucket exposes one pipeline file: bitbucket-pipelines.yml.");
+        ensure!(!p.git_ref.trim().is_empty(), "Choose a branch.");
+        let variables: Vec<Value> = p.inputs.iter().map(|(key, value)| json!({"key": key, "value": value})).collect();
+        let mut body = json!({"target": {"type": "pipeline_ref_target", "ref_type": "branch", "ref_name": p.git_ref.trim()}});
+        if !variables.is_empty() {
+            body["variables"] = json!(variables);
+        }
+        self.request(Method::POST, self.api("/pipelines/"), Some(body)).await?;
+        Ok(())
+    }
+}
+
+fn is_bitbucket_workflow(workflow: &str) -> bool {
+    matches!(workflow, "0" | "bitbucket-pipelines.yml") || workflow.eq_ignore_ascii_case("bitbucket pipelines")
+}
+
+/// The target a re-run posts back: only the fields that name what ran, never the whole response.
+fn rerun_target(pipeline: &Value) -> Option<Value> {
+    let target = pipeline.get("target")?;
+    let mut out = serde_json::Map::new();
+    for key in ["type", "ref_type", "ref_name", "source", "destination"] {
+        if let Some(value) = target.get(key).filter(|v| v.is_string()) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    if let Some(hash) = target.pointer("/commit/hash").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        out.insert("commit".into(), json!({"type": "commit", "hash": hash}));
+    }
+    if let Some(selector) = target.get("selector") {
+        let mut kept = serde_json::Map::new();
+        for key in ["type", "pattern"] {
+            if let Some(value) = selector.get(key).filter(|v| v.is_string()) {
+                kept.insert(key.into(), value.clone());
+            }
+        }
+        if !kept.is_empty() {
+            out.insert("selector".into(), Value::Object(kept));
+        }
+    }
+    if let Some(id) = target.pointer("/pullrequest/id").and_then(Value::as_u64) {
+        out.insert("pullrequest".into(), json!({"id": id}));
+    }
+    (!out.is_empty()).then(|| Value::Object(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +684,31 @@ mod tests {
         assert_eq!((rows[0].additions, rows[0].deletions), (1, 1));
         assert_eq!(rows[1].old_path.as_deref(), Some("b"));
         assert_eq!(check(&json!({"state":"FAILED"})).conclusion, "FAILURE");
+    }
+
+    #[test]
+    fn pipeline_runs_steps_and_rerun_target() {
+        let repo = Repo::parse("https://bitbucket.org/team/api").unwrap();
+        let pipeline = json!({
+            "build_number": 42, "uuid": "{p}", "created_on": "2026-12-19T00:00:00Z",
+            "state": {"name": "COMPLETED", "result": {"name": "FAILED"}},
+            "repository": {"full_name": "team/api"},
+            "target": {"type": "pipeline_pullrequest_target", "ref_name": "feature", "commit": {"hash": "abc", "links": {}},
+                "selector": {"type": "pull-requests", "pattern": "**"}, "pullrequest": {"id": 7}, "extra": "drop"},
+            "trigger": {"name": "PUSH"}, "creator": {"display_name": "Ana"}, "build_seconds_used": 61
+        });
+        let run = repo.parse_pipeline(&pipeline).unwrap();
+        assert_eq!(
+            (run.id, run.provider.as_deref(), run.conclusion.as_str(), run.head_sha.as_str()),
+            (42, Some("bitbucket"), "failure", "abc")
+        );
+        assert!(run.url.ends_with("/results/42"));
+        let step = repo.parse_step(42, 1, &json!({"name": "Test", "state": {"name": "COMPLETED", "result": {"name": "FAILED"}}}));
+        assert_eq!((step.id, step.conclusion.as_str()), (2, "failure"));
+        let target = rerun_target(&pipeline).unwrap();
+        assert_eq!(target["commit"]["hash"], "abc");
+        assert_eq!(target["pullrequest"]["id"], 7);
+        assert!(target.get("extra").is_none() && target["commit"].get("links").is_none());
+        assert!(is_bitbucket_workflow("bitbucket-pipelines.yml") && !is_bitbucket_workflow("ci.yml"));
     }
 }

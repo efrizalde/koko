@@ -1623,6 +1623,14 @@ export type TranscriptEntry =
       at: DateTime;
     }
   | {
+      /** This turn's tool records show edits outside the thread's folder; the turn diff cannot show them. */
+      role: "outside_edits_detected";
+      turn_id: TurnId;
+      seq: EventSeq;
+      edits: OutsideEdits;
+      at: DateTime;
+    }
+  | {
       /** A Coordinator context refresh: pending while the handoff is written, then its outcome. */
       role: "rotation";
       /** The turn the refresh followed (nil before the first turn). */
@@ -1795,6 +1803,16 @@ export interface OutsideRepoChange {
   dirty_files: number;
   /** HEAD moved during the turn (a commit, checkout or reset). */
   head_moved?: boolean;
+}
+
+/** Files a turn's tool records show it edited outside the thread's folder (`outside_edits_detected`). Detected only: shell writes are not tracked. */
+export interface OutsideEdits {
+  /** Distinct edited paths outside the thread's folder. */
+  files: number;
+  /** The folders those paths sit in, first seen first, capped. Absent when none could be named. */
+  folders?: string[];
+  /** More folders than `folders` lists. */
+  more_folders?: boolean;
 }
 
 /** A GitHub pull request a turn created or pushed to (`pull_request_linked`). */
@@ -1989,6 +2007,8 @@ export type EventPayload =
     }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
+  /** After a turn settles: its tool records show edits outside the thread's folder. Once per settle. */
+  | { kind: "outside_edits_detected"; edits: OutsideEdits }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
   | { kind: "pull_request_linked"; link: PullRequestLink }
   /** A Coordinator context refresh began; sends queue until `context_rotated`. */
@@ -3324,6 +3344,8 @@ export interface McpGatewayServer {
   scope?: McpGatewayScope;
   /** Absent means `auto`: one process per thread for a browser-driving local server, one shared process otherwise. */
   process?: McpGatewayProcess;
+  /** Keep a local server running while no thread uses it. Absent (false): it stops after a quiet period and starts again when needed. */
+  keep_running?: boolean;
 }
 
 /** How many processes a local server runs. */
@@ -3339,6 +3361,8 @@ export interface McpGatewayServerStatus {
   missing_secrets?: string[];
   missing_variables?: string[];
   checked_at?: string | null;
+  /** Stopped because no thread used it for a while; it starts again when needed. */
+  stopped_idle?: boolean;
 }
 
 export interface McpGatewayServerView {
@@ -4588,7 +4612,7 @@ export interface ResetCredits {
  * Why a provider's live read left its limits as they were. `signed_out` (the provider itself has no login)
  * is newer than the others: older daemons never send it, and a client that doesn't know it shows no reason.
  */
-export type LimitsStale = "login_refresh" | "throttled" | "unavailable" | "signed_out" | "from_last_run";
+export type LimitsStale = "login_refresh" | "throttled" | "unavailable" | "signed_out" | "from_last_run" | "network_edge";
 export interface ProviderLimits {
   provider: ProviderKind;
   limits: NonNullable<ProviderUsage["limits"]>;
@@ -5015,6 +5039,8 @@ export interface GitStatusParams {
 
 export interface GitStatus {
   is_git: boolean;
+  /** The working folder no longer exists (#479), as opposed to a plain folder. Absent when false and from an older daemon. */
+  missing?: boolean;
   branch?: string | null;
   dirty_files: number;
   /** Files with staged changes. Absent from an older daemon. */
@@ -5527,7 +5553,7 @@ export interface WorkflowJob {
   downstream_url?: string
 }
 /** `attempt`: an earlier attempt instead of the latest. */
-export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number }
+export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number; head_sha?: string }
 export interface ActionsRunResult {
   run: WorkflowRun
   jobs: WorkflowJob[]
@@ -5542,7 +5568,7 @@ export interface ActionsRunResult {
 export interface WorkflowJobSpec { id: string; name?: string; needs?: string[]; matrix?: string[]; uses?: string; conditional?: boolean }
 export interface RunAttempt { attempt: number; status: string; conclusion?: string }
 /** `excerpt`: instead of `offset`, the lines around the job's errors (or its tail), bounded for an agent prompt. */
-export interface ActionsLogParams { project_id: ProjectId; repo?: string; job_id: number; offset?: number; limit?: number; excerpt?: boolean }
+export interface ActionsLogParams { project_id: ProjectId; repo?: string; job_id: number; run_id?: number; offset?: number; limit?: number; excerpt?: boolean }
 export interface ActionsLogResult {
   /** False while the job runs: GitHub publishes the log when it finishes. */
   available: boolean
@@ -5562,7 +5588,8 @@ export interface WorkflowInput { name: string; description?: string; required?: 
 export interface ActionsWorkflowParams { project_id: ProjectId; repo?: string; workflow: string; ref?: string }
 export interface ActionsWorkflowResult { dispatchable: boolean; inputs: WorkflowInput[] }
 export type ActionsActionKind = "rerun" | "rerun_failed" | "rerun_job" | "cancel"
-export interface ActionsActionParams { project_id: ProjectId; repo?: string; action: ActionsActionKind; run_id: number; job_id?: number }
+export interface ActionsActionParams { project_id: ProjectId; repo?: string; action: ActionsActionKind; run_id: number; job_id?: number; head_sha?: string }
+export interface ActionsActionResult { run_id?: number }
 export interface ActionsDispatchParams { project_id: ProjectId; repo?: string; workflow: string; ref: string; inputs?: Record<string, string> }
 /** `github.starred` / `github.star`: the daemon's configured Koko repository through `gh`. */
 export type GithubStarredParams = Record<string, never>
@@ -7496,7 +7523,7 @@ export interface Methods {
   "github.actions.log": [ActionsLogParams, ActionsLogResult];
   "github.actions.workflows": [ActionsWorkflowsParams, ActionsWorkflowsResult];
   "github.actions.workflow": [ActionsWorkflowParams, ActionsWorkflowResult];
-  "github.actions.action": [ActionsActionParams, Empty];
+  "github.actions.action": [ActionsActionParams, ActionsActionResult];
   "github.actions.dispatch": [ActionsDispatchParams, Empty];
   "github.starred": [GithubStarredParams, GithubStarredResult];
   "github.star": [GithubStarParams, Empty];

@@ -161,7 +161,7 @@ pub(super) fn parse(session: SavedSession, records: Vec<Value>) -> SessionHistor
             "assistant" => {
                 for part in message["content"].as_array().into_iter().flatten() {
                     match part["type"].as_str().unwrap_or("") {
-                        "text" => history.assistant(at, part["text"].as_str().unwrap_or("").into(), None),
+                        "text" | "refusal" => history.assistant(at, crate::assistant_block_text(part).unwrap_or("").into(), None),
                         "thinking" => history.assistant(at, String::new(), part["thinking"].as_str().map(str::to_string)),
                         "tool_use" => {
                             if let (Some(id), Some(name)) = (part["id"].as_str(), part["name"].as_str()) {

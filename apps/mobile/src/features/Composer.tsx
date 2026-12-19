@@ -177,6 +177,13 @@ import {
   type QuoteChip,
 } from "../state/quoteChipsModel";
 import { ensureQuoteChipsPersistence } from "../state/quoteChips";
+import {
+  clearSentText,
+  failedSendTextRestore,
+  hasNewerDraft,
+  mergedAfterFailedSend,
+  withoutSentItems,
+} from "../state/composerDraftModel";
 import { requestPinJump } from "../state/pinsModel";
 
 const COMPOSER_REFLOW = LinearTransition.springify()
@@ -747,6 +754,10 @@ export const Composer = memo(function Composer({
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
+  // The live draft, readable from a send that waited: when it completes it
+  // clears only its own snapshot, never a newer draft typed meanwhile.
+  const draftRef = useRef({ text, attachments, foldedPastes, selectedParts });
+  draftRef.current = { text, attachments, foldedPastes, selectedParts };
   // The prompt stash (#40): entries from the composer menu, restored into
   // this composer. A restored attachment whose upload expired (or could not
   // move machines) is flagged by asset id until it is re-attached or removed.
@@ -1086,6 +1097,37 @@ export const Composer = memo(function Composer({
     const sentPastes = foldedPastes;
     const sentNoticeId = pasteNoticeId;
     const baseAttachments = attachments;
+    const sentSelectedParts = selectedParts;
+    const sentSnapshot = {
+      text: sentText,
+      attachments: baseAttachments,
+      foldedPastes: sentPastes,
+      selectedParts: sentSelectedParts,
+    };
+    const pasteId = (paste: FoldedPaste) => paste.id;
+    // Clear exactly what was sent. Anything drafted while the send waited
+    // on its upload (or on the send itself) is a newer draft and stays.
+    const clearSentDraft = () => {
+      setText((current) => clearSentText(current, sentText));
+      setAttachments((current) => withoutSentItems(current, baseAttachments));
+      setFoldedPastes((current) => withoutSentItems(current, sentPastes, pasteId));
+      setPasteNoticeId((current) => (current === sentNoticeId ? null : current));
+      setSelectedParts((current) => withoutSentItems(current, sentSelectedParts));
+    };
+    // Success only: a failed send restores its attachments, previews included.
+    const forgetSentAssets = () => {
+      const sentAssetIds = new Set(
+        baseAttachments.flatMap((entry) =>
+          entry.part.type === "attachment" ? [entry.part.asset_id] : [],
+        ),
+      );
+      if (!sentAssetIds.size) return;
+      setStaleAssets((current) => {
+        const next = new Set([...current].filter((id) => !sentAssetIds.has(id)));
+        return next.size === current.size ? current : next;
+      });
+      for (const id of sentAssetIds) attachmentUris.current.delete(id);
+    };
     const sentUploadIds = uploads.map((entry) => entry.id);
     // Send adopts the in-flight pre-uploads instead of restarting them; a
     // failed file keeps the message here and retries alone from its chip.
@@ -1195,16 +1237,19 @@ export const Composer = memo(function Composer({
           visualMessage,
           sources,
         );
-        // Snapshot first, then clear. The overlay owns the outgoing content
-        // while the destination mounts and the keyboard begins closing.
-        setDeparted(true);
-        setText("");
-        setAttachments([]);
-        setFoldedPastes([]);
-        setPasteNoticeId(null);
+        // Snapshot first, then clear exactly that snapshot. The overlay
+        // owns the outgoing content while the destination mounts and the
+        // keyboard begins closing. A newer draft typed while the upload
+        // waited stays in the composer instead of departing with the send:
+        // its chips stay visible and it stays editable.
+        const newerDraft =
+          hasNewerDraft(draftRef.current, sentSnapshot, pasteId) ||
+          quoteChipsFor(quoteKey).length > 0;
+        if (!newerDraft) setDeparted(true);
+        clearSentDraft();
         // The flight dismisses the keyboard when its destination is ready,
         // so detachment and keyboard movement begin together.
-        if (!reduced)
+        if (!reduced && !newerDraft)
           recoil.set(
             withSequence(
               withSpring(0.985, { duration: 100, dampingRatio: 1 }),
@@ -1228,26 +1273,31 @@ export const Composer = memo(function Composer({
         else sendTransition.cancel(outgoingId);
       } else {
         if (receipt) sendTransition.start(receipt, message, sources);
-        setText("");
-        setAttachments([]);
-        setFoldedPastes([]);
-        setPasteNoticeId(null);
+        clearSentDraft();
       }
-      setSelectedParts([]);
-      setStaleAssets(new Set());
+      forgetSentAssets();
       attachmentQueue(queueKey).forgetDone(sentUploadIds);
-      attachmentUris.current.clear();
       lastPrompt.current = "";
       onPromptConsumed?.();
     } catch (e) {
       restoreQuoteChips(quoteKey, sentQuotes);
       if (outgoingId !== undefined) {
         sendTransition.cancel(outgoingId);
-        setText(sentText);
-        setAttachments(baseAttachments);
-        setFoldedPastes(sentPastes);
-        setPasteNoticeId(sentNoticeId);
-        moveCaret(sentText.length);
+        // The sent draft comes back beside anything drafted meanwhile,
+        // never over it.
+        const restore = failedSendTextRestore(draftRef.current.text, sentText);
+        setText(restore.text);
+        setAttachments((current) => mergedAfterFailedSend(current, baseAttachments));
+        setFoldedPastes((current) =>
+          mergedAfterFailedSend(
+            current,
+            sentPastes.map((paste) => ({ ...paste, at: paste.at + restore.sentPasteShift })),
+            pasteId,
+          ),
+        );
+        setSelectedParts((current) => mergedAfterFailedSend(current, sentSelectedParts));
+        setPasteNoticeId((current) => current ?? sentNoticeId);
+        moveCaret(restore.text.length);
       }
       setError(problemFor(e, { action: "send your message", note: "Your message is still here." }, { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
     } finally {
@@ -2381,7 +2431,10 @@ export const Composer = memo(function Composer({
               inputScrollY.set(event.nativeEvent.contentOffset.y)
             }
             onChangeText={(value) => {
-              if (sendLock.current) return;
+              // Typing while a send waits on its upload is the next draft,
+              // not an edit of the sent one: the completing send clears
+              // only its snapshot, so these keystrokes are kept, not eaten.
+              if (departed) return;
               setRequestedSelection(undefined);
               // A very large paste folds into a chip instead of landing
               // inline (#41); the notice names its size and offers the

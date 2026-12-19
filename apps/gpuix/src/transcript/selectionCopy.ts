@@ -33,3 +33,61 @@ export function cleanedBoundaryCopy(text: string | null): string | null {
   const cleaned = cleanSelectionCopy(text)
   return cleaned !== text && cleaned.trim() ? cleaned : null
 }
+
+/**
+ * Copying a selection that lies inside a quote or callout (#717): the native
+ * selection text drops the quote markers (a list inside a callout pastes as a
+ * bare list, and a nested list loses them even when the top level keeps
+ * them), so the pasted text reads as the reader's own words. When every
+ * selected line matches a run of quoted lines in the message source, copy
+ * those source lines instead, markers, nesting, and callout label included.
+ * Anything else returns null and the selection copies as today: a selection
+ * spanning outside the quote, one that matches several places with different
+ * results, and a whole-message copy never gain doubled markers.
+ */
+const QUOTED_LINE = /^(\s{0,3}(?:>\s?)+)(.*)$/
+const CALLOUT_LABEL = /^\s{0,3}>\s*\[![^\]]+\]/
+const LIST_MARKER = /^\s*(?:[-*+•]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/
+
+/** A line's words for matching: quote and list markers off, spacing folded. */
+function matchText(line: string): string {
+  return line.replace(/^\s*(?:>\s?)+/, '').replace(LIST_MARKER, '').trim().replace(/\s+/g, ' ')
+}
+
+export function quotedSelectionCopy(selection: string, source: string): string | null {
+  const picked = selection.split('\n')
+  while (picked.length && !picked[picked.length - 1]!.trim()) picked.pop()
+  while (picked.length && !picked[0]!.trim()) picked.shift()
+  if (!picked.length || !picked.some((line) => line.trim())) return null
+  const lines = source.split('\n')
+  const outputs = new Set<string>()
+  for (let start = 0; start + picked.length <= lines.length; start++) {
+    const out: string[] = []
+    let matched = true
+    for (let offset = 0; offset < picked.length; offset++) {
+      const quoted = QUOTED_LINE.exec(lines[start + offset]!)
+      if (!quoted) { matched = false; break }
+      const want = matchText(picked[offset]!)
+      const have = matchText(lines[start + offset]!)
+      if (!want) {
+        if (have) { matched = false; break }
+        out.push(quoted[1]!.trimEnd())
+      } else if (want === have) {
+        out.push(lines[start + offset]!)
+      } else if ((offset === 0 || offset === picked.length - 1) && have.includes(want)) {
+        // A selection that starts or ends mid-line copies only its own words, marked.
+        out.push(`${quoted[1]}${picked[offset]!.replace(/^\s*(?:>\s?)+/, '').trim()}`)
+      } else { matched = false; break }
+    }
+    if (!matched) continue
+    // A callout's label names the block the selection came from, so it rides
+    // along even when the selection starts below it.
+    let blockStart = start
+    while (blockStart > 0 && QUOTED_LINE.test(lines[blockStart - 1]!)) blockStart--
+    if (blockStart < start && CALLOUT_LABEL.test(lines[blockStart]!)) out.unshift(lines[blockStart]!)
+    outputs.add(out.join('\n'))
+  }
+  if (outputs.size !== 1) return null
+  const [only] = outputs
+  return only === selection ? null : only!
+}

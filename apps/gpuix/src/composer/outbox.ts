@@ -6,6 +6,7 @@ import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { optimisticThread, titleFromMessage } from '../../../../packages/koko-client/src/newChat.ts'
 import { isComposerOutbox, outboxThreadId, queuedPhase } from '../../../../packages/koko-client/src/pendingSends.ts'
 import { queuedCreate } from '../../../../packages/koko-client/src/machineTarget.ts'
+import { createOutboxReads } from '../../../../packages/koko-client/src/outboxReads.ts'
 import { FREE_CHAT_PROJECT_ID, type MachineId, type OutboxItem, type ThreadId, type ThreadsCreateParams, type ThreadsSendParams } from '../../../../packages/koko-client/src/types.ts'
 import { machineHub } from '../machines/index.ts'
 import { getState, localClient } from '../state.ts'
@@ -19,10 +20,21 @@ export const machineName = (machineId: MachineId | undefined): string => (machin
 /** Follow-ups waiting in the outbox, by outbox item. */
 const sends = new Map<string, { threadId: ThreadId; sendId: string; machineId: MachineId }>()
 
+/** How each connection's last read of the waiting items went: a failed read is never taken as an empty outbox (#534). */
+const reads = createOutboxReads<KokoClient>()
+
+/**
+ * Before queueing through a connection, wait for its read of the waiting items, and read again if that failed: a send
+ * queued blind could repeat a chat that is already waiting but not shown. If the read still fails, nothing is queued
+ * and the caller hands the draft back.
+ */
+export const readBeforeQueue = (client: KokoClient): Promise<void> => reads.beforeQueue(client)
+
 /** Queue a follow-up to a thread on a machine that is away. It shows as waiting and goes when the machine returns. */
 export async function queueSend(machineId: MachineId, params: ThreadsSendParams & { message_id: string }): Promise<void> {
   const client = localClient()
   if (!client) throw new Error('Reconnect and try again.')
+  await readBeforeQueue(client)
   // The daemon answers only after the item is stored here, so the bubble reads waiting only once the
   // send is durably queued; a failed write throws and the caller hands the draft back.
   const item = await client.call('outbox.enqueue', { target: machineId, operation: { kind: 'thread_send', payload: params } })
@@ -84,11 +96,12 @@ function restoreChat(item: OutboxItem, holder: KokoClient) {
 /** Follow the machine you are at's outbox: live changes, and what is waiting now. Called once per connection. */
 export function watchOutbox(client: KokoClient, current: () => boolean) {
   client.onNotification('outbox.changed', (params) => { if (current() && params) applyItem(params as OutboxItem) })
-  const read = () => client.call('outbox.list', {}).then(({ items }) => {
+  // A failed read is remembered, never taken as an empty outbox: the next queued send reads again first.
+  const read = (): Promise<void> => reads.read(client, () => client.call('outbox.list', {}).then(({ items }) => {
     if (!current()) return
     for (const item of items) { if (item.state === 'queued' || item.state === 'sending') restoreChat(item, client); applyItem(item) }
-  }).catch(() => {})
-  void read()
+  }))
+  void read().catch(() => {})
   // A machine that returns is when waiting items move; read again so a missed notification cannot leave one stuck.
-  return machineHub().onMachinesChanged(() => { if (current() && (newChats.unlisted().length || sends.size)) void read() })
+  return machineHub().onMachinesChanged(() => { if (current() && (newChats.unlisted().length || sends.size || reads.unread(client))) void read().catch(() => {}) })
 }

@@ -18,10 +18,10 @@ pub(crate) mod found;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -101,8 +101,12 @@ struct Running {
     /// When this process was registered, so a thread's release stops only the processes that
     /// session could have used, never one a newer session of the thread has just started.
     started_at: Instant,
-    /// When a thread last started or called through it: an idle per-thread process is stopped.
+    /// When a thread last started or called through it, or a call through it ended: an idle
+    /// process is stopped (#834).
     last_used: std::sync::Mutex<Instant>,
+    /// Calls being answered through it right now. A process with a call in flight is never
+    /// stopped for being idle, however long the call takes.
+    in_flight: AtomicUsize,
     /// The configured transport alone, so a restart on resolved values alone can say so.
     template: String,
     connection: Connection,
@@ -126,6 +130,29 @@ impl Running {
 
     fn idle_for(&self) -> Duration {
         self.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed()
+    }
+
+    /// Whether it has gone unused for `quiet` with nothing in flight.
+    fn idle(&self, quiet: Duration) -> bool {
+        self.in_flight.load(Ordering::SeqCst) == 0 && self.idle_for() >= quiet
+    }
+}
+
+/// Counts a call as in flight for as long as it lives, and marks the process used when it ends.
+struct InFlight(Arc<Running>);
+
+impl InFlight {
+    fn new(running: &Arc<Running>) -> Self {
+        running.in_flight.fetch_add(1, Ordering::SeqCst);
+        running.touch();
+        Self(running.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -164,6 +191,9 @@ struct Inner {
     shutting_down: AtomicBool,
     statuses: std::sync::Mutex<HashMap<String, McpGatewayServerStatus>>,
     backoffs: std::sync::Mutex<HashMap<String, Backoff>>,
+    /// How long a local server's process may go unused before it is stopped (milliseconds,
+    /// `IDLE_STOP_AFTER`). Tests shrink it.
+    idle_stop_ms: AtomicU64,
 }
 
 impl McpGateway {
@@ -200,8 +230,34 @@ impl McpGateway {
                 shutting_down: AtomicBool::new(false),
                 statuses: std::sync::Mutex::new(HashMap::new()),
                 backoffs: std::sync::Mutex::new(HashMap::new()),
+                idle_stop_ms: AtomicU64::new(IDLE_STOP_AFTER.as_millis() as u64),
             }),
         }
+    }
+
+    /// Stop idle local servers on a timer (#834), so a quiet daemon frees them too, not only the
+    /// next start. The timer ends with the gateway.
+    pub(crate) fn spawn_idle_stops(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let inner = Arc::downgrade(&self.inner);
+        runtime.spawn(async move {
+            let mut ticks = tokio::time::interval(IDLE_CHECK_EVERY);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks.tick().await;
+            loop {
+                ticks.tick().await;
+                let Some(inner) = inner.upgrade() else { return };
+                let gateway = McpGateway { inner };
+                if gateway.inner.shutting_down.load(Ordering::SeqCst) {
+                    return;
+                }
+                gateway.stop_idle_processes().await;
+            }
+        });
+    }
+
+    fn idle_stop_after(&self) -> Duration {
+        Duration::from_millis(self.inner.idle_stop_ms.load(Ordering::Relaxed))
     }
 
     fn config(&self) -> GatewayFile {
@@ -503,6 +559,7 @@ impl McpGateway {
             if !running.tools().iter().any(|listed| listed.name == tool && agent_tool(server_name, listed).is_some()) {
                 bail!("The {server_name} server no longer offers the {tool} tool.");
             }
+            let _in_flight = InFlight::new(&running);
             match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments)).await {
                 Ok(Ok(result)) => Ok(result),
                 Ok(Err(error)) => {
@@ -573,8 +630,9 @@ impl McpGateway {
     /// Start `server`, or reuse its running process: the one every thread shares, or with `thread_id` the one of
     /// that thread (`McpGatewayServer::per_thread`). Status, cooldown and stops stay per server.
     async fn ensure(&self, server: &McpGatewayServer, thread_id: Option<ThreadId>, timeout: Duration) -> Result<Arc<Running>> {
-        self.reap_idle_thread_processes().await;
         let slot = slot_key(&server.name, thread_id);
+        // The process about to be used is not idle, whatever its last use: it is reused, not restarted.
+        self.stop_idle_processes_except(Some(&slot)).await;
         let lock = self.start_lock(&slot);
         let _starting = lock.lock().await;
         let fingerprint = self.fingerprint(server);
@@ -649,6 +707,7 @@ impl McpGateway {
                     fingerprint: fingerprint.clone(),
                     started_at: Instant::now(),
                     last_used: std::sync::Mutex::new(Instant::now()),
+                    in_flight: AtomicUsize::new(0),
                     template: template.clone(),
                     connection,
                     tools: std::sync::RwLock::new(tools),
@@ -954,10 +1013,46 @@ impl McpGateway {
         self.close_slots(|slot, running| slot.ends_with(&suffix) && running.started_at <= released_at).await;
     }
 
-    /// Stop per-thread processes no thread has used for `THREAD_PROCESS_IDLE`, so they don't pile up behind
-    /// threads that went quiet without their session being released.
-    async fn reap_idle_thread_processes(&self) {
-        self.close_slots(|slot, running| slot.contains(SLOT_SEPARATOR) && running.idle_for() >= THREAD_PROCESS_IDLE).await;
+    /// Stop local processes that no thread has used for the quiet period and that have no call in flight
+    /// (#834): a thread's own process always, so they don't pile up behind threads that went quiet without
+    /// their session being released, and a shared one unless its server keeps running. A stopped shared
+    /// server says why in its status, and the next session or call starts it again. A start in progress
+    /// for the same process is left alone.
+    pub(crate) async fn stop_idle_processes(&self) {
+        self.stop_idle_processes_except(None).await;
+    }
+
+    async fn stop_idle_processes_except(&self, spare: Option<&str>) {
+        let quiet = self.idle_stop_after();
+        let keep: HashSet<String> = self.config().servers.iter().filter(|s| s.keep_running).map(|s| s.name.clone()).collect();
+        let stopped: Vec<(String, Arc<Running>)> = {
+            let mut map = self.inner.running.lock().await;
+            let slots: Vec<String> = map
+                .iter()
+                .filter(|(slot, _)| spare != Some(slot.as_str()))
+                .filter(|(slot, running)| {
+                    let shared = !slot.contains(SLOT_SEPARATOR);
+                    running.connection.is_stdio() && running.idle(quiet) && !(shared && keep.contains(slot_server(slot)))
+                })
+                .map(|(slot, _)| slot.clone())
+                .collect();
+            slots
+                .into_iter()
+                // A start holding this slot's lock is about to use or replace the process: leave it.
+                .filter(|slot| self.start_lock(slot).try_lock().is_ok())
+                .filter_map(|slot| map.remove(&slot).map(|running| (slot, running)))
+                .collect()
+        };
+        for (slot, running) in stopped {
+            running.connection.close().await;
+            if !slot.contains(SLOT_SEPARATOR) {
+                tracing::info!(server = %slot, idle_secs = quiet.as_secs(), "stopped an MCP gateway server no thread used for a while");
+                self.set_status(
+                    &slot,
+                    McpGatewayServerStatus { state: McpGatewayServerState::NotRunning, stopped_idle: true, ..Default::default() },
+                );
+            }
+        }
     }
 
     async fn close_slots(&self, matches: impl Fn(&str, &Running) -> bool) {
@@ -1064,8 +1159,12 @@ fn shared_error(name: &str, error: anyhow::Error) -> anyhow::Error {
     if error.downcast_ref::<ServerFailure>().is_some() { anyhow!(shared_problem(name, &error)) } else { error }
 }
 
-/// How long a per-thread process may go unused before it is stopped.
-const THREAD_PROCESS_IDLE: Duration = Duration::from_secs(30 * 60);
+/// How long a local server's process (shared, or a thread's own) may go unused, with no call in flight,
+/// before it is stopped (#834). A server can opt out with `keep_running`.
+const IDLE_STOP_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// How often idle processes are looked for.
+const IDLE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// Between a server's name and a thread id in a per-thread process's slot. Server names can't hold it.
 const SLOT_SEPARATOR: char = '#';

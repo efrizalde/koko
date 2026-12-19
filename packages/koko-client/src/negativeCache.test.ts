@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
+  GitStatusMisses,
   NegativeCache,
+  gitStatusMissKey,
   directoryMissKey,
   mediaMissKey,
   normalizeRemotePath,
@@ -90,4 +92,45 @@ test("directory keys use one normalized spelling of the path", () => {
   expect(normalizeRemotePath("C:\\Work\\Gone\\")).toBe("c:/Work/Gone");
   expect(normalizeRemotePath("")).toBe("");
   expect(directoryMissKey("mac", "/work/gone/")).toBe(directoryMissKey("mac", "/work//gone"));
+});
+
+test("a deleted working folder is served from the cache for the window, then asked again (#479)", async () => {
+  const now = { at: 1_000 };
+  const misses = new GitStatusMisses(cache(now));
+  const key = gitStatusMissKey("local", "thread-1");
+  let calls = 0;
+  let answer: { missing?: boolean; is_git: boolean } = { is_git: false, missing: true };
+  const fetch = async () => { calls += 1; return answer; };
+
+  expect(await misses.read("acct", key, fetch)).toEqual({ is_git: false, missing: true });
+  // Renders, focus and reconnects inside the window do not ask again.
+  now.at += 30_000;
+  expect((await misses.read("acct", key, fetch)).missing).toBe(true);
+  expect(calls).toBe(1);
+  // Refresh (explicit) always asks.
+  await misses.read("acct", key, fetch, true);
+  expect(calls).toBe(2);
+  // The folder is restored: the first read after the window sees it, and nothing stale is served after that.
+  answer = { is_git: true };
+  now.at += 31_000;
+  expect(await misses.read("acct", key, fetch)).toEqual({ is_git: true });
+  expect(calls).toBe(3);
+  await misses.read("acct", key, fetch);
+  expect(calls).toBe(4);
+});
+
+test("a plain folder, a failure and another account are never served from the deleted-folder cache", async () => {
+  const now = { at: 1_000 };
+  const misses = new GitStatusMisses(cache(now));
+  const key = gitStatusMissKey("machine-a", "thread-1", "root-2");
+  let calls = 0;
+  await misses.read("acct", key, async () => { calls += 1; return { is_git: false }; });
+  await misses.read("acct", key, async () => { calls += 1; return { is_git: false }; });
+  expect(calls).toBe(2);
+  await expect(misses.read("acct", key, async () => { calls += 1; throw new Error("timed out"); })).rejects.toThrow("timed out");
+  await misses.read("acct", key, async () => { calls += 1; return { is_git: false }; });
+  expect(calls).toBe(4);
+  await misses.read("acct", key, async () => ({ is_git: false, missing: true }));
+  await misses.read("other", key, async () => { calls += 1; return { is_git: true }; });
+  expect(calls).toBe(5);
 });

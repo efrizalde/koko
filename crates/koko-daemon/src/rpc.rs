@@ -3168,6 +3168,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsRuns::NAME => {
             let p: ActionsRunsParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_runs(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_runs(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -3176,6 +3179,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsRun::NAME => {
             let p: ActionsRunParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_run(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_run(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -3188,6 +3194,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsLog::NAME => {
             let p: ActionsLogParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_log(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_log(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -3197,6 +3206,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsWorkflows::NAME => {
             let p: ActionsWorkflowsParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_workflows().await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_workflows(&dir).await.map_err(gh_bad)?);
             }
@@ -3205,6 +3217,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsWorkflow::NAME => {
             let p: ActionsWorkflowParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_workflow(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_workflow(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -3213,17 +3228,22 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsAction::NAME => {
             let p: ActionsActionParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_action(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 crate::gitlab::actions_action(&dir, &p).await.map_err(gh_bad)?;
             } else {
                 actions::action(gh, &dir, &p).await.map_err(gh_bad)?;
             }
-            ok(Empty {})
+            ok(ActionsActionResult { run_id: Some(p.run_id) })
         }
         ActionsDispatch::NAME => {
             let p: ActionsDispatchParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
-            if crate::gitlab::is_remote(&dir).await {
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                repo.actions_dispatch(&p).await.map_err(gh_bad)?;
+            } else if crate::gitlab::is_remote(&dir).await {
                 crate::gitlab::actions_dispatch(&dir, &p).await.map_err(gh_bad)?;
             } else {
                 actions::dispatch(gh, &dir, &p).await.map_err(gh_bad)?;

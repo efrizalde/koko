@@ -53,10 +53,11 @@ type StatusHandler = (status: ConnectionStatus, detail?: string) => void;
  */
 export const SESSION_HOLD_TIMEOUT_MS = 15_000;
 
-interface HeldFetch {
-  path: string;
-  init: RequestInit;
-  resolve: (response: Response) => void;
+interface HeldRequest {
+  /** Send on the now-established session; called at most once, in issue order. */
+  run: (inner: MachineClient) => Promise<unknown>;
+  signal: AbortSignal | undefined;
+  resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
   onAbort: (() => void) | undefined;
@@ -84,8 +85,8 @@ export class MachineClientProxy extends KokoClient {
   private readonly routedName: () => string;
   /** HTTP requests in flight on the attached connection; a route change aborts them. */
   private readonly requests = new Set<AbortController>();
-  /** HTTP requests waiting, in order, for the socket sign-in to finish; none has been sent yet. */
-  private held: HeldFetch[] = [];
+  /** HTTP requests and page opens waiting, in order, for the socket sign-in to finish; none has been sent yet. */
+  private held: HeldRequest[] = [];
   /** The machine set has a sign-in attempt in flight that has not attached a connection yet. */
   private signInPending = false;
   private readonly holdTimeoutMs: number;
@@ -177,14 +178,34 @@ export class MachineClientProxy extends KokoClient {
   signInAttempt(pending: boolean, failure?: string): void {
     this.signInPending = pending;
     if (pending) return;
-    if (this.inner?.status === "open") this.releaseHeld();
+    if (this.established()) this.releaseHeld();
     else this.failHeld(failure ? new OfflineError(this.machineId, this.routedIsCached(), failure) : this.offline());
   }
 
   /** The attempt attached its connection: held requests now follow that connection's own sign-in. */
   signInHandedOff(): void {
     this.signInPending = false;
-    this.releaseHeld();
+    if (this.established()) this.releaseHeld();
+    else if (this.inner && (this.inner.status === "failed" || this.inner.status === "closed")) this.failHeld(this.signInFailure());
+  }
+
+  /**
+   * Whether HTTP may go out now: the session is open, or the connection is idle and was never
+   * asked to sign in, so its HTTP routes answer on the credential alone, as they always have.
+   */
+  private established(): boolean {
+    return !!this.inner && (this.inner.status === "open" || this.inner.status === "idle");
+  }
+
+  /** Whether a sign-in is in flight that held requests should wait for instead of failing early. */
+  private signingIn(): boolean {
+    return this.signInPending || (!!this.inner && (this.inner.status === "connecting" || this.inner.status === "reconnecting"));
+  }
+
+  private signInFailure(detail?: string): OfflineError {
+    return this.inner?.failure === "auth"
+      ? new OfflineError(this.machineId, this.routedIsCached(), detail ?? `${this.routedName()} refused this device. Pair it again.`)
+      : this.offline();
   }
 
   /**
@@ -196,52 +217,49 @@ export class MachineClientProxy extends KokoClient {
    * before the response arrives (the request may not have reached the machine).
    */
   override async fetch(path: string, init: RequestInit = {}): Promise<Response> {
-    const inner = this.inner;
-    // An idle connection was never asked to sign in, so there is no sign-in to wait for; its
-    // HTTP routes answer on the credential alone, as they always have.
-    if (inner && (inner.status === "open" || inner.status === "idle")) return this.sendFetch(inner, path, init);
-    if (this.signInPending || (inner && (inner.status === "connecting" || inner.status === "reconnecting")))
-      return this.holdFetch(path, init);
+    if (this.established()) return this.sendFetch(this.inner!, path, init);
+    if (this.signingIn()) return this.hold((inner) => this.sendFetch(inner, path, init), init.signal ?? undefined);
     throw this.offline();
   }
 
-  private holdFetch(path: string, init: RequestInit): Promise<Response> {
-    if (init.signal?.aborted) return Promise.reject(init.signal.reason);
-    return new Promise<Response>((resolve, reject) => {
-      const held: HeldFetch = {
-        path,
-        init,
-        resolve,
+  /** Hold one HTTP request or page open until sign-in completes; it is never sent early or late. */
+  private hold<T>(run: (inner: MachineClient) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    return new Promise<T>((resolve, reject) => {
+      const held: HeldRequest = {
+        run: run as (inner: MachineClient) => Promise<unknown>,
+        signal,
+        resolve: resolve as (value: unknown) => void,
         reject,
         timer: setTimeout(() => {
           this.held = this.held.filter((entry) => entry !== held);
-          held.onAbort && init.signal?.removeEventListener("abort", held.onAbort);
+          held.onAbort && signal?.removeEventListener("abort", held.onAbort);
           reject(new OfflineError(this.machineId, this.routedIsCached(), `${this.routedName()} did not finish connecting. Try again when it reconnects.`));
         }, this.holdTimeoutMs),
         onAbort: undefined,
       };
-      if (init.signal) {
+      if (signal) {
         held.onAbort = () => {
           this.held = this.held.filter((entry) => entry !== held);
           clearTimeout(held.timer);
-          reject(init.signal!.reason);
+          reject(signal.reason);
         };
-        init.signal.addEventListener("abort", held.onAbort, { once: true });
+        signal.addEventListener("abort", held.onAbort, { once: true });
       }
       this.held.push(held);
     });
   }
 
-  /** Send every held request on the now-open session, in the order they were issued. */
+  /** Send every held request on the now-established session, in the order they were issued. */
   private releaseHeld(): void {
     const inner = this.inner;
-    if (!inner || inner.status !== "open" || !this.held.length) return;
+    if (!inner || !this.established() || !this.held.length) return;
     const held = this.held;
     this.held = [];
     for (const entry of held) {
       clearTimeout(entry.timer);
-      entry.onAbort && entry.init.signal?.removeEventListener("abort", entry.onAbort);
-      this.sendFetch(inner, entry.path, entry.init).then(entry.resolve, entry.reject);
+      entry.onAbort && entry.signal?.removeEventListener("abort", entry.onAbort);
+      entry.run(inner).then(entry.resolve, entry.reject);
     }
   }
 
@@ -251,7 +269,7 @@ export class MachineClientProxy extends KokoClient {
     this.held = [];
     for (const entry of held) {
       clearTimeout(entry.timer);
-      entry.onAbort && entry.init.signal?.removeEventListener("abort", entry.onAbort);
+      entry.onAbort && entry.signal?.removeEventListener("abort", entry.onAbort);
       entry.reject(error);
     }
   }
@@ -276,20 +294,26 @@ export class MachineClientProxy extends KokoClient {
 
   /**
    * `KokoClient.request` on the attached connection: the URL and headers a native loader (an image,
-   * a download) needs for the route in use now. Throws `OfflineError` while the machine is offline.
-   * Ask again after a route change; a stale one may point at a route that is gone.
+   * a download) needs for the route in use now. This one is synchronous, so it cannot wait for
+   * sign-in: while sign-in is in flight it throws `OfflineError` instead of handing a native
+   * loader a request to send on a half-established session. Ask again once the session is open,
+   * and after a route change; a stale one may point at a route that is gone.
    */
   override request(path: string): DaemonRequest {
-    const inner = this.inner;
-    if (!inner) throw this.offline();
-    return inner.request(path);
+    if (!this.established()) throw this.offline();
+    return this.inner!.request(path);
   }
 
-  /** `KokoClient.openPage` on the attached connection; rejects with `OfflineError` while the machine is offline. */
+  /**
+   * `KokoClient.openPage` on the attached connection. Like `fetch`, a page issued before the
+   * socket sign-in completes is held in the same order and opened once the session is
+   * established; a failed or revoked sign-in fails it once with that reason, bounded by
+   * `SESSION_HOLD_TIMEOUT_MS`. Rejects with `OfflineError` while offline with no sign-in in flight.
+   */
   override async openPage(path: string, options: PageOptions = {}): Promise<DaemonPage> {
-    const inner = this.inner;
-    if (!inner) throw this.offline();
-    return inner.openPage(path, options);
+    if (this.established()) return this.inner!.openPage(path, options);
+    if (this.signingIn()) return this.hold((inner) => inner.openPage(path, options));
+    throw this.offline();
   }
 
   private offline(): OfflineError {
@@ -350,13 +374,8 @@ export class MachineClientProxy extends KokoClient {
     }
     this.detachInner.push(
       next.onStatus((status, detail) => {
-        if (status === "open") this.releaseHeld();
-        else if ((status === "failed" || status === "closed") && !this.signInPending)
-          this.failHeld(
-            next.failure === "auth"
-              ? new OfflineError(this.machineId, this.routedIsCached(), detail ?? `${this.routedName()} refused this device. Pair it again.`)
-              : this.offline(),
-          );
+        if (status === "open" || status === "idle") this.releaseHeld();
+        else if ((status === "failed" || status === "closed") && !this.signInPending) this.failHeld(this.signInFailure(detail));
         this.emitStatus(status, detail);
       }),
     );

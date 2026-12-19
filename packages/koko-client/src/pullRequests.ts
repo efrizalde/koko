@@ -2,7 +2,7 @@
 // conversations a checkout or repair can use. Pure; shared by desktop, GPUIX and mobile so a
 // pull request reads the same everywhere. (State and check rules moved from desktop
 // views/pullRequests/prStateKind.ts and prChecks.ts.)
-import type { MergeMethod, PrCheck, PrChecksSummary, PrDetailResult, PullRequest, Thread } from "./types.ts";
+import type { MergeMethod, PrCheck, PrChecksSummary, PrDetailResult, Project, PullRequest, Thread } from "./types.ts";
 
 export type PrStateKind = "open" | "draft" | "conflicts" | "merged" | "closed";
 
@@ -974,6 +974,51 @@ export const PR_FILTERS: readonly { value: PrFilter; label: string }[] = [
 export function matchesPrQuery(pr: Pick<PullRequest, "title" | "head" | "number">, query: string): boolean {
   const q = query.trim().toLowerCase().replace(/^#/, "");
   return !q || pr.title.toLowerCase().includes(q) || pr.head.toLowerCase().includes(q) || String(pr.number).includes(q);
+}
+
+/** A complete pull request link pasted into search: `https://github.com/owner/repo/pull/42`, with any trailing path, query or fragment. Lookalike hosts and malformed numbers do not parse, matching the desktop picker. */
+export interface PrLink {
+  /** `owner/repo`, lowercase. */
+  slug: string;
+  number: number;
+}
+
+export function parsePrLink(value: string): PrLink | null {
+  const match = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/([1-9]\d*)(?:[/?#]\S*)?$/i.exec(value.trim());
+  const number = match ? Number(match[2]) : 0;
+  return match && Number.isSafeInteger(number) ? { slug: match[1]!.toLowerCase(), number } : null;
+}
+
+/** `github.com/owner/repo`, `git@github.com:owner/repo.git`, `https://github.com/owner/repo` → `owner/repo`. Null for anything else. */
+export function repoSlugOfRemote(remote: string | null | undefined): string | null {
+  const clean = (remote ?? "").trim().replace(/\.git\/?$/, "").replace(/\/$/, "");
+  const match = /^(?:(?:https?:\/\/|ssh:\/\/)(?:[^/@]+@)?github\.com[/:]|git@github\.com:|github\.com\/)([^/\s]+\/[^/\s]+)$/i.exec(clean);
+  return match ? match[1]!.toLowerCase() : null;
+}
+
+/**
+ * Where a pasted link opens. A loaded row wins, since it names the exact project and group
+ * member. Next a single project's own remote, then a group whose member identities include
+ * the repository; the caller resolves that group's member path before opening. Null when no
+ * known project holds the repository.
+ */
+export type PrLinkTarget =
+  | { kind: "open"; projectId: string; repo?: string; number: number }
+  | { kind: "group"; projectId: string; number: number };
+
+export function resolvePrLink(
+  link: PrLink,
+  projects: readonly Project[],
+  rows: readonly { project: Project; pr: Pick<PullRequest, "number" | "repo" | "url"> }[],
+): PrLinkTarget | null {
+  const row = rows.find(({ pr }) => pr.number === link.number && parsePrLink(pr.url)?.slug === link.slug);
+  if (row) return { kind: "open", projectId: row.project.id, ...(row.pr.repo ? { repo: row.pr.repo } : {}), number: link.number };
+  const single = projects.find((p) => p.kind !== "group" && repoSlugOfRemote(p.repo?.remote) === link.slug);
+  if (single) return { kind: "open", projectId: single.id, number: link.number };
+  const group = projects.find(
+    (p) => p.kind === "group" && [p.repo, ...(p.repos ?? [])].some((identity) => repoSlugOfRemote(identity?.remote) === link.slug),
+  );
+  return group ? { kind: "group", projectId: group.id, number: link.number } : null;
 }
 
 /** Newest activity first across projects. */

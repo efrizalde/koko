@@ -1721,6 +1721,23 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "After a turn settles: its tool records show file edits outside the\nthread's folder, which the turn diff cannot show. Written once per\nturn; only paths the turn's own tool records named are counted.",
+      "type": "object",
+      "properties": {
+        "edits": {
+          "$ref": "#/$defs/OutsideEdits"
+        },
+        "kind": {
+          "type": "string",
+          "const": "outside_edits_detected"
+        }
+      },
+      "required": [
+        "kind",
+        "edits"
+      ]
+    },
+    {
       "description": "After a turn: it created or pushed to this pull request. Written once per\npull request per turn, when the turn ends.",
       "type": "object",
       "properties": {
@@ -5521,6 +5538,32 @@ expression: schema_for!(ThreadEvent)
         "repo",
         "name",
         "source_path"
+      ]
+    },
+    "OutsideEdits": {
+      "description": "Files a turn's tool records show it edited outside the thread's folder\n(see `EventPayload::OutsideEditsDetected`). The turn diff cannot show\nthem, so clients say so quietly instead of looking like nothing changed.\nOnly paths the turn's own tool records named are counted; shell writes\nare not tracked, so this is a detected count, never a complete one.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Distinct edited paths outside the thread's folder.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "folders": {
+          "description": "The folders those paths sit in, first seen first, capped; the file\ncount above is never capped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "more_folders": {
+          "description": "More folders than `folders` lists.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files"
       ]
     },
     "PullRequestLink": {

@@ -98,6 +98,17 @@ test("rate limits, a lost connection and an old agent name the agent and what to
   assert.deepEqual(old.action, { id: "update_agent", label: "Update Claude Code", params: { provider: "claude" } });
 });
 
+test("a temporary network-edge block names the block, keeps the login fine and offers no sign-in", () => {
+  const view = describeTurnFailure(failure({ kind: "offline", subject: "network_edge" }), { provider: "claude-code" });
+  assert.equal(view.title, "Claude Code was temporarily blocked by the network");
+  assert.match(view.body, /not a login problem: your login is fine/);
+  assert.match(view.body, /Send a message to continue/);
+  assert.equal(view.action.id, "retry");
+  const codex = describeTurnFailure(failure({ kind: "offline", subject: "network_edge" }), { provider: "codex", phone: true });
+  assert.equal(codex.title, "Codex was temporarily blocked by the network");
+  assert.equal(codex.action, undefined);
+});
+
 test("a request refused for its size says the follow-up continues without the attachments", () => {
   const view = describeTurnFailure(failure({ kind: "invalid_input", subject: "request_too_large", retryable: false }), {
     provider: "claude-code",

@@ -88,7 +88,8 @@ import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
-import { createDraftStore } from './composer/drafts.ts'
+import { createDraftStore, type StoredDraft } from './composer/drafts.ts'
+import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
   idleRecall,
@@ -822,7 +823,7 @@ const EMPTY_MODELS: ProviderModel[] = []
 const NO_TOKEN_REFS: TokenReference[] = []
 /** Keys the composer handles before native editing: completion navigation, send, and Cmd/Ctrl+V (image and large-text paste). */
 const COMPOSER_KEYS = chordKeys(['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'mod+v'])
-const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
+const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, StoredDraft<Attachment>][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
 const keptSecrets = new Set<string>()
@@ -1055,7 +1056,12 @@ export function ComposerView(input: ComposerViewProps) {
   }, [refusalsKey])
   const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
   const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[]; savedAttachments?: Attachment[] }>(idleRecall)
-  const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
+  // A remembered queued edit (#1153) restores with its draft: the banner and
+  // save-in-place behavior return before the queue loads, and the validation
+  // effect below settles it once the rows arrive. Restoring touches neither
+  // focus nor scroll; the saved text is already the composer's text.
+  const [editingQueued, setEditingQueued] = useState<QueuedEditRef | null>(() =>
+    props.currentThreadId && saved?.queuedEdit ? saved.queuedEdit : null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
@@ -1113,8 +1119,16 @@ export function ComposerView(input: ComposerViewProps) {
   useEffect(() => {
     // A caught key is never written to a draft: the text stays out of storage until the person chooses.
     if (secretCatch) return
-    drafts.keep(props.draftKey, text, attachments, quotes)
-  }, [text, attachments, quotes, props.draftKey, !!secretCatch])
+    // Clearing the draft whole forgets the remembered queued edit with it
+    // (#1153): words typed after the clear are a new draft, never the edit.
+    if (editingQueued && !text.trim() && !attachments.length && !quotes.length) {
+      setEditingQueued(null)
+      setFeedback('Queued edit cleared, the follow-up is unchanged')
+      drafts.keep(props.draftKey, text, attachments, quotes)
+      return
+    }
+    drafts.keep(props.draftKey, text, attachments, quotes, editingQueued ?? undefined)
+  }, [text, attachments, quotes, props.draftKey, !!secretCatch, editingQueued])
 
   // The pasted file left (removed, or the message sent): its notice goes with it.
   useEffect(() => {
@@ -1403,9 +1417,16 @@ export function ComposerView(input: ComposerViewProps) {
   /** Loads a queued follow-up for editing; submitting saves it back in place (`queue.update`). */
   const editQueuedItem = (item: QueuedMessage) => {
     if (props.readOnly) return
+    // Already editing this row (including a remembered edit restored after a
+    // restart): Edit again must not reload the queued copy over the saved text.
+    if (editingQueuedRef.current?.id === item.id) {
+      setFeedback('Already editing this follow-up: Enter saves it in place, Esc cancels')
+      focusEditor()
+      return
+    }
     if (!empty && !stashCurrent()) return
     const draft = partsToDraft(item.message.parts)
-    setEditingQueued({ id: item.id })
+    setEditingQueued(queuedEditRef(item))
     setRecall(idleRecall())
     loadPromptDraft(draft, seedAttachments(draft.attachments))
     setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
@@ -1420,12 +1441,18 @@ export function ComposerView(input: ComposerViewProps) {
     return () => setQueuedEditing(props.currentThreadId!, null)
   }, [props.currentThreadId, editingQueued])
   useEffect(() => {
-    if (!editingQueued || !queuedRows) return
-    if (!queuedRows.some((item) => item.id === editingQueued.id)) {
+    // While a save is in flight the row's parts are becoming the edited text;
+    // that change is this edit landing, not a change elsewhere.
+    if (!editingQueued || !queuedRows || sending) return
+    const state = queuedEditState(editingQueued, queuedRows)
+    if (state === 'gone') {
       setEditingQueued(null)
       setFeedback('That follow-up left the queue, your text stays here as a draft')
+    } else if (state === 'changed') {
+      setEditingQueued(null)
+      setFeedback('That follow-up changed elsewhere, your text stays here as a draft')
     }
-  }, [editingQueued, queuedRows])
+  }, [editingQueued, queuedRows, sending])
   const editQueuedLatest = useRef(editQueuedItem)
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])

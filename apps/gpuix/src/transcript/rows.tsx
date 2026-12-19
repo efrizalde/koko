@@ -884,7 +884,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
         </div>
       )}
       {showText && (
-        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { paneId, threadId, seq: block.seq, role: 'assistant' })} {...(block.complete ? messageMenuHandlers(renderer, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text }) : {})} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
+        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text })} {...(block.complete ? messageMenuHandlers(renderer, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text }) : {})} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
           <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} linkedVideos />
           {prose.lines}
         </div>
