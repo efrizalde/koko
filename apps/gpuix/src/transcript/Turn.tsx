@@ -3,7 +3,7 @@ import { workspaceProgressLabel } from '../../../../packages/koko-client/src/gro
 import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { OutsideChange, OutsideEditsNotice } from './OutsideChange.tsx'
 import { PageRow } from './PageRow.tsx'
-import { PrCard } from './PrCard.tsx'
+import { PrCard, PrStateWave } from './PrCard.tsx'
 import { expiredQuestion } from '../../../../packages/koko-client/src/requestCards.ts'
 import type { PublicInstance } from '@gpuix/react'
 import { McpAppCard } from './McpAppCard.tsx'
@@ -529,6 +529,7 @@ export const TurnFooter = memo(function TurnFooter({
               )}
             </div>
           )}
+          {group.pulls?.map((block) => <PrStateWave key={`${block.id}:state`} link={block.link} />)}
           {isLast && subagentThread && <SubagentDivider thread={subagentThread} end />}
         </div>
 })
