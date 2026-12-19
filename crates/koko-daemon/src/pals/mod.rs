@@ -242,7 +242,7 @@ impl PalService {
         Ok(PalsListResult { pals, presets: presets::all() })
     }
 
-    /// The built-in Pal is made once; deleting it is final (Cindy's `.initial-companion` receipt).
+    /// The built-in Pal, Riri, is made once; deleting it is final (Cindy's `.initial-companion` receipt).
     fn ensure_built_in(&self) -> PalResult<()> {
         if self.with_db(|db| db.meta(BUILT_IN_CREATED))?.is_some() {
             return Ok(());
@@ -294,6 +294,16 @@ impl PalService {
         if let Err(error) = self.with_db(|db| db.insert(&row, source)) {
             let _ = folder::remove(&self.inner.data_dir, row.id);
             return Err(error);
+        }
+        // A preset with a bundled portrait (Riri's) gets it as the uploaded avatar.
+        if let PalAvatar::Preset { id } = &row.profile.avatar
+            && let Some((mime, bytes)) = presets::image(id)
+        {
+            folder::write_avatar(&home, mime, bytes)?;
+            let revision = self.with_db(|db| db.bump_avatar(row.id))?;
+            let mut with_image = row.profile.clone();
+            with_image.avatar = PalAvatar::Image { revision };
+            return self.commit_version(row.id, None, with_image, source);
         }
         self.publish(Some(row.id), false);
         self.get(row.id)

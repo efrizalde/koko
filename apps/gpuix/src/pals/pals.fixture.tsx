@@ -28,9 +28,9 @@ function pal(id: string, name: string, avatar: Pal['profile']['avatar'], patch: 
 }
 
 const PALS: Pal[] = [
-  pal('koko', 'Koko', { kind: 'emoji', emoji: '🙂' }, { built_in: true, pinned: true, created_at: '2026-11-01T09:00:00Z' }, {
-    description: 'Your everyday Pal. Ask anything.',
-    soul: 'Warm and direct. Keeps answers short, asks before big changes, and says plainly when it does not know.',
+  pal('riri', 'Riri', { kind: 'emoji', emoji: '⭐' }, { built_in: true, pinned: true, created_at: '2026-11-01T09:00:00Z' }, {
+    description: 'Your first Pal: fresh, helpful, bright and a bit cheeky.',
+    soul: 'Fresh, bright and quick to help. A little cheeky, never at your expense, and plain about what she does not know.',
     user_context: 'Mobile engineer. Prefers concise answers. Works mostly in Kotlin and TypeScript.',
   }),
   pal('scout', 'Scout', { kind: 'preset', id: 'scout' }, { pinned: true, created_at: '2026-11-20T09:00:00Z', last_activity_at: '2026-12-19T08:00:00Z' }, { hue: 210 }),
@@ -47,7 +47,7 @@ const PRESETS: PalPreset[] = [
 setPalsState({ supported: true, pals: PALS, presets: PRESETS })
 // Rhea waits on an approval; Scout has a reply you have not read.
 setNav({ pending: { 'thread-rhea': { own: 'approval' } }, unread: { 'thread-scout': true } })
-set({ selectedId: 'thread-koko' })
+set({ selectedId: 'thread-riri' })
 
 const mode = process.env.PALS_FIXTURE ?? 'both'
 const page = (process.env.PALS_FIXTURE_PAGE || undefined) as PalSettingsPage | undefined
