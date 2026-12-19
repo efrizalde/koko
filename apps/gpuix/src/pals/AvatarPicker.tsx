@@ -7,6 +7,7 @@ import { firstGrapheme } from '../../../../packages/koko-client/src/text.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { muted } from '../nav/overlay.tsx'
+import { problemSentence } from '../problems/sentence.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { PalAvatarView } from './PalAvatar.tsx'
@@ -19,10 +20,24 @@ const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg
 /** An uploaded picture ready for `pals.avatar.set`, with the file that previews it. */
 export interface PickedImage { mime: string; data_base64: string; preview: string }
 
-/** Read, crop and check a chosen file. Throws a sentence to show when it can't be used. */
+/** A chosen file Koko can't use, with the sentence to show for it. */
+export class AvatarRefusal extends Error {
+  readonly reason: string
+  constructor(reason: string) {
+    super(reason)
+    this.reason = reason
+  }
+}
+
+/** What to show when reading a picture failed: our own refusal, or a plain sentence for anything else. */
+function avatarProblem(failure: unknown): string {
+  return failure instanceof AvatarRefusal ? failure.reason : problemSentence(failure, { action: 'read the image' })
+}
+
+/** Read, crop and check a chosen file. Throws an `AvatarRefusal` when it can't be used. */
 export async function readAvatarImage(path: string): Promise<PickedImage> {
   const mime = IMAGE_TYPES[path.split('.').pop()?.toLowerCase() ?? '']
-  if (!mime) throw new Error('Choose a PNG, JPEG or WebP image')
+  if (!mime) throw new AvatarRefusal('Choose a PNG, JPEG or WebP image')
   const file = Bun.file(path)
   let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer())
   let type = mime
@@ -30,7 +45,7 @@ export async function readAvatarImage(path: string): Promise<PickedImage> {
     const square = squarePng(bytes)
     if (square) { bytes = square; type = 'image/png' }
   }
-  if (bytes.length > PAL_AVATAR_MAX_BYTES) throw new Error('Choose an image under 5 MB')
+  if (bytes.length > PAL_AVATAR_MAX_BYTES) throw new AvatarRefusal('Choose an image under 5 MB')
   const preview = await storeImageBytes(bytes, type)
   return { mime: type, data_base64: Buffer.from(bytes).toString('base64'), preview }
 }
@@ -57,7 +72,7 @@ export function AvatarPicker({ avatar, name, seed, hue, image, onEmoji, onImage,
     const path = paths?.[0]
     if (!path) return
     setBusy(true); setError('')
-    try { onImage(await readAvatarImage(path)) } catch (e) { setError(e instanceof Error ? e.message : 'Unable to read the image') } finally { setBusy(false) }
+    try { onImage(await readAvatarImage(path)) } catch (failure) { setError(avatarProblem(failure)) } finally { setBusy(false) }
   }
   const current = avatar?.kind === 'emoji' ? avatar.emoji : null
   return (
@@ -68,7 +83,7 @@ export function AvatarPicker({ avatar, name, seed, hue, image, onEmoji, onImage,
         aria-label="Upload an image"
         onClick={() => void choose()}
         onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void choose() }}
-        onFileDrop={(e) => { const path = e.paths?.[0]; if (path) { setBusy(true); setError(''); void readAvatarImage(path).then(onImage, (err) => setError(err instanceof Error ? err.message : 'Unable to read the image')).finally(() => setBusy(false)) } }}
+        onFileDrop={(e) => { const path = e.paths?.[0]; if (path) { setBusy(true); setError(''); void readAvatarImage(path).then(onImage, (failure) => setError(avatarProblem(failure))).finally(() => setBusy(false)) } }}
         style={{ display: 'flex', flexShrink: 0, borderRadius: 30, cursor: 'pointer' }}
       >
         <PalAvatarView avatar={avatar} name={name || 'Pal'} seed={seed} hue={hue} image={image} size={56} testId={`${testId}-preview`} />
