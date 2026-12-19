@@ -163,7 +163,7 @@ pub struct Pal {
     /// The current profile version; name it as `expected_version` when updating.
     pub version: u32,
     pub status: PalStatus,
-    /// The Pal Koko creates once, on first use. It cannot be duplicated; deleting it
+    /// Riri, the first Pal: Koko creates her once, on first use. It cannot be duplicated; deleting it
     /// is final, and the same starting point stays available as a preset.
     #[serde(default)]
     pub built_in: bool,
