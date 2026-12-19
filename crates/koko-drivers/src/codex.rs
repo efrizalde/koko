@@ -3893,9 +3893,9 @@ wait
             assert!(lines.iter().all(|line| line["method"] != "config/read"));
             assert_eq!(lines[3]["params"].get("developerInstructions").is_some(), coordinator || guide);
             match (guide, coordinator) {
-                (true, true) => assert_eq!(lines[2]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL\nCOORDINATOR ROLE SENTINEL"),
-                (true, false) => assert_eq!(lines[2]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL"),
-                (false, true) => assert_eq!(lines[2]["params"]["developerInstructions"], "COORDINATOR ROLE SENTINEL"),
+                (true, true) => assert_eq!(lines[3]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL\nCOORDINATOR ROLE SENTINEL"),
+                (true, false) => assert_eq!(lines[3]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL"),
+                (false, true) => assert_eq!(lines[3]["params"]["developerInstructions"], "COORDINATOR ROLE SENTINEL"),
                 (false, false) => {}
             }
             assert_eq!(lines[3]["params"]["dynamicTools"][0]["name"], "koko_collaboration_spawn");
