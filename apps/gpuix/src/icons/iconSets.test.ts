@@ -29,8 +29,8 @@ test('no glyph shape is shared by two meanings in a bundled set', () => {
   }
 })
 
-test('bundled artwork is unique per meaning and never blank', () => {
-  for (const set of ['anime', 'kawaii', 'kubai'] as const) {
+for (const set of ['anime', 'kawaii', 'kubai'] as const) {
+  test(`bundled ${set} artwork is unique per meaning and never blank`, () => {
     const { artwork } = require(`./artwork/${set}.ts`) as { artwork: Record<string, string | [string, string]> }
     const entries = Object.entries(artwork)
     expect(entries.length).toBe(set === 'kubai' ? 316 : 347)
@@ -38,8 +38,8 @@ test('bundled artwork is unique per meaning and never blank', () => {
     expect(new Set(sprites).size).toBe(sprites.length)
     for (const sprite of sprites) expect(sprite.startsWith('data:image/png;base64,')).toBe(true)
     for (const id of identity) expect(artwork[id]).toBeUndefined()
-  }
-})
+  })
+}
 
 test('fallback is set, then Anime, then Koko Duotone, never blank', () => {
   const kubaiGap = meanings.find(([, m]) => m.kubai === null && m.anime !== null)![0]
