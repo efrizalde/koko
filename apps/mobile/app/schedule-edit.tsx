@@ -41,10 +41,13 @@ import {
   followExternal,
   followZoneLabel,
   isDirty,
+  keeperSummary,
+  linkDraft,
   MISSED_LABELS,
   missedDefault,
   moveOfferTarget,
   newDraft,
+  nextRunsLine,
   onceFromParts,
   onceParts,
   PERMISSION_LABELS,
@@ -62,7 +65,7 @@ import {
   type MoveCandidate,
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
-import { clockLabel, runHistoryLine, timingLine, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { clockLabel, runHistoryLine, timingLine, whenLabel, zoneLabel, type ListedSchedule } from "../src/state/schedulesModel";
 import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
@@ -85,7 +88,7 @@ const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 const ALL_PERMISSIONS: PermissionMode[] = ["supervised", "accept-edits", "auto", "full-access"];
 
 export default function ScheduleEditScreen() {
-  const { id, holder, template: templateId } = useLocalSearchParams<{ id?: string; holder?: string; template?: string }>();
+  const { id, holder, template: templateId, draft: linkDraftRaw } = useLocalSearchParams<{ id?: string; holder?: string; template?: string; draft?: string }>();
   const view = useMachineView();
   const list = useScheduleList();
   const machines = useMemo(() => scheduleMachines(), [view]);
@@ -129,12 +132,14 @@ export default function ScheduleEditScreen() {
       </View>
     );
   }
-  const template = schedule ? undefined : scheduleTemplate(templateId);
+  // A draft carried by a link opens sanitized and unarmed (#732); it wins over a template id.
+  const template = schedule || linkDraftRaw ? undefined : scheduleTemplate(templateId);
   return (
     <EditorForm
-      key={schedule ? `${schedule.holder}/${schedule.id}` : `new-${template?.id ?? "blank"}`}
+      key={schedule ? `${schedule.holder}/${schedule.id}` : linkDraftRaw ? `new-link-${linkDraftRaw}` : `new-${template?.id ?? "blank"}`}
       schedule={schedule ?? null}
       template={template}
+      linkDraftRaw={schedule ? undefined : linkDraftRaw}
       machines={machines}
       zones={list.zones}
       projects={projects}
@@ -145,6 +150,7 @@ export default function ScheduleEditScreen() {
 function EditorForm({
   schedule,
   template,
+  linkDraftRaw,
   machines,
   zones,
   projects,
@@ -152,6 +158,8 @@ function EditorForm({
   schedule: ListedSchedule | null;
   /** A starter template prefilled unsaved (#301); the baseline stays blank, so it saves as-is. */
   template?: ScheduleTemplate;
+  /** A draft carried by a link (#732), sanitized over the blank draft and never armed. */
+  linkDraftRaw?: string;
   machines: ScheduleMachine[];
   zones: Record<string, string>;
   projects: EditorProject[];
@@ -182,7 +190,7 @@ function EditorForm({
       timeZone: "",
     });
   };
-  const [draft, setDraft] = useState<ScheduleDraft>(() => (template ? applyTemplate(initial(), template) : initial()));
+  const [draft, setDraft] = useState<ScheduleDraft>(() => (linkDraftRaw ? linkDraft(linkDraftRaw, initial()) : template ? applyTemplate(initial(), template) : initial()));
   // The baseline is the blank (or saved) draft, never the template prefill: a template starts dirty.
   const [baseline, setBaseline] = useState<ScheduleDraft>(initial);
   const [choice, setChoice] = useState<TimingChoice>(() => choiceOf(draft.timing));
@@ -662,16 +670,7 @@ function EditorForm({
               />
               <View style={{ height: 1, backgroundColor: colors.line }} />
               {previewNow.kind === "times" ? (
-                <View style={{ gap: 2 }}>
-                  <T variant="footnote" tone="muted">
-                    Next runs
-                  </T>
-                  {previewNow.times.slice(0, 3).map((time) => (
-                    <T key={time} variant="subhead">
-                      {whenLabel(time)}
-                    </T>
-                  ))}
-                </View>
+                <T variant="subhead">{nextRunsLine(previewNow.times, whenLabel)}</T>
               ) : previewNow.kind === "loading" ? (
                 <T variant="footnote" tone="muted">
                   {keeperTarget && machines.find((m) => m.machineId === keeperTarget)?.offline
@@ -683,6 +682,14 @@ function EditorForm({
                   {previewNow.message}
                 </T>
               )}
+              <T variant="footnote" tone="muted">
+                {keeperSummary({
+                  machine: draft.machine,
+                  missed: draft.missed,
+                  runsOnName: runningMachine?.name ?? computerValue,
+                  keeperName: keeperDisplayName,
+                })}
+              </T>
             </View>
           </InsetGroup>
         </View>
@@ -845,13 +852,13 @@ function EditorForm({
                   title: followZoneLabel(keeperDisplayName, keeperZone),
                   subtitle:
                     keeperZone && keeperZone !== PHONE_ZONE
-                      ? `Follow ${keeperDisplayName || "the keeper"}; clock times are read there, not in this phone's zone (${PHONE_ZONE})`
+                      ? `Follow ${keeperDisplayName || "the keeper"}; clock times are read there, not in this phone's zone (${zoneLabel(PHONE_ZONE)})`
                       : "Follow the computer that keeps it",
                   checked: !draft.time_zone,
                   onPress: () => patch({ time_zone: "" }),
                 },
                 ...zoneChoices(draft.time_zone, PHONE_ZONE, keeperZone).map((zone) => ({
-                  title: zone,
+                  title: zoneLabel(zone),
                   subtitle:
                     zone === keeperZone && zone === PHONE_ZONE
                       ? `${keeperDisplayName || "Keeper"} and this phone`
@@ -868,7 +875,7 @@ function EditorForm({
           </InsetGroup>
           <SectionFooter>
             {draftZone && draftZone !== PHONE_ZONE
-              ? `Clock times are read in ${draftZone}${!draft.time_zone && keeperDisplayName ? `, ${keeperDisplayName}'s zone` : ""}, not this phone's (${PHONE_ZONE}). Changing it moves when the schedule runs; it is never shifted for you.`
+              ? `Clock times are read in ${zoneLabel(draftZone)}${!draft.time_zone && keeperDisplayName ? `, ${keeperDisplayName}'s zone` : ""}, not this phone's (${zoneLabel(PHONE_ZONE)}). Changing it moves when the schedule runs; it is never shifted for you.`
               : "Clock times are read in this zone. Changing it moves when the schedule runs; it is never shifted for you."}
           </SectionFooter>
         </View>
