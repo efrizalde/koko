@@ -334,6 +334,12 @@ test("a tiny partial token keeps the live thinking state instead of flashing a s
   assert.equal(shouldRevealLiveText("I", false), false)
   assert.equal(shouldRevealLiveText("The sub", false), true)
   assert.equal(shouldRevealLiveText("Done.", true), true)
+  assert.equal(shouldRevealLiveText("🌿".repeat(11), false), false)
+  assert.equal(shouldRevealLiveText("🌿".repeat(11) + "a", false), true)
+  assert.equal(shouldRevealLiveText("🌿".repeat(10) + "ab", false), true)
+  assert.equal(shouldRevealLiveText("a".repeat(11), false), false)
+  assert.equal(shouldRevealLiveText("a".repeat(12), false), true)
+  assert.equal(shouldRevealLiveText(" ".repeat(100), false), false)
 })
 
 test("subagent tools stay beneath the delegated task that ran them", () => {
@@ -530,6 +536,52 @@ test("incremental grouping falls back exactly across settlement, edits, and rewi
   blocks = [{ ...prompt, id: "rewound-user", turnId: "rewound" }]
   assert.deepEqual(group(blocks), groupTurns(blocks), "rewind and turn identity changes reset the cache exactly")
   assert.deepEqual(group([]), [])
+})
+
+test("incremental appends regroup only their own turn and keep settled turns stable", () => {
+  const group = createTurnGrouper()
+  const older = { kind: "user", id: "old-user", turnId: "old", at: AT, seq: 1, message: { parts: [{ type: "text", text: "Earlier" }] } }
+  const olderEnd = { kind: "turn_end", id: "end:old", turnId: "old", at: AT, seq: 2, stopReason: "completed", usage: USAGE, costUsd: null, durationMs: 5, terminalMessageId: null, error: null }
+  const prompt = { kind: "user", id: "current-user", turnId: "current", at: AT, seq: 3, message: { parts: [{ type: "text", text: "Current" }] } }
+  const tail = { kind: "assistant", id: "current#0", messageId: "current", turnId: "current", at: AT, seq: 4, origin: ROOT, segment: 0, text: "Hi", thinking: "", complete: false }
+  let blocks = [older, olderEnd, prompt, tail]
+  const first = group(blocks)
+
+  const tool = { kind: "tool", id: "tool:current", turnId: "current", at: AT, seq: 5, origin: ROOT, call: readTool("current"), stream: "", output: null, isError: false, complete: false }
+  blocks = [...blocks, tool]
+  let actual = group(blocks)
+  assert.equal(actual[0], first[0], "the settled turn stays referentially stable")
+  assert.deepEqual(actual, groupTurns(blocks), "appending to the live turn matches a full regroup")
+
+  const changed = { ...tail, text: "Replacement" }
+  const combined = [older, olderEnd, prompt, changed, tool, { ...tool, id: "more", call: readTool("more") }]
+  assert.deepEqual(group(combined), groupTurns(combined), "prefix edits and an append in the same update")
+  group(blocks)
+
+  const late = { kind: "notice", id: "late", turnId: "old", at: AT, seq: 6, level: "info", text: "Late" }
+  blocks = [...blocks, late]
+  actual = group(blocks)
+  assert.equal(actual[0].turnId, "old")
+  assert.deepEqual(actual, groupTurns(blocks), "a late event for an earlier turn keeps its position")
+
+  const blank = { kind: "assistant", id: "blank#0", messageId: "blank", turnId: "blank", at: AT, seq: 7, origin: ROOT, segment: 0, text: "", thinking: "", complete: true }
+  blocks = [...blocks, blank]
+  assert.deepEqual(group(blocks), groupTurns(blocks), "a turn with no visible group matches a full regroup")
+  blocks = [...blocks, { kind: "notice", id: "blank-note", turnId: "blank", at: AT, seq: 8, level: "info", text: "Note" }]
+  assert.deepEqual(group(blocks), groupTurns(blocks), "appending after an empty turn still regroups exactly")
+
+  const reverted = { kind: "reverted", id: "revert:old", turnId: "old", at: AT, seq: 9, commit: "c", filesRestored: true, conversation: "forked" }
+  blocks = [...blocks, reverted]
+  actual = group(blocks)
+  assert.deepEqual(actual, groupTurns(blocks), "appended rewinds still flip cross-turn flags")
+  const whileRewound = [...blocks, { ...late, id: "rewound-note", turnId: "current", seq: 10 }]
+  assert.deepEqual(group(whileRewound), groupTurns(whileRewound), "appends preserve existing rewind flags")
+  blocks = blocks.slice(0, -1)
+  assert.deepEqual(group(blocks), groupTurns(blocks), "removing a rewind clears the cached flags")
+  blocks = [...blocks, { kind: "notice", id: "after-clear", turnId: "current", at: AT, seq: 10, level: "info", text: "After" }]
+  actual = group(blocks)
+  assert.equal(actual[1].discarded, false, "the append fast path stays disabled until a full regroup clears stale flags")
+  assert.deepEqual(actual, groupTurns(blocks))
 })
 
 test("turn grouping updates late events, follows ordering, and drops rewound turns", () => {
