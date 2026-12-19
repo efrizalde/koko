@@ -677,6 +677,10 @@ struct Inner {
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     retained_sessions: Mutex<RetainedSessions>,
+    /// Successful terminal sign-ins per account: a process started before one may never
+    /// re-read the credentials it wrote, so the count joins the session identity and the
+    /// next send retires the old process instead of reusing it.
+    terminal_sign_ins: std::sync::Mutex<HashMap<ProviderInstance, u64>>,
     /// Close barriers for sessions being released, oldest first. Several can
     /// overlap for one thread (a pump cleanup and a forced stop, say): a
     /// later barrier never replaces an earlier one, and finishing one never
@@ -1923,6 +1927,7 @@ impl Orchestrator {
                 computer,
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
+                terminal_sign_ins: std::sync::Mutex::new(HashMap::new()),
                 releasing: std::sync::Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
                 helper_health: Arc::new(crate::helper_health::HelperHealth::new()),
