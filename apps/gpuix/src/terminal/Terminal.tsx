@@ -38,7 +38,7 @@ import { createInputStream, type InputStream } from './inputStream.ts'
 import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
-import { announcementText, newCompletedLines, visibleTerminalLines } from './screenReader.ts'
+import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, visibleTerminalLines, type CaretLine } from './screenReader.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
 import { observeElementBounds } from '../native/layout.ts'
@@ -467,23 +467,47 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const announcedUpTo = useRef<number | null>(null)
   const pendingAnnouncement = useRef<string[]>([])
   const announcementTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // The line being typed, exposed on the textbox for reading on demand. It
+  // is a description, not a live region, so typing never announces.
+  const caret = caretLine(lines, model.alternate || model.mouseTracking ? model.y : cursorLine, model.x, model.pens)
+  // Up or Down at a shell prompt: remember the line before the keypress and
+  // announce the recalled line once the shell redraws it, not on the key
+  // itself, or the previous line would be spoken. Full-screen programs
+  // (alternate screen, mouse tracking) keep their current behavior.
+  const pendingRecall = useRef<{ at: number; before: CaretLine } | null>(null)
+  const recallTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => {
-    const completed = newCompletedLines(lines, cursorLine, announcedUpTo.current ?? Number.MAX_SAFE_INTEGER)
+    const completed = newCompletedLines(lines, cursorLine, announcedUpTo.current ?? Number.MAX_SAFE_INTEGER, model.pens)
     if (announcedUpTo.current === null) {
       announcedUpTo.current = lines.reduce((max, line) => Math.max(max, line.id), 0)
-      return
+    } else {
+      announcedUpTo.current = completed.watermark
+      if (completed.texts.length) {
+        pendingAnnouncement.current.push(...completed.texts)
+        clearTimeout(announcementTimer.current)
+        announcementTimer.current = setTimeout(() => {
+          setAnnouncement(announcementText(pendingAnnouncement.current))
+          pendingAnnouncement.current = []
+        }, 600)
+      }
     }
-    announcedUpTo.current = completed.watermark
-    if (!completed.texts.length) return
-    pendingAnnouncement.current.push(...completed.texts)
-    clearTimeout(announcementTimer.current)
-    announcementTimer.current = setTimeout(() => {
-      setAnnouncement(announcementText(pendingAnnouncement.current))
-      pendingAnnouncement.current = []
-    }, 600)
+    const recall = pendingRecall.current
+    if (!recall) return
+    // A recall the shell never answered expires, so later typing or output
+    // is not mistaken for it.
+    if (Date.now() - recall.at > 1500) { pendingRecall.current = null; return }
+    if (!recalledAnnouncement(recall.before, caret)) return
+    // The redraw can arrive in pieces; announce the settled line once.
+    clearTimeout(recallTimer.current)
+    recallTimer.current = setTimeout(() => {
+      pendingRecall.current = null
+      const now = model.mouseTracking ? model.screen : model.lines()
+      const text = caretLine(now, model.alternate || model.mouseTracking ? model.y : model.history.length + model.y, model.x, model.pens).text
+      if (text) setAnnouncement(text)
+    }, 120)
   }, [version])
-  useEffect(() => () => clearTimeout(announcementTimer.current), [])
-  const readableLines = visibleTerminalLines(lines.slice(start, end))
+  useEffect(() => () => { clearTimeout(announcementTimer.current); clearTimeout(recallTimer.current) }, [])
+  const readableLines = visibleTerminalLines(lines.slice(start, end), model.pens)
   const press = useCallback(() => { if (host.current) renderer?.focusElement?.(host.current.id) }, [renderer])
   // Re-opening this thread returns focus here when this terminal is the
   // surface on top, or held focus right before the sidebar press (#771).
@@ -567,7 +591,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       {readableLines.map(line => <text key={line.id}>{line.text || ' '}</text>)}
     </div>
     <div testId="terminal-announcer" role="status" aria-live="polite" aria-label={announcement} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }} />
-    <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal"
+    <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal" aria-description={`Current line: ${caret.text || 'blank'}, caret offset ${caret.offset}`}
       onFocus={() => { if (!model.focused) noteTerminalFocus(true); noteTerminalFocused(info.id, threadId ?? null); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
       onBlur={() => { if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
       onAuxClick={e => { if ((!model.mouseTracking || e.modifiers?.shift) && (e.isRightClick || e.button === 2)) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 }) }}
@@ -582,7 +606,13 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         // ⌘ never reaches the shell (off macOS that is the Windows / Super key).
         if (command || e.modifiers?.cmd) return
         const text = terminalKey(e, model.applicationCursor)
-        if (text !== null) { e.preventDefault() /* Tab belongs to the shell, not window focus navigation */; follow.current = true; setSelection(null); setRestart(n => n + 1); send(text) }
+        if (text !== null) {
+          e.preventDefault() /* Tab belongs to the shell, not window focus navigation */
+          // Plain Up or Down recalls history at a shell prompt; the redraw
+          // that follows is announced for screen readers (see above).
+          if ((e.key === 'up' || e.key === 'down') && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl && !model.alternate && !model.mouseTracking && exit === null) pendingRecall.current = { at: Date.now(), before: caret }
+          follow.current = true; setSelection(null); setRestart(n => n + 1); send(text)
+        }
       }}
       style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingLeft: PAD_X, paddingRight: PAD_X, paddingTop: PAD_TOP, paddingBottom: PAD_BOTTOM, backgroundColor: t.content }}>
       {model.mouseTracking ? <div aria-hidden testId="terminal-mouse-screen" style={{ display: 'flex', flexDirection: 'column', height: model.rows * ROW, flexShrink: 1, minHeight: 0, overflow: 'hidden' }}>{lines.map(renderLine)}</div> : <virtual-list aria-hidden ref={list} testId="terminal-lines" itemCount={lines.length} windowStart={start} estimatedItemHeight={ROW} overdraw={ROW * 4} onVisibleRange={e => { const a = e.startIndex ?? 0, b = e.endIndex ?? a + 40; setRange(old => old.start === Math.max(0, a - 4) && old.end === Math.min(lines.length, b + 4) ? old : { start: Math.max(0, a - 4), end: Math.min(lines.length, b + 4) }); follow.current = b >= lines.length - 1 }} style={{ height: model.rows * ROW, flexShrink: 1, minHeight: 0, width: '100%' }}>
