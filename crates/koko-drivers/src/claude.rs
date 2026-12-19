@@ -2488,8 +2488,12 @@ impl ClaudeSession {
                     None => return,
                 };
                 match delta.get("type").and_then(|t| t.as_str()) {
-                    Some("text_delta") => {
-                        if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
+                    // A refusal streams like text: its explanation is the
+                    // prose the person acts on, shown as it arrives.
+                    Some("text_delta") | Some("refusal_delta") => {
+                        if let Some(text) =
+                            delta.get("text").and_then(|t| t.as_str()).or_else(|| delta.get("refusal").and_then(|t| t.as_str()))
+                        {
                             self.emit(DriverEvent::TextDelta { message_id, origin, delta: text.to_string() }).await;
                         }
                     }
@@ -2536,7 +2540,7 @@ impl ClaudeSession {
                 || msg.get("content").and_then(|c| c.as_array()).is_some_and(|blocks| {
                     blocks
                         .iter()
-                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                        .filter_map(crate::assistant_block_text)
                         .any(|t| crate::failure::classify(ProviderKind::ClaudeCode, t).is_some())
                 })
         });
@@ -2553,8 +2557,12 @@ impl ClaudeSession {
         };
         for block in blocks {
             match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                "text" => {
-                    let text = block.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                // A refusal block completes like a text block, in place:
+                // the accumulated message keeps source order around tool
+                // calls, and the projection fills in only the suffix the
+                // streamed fragments had not already shown.
+                "text" | "refusal" => {
+                    let text = crate::assistant_block_text(block).unwrap_or("");
                     if named_error {
                         continue;
                     }
@@ -4732,6 +4740,47 @@ mod compaction_tests {
             _native_mcp_config: None,
         });
         (session, child, rx)
+    }
+
+    #[tokio::test]
+    async fn a_refusal_streams_and_completes_as_text_in_source_order() {
+        let (claude, child, mut rx) = session(false);
+        claude.handle_frame(json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})).await;
+        for delta in ["I can't help with that. ", "Try rephrasing."] {
+            claude
+                .handle_frame(json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,
+                    "delta":{"type":"refusal_delta","refusal":delta}}}))
+                .await;
+        }
+        // The complete reply repeats the explanation after ordinary text and
+        // a tool call; it completes once, in order, with the full text.
+        claude
+            .handle_frame(json!({"type":"assistant","message":{"id":"m1","content":[
+                {"type":"text","text":"Let me check. "},
+                {"type":"tool_use","id":"t1","name":"Read","input":{}},
+                {"type":"refusal","refusal":"I can't help with that. Try rephrasing."}
+            ]}}))
+            .await;
+        let mut shape = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+                DriverEvent::ToolStarted(call) => shape.push(format!("tool:{}", call.name)),
+                DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            shape,
+            [
+                "delta:I can't help with that. ",
+                "delta:Try rephrasing.",
+                "done:Let me check. ",
+                "tool:Read",
+                "done:Let me check. I can't help with that. Try rephrasing."
+            ]
+        );
+        child.close().await;
     }
 
     fn usage(one_hour: u64, five_minutes: u64) -> Value {

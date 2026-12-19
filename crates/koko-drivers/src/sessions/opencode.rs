@@ -207,7 +207,7 @@ pub(super) fn parse(mut session: SavedSession, messages: Value) -> SessionHistor
             }
             for part in message["parts"].as_array().into_iter().flatten() {
                 match part["type"].as_str().unwrap_or("") {
-                    "text" => history.assistant(at, part["text"].as_str().unwrap_or("").into(), None),
+                    "text" | "refusal" => history.assistant(at, crate::assistant_block_text(part).unwrap_or("").into(), None),
                     "reasoning" => history.assistant(at, String::new(), part["text"].as_str().map(str::to_string)),
                     "tool" => {
                         if let (Some(id), Some(name)) = (part["callID"].as_str(), part["tool"].as_str()) {
@@ -359,7 +359,7 @@ pub(super) fn parse_v2(mut session: SavedSession, messages: Vec<Value>) -> Sessi
                 }
                 for block in message["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str().unwrap_or("") {
-                        "text" => history.assistant(at, block["text"].as_str().unwrap_or("").into(), None),
+                        "text" | "refusal" => history.assistant(at, crate::assistant_block_text(block).unwrap_or("").into(), None),
                         "reasoning" => history.assistant(at, String::new(), block["text"].as_str().map(str::to_string)),
                         "tool" => {
                             if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {

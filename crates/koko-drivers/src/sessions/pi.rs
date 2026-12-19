@@ -121,7 +121,7 @@ pub(super) fn parse(session: SavedSession, records: Vec<Value>) -> SessionHistor
             "assistant" => {
                 for part in message["content"].as_array().into_iter().flatten() {
                     match part["type"].as_str().unwrap_or("") {
-                        "text" => history.assistant(at, part["text"].as_str().unwrap_or("").into(), None),
+                        "text" | "refusal" => history.assistant(at, crate::assistant_block_text(part).unwrap_or("").into(), None),
                         "thinking" => history.assistant(at, String::new(), part["thinking"].as_str().map(str::to_string)),
                         "toolCall" => {
                             if let (Some(id), Some(name)) = (part["id"].as_str(), part["name"].as_str()) {
@@ -189,7 +189,7 @@ fn recovery_entry(records: &[Value], expected: &str) -> Result<NativeOmpMessage>
             continue;
         }
         let Some(parts) = record["message"]["content"].as_array() else { continue };
-        let text = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<String>();
+        let text = parts.iter().filter_map(crate::assistant_block_text).collect::<String>();
         if text != expected {
             continue;
         }
@@ -210,7 +210,7 @@ fn recovery_entry(records: &[Value], expected: &str) -> Result<NativeOmpMessage>
         let mut blocks = Vec::new();
         for part in parts {
             let block = match part["type"].as_str() {
-                Some("text") => part["text"].as_str().map(|s| NativeOmpBlock::Text(s.to_string())),
+                Some("text") | Some("refusal") => crate::assistant_block_text(part).map(|s| NativeOmpBlock::Text(s.to_string())),
                 Some("thinking") => part["thinking"].as_str().map(|s| NativeOmpBlock::Thinking(s.to_string())),
                 Some("toolCall") => part["id"].as_str().filter(|s| !s.is_empty()).map(|s| NativeOmpBlock::ToolCall(s.to_string())),
                 _ => None,

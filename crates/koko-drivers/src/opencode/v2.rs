@@ -906,9 +906,15 @@ impl OpencodeSession {
             return;
         }
         for reply in replies {
-            for (ordinal, part) in reply["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "text").enumerate() {
+            for (ordinal, part) in reply["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| matches!(part["type"].as_str(), Some("text" | "refusal")))
+                .enumerate()
+            {
                 let block = block_id(&json!({ "assistantMessageID": reply["id"], "ordinal": ordinal }));
-                let text = part["text"].as_str().unwrap_or("");
+                let text = crate::assistant_block_text(part).unwrap_or("");
                 if text.is_empty() || !self.state.lock().await.completed_blocks.insert(block.clone()) {
                     continue;
                 }
@@ -1075,8 +1081,8 @@ impl OpencodeSession {
                     state.turn_cost = 0.0;
                 }
             }
-            "session.text.delta" => {
-                let delta = data["delta"].as_str().unwrap_or("").to_string();
+            "session.text.delta" | "session.refusal.delta" => {
+                let delta = data["delta"].as_str().or_else(|| data["refusal"].as_str()).unwrap_or("").to_string();
                 // A block already delivered whole takes no more text: the deltas
                 // that were buffered while a turn was settled are old news.
                 if self.state.lock().await.completed_blocks.contains(&block_id(data)) {
@@ -1084,8 +1090,8 @@ impl OpencodeSession {
                 }
                 self.emit(DriverEvent::TextDelta { message_id: block_id(data), origin: EventOrigin::Root, delta }).await;
             }
-            "session.text.ended" => {
-                let text = data["text"].as_str().unwrap_or("").to_string();
+            "session.text.ended" | "session.refusal.ended" => {
+                let text = data["text"].as_str().or_else(|| data["refusal"].as_str()).unwrap_or("").to_string();
                 if !text.is_empty() {
                     self.state.lock().await.completed_blocks.insert(block_id(data));
                     self.emit(DriverEvent::MessageCompleted {
@@ -1437,12 +1443,12 @@ impl OpencodeSession {
     /// launch prompt is an inbox item, never an assistant event.
     async fn handle_child_event(&self, session_id: &str, task_id: &str, ty: &str, data: &Value) {
         match ty {
-            "session.text.delta" => {
-                let delta = data["delta"].as_str().unwrap_or("").to_string();
+            "session.text.delta" | "session.refusal.delta" => {
+                let delta = data["delta"].as_str().or_else(|| data["refusal"].as_str()).unwrap_or("").to_string();
                 self.emit_child(task_id, DriverEvent::TextDelta { message_id: block_id(data), origin: EventOrigin::Root, delta }).await;
             }
-            "session.text.ended" => {
-                let text = data["text"].as_str().unwrap_or("").to_string();
+            "session.text.ended" | "session.refusal.ended" => {
+                let text = data["text"].as_str().or_else(|| data["refusal"].as_str()).unwrap_or("").to_string();
                 if !text.is_empty() {
                     let event =
                         DriverEvent::MessageCompleted { message_id: block_id(data), origin: EventOrigin::Root, text, thinking: None };

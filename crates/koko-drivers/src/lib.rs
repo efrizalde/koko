@@ -259,12 +259,53 @@ pub struct CompactionLaunch {
 /// trigger line (floored, at least 1K once the trigger allows it) keeps the
 /// latest tool result in the retained tail while older history summarizes.
 /// `None` when the trigger clears the default: large windows are unchanged.
+/// The explanation a model refusal block carries. A refusal is assistant
+/// prose the person can act on, so every translation path delivers it
+/// through the normal text channel, in source order, exactly like a text
+/// block; the wording rides in `refusal`, or in `text` on paths that
+/// normalize the field name. `None` for any other block.
+pub(crate) fn refusal_block_text(block: &Value) -> Option<&str> {
+    if block.get("type").and_then(Value::as_str) != Some("refusal") {
+        return None;
+    }
+    block.get("refusal").and_then(Value::as_str).or_else(|| block.get("text").and_then(Value::as_str))
+}
+
+/// The prose an assistant content block carries: ordinary text, or a
+/// refusal's explanation ([`refusal_block_text`]).
+pub(crate) fn assistant_block_text(block: &Value) -> Option<&str> {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block.get("text").and_then(Value::as_str),
+        _ => refusal_block_text(block),
+    }
+}
+
 pub(crate) fn scaled_keep_recent(trigger_tokens: u64, default_keep_tokens: u64) -> Option<u64> {
     if trigger_tokens == 0 || trigger_tokens > default_keep_tokens {
         return None;
     }
     let half = trigger_tokens / 2;
     Some(if trigger_tokens >= 4096 { half.max(1024) } else { half }.min(default_keep_tokens))
+}
+
+#[cfg(test)]
+mod refusal_block_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_refusal_block_carries_its_explanation_as_prose() {
+        assert_eq!(
+            super::assistant_block_text(&json!({ "type": "refusal", "refusal": "I can't help with that." })),
+            Some("I can't help with that.")
+        );
+        assert_eq!(
+            super::assistant_block_text(&json!({ "type": "refusal", "text": "Try asking another way." })),
+            Some("Try asking another way.")
+        );
+        assert_eq!(super::assistant_block_text(&json!({ "type": "text", "text": "hello" })), Some("hello"));
+        assert_eq!(super::assistant_block_text(&json!({ "type": "thinking", "thinking": "hm" })), None);
+        assert_eq!(super::refusal_block_text(&json!({ "type": "text", "refusal": "no" })), None);
+    }
 }
 
 #[cfg(test)]
