@@ -7171,6 +7171,125 @@ export type MoveAbandonOutcome = "released" | "completed" | "nothing";
 export interface ThreadsMoveAbandonParams { thread_id: ThreadId; force?: boolean }
 export interface ThreadsMoveAbandonResult { outcome: MoveAbandonOutcome }
 
+// ---- Koko Pals (#248) ----
+
+export type PalId = string;
+export const PALS_CHANGED_NOTIFICATION = "pals.changed";
+export const MEMORY_CHANGED_NOTIFICATION = "memory.changed";
+/** The tool Pal sessions use for memory; a reply's "Remembered" and "Read N memories" lines come from its calls. */
+export const PAL_MEMORY_TOOL = "koko_memory";
+export const PAL_NAME_MAX_CHARS = 200;
+export const PAL_DESCRIPTION_MAX_CHARS = 2000;
+export const PAL_SOUL_MAX_CHARS = 12000;
+export const PAL_USER_CONTEXT_MAX_CHARS = 12000;
+export const PAL_SYSTEM_PROMPT_MAX_CHARS = 12000;
+export const PAL_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+export const MEMORY_BODY_SOFT_BYTES = 2048;
+export const MEMORY_BODY_HARD_BYTES = 8192;
+export const MEMORY_INDEX_SOFT_BYTES = 4096;
+export const MEMORY_INDEX_HARD_BYTES = 12288;
+export const MEMORY_TITLE_MAX_CHARS = 100;
+
+export type PalStatus = "active" | "paused" | "error" | "archived" | "deleting";
+export type PalAvatar =
+  | { kind: "preset"; id: string }
+  | { kind: "emoji"; emoji: string }
+  | { kind: "image"; revision: number };
+export interface PalModel { provider?: ProviderInstance | null; model?: string | null; effort?: string | null }
+export interface PalCapabilities {
+  memory: boolean;
+  tasks: boolean;
+  automations: boolean;
+  own_skills: boolean;
+  model: PalModel;
+}
+export interface PalProfile {
+  name: string;
+  description: string;
+  avatar: PalAvatar;
+  hue?: number | null;
+  soul: string;
+  user_context: string;
+  system_prompt: string;
+  capabilities: PalCapabilities;
+}
+export type PalAttentionReason = "blocked" | "missing_config" | "auth" | "quota";
+export interface PalAttention { reason: PalAttentionReason; message: string; at: string }
+export interface Pal {
+  id: PalId;
+  profile: PalProfile;
+  version: number;
+  status: PalStatus;
+  built_in?: boolean;
+  hidden?: boolean;
+  pinned?: boolean;
+  canonical_thread_id?: ThreadId | null;
+  thread_ids?: ThreadId[];
+  home_dir: string;
+  attention?: PalAttention | null;
+  created_at: string;
+  updated_at: string;
+  last_activity_at?: string | null;
+}
+export interface PalPreset { id: string; name: string; description: string; avatar: PalAvatar; hue?: number | null; soul: string }
+export interface PalsListResult { pals: Pal[]; presets: PalPreset[] }
+export interface PalIdParams { pal_id: PalId }
+export interface PalsCreateParams {
+  name: string;
+  description?: string;
+  avatar?: PalAvatar | null;
+  hue?: number | null;
+  soul?: string;
+  user_context?: string;
+  capabilities?: PalCapabilities | null;
+}
+export interface PalsUpdateParams {
+  pal_id: PalId;
+  expected_version: number;
+  name?: string;
+  description?: string;
+  avatar?: PalAvatar;
+  hue?: number;
+  soul?: string;
+  user_context?: string;
+  system_prompt?: string;
+  capabilities?: PalCapabilities;
+}
+export interface PalsSetFlagsParams { pal_id: PalId; hidden?: boolean; pinned?: boolean }
+export type PalLifecycleAction = "pause" | "resume" | "restart";
+export interface PalsLifecycleParams { pal_id: PalId; action: PalLifecycleAction }
+export interface PalsDeleteParams { pal_id: PalId; confirm: boolean; keep_threads?: boolean }
+export interface PalsOpenResult { pal: Pal; thread_id: ThreadId }
+export interface PalsAvatarSetParams { pal_id: PalId; expected_version: number; mime: string; data_base64: string }
+export interface PalAvatarImage { mime: string; data_base64: string; revision: number }
+export type PalVersionSource = "create" | "edit" | "folder" | "duplicate";
+export interface PalVersionSummary { version: number; source: PalVersionSource; created_at: string }
+export interface PalVersionsResult { versions: PalVersionSummary[] }
+
+export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId };
+export type MemoryType = "user" | "feedback" | "project" | "reference";
+export interface MemoryEntrySummary { name: string; type: MemoryType; title: string; description: string; updated_at: string }
+export interface MemoryEntry extends MemoryEntrySummary { body: string }
+export interface MemoryScopeInfo { scope: MemoryScope; label: string; entries: number; index_bytes: number; enabled: boolean }
+export interface MemoryScopesResult { scopes: MemoryScopeInfo[] }
+export interface MemoryListParams { scope: MemoryScope }
+export interface MemoryListResult { entries: MemoryEntrySummary[] }
+export interface MemoryReadParams { scope: MemoryScope; name: string }
+export interface MemoryUpdateParams {
+  scope: MemoryScope;
+  name: string;
+  title: string;
+  body: string;
+  expected_updated_at?: string | null;
+  force?: boolean;
+}
+export interface MemoryDeleteParams { scope: MemoryScope; name: string; expected_updated_at?: string | null; force?: boolean }
+export interface MemoryClearParams { scope: MemoryScope; confirm: boolean }
+export interface MemorySearchParams { scope?: MemoryScope | null; query: string; limit?: number | null }
+export interface MemorySearchHit extends MemoryEntrySummary { scope: MemoryScope; snippet: string; score: number }
+export interface MemorySearchResult { hits: MemorySearchHit[] }
+export interface MemoryChangedNotification { scope: MemoryScope; name?: string | null }
+
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
   "queue.update": [QueuedMessage, Record<string, never>];
@@ -7622,6 +7741,25 @@ export interface Methods {
   "skills.copy": [SkillsCopyParams, SkillsCopyResult];
   "peer.skills.inventory": [Empty, SkillInventory];
   "peer.skills.copy": [SkillsCopyParams, SkillsCopyResult];
+  "pals.list": [Record<string, never>, PalsListResult];
+  "pals.get": [PalIdParams, Pal];
+  "pals.create": [PalsCreateParams, Pal];
+  "pals.update": [PalsUpdateParams, Pal];
+  "pals.set_flags": [PalsSetFlagsParams, Pal];
+  "pals.lifecycle": [PalsLifecycleParams, Pal];
+  "pals.duplicate": [PalIdParams, Pal];
+  "pals.delete": [PalsDeleteParams, Record<string, never>];
+  "pals.open": [PalIdParams, PalsOpenResult];
+  "pals.versions": [PalIdParams, PalVersionsResult];
+  "pals.avatar.get": [PalIdParams, PalAvatarImage];
+  "pals.avatar.set": [PalsAvatarSetParams, Pal];
+  "memory.scopes": [Record<string, never>, MemoryScopesResult];
+  "memory.list": [MemoryListParams, MemoryListResult];
+  "memory.read": [MemoryReadParams, MemoryEntry];
+  "memory.search": [MemorySearchParams, MemorySearchResult];
+  "memory.update": [MemoryUpdateParams, MemoryEntry];
+  "memory.delete": [MemoryDeleteParams, Record<string, never>];
+  "memory.clear": [MemoryClearParams, Record<string, never>];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];
