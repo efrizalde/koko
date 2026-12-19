@@ -246,7 +246,7 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
   const tooMany = attachmentProblem(attachments.length)
   const canSend = (!!text.trim() || attachments.length > 0) && !over && !tooMany && !uploading
   // Splitting needs a request and no plan under way.
-  const canSplit = !!text.trim() && !over && !tooMany && !uploading && (!group.plan || group.plan.status === 'proposed')
+  const canSplit = !!text.trim() && !over && !tooMany && !uploading && (!group.plan || (group.plan.status ?? 'proposed') === 'proposed')
   const send = async (splitWork = false) => {
     const body = text.trim()
     if (busy || (splitWork ? !canSplit : !canSend)) return
