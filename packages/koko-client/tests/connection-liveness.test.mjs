@@ -247,6 +247,62 @@ test("a live-only subscription expects no replay, so no progress bound cuts its 
   client.close();
 });
 
+test("a fast replay does not arm one timer per frame", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon, { replayProgressMs: 500, replayCapMs: 60_000 });
+  const socket = await opened(client, daemon);
+  const seen = [];
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1", after_seq: 0 }, (event) => seen.push(event.seq), () => subscribed++);
+  await until(() => subscribed === 1, "the subscribe answer");
+  const realSetTimeout = globalThis.setTimeout;
+  let armed = 0;
+  globalThis.setTimeout = (...args) => {
+    armed++;
+    return realSetTimeout(...args);
+  };
+  try {
+    for (let seq = 1; seq <= 1_000; seq++) socket.event("s1", seq);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.equal(seen.length, 1_000);
+  assert.ok(armed <= 1, `feeding 1,000 replay frames armed ${armed} timers`);
+  assert.equal(client.status, "open");
+  client.close();
+});
+
+test("a burst of lagged notifications reissues one subscription", async () => {
+  const daemon = fakeDaemon();
+  const { client, statuses } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => subscribed++);
+  await until(() => subscribed === 1, "the subscribe answer");
+  const before = socket.sent.length;
+  for (let i = 0; i < 50; i++) socket.notify("events.lagged", {});
+  await until(() => subscribed === 2, "the resubscribe answer");
+  const sent = socket.sent.slice(before);
+  assert.equal(sent.filter((f) => f.method === "events.subscribe").length, 1);
+  assert.equal(sent.filter((f) => f.method === "events.unsubscribe").length, 1);
+  assert.equal(client.status, "open");
+  assert.equal(statuses.includes("reconnecting"), false);
+  client.close();
+});
+
+test("a lag warning during subscribe retries once from the acknowledged cursor", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => subscribed++);
+  for (let i = 0; i < 50; i++) socket.notify("events.lagged", {});
+  await until(() => subscribed === 2, "the recovery subscribe answer");
+  const requests = socket.sent.filter((f) => f.method === "events.subscribe");
+  assert.deepEqual(requests.map((f) => f.params.after_seq), [undefined, 1000]);
+  client.close();
+});
+
 test("short-lived successful handshakes keep backing off until the connection stabilizes", async (t) => {
   const daemon = fakeDaemon();
   daemon.holdProbes = false;
