@@ -44,7 +44,7 @@ const FAILURE_DETAIL_MAX_CHARS: usize = 300;
 
 /// How one Pal's turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum LaneOutcome {
+pub(super) enum LaneOutcome {
     Reply(String),
     Silent,
     Failed(PalGroupNotice, String),
@@ -200,7 +200,7 @@ impl Orchestrator {
         self.pals().groups().publish(group_id, None, false);
     }
 
-    async fn pal_group_stop_lane(&self, lane: ThreadId) {
+    pub(super) async fn pal_group_stop_lane(&self, lane: ThreadId) {
         let running = self
             .inner
             .store
@@ -456,7 +456,13 @@ impl Orchestrator {
 
     /// Cindy's `dispatchAndWait`: send the turn, then wait for it to settle, to be
     /// stopped, or to run out of time (not counting time spent awaiting approval).
-    async fn pal_group_dispatch(&self, lane: ThreadId, prompt: String, token: &CancellationToken, accepted: impl FnOnce()) -> LaneOutcome {
+    pub(super) async fn pal_group_dispatch(
+        &self,
+        lane: ThreadId,
+        prompt: String,
+        token: &CancellationToken,
+        accepted: impl FnOnce(),
+    ) -> LaneOutcome {
         // A stopped turn may still be winding down.
         let deadline = tokio::time::Instant::now() + LANE_FREE_WAIT;
         loop {

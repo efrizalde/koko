@@ -11,6 +11,7 @@
 mod folder;
 mod groups;
 mod groups_store;
+pub(crate) mod learning;
 mod presets;
 pub(crate) mod prompt;
 pub(crate) mod rounds;
@@ -79,6 +80,8 @@ struct Inner {
     changed: broadcast::Sender<PalsChangedNotification>,
     /// Group chats: change notices and the running rounds.
     groups: GroupRuntime,
+    /// Drafts from a description and the running learning reviews (`learning.rs`).
+    learning: learning::LearningRuntime,
 }
 
 /// The session prompt of a Pal thread, with what it was built from.
@@ -150,6 +153,7 @@ impl PalService {
                 db: Mutex::new(None),
                 changed: broadcast::channel(256).0,
                 groups: GroupRuntime::default(),
+                learning: learning::LearningRuntime::default(),
             }),
         }
     }
@@ -190,7 +194,11 @@ impl PalService {
 
     fn to_wire(&self, row: PalRow, threads: Vec<(ThreadId, LinkRole)>) -> Pal {
         let mut last_activity = None;
-        for (thread_id, _) in &threads {
+        for (thread_id, role) in &threads {
+            // A night's review is not the user's activity with the Pal.
+            if *role == LinkRole::Review {
+                continue;
+            }
             if let Ok(Some(thread)) = self.inner.store.thread_get(*thread_id) {
                 last_activity = last_activity.max(Some(thread.updated_at));
             }
@@ -205,6 +213,7 @@ impl PalService {
             hidden: row.hidden,
             pinned: row.pinned,
             canonical_thread_id: row.canonical_thread_id,
+            review_thread_id: threads.iter().rev().find(|(_, role)| *role == LinkRole::Review).map(|(thread_id, _)| *thread_id),
             thread_ids: threads.into_iter().map(|(thread_id, _)| thread_id).collect(),
             attention: row.attention,
             created_at: row.created_at,
@@ -296,7 +305,10 @@ impl PalService {
         self.get(row.id)
     }
 
-    pub(crate) fn create(&self, params: PalsCreateParams) -> PalResult<Pal> {
+    pub(crate) fn create(&self, mut params: PalsCreateParams) -> PalResult<Pal> {
+        if let Some(draft_id) = params.draft_id.take() {
+            return self.create_from_draft(params, &draft_id);
+        }
         let soul = if params.soul.trim().is_empty() { prompt::generated_soul(&params.name, &params.description) } else { params.soul };
         let profile = PalProfile {
             name: params.name.trim().to_owned(),

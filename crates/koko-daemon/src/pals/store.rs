@@ -81,6 +81,8 @@ pub(crate) enum LinkRole {
     Routine,
     /// The Pal's conversation for one group chat (its "lane").
     Group,
+    /// The hidden conversation its nightly learning review and weekly tidy run in.
+    Review,
 }
 
 impl LinkRole {
@@ -91,6 +93,7 @@ impl LinkRole {
             LinkRole::Thread => "thread",
             LinkRole::Routine => "routine",
             LinkRole::Group => "group",
+            LinkRole::Review => "review",
         }
     }
 
@@ -100,6 +103,7 @@ impl LinkRole {
             "history" => LinkRole::History,
             "routine" => LinkRole::Routine,
             "group" => LinkRole::Group,
+            "review" => LinkRole::Review,
             _ => LinkRole::Thread,
         }
     }
@@ -193,6 +197,7 @@ impl PalDb {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
+        conn.execute_batch(super::learning::LEARNING_SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -201,6 +206,7 @@ impl PalDb {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
+        conn.execute_batch(super::learning::LEARNING_SCHEMA)?;
         Ok(Self { conn })
     }
 
