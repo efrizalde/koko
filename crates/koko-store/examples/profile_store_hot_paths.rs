@@ -78,6 +78,7 @@ fn thread(p: &Project) -> Thread {
         snoozed_until: None,
         snoozed_indefinitely: false,
         snooze_woke_at: None,
+        last_turn_attention: None,
         comparison_group_id: None,
         archived_with: None,
     }

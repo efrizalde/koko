@@ -4,6 +4,7 @@
 // shared through `threadAttention.ts`, `subagents.ts` and `threadRows.ts`.
 import {
   canMarkUnread,
+  manualUnreadRecord,
   mergeUnread,
   nextFailedAttentionExpiry,
   ownManualMark,
@@ -93,7 +94,7 @@ export function useListState() {
 
 /** The signals `threadAttention` reads. */
 export function attentionSignals(s: ListState = state): AttentionSignals {
-  return { unread: s.unread, attentionDismissals: s.attentionDismissals, pending: s.pending, mentions: newestMentionAtByGroup(s.mentionReminders), now: s.attentionNow };
+  return { unread: s.unread, manualUnread: manualUnreadRecord(s.manualUnread), attentionDismissals: s.attentionDismissals, pending: s.pending, mentions: newestMentionAtByGroup(s.mentionReminders), now: s.attentionNow };
 }
 
 function hydrate() {

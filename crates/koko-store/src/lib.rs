@@ -169,6 +169,28 @@ fn approval_row(c: &Connection, id: ApprovalId) -> Result<Option<(ApprovalReques
     .transpose()?)
 }
 
+/// Write the thread's last-turn attention policy (#990). Only the turn
+/// lifecycle (and a deadline snooze wake) calls this; a thread upsert never
+/// touches the column, so a stale copy cannot undo it.
+fn set_last_turn_attention(c: &Connection, thread_id: ThreadId, policy: Option<TurnAttentionPolicy>) -> Result<()> {
+    c.execute(
+        "UPDATE threads SET last_turn_attention = ?2 WHERE id = ?1",
+        params![thread_id.to_string(), policy.map(TurnAttentionPolicy::as_str)],
+    )?;
+    Ok(())
+}
+
+/// Whether this turn is one Koko started to compact an idle thread: its end
+/// is not news, however the client that watched it start has since gone.
+fn idle_compaction_turn(c: &Connection, thread_id: ThreadId, turn_id: Option<TurnId>) -> Result<bool> {
+    let Some(turn_id) = turn_id else { return Ok(false) };
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE thread_id = ?1 AND turn_id = ?2 AND kind = 'idle_compaction_started')",
+        params![thread_id.to_string(), turn_id.to_string()],
+        |r| r.get::<_, bool>(0),
+    )?)
+}
+
 /// Append within the caller's transaction so related state and its observable
 /// events share one commit boundary.
 fn append_event_in_transaction(
@@ -261,6 +283,31 @@ fn append_event_in_transaction(
                 "UPDATE queued_messages SET pending = 0 WHERE id = ?1 AND thread_id = ?2",
                 params![message_id.to_string(), thread_id.to_string()],
             )?;
+            // A new turn clears the last turn's attention policy (#990): while
+            // it runs there is no finished turn to group by, and its own end
+            // sets the policy again.
+            if matches!(payload, EventPayload::TurnStarted { .. }) {
+                set_last_turn_attention(c, thread_id, None)?;
+            }
+        }
+        EventPayload::TurnCompleted { stop_reason, quiet, .. } => {
+            // Persist how this turn asks for the reader (#990), in the same
+            // commit as the completion itself, so no disconnect or restart
+            // can lose the silent marker and resurface the thread.
+            let policy = if *quiet || idle_compaction_turn(c, thread_id, turn_id)? {
+                Some(TurnAttentionPolicy::Silent)
+            } else if matches!(stop_reason, StopReason::Completed | StopReason::MaxTurns) {
+                Some(TurnAttentionPolicy::Notify)
+            } else {
+                None
+            };
+            set_last_turn_attention(c, thread_id, policy)?;
+        }
+        EventPayload::TurnFailed { .. } => {
+            // A failure the reader must see clears any silent policy; an
+            // idle compaction's failure stays silent, like its completion.
+            let policy = idle_compaction_turn(c, thread_id, turn_id)?.then_some(TurnAttentionPolicy::Silent);
+            set_last_turn_attention(c, thread_id, policy)?;
         }
         EventPayload::ThreadArchived => {
             c.execute("UPDATE queued_messages SET pending = 0 WHERE thread_id = ?1", [thread_id.to_string()])?;
@@ -1382,7 +1429,11 @@ impl Store {
     pub fn thread_wake_snooze(&self, id: ThreadId, woke_at: Option<DateTime<Utc>>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET snoozed_until = NULL, snoozed_indefinitely = 0, snooze_woke_at = ?2
+                // A deadline wake resurfaces the thread as unread, so it
+                // also lifts a silent last-turn policy (#990); an early or
+                // manual wake (no marker) leaves the policy as it stands.
+                "UPDATE threads SET snoozed_until = NULL, snoozed_indefinitely = 0, snooze_woke_at = ?2,
+                 last_turn_attention = CASE WHEN ?2 IS NOT NULL THEN 'notify' ELSE last_turn_attention END
                  WHERE id = ?1 AND (snoozed_until IS NOT NULL OR snoozed_indefinitely)",
                 params![id.to_string(), woke_at.map(|at| at.to_rfc3339())],
             )? > 0)
@@ -3044,7 +3095,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags, branch, snoozed_until, snoozed_indefinitely, snooze_woke_at, interaction_mode, comparison_group_id, archived_with, roots, last_turn_attention FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -3201,6 +3252,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         snoozed_until: r.get::<_, Option<String>>(32)?.map(parse_time).transpose()?,
         snoozed_indefinitely: r.get(33)?,
         snooze_woke_at: r.get::<_, Option<String>>(34)?.map(parse_time).transpose()?,
+        last_turn_attention: TurnAttentionPolicy::from_stored(r.get::<_, Option<String>>(39)?.as_deref()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
@@ -3925,6 +3977,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4013,6 +4066,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4165,6 +4219,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -4319,6 +4374,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -5163,6 +5219,7 @@ mod orchestration_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -5466,6 +5523,81 @@ mod orchestration_tests {
         assert!(!store.thread_unarchive(id, Utc::now()).unwrap(), "only an archived thread is unarchived");
         assert_eq!(store.thread_get(id).unwrap().unwrap().status, ThreadStatus::Idle);
         assert!(store.archived_thread_counts(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_last_turn_attention_policy_persists_with_the_turn_lifecycle() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let thread = thread(&project, None, None);
+        store.thread_upsert(&thread).unwrap();
+        let policy = |store: &Store| store.thread_get(thread.id).unwrap().unwrap().last_turn_attention;
+        assert_eq!(policy(&store), None, "no turn has finished yet");
+
+        let started = |store: &Store, turn: TurnId| {
+            store
+                .event_append(
+                    thread.id,
+                    Some(turn),
+                    EventPayload::TurnStarted {
+                        message_id: MessageId::new_v4(),
+                        message: UserMessage::text("go"),
+                        interaction_mode: Default::default(),
+                    },
+                )
+                .unwrap();
+        };
+        let completed = |store: &Store, turn: TurnId, quiet: bool| {
+            store
+                .event_append(
+                    thread.id,
+                    Some(turn),
+                    EventPayload::TurnCompleted {
+                        stop_reason: StopReason::Completed,
+                        usage: Usage::default(),
+                        cost_usd: None,
+                        duration_ms: 1,
+                        terminal_message_id: None,
+                        quiet,
+                    },
+                )
+                .unwrap();
+        };
+
+        // A quiet turn ends silent, and a stale upsert cannot resurrect it.
+        let quiet_turn = TurnId::new_v4();
+        started(&store, quiet_turn);
+        completed(&store, quiet_turn, true);
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Silent));
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Silent), "an upsert of a stale copy keeps the policy");
+
+        // A new turn clears it; an ordinary completion sets notify.
+        let loud_turn = TurnId::new_v4();
+        started(&store, loud_turn);
+        assert_eq!(policy(&store), None, "a running turn has no finished-turn policy");
+        completed(&store, loud_turn, false);
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Notify));
+
+        // An idle compaction ends silent even though its completion is not quiet,
+        // and its failure stays silent too.
+        let compact_turn = TurnId::new_v4();
+        started(&store, compact_turn);
+        store
+            .event_append(
+                thread.id,
+                Some(compact_turn),
+                EventPayload::IdleCompactionStarted { context_tokens: 1, cache_expires_at: Utc::now(), cache_ttl_seconds: None },
+            )
+            .unwrap();
+        completed(&store, compact_turn, false);
+        assert_eq!(policy(&store), Some(TurnAttentionPolicy::Silent));
+
+        // An ordinary failure clears the policy: it must ask for the reader.
+        let failed_turn = TurnId::new_v4();
+        started(&store, failed_turn);
+        store.event_append(thread.id, Some(failed_turn), EventPayload::TurnFailed { error: "boom".into(), problem: None }).unwrap();
+        assert_eq!(policy(&store), None);
     }
 
     #[test]
@@ -5946,6 +6078,7 @@ mod coordinator_upgrade_tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),

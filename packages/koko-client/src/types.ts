@@ -624,6 +624,12 @@ export interface Thread {
   /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
   snooze_woke_at?: string | null;
   /**
+   * How the last finished turn asks for the reader (#990), persisted on the thread so cached lists group
+   * like live ones: `silent` (a quiet scheduled check, an idle compaction) never needs attention,
+   * `notify` follows the ordinary unread rules. Absent: no policy, ordinary rules apply.
+   */
+  last_turn_attention?: TurnAttentionPolicy | null;
+  /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
    * the listed value when a row arrives without it.
@@ -701,6 +707,9 @@ export interface ForkLineage {
 
 /** How a thread's diffs are laid out: one column, or old and new side by side. */
 export type DiffLayout = "unified" | "split";
+
+/** How the last finished turn asks for the reader (#990). See `Thread.last_turn_attention`. */
+export type TurnAttentionPolicy = "silent" | "notify";
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";

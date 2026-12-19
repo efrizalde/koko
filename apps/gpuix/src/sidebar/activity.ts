@@ -6,7 +6,7 @@ import { visibleSubagentThreads } from '../../../../packages/koko-client/src/sub
 import { nestedThreadRows } from '../../../../packages/koko-client/src/threadRows.ts'
 import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import type { StateThread } from '../state.ts'
-import type { ActivitySection } from '../nav/store.ts'
+import { navAttentionSignals, type ActivitySection } from '../nav/store.ts'
 import type { Row, SidebarInput } from './model.ts'
 import { frameRows } from './cards.ts'
 
@@ -39,7 +39,7 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
 
   const sections: Record<ActivitySection, Thread[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] }
   const mentions = newestMentionAtByGroup(nav.mentionReminders ?? [])
-  const signals = { unread: nav.unread, pending: nav.pending, attentionDismissals: nav.attentionDismissals, mentions, now }
+  const signals = { ...navAttentionSignals(nav), mentions, now }
   const settledOpen = nav.activityCollapsed?.settled === false
   const settledAt = settledOpen ? new Map<string, number>() : null
   for (const thread of input.threads) {
