@@ -815,6 +815,37 @@ impl DiffLayout {
     }
 }
 
+/// How the last finished turn asks for the reader (#990). `silent` turns
+/// (a quiet scheduled check, an idle compaction) never enter the
+/// needs-attention list, even after a disconnect or a cold start from a
+/// cached list; `notify` turns follow the ordinary unread rules. Absent
+/// means no policy: no turn has finished, a new turn is running, or the
+/// last turn failed or was interrupted, and ordinary rules apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnAttentionPolicy {
+    Silent,
+    Notify,
+}
+
+impl TurnAttentionPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnAttentionPolicy::Silent => "silent",
+            TurnAttentionPolicy::Notify => "notify",
+        }
+    }
+
+    /// A stored value this build does not know reads as no policy, never an error.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("silent") => Some(TurnAttentionPolicy::Silent),
+            Some("notify") => Some(TurnAttentionPolicy::Notify),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -922,6 +953,13 @@ pub struct Thread {
     /// reminder per snooze; a new snooze clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_woke_at: Option<DateTime<Utc>>,
+    /// The last finished turn's attention policy (#990), persisted on the
+    /// thread so cached lists group the same as live ones. Only the turn
+    /// lifecycle writes it (a turn starting clears it, a turn ending sets
+    /// it, a failure clears it); a thread upsert never touches it, so a
+    /// stale copy cannot resurrect a silent turn as needing attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_attention: Option<TurnAttentionPolicy>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread

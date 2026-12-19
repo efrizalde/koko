@@ -19,7 +19,7 @@ import { attentionItems, type AttentionSignals } from '../../../../packages/koko
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { osBadge } from '../native/badge.ts'
 import { readPref, writePref } from '../platform/prefs.ts'
-import { getNav, subscribeNav } from '../nav/store.ts'
+import { getNav, navAttentionSignals, subscribeNav } from '../nav/store.ts'
 import { getState, subscribe } from '../state.ts'
 
 const KEY = 'badge.enabled'
@@ -105,7 +105,7 @@ export function startOsBadge() {
     threads: () => getState().threads,
     signals: () => {
       const nav = getNav()
-      return { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending }
+      return navAttentionSignals(nav)
     },
     enabled: osBadgeEnabled,
     apply: (count) => osBadge.set(count),

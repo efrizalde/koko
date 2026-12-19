@@ -3,7 +3,7 @@
 // threads and activity, and the reader's sidebar preferences. App state
 // (projects, threads, the open thread) stays in `state.ts`.
 import { useSyncExternalStore } from 'react'
-import { mergeUnread, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { manualUnreadRecord, mergeUnread, type AttentionSignals, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
 import type { MentionReminder } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import type {
   MachineId,
@@ -177,6 +177,17 @@ let nav = initialNav
 const listeners = new Set<() => void>()
 
 export const getNav = () => nav
+
+/** The signals the shared attention model reads, from one nav state: every surface builds them here so grouping matches. */
+export function navAttentionSignals(state: NavState = nav): AttentionSignals {
+  return {
+    unread: state.unread,
+    manualUnread: manualUnreadRecord(state.manualUnread),
+    attentionDismissals: state.attentionDismissals,
+    pending: state.pending,
+    now: state.attentionNow,
+  }
+}
 
 export function setNav(patch: Partial<NavState> | ((s: NavState) => Partial<NavState>)) {
   const given = typeof patch === 'function' ? patch(nav) : patch

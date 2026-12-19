@@ -2538,6 +2538,8 @@ impl Orchestrator {
             thread.snoozed_until = current.snoozed_until;
             thread.snoozed_indefinitely = current.snoozed_indefinitely;
             thread.snooze_woke_at = current.snooze_woke_at;
+            // Only the turn lifecycle writes the attention policy (#990); a stale copy must not undo it.
+            thread.last_turn_attention = current.last_turn_attention;
             // Only `threads.update`'s interaction-mode choice changes it; a stale copy must not undo it.
             thread.interaction_mode = current.interaction_mode;
         }
@@ -2881,6 +2883,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -3200,6 +3203,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -11394,6 +11398,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -11870,6 +11875,7 @@ mod tests {
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),

@@ -79,6 +79,30 @@ test("finished-unseen attention never expires by age", () => {
   expect(attentionKind(done, { now: ancient, unread: { d: true } })).toBe("done");
 });
 
+test("a silent last turn never resurfaces as done, but a manual mark still asks", () => {
+  const silent = thread({ id: "s", status: "idle", last_turn_attention: "silent" });
+  // A stale automatic mark (a replay after reconnect, a cached list) is not attention.
+  expect(attentionKind(silent, { now: FAILED_AT, unread: { s: true } })).toBeNull();
+  expect(threadAttention(silent, { now: FAILED_AT, unread: { s: true } }).unread).toBe(false);
+  expect(attentionItems([silent], { now: FAILED_AT, unread: { s: true } })).toEqual([]);
+  expect(markAllReadTargets([silent], { now: FAILED_AT, unread: { s: true } })).toEqual([]);
+  // The person marking it unread by hand is their own ask and wins.
+  const manual = { now: FAILED_AT, unread: { s: true }, manualUnread: { s: true } };
+  expect(attentionKind(silent, manual)).toBe("done");
+  expect(threadAttention(silent, manual).unread).toBe(true);
+  // A notify policy and no policy keep the ordinary unread rule.
+  const notify = thread({ id: "n", status: "idle", last_turn_attention: "notify" });
+  expect(attentionKind(notify, { now: FAILED_AT, unread: { n: true } })).toBe("done");
+  expect(attentionKind(notify, { now: FAILED_AT })).toBeNull();
+});
+
+test("a silent policy never hides a waiting or failed thread", () => {
+  const waiting = thread({ id: "w", status: "awaiting-approval", last_turn_attention: "silent" });
+  expect(attentionKind(waiting, { now: FAILED_AT })).toBe("blocked");
+  const failedSilent = thread({ id: "f", status: "failed", last_turn_attention: "silent" });
+  expect(attentionKind(failedSilent, { now: FAILED_AT })).toBe("failed");
+});
+
 test("a dismissal still wins over a fresh failure, and expiry needs no dismissal", () => {
   const t = failed("a");
   expect(attentionKind(t, { now: FAILED_AT, attentionDismissals: { a: 10 } })).toBeNull();

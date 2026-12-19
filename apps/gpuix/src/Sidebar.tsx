@@ -17,7 +17,7 @@ import { buildRows, type Row } from './sidebar/model.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
-import { attentionItems, belowFoldAttention, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { attentionItems, belowFoldAttention, isUnread, manualUnreadRecord, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
 import { dismissAllAttention } from './nav/manualUnread.ts'
 import { orderedMentionReminders } from '../../../packages/koko-client/src/mentionReminders.ts'
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
@@ -108,6 +108,8 @@ export function Sidebar() {
   const pending = useNav((s) => s.pending)
   const activity = useNav(s => s.sidebarView === 'activity' || s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
   const unread = useNav((s) => s.unread)
+  const manualUnread = useNav((s) => s.manualUnread)
+  const manualRecord = useMemo(() => manualUnreadRecord(manualUnread), [manualUnread])
   const dismissed = useNav((s) => s.dismissed)
   const filter = useNav((s) => s.filter)
   const attentionFilter = useNav((s) => s.attentionFilter)
@@ -297,7 +299,7 @@ export function Sidebar() {
       const isRisen = risen.has(key)
       const focused = cursorKey === key
       const rowSelected = row.kind === 'thread' || row.kind === 'child' ? effectiveSelectedId === row.thread.id : false
-      const rowUnread = row.kind === 'thread' ? !!unread[row.thread.id] : false
+      const rowUnread = row.kind === 'thread' ? isUnread(row.thread, { unread, manualUnread: manualRecord }) : false
       const rowDraft = row.kind === 'thread' ? !!composerDrafts[`thread:${row.thread.id}`] : row.kind === 'project' ? row.hasDraft : false
       const cached = entryCache.current.get(key)
       if (
@@ -362,7 +364,7 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
+  }, [rows, effectiveSelectedId, cursorKey, unread, manualRecord, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
   const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
@@ -384,9 +386,9 @@ export function Sidebar() {
         const row = rowByKey.get(entry.key)
         return { thread: row?.kind === 'thread' ? row.thread : null, visible: visible.has(entry.key) }
       }),
-      { unread, attentionDismissals, pending, now: attentionNow },
+      { unread, manualUnread: manualRecord, attentionDismissals, pending, now: attentionNow },
     )
-  }, [entries, rows, visibleKeys, unread, attentionDismissals, pending, attentionNow])
+  }, [entries, rows, visibleKeys, unread, manualRecord, attentionDismissals, pending, attentionNow])
 
   return (
     <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
@@ -639,6 +641,7 @@ function NotificationBell() {
   // The bell covers the active space; the rail's dots cover the others.
   const threads = useMemo(() => allThreads.filter((thread) => inSpace(thread.project_id, everyProject, spaceId)), [allThreads, everyProject, spaceId])
   const unread = useNav((s) => s.unread)
+  const manualUnread = useNav((s) => s.manualUnread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
   const pending = useNav((s) => s.pending)
   const attentionNow = useNav((s) => s.attentionNow)
@@ -646,7 +649,7 @@ function NotificationBell() {
   const mentionReminders = useNav((s) => s.mentionReminders)
   const mentions = useMemo(() => orderedMentionReminders(mentionReminders), [mentionReminders])
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
-  const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending, now: attentionNow }), [threads, unread, attentionDismissals, pending, attentionNow])
+  const items = useMemo(() => attentionItems(threads, { unread, manualUnread: manualUnreadRecord(manualUnread), attentionDismissals, pending, now: attentionNow }), [threads, unread, manualUnread, attentionDismissals, pending, attentionNow])
   const top = items[0]?.kind
   const toggle = () => setNav({ attentionFilter: !getNav().attentionFilter })
   const dismissAll = () => dismissAllAttention(items)
