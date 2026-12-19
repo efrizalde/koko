@@ -51,12 +51,12 @@ setChannelsState({
   supported: true,
   channels: [
     {
-      id: 'chan-telegram', pal_id: 'koko', provider: 'telegram', label: 'Koko on Telegram', enabled: true, status: 'connected', bot_name: '@koko_pal_bot',
+      id: 'chan-telegram', pal_id: 'riri', provider: 'telegram', label: 'Riri on Telegram', enabled: true, status: 'connected', bot_name: '@riri_pal_bot',
       owner_user_ids: ['100200300'], audience: 'listed', allowed_user_ids: ['400500600'], allowed_chat_ids: ['-1001234567'], group_replies: 'mentioned',
       guest_access: 'ask_owner', guest_memory: false, guest_reply_limit: 5, secrets: { bot_token: 'set' }, created_at: '2026-12-18T09:00:00Z', updated_at: '2026-12-18T09:00:00Z',
     },
     {
-      id: 'chan-discord', pal_id: 'koko', provider: 'discord', label: 'Koko on Discord', enabled: true, status: 'error',
+      id: 'chan-discord', pal_id: 'riri', provider: 'discord', label: 'Riri on Discord', enabled: true, status: 'error',
       status_reason: 'Discord needs the Message Content intent. Turn it on under Privileged Gateway Intents on the Bot page.',
       owner_user_ids: ['123456789012345678'], guest_reply_limit: 5, secrets: { bot_token: 'set' }, created_at: '2026-12-18T09:00:00Z', updated_at: '2026-12-18T09:00:00Z',
     },
