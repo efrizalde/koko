@@ -27,3 +27,6 @@ e686b7389d4be3daf892c5abdf631a404f5ed437:crates/koko-daemon/src/thread_export.rs
 cd289e9127c21cf700fe99db00394029662e044e:crates/koko-client/src/readiness.rs:generic-api-key:103
 # Synthetic credential in the unrecognized-event diagnostics redaction tests (assembled in source since the next commit); the history scan reads every branch, so it blocks unrelated PRs until recorded here.
 1633a33fb24291b916129a2c4ee114b0c89a6383:crates/koko-drivers/src/diagnostics.rs:generic-api-key:603
+# Synthetic keys in the Pal memory secret-refusal tests at their first commit (assembled in source since the next commit).
+1ee7a9c03754bdb41834b9a14479bbb42282b50b:crates/koko-daemon/src/pal_memory/secrets_tests.rs:aws-access-token:7
+1ee7a9c03754bdb41834b9a14479bbb42282b50b:crates/koko-daemon/src/pal_memory/tool_tests.rs:generic-api-key:149
