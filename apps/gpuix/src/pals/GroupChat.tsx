@@ -306,7 +306,7 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
         }}
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <IconButton icon={G.paperclip} size="sm" label="Attach files" disabled={uploading || busy} testId="group-composer-attach" onClick={() => void attach()} />
+        <IconButton icon={G.paperclip} size="sm" motion="attachFiles" label="Attach files" disabled={uploading || busy} testId="group-composer-attach" onClick={() => void attach()} />
         {error ? <Label color={t.red} size={12} truncate style={{ flexGrow: 1 }}>{error}</Label>
           : over ? <Label color={t.red} size={12} style={{ flexGrow: 1 }}>{charCounter(text, PAL_GROUP_MESSAGE_MAX_CHARS)}</Label>
           : tooMany ? <Label color={t.red} size={12} style={{ flexGrow: 1 }}>{tooMany}</Label>
