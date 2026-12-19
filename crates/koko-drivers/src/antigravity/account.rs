@@ -105,10 +105,11 @@ mod tests {
     #[test]
     fn a_named_account_runs_on_its_own_profile_and_the_machine_login_on_the_default_one() {
         let named = env(&[(HOME_ENV, "/data/accounts/antigravity/a"), ("HOME", "/home/me")]);
-        assert_eq!(agy_home(&named), Some(PathBuf::from("/data/accounts/antigravity/a")));
-        assert_eq!(acp_args(&named), [OsString::from("--gemini-dir"), PathBuf::from("/data/accounts/antigravity/a/.gemini").into()]);
+        let home = PathBuf::from("/data/accounts/antigravity/a");
+        assert_eq!(agy_home(&named), Some(home.clone()));
+        assert_eq!(acp_args(&named), [OsString::from("--gemini-dir"), home.join(".gemini").into_os_string()]);
 
-        let machine = env(&[("HOME", "/home/me")]);
+        let machine = env(&[("USERPROFILE", "/home/me"), ("HOME", "/home/me")]);
         assert_eq!(agy_home(&machine), Some(PathBuf::from("/home/me")));
         assert!(acp_args(&machine).is_empty());
         // An empty value is no account.

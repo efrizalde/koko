@@ -996,9 +996,21 @@ async fn nothing_waits_behind_a_prompt_rejected_for_compaction() {
 
     // Stop reaches Pi and ends the wait, without compaction ending.
     tokio::time::timeout(DEADLINE, handle.interrupt()).await.expect("stop hung").unwrap();
-    for expected in ["clear_queue", "abort_retry", "abort"] {
-        harness.wire(expected).await;
-    }
+    // An idle probe may already be in flight. Answer it while still enforcing the stop sequence.
+    tokio::time::timeout(DEADLINE, async {
+        for expected in ["clear_queue", "abort_retry", "abort"] {
+            loop {
+                let request = harness.session.child.lines.lock().await.recv().await.expect("RPC process closed");
+                if request["type"] != "get_state" {
+                    assert_eq!(request["type"], expected, "unexpected RPC request: {request}");
+                    break;
+                }
+                harness.reply(&request, json!({ "isStreaming": false, "isCompacting": true, "pendingMessageCount": 0 })).await;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for stop requests");
     tokio::time::timeout(DEADLINE, sending).await.expect("send stayed blocked").unwrap().unwrap();
     // Pi aborts the compaction too, once Stop reaches it; only then can the stopped turn settle.
     harness.session.handle_frame(json!({ "type": "compaction_end", "aborted": true })).await;
