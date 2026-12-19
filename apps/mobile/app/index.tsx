@@ -14,7 +14,7 @@ import { SpaceSwitcher } from "../src/features/Spaces";
 import { resetDraftChoices, setDraft, useDraft } from "../src/state/draft";
 import { plural } from "../src/state/format";
 import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/protocol";
-import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
+import { ensureThread, machineHub, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
@@ -281,9 +281,24 @@ function HomeScreen() {
     if (draft.quotedFrom) setDraft({ quotedFrom: null });
     if (target.show && target.chosen) recordMachineUse(target.key, target.chosen.machineId);
     if (chosenMachine && !target.reachable) {
-      // The machine is away: the thread is ours, shown at once, and its create waits in the outbox ("Waiting for satyamas").
+      // The machine is away: the thread is ours, and its create waits in the outbox ("Waiting for satyamas"). It is
+      // saved there before the chat opens (#534): a failed write throws here, so the composer keeps the draft and its
+      // attachments with the error, and no waiting chat is shown.
       const threadId = newThreadId();
       const messageId = newThreadId();
+      const holder = machineHub().memberClient();
+      let queued: Awaited<ReturnType<typeof queueNewChat>>;
+      try {
+        queued = await queueNewChat(chosenMachine.machineId, { ...params, message, thread_id: threadId, message_id: messageId });
+      } catch (e) {
+        // The quote belongs to the draft that stays (#290).
+        if (params.quoted_from) setDraft({ quotedFrom: params.quoted_from });
+        throw e;
+      }
+      // The phone moved to another computer during the write: the stored chat restores with that computer's outbox,
+      // and nothing opens here.
+      if (machineHub().memberClient() !== holder) return undefined;
+      let first = true;
       startNewChat(
         {
           threadId,
@@ -294,7 +309,14 @@ function HomeScreen() {
           machineName: chosenMachine.name,
           thread: optimisticThread({ id: threadId, projectId: project.id, provider, model: draft.model || null, effort: draft.effort || null, permissionMode: draft.permission, message, quotedFrom: draft.quotedFrom ?? undefined }),
         },
-        (first, id) => queueNewChat(chosenMachine.machineId, { ...params, message: first, thread_id: threadId, message_id: id }),
+        // The first create already ran above; a retry or an edited first message queues again.
+        (firstMessage, id) => {
+          if (first && id === messageId) {
+            first = false;
+            return Promise.resolve(queued);
+          }
+          return queueNewChat(chosenMachine.machineId, { ...params, message: firstMessage, thread_id: threadId, message_id: id });
+        },
       );
       // Sent: the next fresh draft takes the saved defaults whole again.
       resetDraftChoices();

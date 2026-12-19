@@ -8,9 +8,10 @@
 //!
 //! Subjects: a harness's short tool name (`claude`, `codex`, `cursor`, ...) for a signed-out, missing or
 //! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
-//! `request_too_large` for a request the provider refused for its size and `image_rejected` for a request
-//! refused because an image in it could not be read and `tool_call_rejected` for a request refused because
-//! one tool call in its history is malformed or unpaired.
+//! `request_too_large` for a request the provider refused for its size, `network_edge` for a temporary
+//! network-edge challenge that refused a healthy request, `image_rejected` for a request refused because
+//! an image in it could not be read, and `tool_call_rejected` for a request refused because one tool
+//! call in its history is malformed or unpaired.
 
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use koko_protocol::{DelegationTerminalReason, ProviderKind};
@@ -59,6 +60,11 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
         return Some(signal_problem(kind, signal, text));
     }
     let lower = text.to_ascii_lowercase();
+    // A temporary network-edge challenge (403 plus a challenge-page marker)
+    // is not a sign-in failure, whatever auth label the harness put on it.
+    if is_network_edge_block(text) {
+        return Some(network_edge_problem(kind, text));
+    }
     if signed_out(kind, text, &lower) {
         return Some(signed_out_problem(kind, text));
     }
@@ -158,6 +164,11 @@ fn codex_info_problem(info: &serde_json::Value, text: &str) -> Option<Option<Pro
 
 /// The problem a failed Codex turn is: its `codexErrorInfo` first, then its text.
 pub fn classify_codex(info: Option<&serde_json::Value>, text: &str) -> Option<Problem> {
+    // The edge shape in the text wins over an `unauthorized` info code: the
+    // login is fine and the block is temporary.
+    if is_network_edge_block(text) {
+        return Some(network_edge_problem(ProviderKind::Codex, text));
+    }
     match info.and_then(|info| codex_info_problem(info, text)) {
         Some(named) => named,
         None => classify(ProviderKind::Codex, text),
@@ -381,6 +392,79 @@ fn request_too_large_problem(detail: &str) -> Problem {
         "The request was too large",
         "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
     )
+}
+
+/// `Problem.subject` of a temporary network-edge block; clients word it with
+/// `describeTurnFailure` / `describeProblem`.
+pub const NETWORK_EDGE_SUBJECT: &str = "network_edge";
+
+/// Challenge-page markers a provider's network edge serves instead of the
+/// API answer. Kept to page titles and challenge machinery, never generic
+/// refusal words, so a genuine refusal is not retried as a challenge.
+const CHALLENGE_MARKERS: &[&str] = &[
+    "attention required",
+    "just a moment",
+    "checking your browser",
+    "verify you are human",
+    "are you a robot",
+    "cf-chl",
+    "cf_chl",
+    "challenge-platform",
+    "/cdn-cgi/challenge",
+];
+
+/// Words that name a real credential failure. Their presence keeps a text
+/// out of the edge shape even beside a 403 and a marker, so a refused key
+/// or a revoked token never takes the retry path.
+const CREDENTIAL_FAILURES: &[&str] = &[
+    "invalid api key",
+    "oauth token revoked",
+    "oauth token has expired",
+    "invalid bearer",
+    "please run /login",
+    "not logged in",
+    "not signed in",
+];
+
+fn has_status_403(lower: &str) -> bool {
+    // A standalone 403: not part of a longer number (4030, 1403) or word.
+    lower.match_indices("403").any(|(index, matched)| {
+        let before_ok = index == 0 || !lower.as_bytes()[index - 1].is_ascii_alphanumeric();
+        let after = index + matched.len();
+        let after_ok = after >= lower.len() || !lower.as_bytes()[after].is_ascii_alphanumeric();
+        before_ok && after_ok
+    })
+}
+
+/// Whether `text` is a temporary network-edge block: an HTTP 403 carrying a
+/// challenge-page marker, and no real credential failure. A bare 403, a
+/// marker without the status, and a refused credential are all excluded.
+pub fn is_network_edge_block(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    has_status_403(&lower)
+        && CHALLENGE_MARKERS.iter().any(|marker| lower.contains(marker))
+        && !CREDENTIAL_FAILURES.iter().any(|needle| lower.contains(needle))
+}
+
+/// Whether `text` is the Claude shape that retries in place: the edge block
+/// above, reported under an authentication-failed label. The label is
+/// required here (and only here), so an unlabelled 403 challenge is named
+/// a temporary block but does not hold a turn open retrying.
+pub fn is_network_edge_auth_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    (lower.contains("authentication_failed") || lower.contains("authentication failed")) && is_network_edge_block(text)
+}
+
+/// A temporary network-edge block: the login is fine, sending a message
+/// continues once the block clears. No sign-in action is offered.
+pub fn network_edge_problem(kind: ProviderKind, detail: &str) -> Problem {
+    Problem::new(ProblemKind::Offline, detail)
+        .with_subject(NETWORK_EDGE_SUBJECT)
+        .with_copy(
+            format!("{} was temporarily blocked by the network", label(kind)),
+            "This is a temporary network block, not a login problem: your login is fine. Send a message to continue.",
+        )
+        .with_action(ProblemAction::retry("Try again"))
 }
 
 fn signed_out(kind: ProviderKind, text: &str, lower: &str) -> bool {
@@ -684,6 +768,15 @@ pub fn stalled_start_problem(kind: ProviderKind, detail: &str) -> Problem {
         .with_action(ProblemAction::retry("Try again"))
 }
 
+/// Whether an exit is an external `SIGTERM` (#1083): the signal itself, as
+/// a driver's exit text names it, or exit code 143 (128 + 15) where the
+/// platform reports no signal. A stop Koko requested never reaches here as
+/// either: its driver reports no error and no code. `SIGKILL` and crash
+/// signals are not this; they keep their problem.
+pub fn is_external_sigterm_exit(kind: ProviderKind, code: Option<i32>, error: Option<&str>) -> bool {
+    code == Some(143) || error.is_some_and(|error| stopped_by_signal(kind, error) == Some("SIGTERM"))
+}
+
 /// The signal named by a driver's exit text ("Claude Code was stopped by SIGKILL", see `claude::exit_error`).
 fn stopped_by_signal(kind: ProviderKind, text: &str) -> Option<&str> {
     let rest = text.trim_start().strip_prefix(label(kind))?.strip_prefix(" was stopped by ")?;
@@ -733,6 +826,27 @@ mod tests {
         // Only the driver's own exit text, not a sentence that mentions a signal.
         assert_eq!(classify(ProviderKind::ClaudeCode, "the test was stopped by SIGKILL"), None);
         assert_eq!(classify(ProviderKind::Codex, "Claude Code was stopped by SIGKILL"), None);
+    }
+
+    /// An external SIGTERM, by signal or by its 143 exit code, is the one
+    /// signal exit that is not a failure (#1083); every other signal is.
+    #[test]
+    fn an_external_sigterm_exit_is_named_by_signal_or_code_143_only() {
+        let claude = ProviderKind::ClaudeCode;
+        assert!(is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGTERM")));
+        assert!(is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGTERM\nsuspending")));
+        assert!(is_external_sigterm_exit(claude, Some(143), Some("exit code 143")));
+        assert!(is_external_sigterm_exit(claude, Some(143), Some("some stderr tail")));
+        assert!(is_external_sigterm_exit(claude, Some(143), None));
+        // SIGKILL keeps its low-memory problem and crash signals theirs.
+        assert!(!is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGKILL")));
+        assert!(!is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGSEGV")));
+        assert!(!is_external_sigterm_exit(claude, Some(137), Some("exit code 137")));
+        assert!(!is_external_sigterm_exit(claude, Some(1), Some("exit code 1")));
+        // A stop Koko requested reports neither code nor error, and another
+        // harness's words do not name this one's exit.
+        assert!(!is_external_sigterm_exit(claude, None, None));
+        assert!(!is_external_sigterm_exit(ProviderKind::Codex, None, Some("Claude Code was stopped by SIGTERM")));
     }
 
     fn kind_of(provider: ProviderKind, text: &str) -> Option<(ProblemKind, Option<String>)> {
@@ -928,6 +1042,45 @@ mod tests {
         ] {
             assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_network_edge_challenge_is_a_temporary_block_not_a_sign_out() {
+        let edge = Some((ProblemKind::Offline, Some("network_edge".to_string())));
+        for text in [
+            "authentication_failed: API Error: 403 Attention Required! | Cloudflare",
+            "Failed to authenticate: 403 Just a moment...",
+            "API Error: 403 {\"error\":\"checking your browser before accessing\"}",
+            "unexpected status 403 Forbidden: verify you are human",
+        ] {
+            assert!(is_network_edge_block(text), "{text}");
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), edge, "{text}");
+            assert_eq!(kind_of(ProviderKind::Codex, text), edge, "{text}");
+        }
+        // Only the auth-labelled shape retries a Claude turn in place.
+        assert!(is_network_edge_auth_failure("authentication_failed: 403 Attention Required"));
+        assert!(is_network_edge_auth_failure("Authentication failed (403): Just a moment"));
+        assert!(!is_network_edge_auth_failure("API Error: 403 Attention Required"));
+        // A bare 403, a marker without the status, a longer number, and a
+        // real credential failure never take the edge path.
+        for text in [
+            "API Error: 403 Forbidden",
+            "authentication_failed: Attention Required",
+            "authentication_failed: 4030 Attention Required",
+            "authentication_failed: 1403 Just a moment",
+            "Invalid API key · Please run /login (403 Attention Required)",
+            "Failed to authenticate: OAuth token revoked (403 Just a moment)",
+            "OAuth token has expired. Please run /login",
+        ] {
+            assert!(!is_network_edge_block(text), "{text}");
+            assert!(!is_network_edge_auth_failure(text), "{text}");
+        }
+        assert_eq!(kind_of(ProviderKind::ClaudeCode, "Invalid API key · Please run /login (403 Attention Required)"), signed_out("claude"));
+        // Codex's info code does not turn the edge shape into a sign-out.
+        let problem = classify_codex(Some(&json!("unauthorized")), "403 Attention Required").unwrap();
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Offline, Some("network_edge")));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("login is fine")), "{problem:?}");
+        assert_eq!(problem.action.map(|action| action.id).as_deref(), Some("retry"), "no sign-in action");
     }
 
     #[test]

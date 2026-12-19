@@ -111,29 +111,22 @@ test('scroll-gated hover suppresses updates while scrolling and reveals one row 
   // so verify another scroll cancels it cleanly without activating hover.
   noteEditedFilesScroll(performance.now())
   await Bun.sleep(150)
+  resetEditedFilesHoverForTest()
+})
 
+test('EditedFileRow shows only Open and Menu without hover spacer', () => {
+  resetEditedFilesHoverForTest()
   const harness = createTreeHarness()
   const root = createRoot(harness.renderer)
   const file = { path: 'src/a.ts', status: 'modified' as const, additions: 3, deletions: 1, binary: false }
   try {
     flushSync(() => root.render(<EditedFileRow file={file} threadId={'t1' as ThreadId} turnId="turn1" first border="#333" />))
-    const labelsBefore = [...harness.nodes.values()].map((n) => n.customProps['aria-label']).filter(Boolean)
-    expect(labelsBefore).not.toContain('Open')
-    expect(labelsBefore).not.toContain('Show in Explorer')
-    expect(labelsBefore).not.toContain('Reveal in Finder')
-
-    enterEditedFileRow('turn1:src/a.ts', performance.now())
-    await Bun.sleep(150)
-    flushSync(() => {})
-    const labelsHovered = [...harness.nodes.values()].map((n) => n.customProps['aria-label']).filter(Boolean)
-    expect(labelsHovered).toContain('Open')
-
-    noteEditedFilesScroll(performance.now())
-    flushSync(() => {})
-    const labelsAfterScroll = [...harness.nodes.values()].map((n) => n.customProps['aria-label']).filter(Boolean)
-    expect(labelsAfterScroll).not.toContain('Open')
-
-    leaveEditedFileRow('turn1:src/a.ts')
+    const labels = [...harness.nodes.values()].map((n) => n.customProps['aria-label']).filter(Boolean)
+    expect(labels).toContain('Open')
+    expect(labels).toContain('File actions')
+    expect(labels).not.toContain('Show in Explorer')
+    expect(labels).not.toContain('Reveal in Finder')
+    expect(labels).not.toContain('Open the changes in src/a.ts in a tab')
   } finally {
     root.unmount()
     resetEditedFilesHoverForTest()
@@ -151,11 +144,10 @@ test('EditedFileRow defers Menu and inline diff nodes at rest while preserving t
     const testIds = [...harness.nodes.values()].map((n) => n.customProps.testId).filter(Boolean)
     expect(testIds).toContain('edited-file-src/index.ts')
     expect(testIds).toContain('edited-actions-src/index.ts')
-    expect(testIds).toContain('edited-review-src/index.ts')
-    // No popup menu panel or diff host is mounted at rest.
+    // Review / reveal / explorer live inside the deferred menu, not mounted at rest.
+    expect(testIds).not.toContain('edited-review-src/index.ts')
     expect(testIds).not.toContain('edited-actions-src/index.ts-menu')
     expect([...harness.nodes.values()].some((n) => n.type === 'diff')).toBe(false)
-    // Slim row mounts 18 host nodes at rest (including spacer, DiffStat text nodes, and icon slots) vs ~25 before.
     expect(harness.nodes.size).toBeLessThanOrEqual(18)
   } finally {
     root.unmount()

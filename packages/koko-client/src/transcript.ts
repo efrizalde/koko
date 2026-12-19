@@ -22,6 +22,7 @@ import type {
   HistoryItem,
   JsonValue,
   NoticeLevel,
+  OutsideEdits,
   OutsideRepoChange,
   PermissionMode,
   ProviderKind,
@@ -167,6 +168,8 @@ export type Block =
   | { kind: "agent_updated"; id: string; turnId: TurnId; at: string; seq: number; provider: ProviderKind }
   /** Deselected repositories of a group worktree thread changed outside its worktree during this turn. */
   | { kind: "outside_repo_changed"; id: string; turnId: TurnId; at: string; seq: number; repos: OutsideRepoChange[] }
+  /** This turn's tool records show edits outside the thread's folder, which its diff cannot show. */
+  | { kind: "outside_edits_detected"; id: string; turnId: TurnId; at: string; seq: number; edits: OutsideEdits }
   /** A pull request this turn created or pushed to: clients draw a live card under the turn. */
   | { kind: "pull_request"; id: string; turnId: TurnId; at: string; seq: number; link: PullRequestLink }
   | IdleCompactionBlock
@@ -371,6 +374,8 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       }
     case "outside_repo_changed":
       return { kind: "outside_repo_changed", id: `outside:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, repos: e.repos }
+    case "outside_edits_detected":
+      return { kind: "outside_edits_detected", id: `outside-edits:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, edits: e.edits }
     case "pull_request_linked":
       return { kind: "pull_request", id: pullRequestBlockId(e.turn_id, e.link), turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, link: e.link }
     case "session_cleared":
@@ -824,6 +829,13 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       if (owner) blocks = [...blocks, { kind: "outside_repo_changed", id: `outside:${ev.seq}`, turnId: owner, at, seq: ev.seq, repos: ev.repos }]
       break
     }
+    case "outside_edits_detected": {
+      // Recorded after the turn ends; it belongs to that turn.
+      const owner = turnId || latestTurnId(blocks)
+      if (owner && !blocks.some((block) => block.id === `outside-edits:${ev.seq}`))
+        blocks = [...blocks, { kind: "outside_edits_detected", id: `outside-edits:${ev.seq}`, turnId: owner, at, seq: ev.seq, edits: ev.edits }]
+      break
+    }
     case "pull_request_linked": {
       // Recorded after the turn ends; the card belongs to that turn. One card per pull request per turn.
       const owner = turnId || latestTurnId(blocks)
@@ -1232,6 +1244,7 @@ export function isHiddenBetweenText(
     case "visual":
     case "browser_open":
     case "outside_repo_changed":
+    case "outside_edits_detected":
     case "pull_request":
       return true
     default:
@@ -1514,6 +1527,8 @@ export interface TurnGroup {
   rewound: boolean
   /** Group worktree threads: repositories that changed outside the worktree during this turn. */
   outside?: Extract<Block, { kind: "outside_repo_changed" }>[]
+  /** Edits this turn's tool records show outside the thread's folder, in the order they were recorded. */
+  outsideEdits?: Extract<Block, { kind: "outside_edits_detected" }>[]
   /** Pull requests this turn created or pushed to, in the order they were linked. */
   pulls?: Extract<Block, { kind: "pull_request" }>[]
   /** Lines after this turn: "New session" (`/clear`) and model/effort changes, in order. */
@@ -2049,6 +2064,9 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
         break
       case "outside_repo_changed":
         (g.outside ??= []).push(b)
+        break
+      case "outside_edits_detected":
+        (g.outsideEdits ??= []).push(b)
         break
       case "pull_request":
         (g.pulls ??= []).push(b)

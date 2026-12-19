@@ -48,7 +48,7 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle() }}
             style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: pending ? 'default' : 'pointer', ...(pending ? {} : { hover: { backgroundColor: t.hover } }) }}
           >
-            <SwapOnChange kind="state" active={pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start' }} innerStyle={{ minWidth: 0 }}>
+            <SwapOnChange kind="state" active={pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
               {pending
                 ? <Shimmer text={label} color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} />
                 : <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}

@@ -1915,7 +1915,7 @@ impl OpencodeSession {
                     st.parts.get(part_id).filter(|i| !i.started).map(|i| (i.kind.clone(), i.message_id.clone()))
                 };
                 match info.as_ref().map(|(k, m)| (k.as_str(), m.clone())) {
-                    Some(("text", message_id)) => {
+                    Some(("text" | "refusal", message_id)) => {
                         self.emit(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta: delta.to_string() }).await
                     }
                     Some(("reasoning", message_id)) => {
@@ -2073,7 +2073,7 @@ impl OpencodeSession {
                         .map(|part| (part.kind.clone(), part.message_id.clone()))
                 };
                 let event = match part.as_ref().map(|(kind, message_id)| (kind.as_str(), message_id.clone())) {
-                    Some(("text", message_id)) => {
+                    Some(("text" | "refusal", message_id)) => {
                         DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta: delta.to_string() }
                     }
                     Some(("reasoning", message_id)) => {
@@ -2140,7 +2140,7 @@ impl OpencodeSession {
         let message_id = part.get("messageID").and_then(Value::as_str).unwrap_or("").to_string();
         let id = part.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let kind = part.get("type").and_then(Value::as_str).unwrap_or("").to_string();
-        if id.is_empty() || !matches!(kind.as_str(), "text" | "reasoning" | "tool") {
+        if id.is_empty() || !matches!(kind.as_str(), "text" | "refusal" | "reasoning" | "tool") {
             return;
         }
         {
@@ -2164,8 +2164,8 @@ impl OpencodeSession {
         }
         let finished_at = |part: &Value| part.pointer("/time/end").is_some_and(|end| !end.is_null());
         match kind.as_str() {
-            "text" => {
-                let text = part.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            "text" | "refusal" => {
+                let text = crate::assistant_block_text(part).unwrap_or("").to_string();
                 let synthetic = part.get("synthetic").and_then(Value::as_bool).unwrap_or(false);
                 if finished_at(part) && !synthetic && !text.is_empty() && self.set_child_part_flag(session_id, &id, false).await {
                     self.emit_child(task_id, DriverEvent::MessageCompleted { message_id, origin: EventOrigin::Root, text, thinking: None })
@@ -2288,8 +2288,8 @@ impl OpencodeSession {
                     self.emit(DriverEvent::ImageReceived { id, origin: EventOrigin::Root, source: source.to_owned() }).await;
                 }
             }
-            "text" => {
-                let text = part.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            "text" | "refusal" => {
+                let text = crate::assistant_block_text(part).unwrap_or("").to_string();
                 let finished = part.pointer("/time/end").is_some_and(|e| !e.is_null());
                 let synthetic = part.get("synthetic").and_then(|b| b.as_bool()).unwrap_or(false);
                 // `started` marks the text as reported: a reply read back after a

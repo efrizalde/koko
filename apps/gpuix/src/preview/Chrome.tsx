@@ -35,7 +35,9 @@ import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '
 import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
 import { previewCommand, previewDocumentId } from './Surface.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { bookmarkForAddress, newBookmarkId, removeBookmark, saveBookmark, useBookmarks } from './bookmarks.ts'
 const deviceIcon = glyph('smart-phone-01'), floatIcon = glyph('picture-in-picture'), externalIcon = glyph('link-square-02'), warningIcon = glyph('alert-02'), fastIcon = glyph('flash'), pickIcon = glyph('cursor-01')
+const starIcon = glyph('star'), starFilledIcon = glyph('star-filled')
 const reloadIcon = glyph('reload'), stopIcon = glyph('stop'), zoomInIcon = glyph('zoom-in'), zoomOutIcon = glyph('zoom-out'), zoomResetIcon = glyph('zoom-circle')
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
@@ -84,6 +86,8 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
   const embedded = webHost.available
   const pageControls = embedded && !!entry && entry.kind !== 'external'
   const zoom = s.zoom ?? DEFAULT_ZOOM
+  const bookmarks = useBookmarks(), bookmark = entry && address ? bookmarkForAddress(bookmarks, address.full) : undefined
+  const toggleBookmark = () => { if (!entry || !address) return; if (bookmark) removeBookmark(bookmark.id); else saveBookmark({ id: newBookmarkId(), title: entry.title || address.full, address: address.full }) }
   const clearData = (kind: 'cookies' | 'cache') => {
     webHost.clearData(previewDocumentId(threadId), kind)
     // Reload so the signed-out / fresh-assets state is what the preview shows, not the page it replaced.
@@ -112,6 +116,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {entry && !editing && <div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><div style={{ opacity: fileRemote ? 0.4 : 1 }}><IconButton testId="preview-browser" icon={externalIcon} motion="previewBrowser" size="sm" glyph={13} label={fileRemote ? `This file is on ${environment.name}` : 'Open in browser'} onClick={() => !fileRemote && void launchPreview(threadId)} /></div></div>}
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      {entry && address && <IconButton testId="preview-bookmark" icon={bookmark ? starFilledIcon : starIcon} motion="bookmarkPage" size="md" label={bookmark ? 'Remove bookmark' : 'Bookmark this page'} active={!!bookmark} onClick={toggleBookmark} />}
       {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} motion="pickElement" size="md" label={picking ? 'Stop picking' : 'Pick an element for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
       {entry && embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
       {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={A.devicePreview} motion="devicePreview" size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} motion="floatPreview" size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}

@@ -121,6 +121,7 @@ describe('review provider guidance', () => {
     expect(partialCopy(['docs'], true, advice).body).toContain('Bitbucket token')
     expect(reviewGuidance('Bitbucket API tokens require BITBUCKET_EMAIL.')).toContain('BITBUCKET_EMAIL')
     expect(reviewGuidance('Bitbucket rate limit reached. Try again later.')).toContain('Wait')
+    expect(reviewGuidance('Bitbucket pipelines need credentials on the daemon.')).toContain('BITBUCKET_ACCESS_TOKEN')
   })
 
   test('network and offline failures direct users to the project machine', () => {

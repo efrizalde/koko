@@ -23,7 +23,7 @@ export async function sendFailure(target: ActionsRepo, run: WorkflowRun, job: Wo
   if (!client) throw new Error("This project's machine is offline. Try again when it's back.")
   if (!settings) throw new Error('Settings are still loading. Try again in a moment.')
   if (target.repo) throw new Error("A group project's repository can't get its own conversation yet. Open that repository as its own project, then try again.")
-  const excerpt = await prCall(target.projectId, 'github.actions.log', { project_id: target.projectId, job_id: job.id, excerpt: true }).catch(() => null)
+  const excerpt = await prCall(target.projectId, 'github.actions.log', { project_id: target.projectId, job_id: job.id, run_id: run.id, excerpt: true }).catch(() => null)
   const text = fixPrompt(run, job, excerpt?.lines ?? [])
   let thread = threadId
   if (!thread) {

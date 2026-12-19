@@ -857,6 +857,16 @@ fn login_refresh_due() -> UsageUnread {
 }
 
 fn native_usage_unread(text: Option<&str>) -> UsageUnread {
+    // A temporary network-edge block is transient: keep the last values,
+    // refresh or re-authenticate nothing, and retry after a cooldown.
+    if text.is_some_and(crate::failure::is_network_edge_block) {
+        return UsageUnread {
+            reason: koko_protocol::methods::LimitsStale::NetworkEdge,
+            retry_at: Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+            detail: "Claude Code's native /usage was temporarily blocked by the network; the login is fine and the last limits stand"
+                .into(),
+        };
+    }
     let lower = text.unwrap_or_default().to_ascii_lowercase();
     if ["expired", "refresh token", "oauth token"].iter().any(|marker| lower.contains(marker)) {
         return UsageUnread {
@@ -1165,6 +1175,10 @@ struct TurnState {
     /// re-announcing it must not rebind the thread's selection to it, or a
     /// later resume would start on the fallback.
     rerouted_fallback: Option<String>,
+    /// The root assistant frame's API error label (`authentication_failed`)
+    /// for the result that follows it, so a failure whose text carries a
+    /// 403 challenge keeps the label it was reported under.
+    last_api_error: Option<String>,
 }
 
 /// How long Claude Code may go without answering `initialize` and without writing a line before its turn
@@ -2488,8 +2502,12 @@ impl ClaudeSession {
                     None => return,
                 };
                 match delta.get("type").and_then(|t| t.as_str()) {
-                    Some("text_delta") => {
-                        if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
+                    // A refusal streams like text: its explanation is the
+                    // prose the person acts on, shown as it arrives.
+                    Some("text_delta") | Some("refusal_delta") => {
+                        if let Some(text) =
+                            delta.get("text").and_then(|t| t.as_str()).or_else(|| delta.get("refusal").and_then(|t| t.as_str()))
+                        {
                             self.emit(DriverEvent::TextDelta { message_id, origin, delta: text.to_string() }).await;
                         }
                     }
@@ -2531,12 +2549,15 @@ impl ClaudeSession {
         // An API error Koko can name (signed out, rate limited, offline) ends the turn as a failure with a
         // problem; the synthetic reply that quotes it ("Invalid API key · Please run /login") and its notice
         // would only repeat the failure in the harness's words.
+        if parent.is_none() {
+            self.state.lock().await.last_api_error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+        }
         let named_error = v.get("error").and_then(|e| e.as_str()).is_some_and(|err| {
             crate::failure::classify(ProviderKind::ClaudeCode, err).is_some()
                 || msg.get("content").and_then(|c| c.as_array()).is_some_and(|blocks| {
                     blocks
                         .iter()
-                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                        .filter_map(crate::assistant_block_text)
                         .any(|t| crate::failure::classify(ProviderKind::ClaudeCode, t).is_some())
                 })
         });
@@ -2553,8 +2574,12 @@ impl ClaudeSession {
         };
         for block in blocks {
             match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                "text" => {
-                    let text = block.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                // A refusal block completes like a text block, in place:
+                // the accumulated message keeps source order around tool
+                // calls, and the projection fills in only the suffix the
+                // streamed fragments had not already shown.
+                "text" | "refusal" => {
+                    let text = crate::assistant_block_text(block).unwrap_or("");
                     if named_error {
                         continue;
                     }
@@ -2743,10 +2768,24 @@ impl ClaudeSession {
             && v.get("result")
                 .and_then(Value::as_str)
                 .is_some_and(|text| crate::failure::classify(ProviderKind::ClaudeCode, text).is_some());
+        // The result text alone may carry only the 403 challenge; the
+        // authentication-failed label it was reported under rides along so
+        // the daemon can tell the retryable shape from an unlabelled block.
+        let api_error_label = self.state.lock().await.last_api_error.take();
+        let failure_text = |text: &str| match &api_error_label {
+            Some(label)
+                if crate::failure::is_network_edge_block(text)
+                    && !crate::failure::is_network_edge_auth_failure(text)
+                    && (label == "authentication_failed" || label == "authentication failed") =>
+            {
+                format!("{label}: {text}")
+            }
+            _ => text.to_string(),
+        };
         let ev = match subtype {
             _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
-                v.get("result").and_then(Value::as_str).unwrap_or_default(),
+                failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
                 crate::TurnAccounting { usage, cost_usd, duration_ms },
             ),
             "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },
@@ -3486,6 +3525,60 @@ mod tests {
         assert_eq!(problem.action.unwrap().id, "sign_in");
         // The synthetic reply and its notice would only repeat the failure in Claude's words.
         assert!(rx.try_recv().is_err(), "no notice or message besides the failure");
+    }
+
+    /// A network-edge challenge reported as `authentication_failed`: the
+    /// failure keeps its label beside the 403 challenge text (so the daemon
+    /// can retry it in place) and its problem is a temporary block with no
+    /// sign-in action, never signed out.
+    #[tokio::test]
+    async fn an_edge_challenge_keeps_its_auth_label_and_is_not_signed_out() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("m1", &UserMessage::text("hello")).await.unwrap();
+        let text = "API Error: 403 Attention Required! Please complete the security check";
+        session
+            .handle_frame(json!({"type":"assistant", "error":"authentication_failed", "message":{"id":"msg","model":"<synthetic>",
+            "content":[{"type":"text","text":text}]}}))
+            .await;
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "is_error":true, "result":text,
+            "total_cost_usd":0, "duration_ms":1, "usage":{}}))
+            .await;
+        let Some(DriverEvent::TurnFailed { error, problem, .. }) = rx.recv().await else { panic!("the turn must fail") };
+        assert!(crate::failure::is_network_edge_auth_failure(&error), "{error}");
+        let problem = problem.expect("a temporary-block problem");
+        assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::Offline, Some("network_edge")));
+        assert_eq!(problem.action.map(|action| action.id).as_deref(), Some("retry"), "no sign-in action");
+    }
+
+    #[test]
+    fn native_usage_edge_block_is_transient_with_a_cooldown() {
+        use koko_protocol::methods::LimitsStale;
+        let unread = super::native_usage_unread(Some("authentication failed: 403 Just a moment..."));
+        assert_eq!(unread.reason, LimitsStale::NetworkEdge);
+        assert!(unread.retry_at.is_some_and(|at| at > chrono::Utc::now()), "retry waits out a cooldown");
+        assert!(unread.detail.contains("login is fine"), "{}", unread.detail);
+        // A bare 403 and a real sign-out keep their current readings.
+        assert_eq!(super::native_usage_unread(Some("403 Forbidden")).reason, LimitsStale::Unavailable);
+        assert_eq!(super::native_usage_unread(Some("Please sign in")).reason, LimitsStale::SignedOut);
     }
 
     #[tokio::test]
@@ -4734,6 +4827,47 @@ mod compaction_tests {
         (session, child, rx)
     }
 
+    #[tokio::test]
+    async fn a_refusal_streams_and_completes_as_text_in_source_order() {
+        let (claude, child, mut rx) = session(false);
+        claude.handle_frame(json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})).await;
+        for delta in ["I can't help with that. ", "Try rephrasing."] {
+            claude
+                .handle_frame(json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,
+                    "delta":{"type":"refusal_delta","refusal":delta}}}))
+                .await;
+        }
+        // The complete reply repeats the explanation after ordinary text and
+        // a tool call; it completes once, in order, with the full text.
+        claude
+            .handle_frame(json!({"type":"assistant","message":{"id":"m1","content":[
+                {"type":"text","text":"Let me check. "},
+                {"type":"tool_use","id":"t1","name":"Read","input":{}},
+                {"type":"refusal","refusal":"I can't help with that. Try rephrasing."}
+            ]}}))
+            .await;
+        let mut shape = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+                DriverEvent::ToolStarted(call) => shape.push(format!("tool:{}", call.name)),
+                DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            shape,
+            [
+                "delta:I can't help with that. ",
+                "delta:Try rephrasing.",
+                "done:Let me check. ",
+                "tool:Read",
+                "done:Let me check. I can't help with that. Try rephrasing."
+            ]
+        );
+        child.close().await;
+    }
+
     fn usage(one_hour: u64, five_minutes: u64) -> Value {
         json!({ "input_tokens": 3, "cache_read_input_tokens": 90_000, "cache_creation_input_tokens": one_hour + five_minutes,
             "cache_creation": { "ephemeral_1h_input_tokens": one_hour, "ephemeral_5m_input_tokens": five_minutes } })
@@ -5013,7 +5147,14 @@ pub(crate) mod harness_gap_tests {
             exit_error(ProcessEnd::Signal { signal: 11, requested: false }, "").as_deref(),
             Some("Claude Code was stopped by SIGSEGV")
         );
+        // An external SIGTERM names itself, so the daemon can end the turn
+        // interrupted instead of failed (#1083); Koko's own stays silent.
+        assert_eq!(
+            exit_error(ProcessEnd::Signal { signal: 15, requested: false }, "").as_deref(),
+            Some("Claude Code was stopped by SIGTERM")
+        );
         assert_eq!(exit_error(ProcessEnd::Signal { signal: 15, requested: true }, "bye"), None, "Koko stopped it");
+        assert_eq!(exit_error(ProcessEnd::Code(143), "").as_deref(), Some("exit code 143"));
         assert_eq!(exit_error(ProcessEnd::Code(1), "").as_deref(), Some("exit code 1"));
         assert_eq!(exit_error(ProcessEnd::Code(1), "No conversation found").as_deref(), Some("No conversation found"));
         assert_eq!(exit_error(ProcessEnd::Code(0), "noise"), None);

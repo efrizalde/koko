@@ -325,4 +325,46 @@ mod summary_tests {
         assert_eq!(codex_detail.iter().map(|r| r.usage.input_tokens).sum::<u64>(), 300_000);
         assert!(codex_detail.iter().all(|r| !r.has_reported_cost));
     }
+
+    #[test]
+    fn stored_negative_costs_read_as_unreported_without_a_migration() {
+        let store = Store::open_in_memory().unwrap();
+        let million = Usage { input_tokens: 1_000_000, ..Usage::default() };
+        // Rows as stored before the insert guard: written positive, then
+        // rewritten negative directly, bypassing `usage_insert`.
+        turn(&store, ProviderKind::Codex, "gpt-6.2-sol", million.clone(), Some(9.0));
+        turn(&store, ProviderKind::Codex, "gpt-9-unknown", million.clone(), Some(8.0));
+        turn(&store, ProviderKind::Codex, "gpt-9-unknown", Usage::default(), Some(7.0));
+        store
+            .with(|c| {
+                c.execute("UPDATE turn_usage SET cost_usd = -cost_usd WHERE cost_usd IN (9.0, 8.0, 7.0)", [])?;
+                Ok(())
+            })
+            .unwrap();
+        // A real charge and a measured zero on the known model stand as reported.
+        turn(&store, ProviderKind::Codex, "gpt-6.2-sol", Usage { input_tokens: 10, ..Usage::default() }, Some(1.5));
+        turn(&store, ProviderKind::Codex, "gpt-6.2-sol", Usage { input_tokens: 20, ..Usage::default() }, Some(0.0));
+        // New negative reports are recorded as unreported at insert.
+        turn(&store, ProviderKind::Omp, "ingest-model", Usage { input_tokens: 5, ..Usage::default() }, Some(-1.0));
+
+        let detail = store.usage_detail(None).unwrap();
+        let negative: Vec<_> = detail.iter().filter(|r| r.usage.input_tokens == 1_000_000).collect();
+        assert_eq!(negative.len(), 2);
+        assert!(negative.iter().all(|r| !r.has_reported_cost && r.reported_cost_usd == 0.0), "stored negatives report no cost");
+        let zero = detail.iter().find(|r| r.usage.input_tokens == 20).unwrap();
+        assert!(zero.has_reported_cost && zero.reported_cost_usd == 0.0, "reported zero stays a measurement");
+        let ingested = detail.iter().find(|r| r.model.as_deref() == Some("ingest-model")).unwrap();
+        assert!(!ingested.has_reported_cost, "a new negative report is stored as unreported");
+
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let sol = rows.iter().find(|r| r.key == "gpt-6.2-sol").unwrap();
+        // $1.50 reported + the negative turn's 1M input at the $2 list rate;
+        // the zero turn is not repriced and nothing subtracts.
+        assert_eq!(sol.cost_usd, 3.5);
+        assert!(sol.cost_estimated && !sol.unpriced);
+        let unknown = rows.iter().find(|r| r.key == "gpt-9-unknown").unwrap();
+        assert_eq!(unknown.cost_usd, 0.0, "no rate and no valid report: unpriced, never negative");
+        assert!(unknown.unpriced && !unknown.cost_estimated);
+        assert_eq!(unknown.unmeasured_turns, 1, "no tokens and no valid cost is unmeasured");
+    }
 }

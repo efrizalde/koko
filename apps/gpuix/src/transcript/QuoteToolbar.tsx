@@ -101,7 +101,7 @@ export function MessageMenu({ paneId, threadId }: { paneId: string; threadId: Th
   if (!menu) return null
   const selection = menuSelection(menu)
   const copy = () => {
-    void writeClipboardText(menu.selection ?? menu.sourceText)
+    void writeClipboardText(menu.selectionCopy ?? menu.selection ?? menu.sourceText)
     closeMessageMenu()
     // Copying collapses the floating bar and the selection, so the next drag
     // selects adjacent text instead of hitting the bar.

@@ -13,6 +13,7 @@ import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStat
 import { useMenuSurface, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { openAgents } from "./AgentsSheet";
+import { openPullPage } from "./openPull";
 import { Alert, confirm } from "../ui/Alert";
 import { showToast } from "../ui/Toast";
 import { IconButton } from "../ui/primitives";
@@ -223,7 +224,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
                 icon: "arrow.triangle.pull",
                 onPress: () =>
                   thread?.project_id
-                    ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(git.pull_request!.number), threadId: thread.id } })
+                    ? openPullPage({ projectId: thread.project_id, number: git.pull_request!.number, threadId: thread.id })
                     : void Linking.openURL(git.pull_request!.url),
               }
             : { title: "Create pull request…", icon: "arrow.up.doc", disabled: !remote, onPress: createPr },

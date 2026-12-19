@@ -283,6 +283,11 @@ impl Connection {
         result
     }
 
+    /// Whether this is a local process (stdio) rather than a remote endpoint.
+    pub(crate) fn is_stdio(&self) -> bool {
+        matches!(self.transport, Transport::Stdio(_))
+    }
+
     /// Whether the connection can still carry requests.
     pub(crate) fn alive(&self) -> bool {
         match &self.transport {

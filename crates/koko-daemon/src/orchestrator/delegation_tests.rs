@@ -1407,6 +1407,170 @@ async fn an_outcome_that_never_reached_the_parent_is_resent_after_a_restart() {
 }
 
 #[test]
+fn delivery_retry_backoff_doubles_and_caps() {
+    use super::delegation::delivery_retry_delay;
+    let base = Duration::from_secs(1);
+    assert_eq!(delivery_retry_delay(base, 1), Duration::from_secs(1));
+    assert_eq!(delivery_retry_delay(base, 2), Duration::from_secs(2));
+    assert_eq!(delivery_retry_delay(base, 3), Duration::from_secs(4));
+    assert_eq!(delivery_retry_delay(base, 7), Duration::from_secs(60), "capped at sixty times the base");
+    assert_eq!(delivery_retry_delay(base, 100), Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn a_failed_delivery_is_retried_and_lands_exactly_once_without_a_restart() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(30));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(2);
+    let result = t.delegate(json!({"task": "flaky delivery"})).await;
+    t.end_parent_turn().await;
+    t.agent("flaky delivery").await.finish("the findings").await;
+
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items.len(), items[0].result.as_deref()), (1, Some("the findings")));
+    eventually(|| async { t.delegation(&result["task_id"]).delegation.unwrap().parent_notified.then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.queued_results().len(), 1, "the retry landed once, not once per attempt");
+    let events = t.fixture.store.events_for_thread(t.parent.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(&event.payload, EventPayload::MessageQueued { message }
+                if matches!(message.message.parts.as_slice(), [ContentPart::AgentResults { .. }])))
+            .count(),
+        1
+    );
+    assert!(
+        !events.iter().any(|event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("could not deliver"))),
+        "a delivery that eventually lands needs no failure notice"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_result_merges_into_a_retrying_batch() {
+    let t = Delegating::new().await;
+    // A backoff far longer than the test: only merging with the newer
+    // result can deliver the first one promptly.
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_secs(30));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    t.delegate(json!({"task": "first job"})).await;
+    t.delegate(json!({"task": "second job"})).await;
+    t.end_parent_turn().await;
+
+    t.agent("first job").await.finish("first done").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+    assert!(t.queued_results().is_empty(), "the first delivery failed and is waiting to retry");
+
+    t.agent("second job").await.finish("second done").await;
+    let merged = eventually(|| async { t.queued_results().first().filter(|items| items.len() == 2).cloned() }).await;
+    assert_eq!(merged.iter().map(|item| item.result.clone().unwrap()).collect::<Vec<_>>(), vec!["first done", "second done"]);
+    let events = t.fixture.store.events_for_thread(t.parent.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(&event.payload, EventPayload::MessageQueued { message }
+                if matches!(message.message.parts.as_slice(), [ContentPart::AgentResults { .. }])))
+            .count(),
+        1,
+        "one merged message, not the second result alone and then a merged replacement"
+    );
+}
+
+#[tokio::test]
+async fn a_wait_during_the_retry_window_still_suppresses_the_batch() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(400));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    let result = t.delegate(json!({"task": "waited on"})).await;
+    t.agent("waited on").await.finish("the answer").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+
+    // The parent is still in its turn and takes the result inline while the
+    // failed batch is waiting to retry.
+    let wait = t.tool("koko_agent_wait", json!({"task_ids": [result["task_id"]]})).await.unwrap();
+    assert_eq!(wait["agents"][0]["result"].as_str(), Some("the answer"));
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !t.parent_messages.lock().await.iter().any(|message| matches!(message.parts.as_slice(), [ContentPart::AgentResults { .. }])),
+        "the inline result is not repeated by the retry"
+    );
+    assert!(t.queued_results().is_empty());
+    assert!(t.delegation(&result["task_id"]).delegation.unwrap().parent_notified);
+}
+
+#[tokio::test]
+async fn archiving_the_parent_during_the_retry_window_ends_delivery_quietly() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(400));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    let result = t.delegate(json!({"task": "orphaned result"})).await;
+    t.end_parent_turn().await;
+    t.agent("orphaned result").await.finish("nobody is listening").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+
+    t.fixture.orchestrator.archive_thread(t.parent.id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(t.queued_results().is_empty(), "nothing is queued for an archived parent");
+    let events = t.fixture.store.events_for_thread(t.parent.id).unwrap();
+    assert!(
+        !events.iter().any(|event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("could not deliver"))),
+        "an archived parent ends the retry quietly, with no failure notice"
+    );
+    assert!(t.delegation(&result["task_id"]).delegation.unwrap().parent_notified, "the retry stopped instead of spinning");
+}
+
+#[tokio::test]
+async fn exhausted_delivery_retries_are_visible_on_the_parent_and_a_restart_still_recovers() {
+    use super::delegation::DELIVERY_MAX_ATTEMPTS;
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(20));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(u64::from(DELIVERY_MAX_ATTEMPTS));
+    let result = t.delegate(json!({"task": "undeliverable"})).await;
+    t.end_parent_turn().await;
+    t.agent("undeliverable").await.finish("the findings").await;
+
+    let notice = eventually(|| async {
+        t.fixture.store.events_for_thread(t.parent.id).unwrap().into_iter().find_map(|event| match event.payload {
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.contains("could not deliver") => Some(text),
+            _ => None,
+        })
+    })
+    .await;
+    assert!(notice.contains("could not deliver delegated agent results"), "{notice}");
+    assert!(t.queued_results().is_empty());
+    assert!(
+        !t.delegation(&result["task_id"]).delegation.unwrap().parent_notified,
+        "giving up for this run leaves the outcome recoverable"
+    );
+
+    // Restart recovery is still the cure of last resort.
+    t.fixture.orchestrator.recover_after_restart().await.unwrap();
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items[0].result.as_deref(), Some("the findings"));
+    eventually(|| async { t.delegation(&result["task_id"]).delegation.unwrap().parent_notified.then_some(()) }).await;
+}
+
+#[tokio::test]
+async fn restart_recovery_during_the_retry_window_merges_instead_of_double_delivering() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_secs(30));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    let result = t.delegate(json!({"task": "recover me once"})).await;
+    t.end_parent_turn().await;
+    t.agent("recover me once").await.finish("the findings").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+
+    // Recovery re-pushes the unnotified outcome while its retry is pending.
+    t.fixture.orchestrator.recover_after_restart().await.unwrap();
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items.len(), items[0].result.as_deref()), (1, Some("the findings")));
+    eventually(|| async { t.delegation(&result["task_id"]).delegation.unwrap().parent_notified.then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.queued_results().len(), 1, "recovery and the pending retry delivered one copy between them");
+}
+
+#[test]
 fn delegation_rows_written_before_parent_notified_existed_read_as_notified() {
     let row = json!({
         "task_id": Uuid::now_v7(), "operation_id": Uuid::now_v7(), "parent_thread_id": Uuid::now_v7(),

@@ -16,6 +16,7 @@ import { Transcript } from '../Transcript.tsx'
 import { ThemeProvider, useTheme } from '../ui.tsx'
 import { setEventDensity } from './eventLines.ts'
 import { DelegatedResults } from './Messages.tsx'
+import { EventNoticeRow } from './EventNotices.tsx'
 import { AgentUpdatedRow, ContextChangedRow, ForkedRow, LeftOffRow, PauseRow, RewindRow, SessionClearedRow, SettingsChangedRow } from './SessionMarkers.tsx'
 
 const mode = process.env.EVENTS_MODE ?? 'rows'
@@ -28,6 +29,8 @@ const context: Of<'context_changed'> = { kind: 'context_changed', id: 'context:7
 const updated: Of<'agent_updated'> = { kind: 'agent_updated', id: 'agent-updated:8', turnId: 'turn1', at: day(9, 8), seq: 8, provider: 'codex' }
 const forked = { kind: 'forked', id: 'fork:9', turnId: 'turn1', at: day(9, 9), seq: 9, sourceThreadId: 'source', sourceTurnId: 'turn1', sourceTitle: 'Expired login fallback', conversation: 'full', environment: 'shared' } as unknown as Of<'forked'>
 const reverted: Of<'reverted'> = { kind: 'reverted', id: 'revert:40', turnId: 'turn2', at: day(14), seq: 40, commit: 'abc1234', filesRestored: false, conversation: 'forked' }
+// A long harness-switch notice: the row must keep its label inside the column (ellipsized, never wider than the transcript).
+const longSwitch = { kind: 'notice', id: 'notice:10', turnId: 'turn1', at: day(9, 10), seq: 10, level: 'info', text: 'Switched from Claude Code to Oh My Pi. Koko derived the handoff summary from the transcript (The previous harness wrote an empty handoff.). Conversation and workspace stay in this thread.', data: { kind: 'harness_switch', from: { kind: 'claude-code', instance: 'default' }, to: { kind: 'omp', instance: 'default' }, summary: 'Handoff summary', source: 'transcript', facts: null } } as unknown as Of<'notice'>
 const results: AgentResultItem[] = [
   { task_id: 'task-1', thread_id: 'child-1', title: 'Audit the expired-login redirect', provider: 'codex', role: 'review', status: 'completed', result: 'No pre-launch path remains. `src/auth/session.ts` redirects to `/sign-in`.', workspace: 'shared' },
   { task_id: 'task-2', thread_id: 'child-2', title: 'Add a regression test', provider: 'claude-code', role: 'test', status: 'failed', error: 'The test runner was not installed.', workspace: 'worktree' },
@@ -46,6 +49,7 @@ const Rows = () => {
         <RewindRow block={reverted} count={2} removed={['Users with expired logins land on pre-launch sometimes.', 'Add a test for it.']} />
         <PauseRow label="4 hours later" at={day(13, 30)} />
         <LeftOffRow at={Date.parse(day(9))} />
+        <EventNoticeRow block={longSwitch} threadId={'t1' as never} />
         <DelegatedResults items={results} at={day(15)} />
       </div>
     </div>

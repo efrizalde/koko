@@ -13,6 +13,7 @@ const PARALLEL: usize = 4;
 fn no_repository() -> GitStatus {
     GitStatus {
         is_git: false,
+        missing: false,
         branch: None,
         dirty_files: 0,
         staged_files: 0,

@@ -71,6 +71,20 @@ const STOP_PASSES: usize = 5;
 /// The one acknowledgement deadline a Stop gives the root and its subagents.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const DEFAULT_DEBOUNCE_MS: u64 = 1_500;
+/// Failed deliveries of one outcome before Koko gives up for this run and
+/// says so on the parent thread. The outcome stays unnotified, so a restart
+/// still recovers it.
+pub(super) const DELIVERY_MAX_ATTEMPTS: u32 = 8;
+/// First retry wait after a failed delivery; each later failure doubles it,
+/// capped at sixty times this.
+const DELIVERY_RETRY_BASE_MS: u64 = 1_000;
+
+/// How long the `failures`-th failed delivery waits before the next try.
+pub(super) fn delivery_retry_delay(base: Duration, failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    base.saturating_mul(1u32 << doublings).min(base.saturating_mul(60))
+}
+
 /// How long `koko_agent_capabilities` waits for a fresh catalog before it
 /// answers from the last one it has.
 const CATALOG_BUDGET_MS: u64 = 10_000;
@@ -122,6 +136,14 @@ pub(super) struct DelegationState {
     pub(super) questions: std::sync::Mutex<super::child_questions::ChildQuestions>,
     /// How long `koko_agent_capabilities` waits for a fresh harness catalog.
     catalog_budget_ms: std::sync::atomic::AtomicU64,
+    /// First wait before a failed delivery is retried.
+    retry_base_ms: std::sync::atomic::AtomicU64,
+    /// Names each scheduled flush, so a superseded timer cannot flush a
+    /// newer batch early or twice.
+    flush_generation: std::sync::atomic::AtomicU64,
+    /// Deliveries left to fail on purpose (tests only).
+    #[cfg(test)]
+    delivery_failures: std::sync::atomic::AtomicU64,
 }
 
 impl Default for DelegationState {
@@ -135,6 +157,10 @@ impl Default for DelegationState {
             debounce_ms: std::sync::atomic::AtomicU64::new(DEFAULT_DEBOUNCE_MS),
             questions: Default::default(),
             catalog_budget_ms: std::sync::atomic::AtomicU64::new(CATALOG_BUDGET_MS),
+            retry_base_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_BASE_MS),
+            flush_generation: Default::default(),
+            #[cfg(test)]
+            delivery_failures: Default::default(),
         }
     }
 }
@@ -159,8 +185,21 @@ impl Drop for StopFlag {
 
 #[derive(Default)]
 struct PendingBatch {
-    items: Vec<AgentResultItem>,
+    items: Vec<PendingResult>,
     scheduled: bool,
+    /// The scheduled flush is a delivery retry waiting out its backoff, not
+    /// the debounce window: a newer result then reschedules at the debounce
+    /// instead of waiting for the backoff to end.
+    retrying: bool,
+    generation: u64,
+}
+
+/// One outcome waiting to reach its parent, with the deliveries that have
+/// already failed for it. The count is per outcome, so a newer result that
+/// merges into a retrying batch still gets its own full set of attempts.
+struct PendingResult {
+    item: AgentResultItem,
+    failures: u32,
 }
 
 /// How a turn of a delegated child ended.
@@ -470,6 +509,24 @@ impl Orchestrator {
     #[cfg(test)]
     pub(crate) fn set_catalog_budget(&self, budget: Duration) {
         self.inner.delegation.catalog_budget_ms.store(budget.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Shorten the first delivery-retry wait (tests only).
+    #[cfg(test)]
+    pub(crate) fn set_delegation_retry_base(&self, delay: Duration) {
+        self.inner.delegation.retry_base_ms.store(delay.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Fail the next `count` delegated-result deliveries (tests only).
+    #[cfg(test)]
+    pub(crate) fn fail_next_delegation_deliveries(&self, count: u64) {
+        self.inner.delegation.delivery_failures.store(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Injected delivery failures not yet spent (tests only).
+    #[cfg(test)]
+    pub(crate) fn delegation_delivery_failures_left(&self) -> u64 {
+        self.inner.delegation.delivery_failures.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     // ---- stopping and per-parent creation ----
@@ -1760,36 +1817,62 @@ impl Orchestrator {
     // ---- batching results to the delegating thread ----
 
     /// Add an outcome to the parent's pending batch; one message goes out after the debounce window.
+    /// An outcome already pending (a restart recovery re-push, a newer result
+    /// from a reopened child) replaces the pending copy and keeps its failed
+    /// delivery count, so it is still delivered exactly once.
     pub(super) fn delegation_push_result(&self, parent_id: ThreadId, item: AgentResultItem) {
         let schedule = {
             let mut pending = self.inner.delegation.pending.lock().unwrap_or_else(|error| error.into_inner());
             let batch = pending.entry(parent_id).or_default();
-            batch.items.retain(|existing| existing.task_id != item.task_id);
-            batch.items.push(item);
-            !std::mem::replace(&mut batch.scheduled, true)
+            match batch.items.iter_mut().find(|existing| existing.item.task_id == item.task_id) {
+                Some(existing) => existing.item = item,
+                None => batch.items.push(PendingResult { item, failures: 0 }),
+            }
+            if !batch.scheduled || batch.retrying {
+                // No flush is coming, or only a retry waiting out its
+                // backoff: this result goes out after the debounce instead,
+                // carrying any retrying outcomes with it. The backoff timer
+                // is superseded by generation and will not flush again.
+                batch.scheduled = true;
+                batch.retrying = false;
+                batch.generation = self.inner.delegation.flush_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                Some(batch.generation)
+            } else {
+                None
+            }
         };
-        if schedule {
+        if let Some(generation) = schedule {
             let delay = Duration::from_millis(self.inner.delegation.debounce_ms.load(std::sync::atomic::Ordering::Relaxed));
-            let this = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(delay).await;
-                this.delegation_flush(parent_id).await;
-            });
+            self.delegation_schedule_flush(parent_id, generation, delay);
         }
     }
 
-    async fn delegation_flush(&self, parent_id: ThreadId) {
+    fn delegation_schedule_flush(&self, parent_id: ThreadId, generation: u64, delay: Duration) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            this.delegation_flush(parent_id, generation).await;
+        });
+    }
+
+    async fn delegation_flush(&self, parent_id: ThreadId, generation: u64) {
         let mut items = {
             let mut pending = self.inner.delegation.pending.lock().unwrap_or_else(|error| error.into_inner());
-            pending.remove(&parent_id).map(|batch| batch.items).unwrap_or_default()
+            match pending.get(&parent_id) {
+                Some(batch) if batch.generation == generation => pending.remove(&parent_id).map(|batch| batch.items).unwrap_or_default(),
+                // Superseded by a newer schedule, or dropped with the parent.
+                _ => return,
+            }
         };
+        // A blocked wait or delegate call may have returned some outcomes
+        // inline while this batch waited; those never go out again.
         let mut already = Vec::new();
         {
             let mut delivered = self.inner.delegation.inline_delivered.lock().unwrap_or_else(|error| error.into_inner());
-            items.retain(|item| {
-                let inline = delivered.remove(&item.task_id);
+            items.retain(|pending| {
+                let inline = delivered.remove(&pending.item.task_id);
                 if inline {
-                    already.push(item.task_id);
+                    already.push(pending.item.task_id);
                 }
                 !inline
             });
@@ -1798,12 +1881,137 @@ impl Orchestrator {
         if items.is_empty() {
             return;
         }
-        let task_ids: Vec<Uuid> = items.iter().map(|item| item.task_id).collect();
-        match self.deliver_agent_results(parent_id, items).await {
-            Ok(()) => self.delegation_mark_notified(&task_ids),
-            Err(error) => {
-                tracing::warn!(%parent_id, %error, "could not deliver delegated agent results");
+        // An archived or deleted parent ends delivery quietly: there is
+        // nobody to wake, and retrying would only spin.
+        match self.inner.store.thread_get(parent_id) {
+            Ok(None) => {
+                self.delegation_mark_notified(&items.iter().map(|pending| pending.item.task_id).collect::<Vec<_>>());
+                return;
             }
+            Ok(Some(parent)) if parent.status == ThreadStatus::Archived => {
+                self.delegation_mark_notified(&items.iter().map(|pending| pending.item.task_id).collect::<Vec<_>>());
+                return;
+            }
+            Ok(Some(_)) => {}
+            Err(error) => {
+                self.delegation_delivery_failed(parent_id, items, &error);
+                return;
+            }
+        }
+        // Outcomes already sitting in the parent's queued results message
+        // landed on an earlier attempt (or before a restart that died
+        // before recording it): they are delivered, never sent a second
+        // time by steering or a duplicate queue entry.
+        match self.inner.store.queue_list(Some(parent_id)) {
+            Ok(queued) => {
+                let queued_tasks: HashSet<Uuid> = queued
+                    .iter()
+                    .filter_map(|queued| match queued.message.parts.as_slice() {
+                        [ContentPart::AgentResults { items }] => Some(items.iter().map(|item| item.task_id)),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                let mut landed = Vec::new();
+                items.retain(|pending| {
+                    let is_queued = queued_tasks.contains(&pending.item.task_id);
+                    if is_queued {
+                        landed.push(pending.item.task_id);
+                    }
+                    !is_queued
+                });
+                self.delegation_mark_notified(&landed);
+                if items.is_empty() {
+                    return;
+                }
+            }
+            Err(error) => {
+                self.delegation_delivery_failed(parent_id, items, &error);
+                return;
+            }
+        }
+        let task_ids: Vec<Uuid> = items.iter().map(|pending| pending.item.task_id).collect();
+        let batch: Vec<AgentResultItem> = items.iter().map(|pending| pending.item.clone()).collect();
+        match self.deliver_agent_results(parent_id, batch).await {
+            Ok(()) => self.delegation_mark_notified(&task_ids),
+            Err(error) => self.delegation_delivery_failed(parent_id, items, &error),
+        }
+    }
+
+    /// A delivery failed: outcomes that still have attempts left merge back
+    /// into the parent's pending batch and retry after a bounded backoff,
+    /// instead of waiting for a daemon restart. Outcomes out of attempts
+    /// stay unnotified (a restart still recovers them) and the failure is
+    /// said on the parent thread, not only in the log.
+    fn delegation_delivery_failed(&self, parent_id: ThreadId, mut items: Vec<PendingResult>, error: &anyhow::Error) {
+        for pending in &mut items {
+            pending.failures += 1;
+        }
+        let (exhausted, retry): (Vec<PendingResult>, Vec<PendingResult>) =
+            items.into_iter().partition(|pending| pending.failures >= DELIVERY_MAX_ATTEMPTS);
+        if !retry.is_empty() {
+            let failures = retry.iter().map(|pending| pending.failures).max().unwrap_or(1);
+            tracing::warn!(
+                %parent_id, %error, attempts = failures,
+                "could not deliver delegated agent results; retrying with backoff"
+            );
+            let schedule = {
+                let mut pending = self.inner.delegation.pending.lock().unwrap_or_else(|error| error.into_inner());
+                let batch = pending.entry(parent_id).or_default();
+                // Failed outcomes go first; anything newer that arrived
+                // during the delivery keeps its place behind them, and a
+                // newer copy of the same outcome wins.
+                let mut merged: Vec<PendingResult> =
+                    retry.into_iter().filter(|old| !batch.items.iter().any(|new| new.item.task_id == old.item.task_id)).collect();
+                merged.append(&mut batch.items);
+                batch.items = merged;
+                if batch.scheduled {
+                    // A flush is already coming (a newer result's debounce,
+                    // or an earlier retry): the merged batch rides it.
+                    None
+                } else {
+                    batch.scheduled = true;
+                    batch.retrying = true;
+                    batch.generation = self.inner.delegation.flush_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    Some(batch.generation)
+                }
+            };
+            if let Some(generation) = schedule {
+                let base = Duration::from_millis(self.inner.delegation.retry_base_ms.load(std::sync::atomic::Ordering::Relaxed));
+                self.delegation_schedule_flush(parent_id, generation, delivery_retry_delay(base, failures));
+            }
+        }
+        if !exhausted.is_empty() {
+            tracing::warn!(
+                %parent_id, %error, attempts = DELIVERY_MAX_ATTEMPTS, outcomes = exhausted.len(),
+                "giving up delivering delegated agent results for this run"
+            );
+            self.delegation_delivery_gave_up(parent_id, &exhausted);
+        }
+    }
+
+    /// Say on the parent thread that delegated results could not be
+    /// delivered, so the failure is visible where the work was waiting.
+    /// Best effort: the store that failed delivery may fail this too.
+    fn delegation_delivery_gave_up(&self, parent_id: ThreadId, exhausted: &[PendingResult]) {
+        match self.inner.store.thread_get(parent_id) {
+            Ok(Some(parent)) if parent.status != ThreadStatus::Archived => {}
+            // Gone or archived in the meantime: end quietly.
+            _ => return,
+        }
+        let mut titles: Vec<&str> = exhausted.iter().take(5).map(|pending| pending.item.title.as_str()).collect();
+        if exhausted.len() > titles.len() {
+            titles.push("and more");
+        }
+        let text = format!(
+            "Koko could not deliver delegated agent results after {DELIVERY_MAX_ATTEMPTS} attempts: {}. \
+             The results are still recorded on those agents. Restarting Koko tries delivery again.",
+            titles.join(", ")
+        );
+        if let Err(error) =
+            self.emit(parent_id, None, EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None })
+        {
+            tracing::warn!(%parent_id, %error, "could not record the delegated delivery failure on the parent thread");
         }
     }
 
@@ -1831,6 +2039,16 @@ impl Orchestrator {
     }
 
     async fn deliver_agent_results(&self, parent_id: ThreadId, items: Vec<AgentResultItem>) -> Result<()> {
+        #[cfg(test)]
+        if self
+            .inner
+            .delegation
+            .delivery_failures
+            .try_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |left| left.checked_sub(1))
+            .is_ok()
+        {
+            bail!("injected delegated delivery failure");
+        }
         let Some(parent) = self.inner.store.thread_get(parent_id)? else { return Ok(()) };
         if parent.status == ThreadStatus::Archived {
             return Ok(());

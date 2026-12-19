@@ -14,7 +14,8 @@ import { browserSession } from '../preview/identity.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { editableHasFocus } from '../platform/editableFocus.ts'
 import { editorHasFocus } from '../dock/editorFocus.ts'
-import { cleanedBoundaryCopy } from '../transcript/selectionCopy.ts'
+import { cleanSelectionCopy, cleanedBoundaryCopy } from '../transcript/selectionCopy.ts'
+import { getQuoteSelection } from '../transcript/quoteSelection.ts'
 import { previewState } from '../preview/store.ts'
 import { currentAddress } from '../preview/address.ts'
 import { prCall } from '../pulls/client.ts'
@@ -91,12 +92,15 @@ async function resolveReference(): Promise<SurfaceReference | null> {
   }
 
   const nativeSelection = nativeSelectedText()
+  // A transcript selection inside a quote copies with its markers restored (#717).
+  const quote = getQuoteSelection()
+  const quotedCopy = quote?.copyText && nativeSelection && cleanSelectionCopy(nativeSelection) === quote.text ? quote.copyText : null
   return decideCopy({
     // The same boundary cleaning as the copy chord: a preview selection carries no following
     // block marker, while an editable, editor, or terminal selection stays exactly as selected.
     selection: editableHasFocus() || editorHasFocus() || terminalHasFocus()
       ? nativeSelection
-      : cleanedBoundaryCopy(nativeSelection) ?? nativeSelection,
+      : quotedCopy ?? cleanedBoundaryCopy(nativeSelection) ?? nativeSelection,
     terminalSelection: terminalHasFocus() ? publishedTerminalSelection() : null,
     dockFocused: home && getActiveRegion() === 'dock',
     dock: dockRef,

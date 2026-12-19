@@ -224,7 +224,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
           <WavyLine side="left" transform={waveArrival?.left} />
           <div paintTransform={waveArrival?.label} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 }}>
-            <Tip label={eventHint(at) ?? schedule.text} side="top">
+            <Tip label={eventHint(at) ?? schedule.text} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>
               <div
                 testId="schedule-caption"
                 role="button"
@@ -249,9 +249,9 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
           <WavyLine side="right" transform={waveArrival?.right} />
         </div>
       ) : systemRow && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
           <WavyLine side="left" transform={waveArrival?.left} />
-          <Label color={muted(t, 0.7)} size={12}>
+          <Label color={muted(t, 0.7)} size={12} truncate style={{ flexShrink: 1, minWidth: 0 }}>
             {systemRow.text}
           </Label>
           <WavyLine side="right" transform={waveArrival?.right} />
@@ -297,7 +297,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               <div
                 ref={flight ? (node) => { fillNode.current = node } : undefined}
                 {...(source && !pending ? {
-                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user' }),
+                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
                   ...messageMenuHandlers(renderer, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
                 } : {})}
                 style={{

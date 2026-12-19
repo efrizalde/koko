@@ -439,6 +439,7 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     if state != RepoState::Repo {
         return Ok(GitStatus {
             is_git: false,
+            missing: state == RepoState::Missing,
             // Only git's own "not a repository" answer stays silent; anything else says why it is not known (#415).
             issue: match state {
                 RepoState::Unsafe(message) => Some(message),
@@ -504,6 +505,7 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     };
     Ok(GitStatus {
         is_git: true,
+        missing: false,
         issue: None,
         branch,
         dirty_files,
@@ -1650,13 +1652,19 @@ mod star_tests {
         let root = std::env::temp_dir().join(format!("koko-status-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&root).unwrap();
         let plain = status(&root).await.unwrap();
-        assert!(!plain.is_git && plain.issue.is_none(), "{plain:?}");
+        assert!(!plain.is_git && plain.issue.is_none() && !plain.missing, "{plain:?}");
         std::fs::write(root.join(".git"), "garbage\n").unwrap();
         let unread = status(&root).await.unwrap();
         assert!(!unread.is_git);
         assert!(unread.issue.as_deref().is_some_and(|issue| issue.starts_with("Git could not read this folder:")), "{unread:?}");
+        assert!(!unread.missing, "a folder git cannot read still exists");
         let gone = status(&root.join("gone")).await.unwrap();
         assert_eq!(gone.issue.as_deref(), Some("This folder no longer exists."));
+        // A deleted folder is told apart from a plain one by type, not by its wording (#479).
+        assert!(gone.missing && !gone.is_git);
+        let wire = serde_json::to_value(&gone).unwrap();
+        assert_eq!(wire["missing"], true);
+        assert!(serde_json::to_value(&plain).unwrap().get("missing").is_none(), "left out when false, for older clients");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

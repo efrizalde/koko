@@ -278,6 +278,9 @@ pub(super) fn event_identity(event: &DriverEvent) -> String {
 /// Why the provider ended, for a turn it ended in the middle of.
 pub(super) struct PumpExit {
     pub exit_error: Option<String>,
+    /// The exit code, when the platform reported one: 143 names an
+    /// external SIGTERM even when the exit carried no error text (#1083).
+    pub exit_code: Option<i32>,
 }
 
 /// Continuations of one streamed message waiting out the coalesce window.
@@ -336,6 +339,7 @@ where
     OnTransition: FnMut(PumpTransition),
 {
     let mut exit_error: Option<String> = None;
+    let mut exit_code: Option<i32> = None;
     // The message whose first chunk was already handled: its continuations
     // coalesce. Any other event ends the stream and flushes pending text.
     let mut streaming: Option<(String, koko_protocol::EventOrigin)> = None;
@@ -404,8 +408,11 @@ where
             dispatch(health, &mut handle, &mut on_transition, text.event, text.count).await;
         }
         streaming = None;
-        if let DriverEvent::Exited { code, error: Some(error) } = &event {
-            exit_error = Some(super::exit_detail(*code, error));
+        if let DriverEvent::Exited { code, error } = &event {
+            exit_code = *code;
+            if let Some(error) = error {
+                exit_error = Some(super::exit_detail(*code, error));
+            }
         }
         let exited = matches!(event, DriverEvent::Exited { .. });
         dispatch(health, &mut handle, &mut on_transition, event, 1).await;
@@ -413,7 +420,7 @@ where
             break;
         }
     }
-    PumpExit { exit_error }
+    PumpExit { exit_error, exit_code }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-const { draftAnswerValues, draftRestoreLines, draftWorthSaving, expiredRestoreLines, mergeRestoreText, parseQuestionDrafts, pruneQuestionDrafts } = await import("../src/questionDrafts.ts")
+const { draftAnswerValues, draftRestoreLines, draftWorthSaving, expiredRestoreLines, mergeRestoreText, parseQuestionDrafts, pruneQuestionDrafts, sameQuestionDraftAnswers } = await import("../src/questionDrafts.ts")
 
 const answer = (patch = {}) => ({ id: "q1", title: "Which layout?", selected: [], custom: "", touched: false, ...patch })
 const draft = (answers, patch = {}) => ({ key: "a1", threadId: "t1", answers, updatedAt: 1, ...patch })
@@ -70,4 +70,12 @@ test("pruning keeps the newest drafts", () => {
   const drafts = Object.fromEntries([1, 2, 3].map((n) => [`a${n}`, draft([], { key: `a${n}`, updatedAt: n })]))
   assert.deepEqual(Object.keys(pruneQuestionDrafts(drafts, 2)).sort(), ["a2", "a3"])
   assert.equal(pruneQuestionDrafts(drafts, 5), drafts)
+})
+
+test("a completing send clears only the exact answers that were sent", () => {
+  const sent = [answer({ selected: ["Grid"], touched: true })]
+  assert.equal(sameQuestionDraftAnswers(sent, [answer({ selected: ["Grid"], touched: true })]), true)
+  assert.equal(sameQuestionDraftAnswers([answer({ custom: "typed while sending", touched: true })], sent), false)
+  assert.equal(sameQuestionDraftAnswers(sent, undefined), false, "a draft that appeared during the send is newer")
+  assert.equal(sameQuestionDraftAnswers(undefined, undefined), true)
 })

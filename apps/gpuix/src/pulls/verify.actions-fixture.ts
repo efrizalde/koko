@@ -21,6 +21,26 @@ export const CI_SPECS: WorkflowJobSpec[] = [
 ]
 
 const SHA = '6fb63cd31f2a0e7d5c4b3a291807f6e5d4c3b2a1'
+export function bitbucketPipeline(runId = 42): ActionsRunResult {
+  const url = `https://bitbucket.org/team/api/addon/pipelines/home#!/results/${runId}`
+  const step = (id: number, name: string, over: Partial<WorkflowJob>): WorkflowJob => ({
+    id, name, url, status: 'completed', conclusion: 'success', steps: [], started_at: at(3 * MIN), completed_at: at(2 * MIN), ...over,
+  })
+  const running = runId !== 42
+  return {
+    run: run(runId, {
+      provider: 'bitbucket', workflow_id: 0, workflow_name: 'Bitbucket Pipelines', workflow_path: 'bitbucket-pipelines.yml',
+      title: `Pipeline #${runId}`, head_branch: 'fix/reading-position', head_sha: '1234567890abcdef',
+      status: running ? 'in_progress' : 'completed', conclusion: running ? '' : 'failure', url, duration_seconds: 61,
+    }),
+    jobs: [
+      step(1, 'Build', {}),
+      step(2, 'Test', running ? { status: 'in_progress', conclusion: '', completed_at: undefined } : { conclusion: 'failure' }),
+      step(3, 'Deploy', { status: 'completed', conclusion: 'skipped', started_at: undefined, completed_at: undefined }),
+    ],
+  }
+}
+
 export function gitlabPipeline(): ActionsRunResult {
   const id = 35580
   const base = 'https://gitlab.example.com/team/mobile/-'

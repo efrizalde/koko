@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cleanSelectionCopy, cleanedBoundaryCopy } from './selectionCopy.ts'
+import { cleanSelectionCopy, cleanedBoundaryCopy, quotedSelectionCopy } from './selectionCopy.ts'
 
 describe('selection copy at a block boundary', () => {
   test('a paragraph before a heading, callout, or details block copies alone', () => {
@@ -28,5 +28,38 @@ describe('selection copy at a block boundary', () => {
     expect(cleanedBoundaryCopy('First paragraph.\n\nSecond paragraph.')).toBeNull()
     expect(cleanedBoundaryCopy('## Title\n\nBody.')).toBeNull()
     expect(cleanedBoundaryCopy(null)).toBeNull()
+  })
+})
+
+describe('copying from a quote or callout', () => {
+  const callout = 'Before.\n\n> [!WARNING]\n> - Warm the cache\n> - Ship it\n\nAfter.'
+
+  test('a list inside a callout copies with markers and the callout label', () => {
+    expect(quotedSelectionCopy('- Warm the cache\n- Ship it', callout))
+      .toBe('> [!WARNING]\n> - Warm the cache\n> - Ship it')
+    expect(quotedSelectionCopy('Warm the cache\nShip it', callout))
+      .toBe('> [!WARNING]\n> - Warm the cache\n> - Ship it')
+  })
+
+  test('a nested list inside a plain quote keeps markers on both levels', () => {
+    const source = '> - Outer\n>   - Inner\n> - Last'
+    expect(quotedSelectionCopy('- Outer\n- Inner\n- Last', source)).toBe(source)
+    expect(quotedSelectionCopy('> - Outer\n- Inner', source)).toBe('> - Outer\n>   - Inner')
+  })
+
+  test('plain paragraphs, spanning selections, and marked copies are unchanged', () => {
+    expect(quotedSelectionCopy('Before.', callout)).toBeNull()
+    expect(quotedSelectionCopy('Ship it\n\nAfter.', callout)).toBeNull()
+    expect(quotedSelectionCopy('> - Warm the cache', callout)).toBe('> [!WARNING]\n> - Warm the cache')
+    expect(quotedSelectionCopy('> - Outer', '> - Outer')).toBeNull()
+  })
+
+  test('a selection matching two different quotes is left alone', () => {
+    const source = '> - Same\n\n> [!NOTE]\n> - Same'
+    expect(quotedSelectionCopy('- Same', source)).toBeNull()
+  })
+
+  test('a partial line copies only its own words, marked', () => {
+    expect(quotedSelectionCopy('Warm the', callout)).toBe('> [!WARNING]\n> Warm the')
   })
 })

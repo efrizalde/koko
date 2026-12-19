@@ -710,6 +710,8 @@ pub(crate) fn display_text(block: &Value) -> String {
     let with_uri = |uri: String| if uri.is_empty() { String::new() } else { format!(": {uri}") };
     match kind {
         "text" => bounded(block.get("text").and_then(Value::as_str).unwrap_or_default(), MAX_TEXT),
+        // A refusal's explanation is prose, not an unsupported placeholder.
+        "refusal" => bounded(crate::refusal_block_text(block).unwrap_or_default(), MAX_TEXT),
         "resource_link" => {
             let label = [metadata(block, "title", 512), metadata(block, "name", 512)]
                 .into_iter()

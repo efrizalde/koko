@@ -91,7 +91,10 @@ AppState.addEventListener("change", (next) => {
   if (next === "active") void flushReconcilingSends();
 });
 
-/** `threads.send` that leaves a failed bubble instead of throwing. Resolves with the receipt, or null when it failed. */
+/**
+ * `threads.send` that leaves a failed bubble instead of throwing. Resolves with the receipt, or null when it failed.
+ * The one throw: a new send to an away machine whose local queue write failed, so the composer keeps the draft.
+ */
 export async function sendWithPending(threadId: string, message: UserMessage, existing?: string) {
   const id = existing ?? randomUUID();
   if (existing) pendingSends.update(threadId, id, { state: "sending", error: undefined, dismissed: false });
@@ -109,6 +112,13 @@ export async function sendWithPending(threadId: string, message: UserMessage, ex
         await queueSend(machine, { thread_id: threadId, message, message_id: id });
         return null;
       } catch (queueError) {
+        // The local queue write failed, so the send was never accepted (#534). A send from the composer
+        // throws: the composer puts the text and attachments back with the error, and no bubble stays.
+        // A retry from a failed bubble keeps that bubble, with the new error.
+        if (!existing) {
+          pendingSends.remove(threadId, id);
+          throw queueError;
+        }
         e = queueError;
       }
     }

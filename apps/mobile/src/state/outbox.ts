@@ -4,6 +4,7 @@
 import { isComposerOutbox, outboxThreadId, queuedPhase } from "../../../../packages/koko-client/src/pendingSends";
 import { optimisticThread, titleFromMessage, type QueuedCreate } from "../../../../packages/koko-client/src/newChat";
 import { queuedCreate } from "../../../../packages/koko-client/src/machineTarget";
+import { createOutboxReads } from "../../../../packages/koko-client/src/outboxReads";
 import type { KokoClient } from "../../../../packages/koko-client/src/client";
 import type { MachineId, OutboxItem, ThreadId, ThreadsCreateParams, ThreadsSendParams } from "../../../../packages/koko-client/src/types";
 import { pendingSends } from "./pendingSends";
@@ -16,6 +17,8 @@ export const machineName = (machineId: MachineId | undefined): string =>
 
 const sends = new Map<string, { threadId: ThreadId; sendId: string; machineId: MachineId }>();
 const watched = new WeakSet<KokoClient>();
+/** How each member's last read of the waiting sends went: a failed read is never taken as an empty outbox (#534). */
+const reads = createOutboxReads<KokoClient>();
 
 function member(): KokoClient {
   const client = machineHub().memberClient();
@@ -30,15 +33,19 @@ export function watchOutbox(client: KokoClient) {
   client.onNotification("outbox.changed", (params) => {
     if (params) apply(params as OutboxItem);
   });
-  void client
-    .call("outbox.list", {})
-    .then(({ items }) => {
+  void readOutbox(client).catch(() => {});
+}
+
+/** Read what is waiting in a member's outbox now, restoring waiting chats. A failed read is remembered, not taken as empty. */
+function readOutbox(client: KokoClient): Promise<void> {
+  return reads.read(client, () =>
+    client.call("outbox.list", {}).then(({ items }) => {
       for (const item of items) {
         if (item.state === "queued" || item.state === "sending") restore(item, client);
         apply(item);
       }
-    })
-    .catch(() => {});
+    }),
+  );
 }
 
 function apply(item: OutboxItem) {
@@ -67,6 +74,10 @@ function apply(item: OutboxItem) {
 export async function queueNewChat(machineId: MachineId, params: ThreadsCreateParams & { thread_id: string }): Promise<QueuedCreate> {
   const client = member();
   watchOutbox(client);
+  // Wait for the first read of what is already waiting, and read again if it failed; if it still fails, nothing is
+  // queued and the caller hands the draft back.
+  await reads.beforeQueue(client);
+  // The member answers only after the item is stored, so a chat waits only once it is durably queued.
   const item = await client.call("outbox.enqueue", { target: machineId, operation: queuedCreate(params) });
   return { queued: { outboxId: item.id } };
 }
@@ -75,7 +86,16 @@ export async function queueNewChat(machineId: MachineId, params: ThreadsCreatePa
 export async function queueSend(machineId: MachineId, params: ThreadsSendParams & { message_id: string }): Promise<void> {
   const client = member();
   watchOutbox(client);
+  await reads.beforeQueue(client);
+  // The member answers only after the item is stored, so the bubble reads waiting only once the send is durably
+  // queued; a failed write throws and the caller hands the draft back.
   const item = await client.call("outbox.enqueue", { target: machineId, operation: { kind: "thread_send", payload: params } });
+  // The phone moved to another computer while the write was out: the item stays with the member that stored it
+  // (its outbox restores it there), but nothing publishes into the new context.
+  if (machineHub().memberClient() !== client) {
+    pendingSends.remove(params.thread_id, params.message_id);
+    return;
+  }
   sends.set(item.id, { threadId: params.thread_id, sendId: params.message_id, machineId });
   pendingSends.update(params.thread_id, params.message_id, { state: "waiting", machineId });
 }

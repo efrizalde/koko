@@ -63,6 +63,7 @@ mod mcp_apps;
 mod messaging;
 mod model_catalog;
 pub(crate) mod move_thread;
+mod network_edge;
 mod note_claims;
 mod note_staleness;
 mod note_tidy;
@@ -70,6 +71,7 @@ mod notes;
 mod older;
 mod omp_recovery;
 mod open_work;
+mod outside_edits;
 mod oversized;
 mod pick_request;
 mod picker_refusals;
@@ -1760,6 +1762,9 @@ struct ActiveTurn {
     /// This turn already recovered once from an expired login; a second
     /// authentication failure surfaces instead of looping.
     login_recovery_attempted: bool,
+    /// Network-edge retries this turn has already scheduled (`network_edge.rs`);
+    /// a further labelled block after the cap fails the turn instead.
+    network_edge_attempts: u8,
     /// Watches this turn's tool calls for a stable loop (`tool_loop.rs`).
     /// A new user turn builds a new `ActiveTurn`, so counting resets there.
     tool_loop: tool_loop::ToolLoopGuard,
@@ -1778,6 +1783,9 @@ impl PendingTurnCompletion {
     fn merge(&mut self, stop_reason: StopReason, usage: Usage, cost_usd: Option<f64>, duration_ms: u64, anchors: TurnAnchors) {
         self.stop_reason = stop_reason;
         self.usage.add(&usage);
+        // A segment's negative reported cost is bad data, not a refund:
+        // drop it here so it cannot net against another segment's charge.
+        let cost_usd = cost_usd.filter(|cost| *cost >= 0.0);
         self.cost_usd = match (self.cost_usd, cost_usd) {
             (Some(left), Some(right)) => Some(left + right),
             (left, right) => left.or(right),
@@ -1884,6 +1892,7 @@ impl Orchestrator {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
         let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
+        mcp_gateway.spawn_idle_stops();
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
         let usage = crate::usage::UsageMonitor::new(store.clone(), settings.clone());
         let task_threads = store.task_run_thread_ids().map(|ids| ids.into_iter().collect::<HashSet<_>>()).unwrap_or_else(|error| {
@@ -5164,6 +5173,7 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
                 tool_loop: Default::default(),
             });
         }
@@ -6539,6 +6549,11 @@ impl Orchestrator {
     }
 
     async fn checkpoint_locked(&self, thread: &Thread, turn_id: TurnId, which: &str) {
+        if which != "before" {
+            // The snapshot below only covers the thread's own folder; say so
+            // when the turn's tool records show edits somewhere else.
+            self.record_outside_edits(thread, turn_id);
+        }
         if group_git::is_group(thread) {
             return self.group_checkpoint_locked(thread, turn_id, which).await;
         }
@@ -8246,6 +8261,7 @@ impl Orchestrator {
         )
         .await;
         let exit_error = exit.exit_error;
+        let exit_code = exit.exit_code;
         // Whether the daemon closed this session on purpose, captured before
         // the cleanup below marks every retiring session released: only a
         // session already released here was closed deliberately, the rest
@@ -8279,12 +8295,19 @@ impl Orchestrator {
             tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
         }
         let shutting_down = self.shutting_down();
+        // Something outside Koko stopped the process with SIGTERM (a suspend,
+        // an external supervisor): the conversation is intact and the next
+        // message resumes it, so the turn ends interrupted, never failed
+        // (#1083). A session Koko closed itself is not this, and neither is
+        // a daemon shutdown, which has its own interrupted wording.
+        let sigterm_exit = !released_before_exit && !shutting_down && self.is_sigterm_exit(thread_id, exit_code, exit_error.as_deref());
         if !shutting_down {
             // The agent process is gone while the daemon stays up: its native
             // subagents and tool calls end failed, with the exit wording. A
-            // session the daemon closed on purpose (archive, idle release)
-            // ends them interrupted instead: nobody crashed.
-            let (status, detail, tool_wording) = if released_before_exit {
+            // session the daemon closed on purpose (archive, idle release),
+            // or one an external SIGTERM stopped, ends them interrupted
+            // instead: nobody crashed.
+            let (status, detail, tool_wording) = if released_before_exit || sigterm_exit {
                 (
                     RuntimeTaskStatus::Interrupted,
                     "The agent session ended before this work finished.",
@@ -8303,7 +8326,10 @@ impl Orchestrator {
             let turn = turn_guard.take();
             // Registered while `live.turn` is held, like a failed turn's (`process_driver_event`).
             let resend = match (&turn, exit_error.as_deref()) {
-                (Some(turn), Some(error)) if !turn.completed && turn.internal.is_none() => {
+                // A SIGTERM's stderr tail naming a missing conversation does
+                // not make it one: the signal is the cause, and the
+                // conversation resumes as it is.
+                (Some(turn), Some(error)) if !sigterm_exit && !turn.completed && turn.internal.is_none() => {
                     self.plan_missing_conversation(thread_id, &live, turn.id, error, true)
                 }
                 _ => None,
@@ -8318,10 +8344,12 @@ impl Orchestrator {
                 internal.finish(Err("The session exited before it wrote a handoff.".into()));
             } else if shutting_down {
                 self.interrupt_turn_for_shutdown(thread_id, turn.id).await;
+            } else if sigterm_exit {
+                self.interrupt_exited_turn(thread_id, &live, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
                 self.fail_exited_turn(thread_id, &live, turn.id, exit_error.as_deref()).await;
             }
-        } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down) {
+        } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down && !sigterm_exit) {
             // No turn was waiting, but the next one would resume the same missing conversation.
             self.forget_conversation_after_exit(thread_id, error);
         }
@@ -8342,6 +8370,15 @@ impl Orchestrator {
                 "The agent stopped unexpectedly",
                 "Send your message again. If it keeps happening, copy the details and report them.",
             ),
+        }
+    }
+
+    /// Whether this exit is an external SIGTERM (#1083), read against the
+    /// thread's own harness so another harness's words cannot name it.
+    fn is_sigterm_exit(&self, thread_id: ThreadId, code: Option<i32>, error: Option<&str>) -> bool {
+        match self.inner.store.thread_get(thread_id).ok().flatten() {
+            Some(thread) => koko_drivers::failure::is_external_sigterm_exit(thread.provider.kind, code, error),
+            None => code == Some(143),
         }
     }
 
@@ -8398,6 +8435,59 @@ impl Orchestrator {
         );
     }
 
+    /// An external SIGTERM stopped the provider in the middle of a user's
+    /// turn (#1083): the turn ends interrupted with a note that it will
+    /// resume, no problem is published, and the thread goes idle with its
+    /// conversation kept, so the next message starts a clean session on
+    /// the same conversation. The pump has already closed the turn's open
+    /// tool calls and subagents as interrupted.
+    async fn interrupt_exited_turn(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId) {
+        let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
+        let name = self
+            .inner
+            .store
+            .thread_get(thread_id)
+            .ok()
+            .flatten()
+            .map(|thread| koko_drivers::failure::label(thread.provider.kind))
+            .unwrap_or("The agent");
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::TurnCompleted {
+                stop_reason: StopReason::Interrupted,
+                usage: Usage::default(),
+                cost_usd: None,
+                duration_ms: 0,
+                terminal_message_id: None,
+                quiet: false,
+            },
+        );
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Warning,
+                text: format!(
+                    "{name} stopped, so this turn was interrupted. Send a message to continue; it will resume the same conversation."
+                ),
+                data: None,
+                problem: None,
+            },
+        );
+        if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id)
+            && matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+        {
+            t.status = ThreadStatus::Idle;
+            let _ = self.update_thread(t);
+        }
+        self.delegation_turn_finished(
+            thread_id,
+            turn_id,
+            delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
+        );
+    }
+
     /// The provider exited in the middle of a user's turn.
     async fn fail_exited_turn(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId, cause: Option<&str>) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
@@ -8406,8 +8496,11 @@ impl Orchestrator {
             None => "provider exited before finishing the turn".to_string(),
         };
         // Always a problem: without one, clients would show `text`, the
-        // harness's raw stderr, as the failure itself.
-        let problem = Some(self.exited_problem(thread_id, Some(&text), true));
+        // harness's raw stderr, as the failure itself. Read the problem
+        // from the harness's own words, not the prefixed `text`: a signal
+        // exit names itself at the start of its exit text, and that is
+        // what gives SIGKILL its low-memory guidance (#1083).
+        let problem = Some(self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true));
         let _ = self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem });
         if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id) {
             t.status = ThreadStatus::Failed;
@@ -9250,6 +9343,11 @@ impl Orchestrator {
             }
             DriverEvent::TurnFailed { error, problem, accounting } => {
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
+                // A temporary network-edge block wearing an auth label: retry the turn in place, never
+                // refresh or re-borrow a login that is fine (`network_edge.rs`).
+                if !retiring && self.plan_network_edge_retry(thread_id, live, turn, &error, &accounting) {
+                    return Ok(());
+                }
                 // The turn's own stored login token may have expired: hold the turn open while Claude Code
                 // refreshes it, then continue in place once (`expired_login.rs`). A lent login is excluded
                 // there and recovered by the resend below instead.
@@ -9360,7 +9458,11 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = if catalog_broken {
+                let problem = if koko_drivers::failure::is_network_edge_block(&error) {
+                    // Still blocked after the retries (or never labelled for
+                    // one): a named temporary block, never a sign-out.
+                    Some(koko_drivers::failure::network_edge_problem(t.provider.kind, &error))
+                } else if catalog_broken {
                     Some(koko_drivers::failure::model_catalog_problem(t.provider.kind, &error))
                 } else {
                     problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error))
@@ -9469,15 +9571,24 @@ impl Orchestrator {
                 if let Err(error) = self.drain_pending_steers_on_exit(thread_id, live, turn_id, true) {
                     tracing::warn!(%thread_id, %error, "failed to drain pending steers on provider exit");
                 }
-                // A user's turn the exit ends fails with this same headline
-                // (`fail_exited_turn`): one is enough. `turn_guard` holds the
-                // turn lock already.
+                // A user's turn the exit ends settles with this same headline
+                // (`fail_exited_turn`, or the interrupted note for an external
+                // SIGTERM): one is enough. `turn_guard` holds the turn lock
+                // already.
                 let fails_turn = !live.stop_cleanup.load(Ordering::Relaxed)
                     && turn_guard.as_ref().is_some_and(|turn| !turn.completed && turn.internal.is_none());
+                // An external SIGTERM publishes no error problem (#1083):
+                // mid-turn the pump ends the turn interrupted with its note,
+                // and between turns nothing was lost.
+                let sigterm_exit = !live.is_released() && self.is_sigterm_exit(thread_id, code, error.as_deref());
                 // A conversation Claude Code no longer has is taken over when the pump ends (a fresh session,
                 // or the turn's failure); its exit is no row of its own.
                 if let Some(error) = error.filter(|error| {
-                    !live.is_released() && !fails_turn && !self.shutting_down() && !self.is_missing_conversation(thread_id, error)
+                    !live.is_released()
+                        && !fails_turn
+                        && !sigterm_exit
+                        && !self.shutting_down()
+                        && !self.is_missing_conversation(thread_id, error)
                 }) {
                     // The headline says what happened; the harness's own words
                     // (a stderr tail) and the exit code are only its details.
@@ -11364,6 +11475,7 @@ mod tests {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
                 tool_loop: Default::default(),
             })),
             continuation: Mutex::new(None),
@@ -12981,6 +13093,80 @@ mod tests {
         let said = notices(&fixture);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("invalid gitfile format"), "{said:?}");
+    }
+
+    #[tokio::test]
+    async fn a_settled_turn_that_edited_outside_the_folder_is_marked_and_a_quiet_turn_is_not() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let outside = std::env::temp_dir().join(format!("koko-outside-edits-other-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let markers = |fixture: &Fixture| {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    EventPayload::OutsideEditsDetected { edits } => Some((event.turn_id, edits)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let edit = |turn_id: TurnId, id: &str, path: String| {
+            fixture
+                .orchestrator
+                .emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::ToolCallStarted {
+                        call: ToolCall {
+                            id: id.into(),
+                            name: "Edit".into(),
+                            input: serde_json::json!({ "file_path": path }),
+                            parent_id: None,
+                        },
+                        origin: Default::default(),
+                    },
+                )
+                .unwrap();
+            fixture
+                .orchestrator
+                .emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::ToolCallCompleted {
+                        tool_call_id: id.into(),
+                        output: serde_json::json!("ok"),
+                        output_omitted: false,
+                        stream_recoverable: false,
+                        is_error: false,
+                    },
+                )
+                .unwrap();
+        };
+
+        // Outside only: settling marks the turn and names the folder, even
+        // though this folder has no checkpoint diff to show a card from.
+        let turn = Uuid::now_v7();
+        edit(turn, "a", outside.join("a.rs").to_string_lossy().into_owned());
+        fixture.orchestrator.checkpoint_locked(&thread, turn, "after").await;
+        let said = markers(&fixture);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].0, Some(turn));
+        assert_eq!(said[0].1.files, 1);
+        assert_eq!(said[0].1.folders.len(), 1);
+        // Settling again says nothing twice.
+        fixture.orchestrator.checkpoint_locked(&thread, turn, "after").await;
+        assert_eq!(markers(&fixture).len(), 1);
+
+        // In-folder only, and no edits at all: no marker.
+        let turn = Uuid::now_v7();
+        edit(turn, "b", "src/b.rs".into());
+        fixture.orchestrator.checkpoint_locked(&thread, turn, "after").await;
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "after").await;
+        assert_eq!(markers(&fixture).len(), 1);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[tokio::test]
@@ -15474,6 +15660,7 @@ mod tests {
             rotation_seed: None,
             login_recovery: None,
             login_recovery_attempted: false,
+            network_edge_attempts: 0,
             tool_loop: Default::default(),
         });
         fixture
@@ -16036,6 +16223,7 @@ mod tests {
             rotation_seed: None,
             login_recovery: None,
             login_recovery_attempted: false,
+            network_edge_attempts: 0,
             tool_loop: Default::default(),
         });
 
@@ -16241,6 +16429,92 @@ mod tests {
         let detail = problem.detail.clone().unwrap_or_default();
         assert!(detail.contains("panicked at codex-core") && detail.contains("Exit code 1"), "{detail}");
         drop(tx);
+    }
+
+    /// An external SIGTERM mid-turn, by signal or by exit code 143, ends
+    /// the turn interrupted with a will-resume note and no problem; the
+    /// session exits and the conversation is kept for the next message
+    /// (#1083). SIGKILL and crash signals keep their failure problem.
+    #[tokio::test]
+    async fn an_external_sigterm_mid_turn_ends_it_interrupted_not_failed() {
+        for (code, error) in [(None, "Claude Code was stopped by SIGTERM"), (Some(143), "exit code 143"), (Some(143), "some stderr tail")] {
+            let fixture = Fixture::new();
+            let thread = fixture.thread(ThreadStatus::Idle);
+            let (live, _) = fixture.park(&thread, Instant::now()).await;
+            fixture.orchestrator.send(thread.id, UserMessage::text("hello")).await.unwrap();
+            wait_for_turn(&live).await;
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            tx.send(DriverEvent::Exited { code, error: Some(error.into()) }).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), fixture.orchestrator.clone().pump(thread.id, live, rx))
+                .await
+                .expect("Exited ends the pump");
+            let (notices, failed) = exit_events(&fixture, thread.id);
+            assert!(failed.is_empty(), "{error}: the turn is interrupted, not failed: {failed:?}");
+            assert!(notices.is_empty(), "{error}: no error problem is published: {notices:?}");
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(&event.payload, EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. })),
+                "{error}: the turn ends interrupted"
+            );
+            let notes: Vec<&str> = events
+                .iter()
+                .filter_map(|event| match &event.payload {
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, problem: None, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                notes,
+                ["Claude Code stopped, so this turn was interrupted. Send a message to continue; it will resume the same conversation."],
+                "{error}"
+            );
+            let stored = fixture.store.thread_get(thread.id).unwrap().unwrap();
+            assert_eq!(stored.status, ThreadStatus::Idle, "{error}");
+            assert_eq!(stored.provider_session_id.as_deref(), Some("provider-session"), "{error}: the conversation is kept");
+            assert!(!fixture.has_session(&thread).await, "{error}: the next send starts a clean session");
+            drop(tx);
+        }
+        // Between turns the same exit is silent: nothing was lost.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.park(&thread, Instant::now()).await;
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(DriverEvent::Exited { code: None, error: Some("Claude Code was stopped by SIGTERM".into()) }).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), fixture.orchestrator.clone().pump(thread.id, live, rx))
+            .await
+            .expect("Exited ends the pump");
+        let (notices, failed) = exit_events(&fixture, thread.id);
+        assert!(notices.is_empty() && failed.is_empty(), "{notices:?} {failed:?}");
+        assert!(!fixture.has_session(&thread).await);
+        drop(tx);
+    }
+
+    /// SIGKILL keeps its low-memory guidance and retry, and a crash signal
+    /// keeps the stopped-unexpectedly problem (#1083).
+    #[tokio::test]
+    async fn sigkill_and_crash_exits_mid_turn_keep_their_problem() {
+        for (error, memory) in [("Claude Code was stopped by SIGKILL", true), ("Claude Code was stopped by SIGSEGV", false)] {
+            let fixture = Fixture::new();
+            let thread = fixture.thread(ThreadStatus::Idle);
+            let (live, _) = fixture.park(&thread, Instant::now()).await;
+            fixture.orchestrator.send(thread.id, UserMessage::text("hello")).await.unwrap();
+            wait_for_turn(&live).await;
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            tx.send(DriverEvent::Exited { code: None, error: Some(error.into()) }).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), fixture.orchestrator.clone().pump(thread.id, live, rx))
+                .await
+                .expect("Exited ends the pump");
+            let (notices, failed) = exit_events(&fixture, thread.id);
+            assert!(notices.is_empty(), "{error}: {notices:?}");
+            let [Some(problem)] = failed.as_slice() else { panic!("{error}: the turn fails once: {failed:?}") };
+            assert_eq!(problem.title.as_deref(), Some("Claude Code stopped unexpectedly"), "{error}");
+            assert_eq!(problem.hint.as_deref().unwrap_or_default().contains("low on memory"), memory, "{error}");
+            assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("retry"), "{error}");
+            assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed, "{error}");
+            drop(tx);
+        }
     }
 
     #[tokio::test]
@@ -17063,6 +17337,7 @@ for line in sys.stdin:
     include!("orchestrator/media_tests.rs");
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/expired_login_tests.rs");
+    include!("orchestrator/network_edge_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/oversized_tests.rs");
     include!("orchestrator/rewind_tests.rs");

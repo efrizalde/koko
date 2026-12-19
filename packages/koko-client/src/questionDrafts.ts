@@ -64,6 +64,27 @@ export function mergeRestoreText(existing: string, lines: readonly string[]): st
   return existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${joined}` : joined
 }
 
+/** Whether two saved answer sets are exactly the same draft content. A send
+ * that waited clears the saved draft only when this still holds, so answers
+ * typed while it was in flight are a newer draft and stay. `updatedAt` is
+ * not content: re-saving the same answers does not make them newer. */
+export function sameQuestionDraftAnswers(
+  a: readonly QuestionDraftAnswer[] | undefined,
+  b: readonly QuestionDraftAnswer[] | undefined,
+): boolean {
+  if (!a || !b) return a === b
+  if (a.length !== b.length) return false
+  return a.every((answer, index) => {
+    const other = b[index]!
+    return answer.id === other.id
+      && answer.title === other.title
+      && answer.custom === other.custom
+      && answer.touched === other.touched
+      && answer.selected.length === other.selected.length
+      && answer.selected.every((value, at) => value === other.selected[at])
+  })
+}
+
 /** Keep at most `cap` drafts, dropping the oldest first. */
 export function pruneQuestionDrafts(drafts: QuestionDrafts, cap = 50): QuestionDrafts {
   const entries = Object.entries(drafts)

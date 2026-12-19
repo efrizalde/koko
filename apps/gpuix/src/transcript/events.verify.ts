@@ -38,6 +38,10 @@ async function rows(theme: string) {
     for (const text of ['New session', 'Ask before acting', 'Full access', 'Sonnet 5.5 · Medium', 'Opus 5.5 · High', 'Now on feat/login', 'Codex updated', 'Forked from “Expired login fallback”', 'Rewound 2 turns · files kept', '4 hours later', 'Where you left off', '2 delegated agents finished · 1 needs a look', 'Audit the expired-login redirect']) {
       assert.ok(await has(f, text), `painted: ${text}`)
     }
+    // A long label ellipsizes inside the column: its toggle stays within its row, never pushing the row wider.
+    const row = await f.app.getByTestId('harness-switch').bounds()
+    const toggle = await f.app.getByTestId('harness-switch-toggle').bounds()
+    assert.ok(toggle.x + toggle.width <= row.x + row.width, `long label fits its row: toggle right ${toggle.x + toggle.width} > row right ${row.x + row.width}`)
     await f.app.screenshot({ path: `${out}/events-1-rows-${theme}.png` })
     await f.app.getByTestId('rewound-toggle').click()
     await until(f, 'Taken out of the conversation:')
