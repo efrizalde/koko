@@ -336,32 +336,35 @@ function sessionOf(id: ThreadId, machineId?: MachineId): Session | undefined {
 }
 const isShown = (key: string) => [...panes.values()].some(p => p.selectedId && paneSessionKey(p) === key)
 /** Speculative older pages belong to what is on screen: a hidden session drops them until it is shown again. */
-function clearHistory(session: Session) {
+function clearHistory(session: Session, hidden = false) {
   clearTimeout(session.historyTimer)
   session.historyTimer = undefined
-  session.history.clear()
+  if (hidden) session.history.hide()
+  else session.history.clear()
 }
 /** Prepare one immutable older page after the newest content has painted.
  * No transcript rows are mounted until the reader reaches its existing gate. */
 export function primeThreadHistory(id: ThreadId, machineId?: MachineId) {
   if (process.env.KOKO_HISTORY_PREFETCH === '0') return
-  const session = sessionOf(id, machineId), owner = sessionClient(session)
+  const session = historySession(id, machineId), owner = sessionClient(session)
   if (!session?.open.loaded || session.open.nextBeforeSeq == null || session.open.loadingEarlier || !owner) return
   const key = sessionKey(id, session.machineId)
   if (!isShown(key)) return
+  session.history.show()
   clearTimeout(session.historyTimer)
   session.historyTimer = setTimeout(() => {
     session.historyTimer = undefined
-    if (!isShown(key) || owner !== sessionClient(session) || sessionOf(id, session.machineId) !== session) return
+    if (!isShown(key) || owner !== sessionClient(session) || historySession(id, session.machineId) !== session) return
     session.history.prime(session.open, (cursor, through) => owner.call('threads.get', {
       thread_id: id, include_tool_output: false, defer_tool_stream: true,
       ...EARLIER_HISTORY_PAGE, before_seq: cursor, through_seq: through,
     }))
   }, 250)
 }
-export const takeThreadHistory = (id: ThreadId, base: ThreadState) => sessionOf(id)?.history.take(base)
+/** A pane without a machine id is explicitly local, even if a remote id matches. */
+export const historySession = (id: ThreadId, machineId?: MachineId) => sessions.get(sessionKey(id, machineId))
 /** The client a session reads and subscribes through: the app's own for the machine the user is at, else that machine's. */
-function sessionClient(session: Session | undefined): KokoClient | null {
+export function sessionClient(session: Session | undefined): KokoClient | null {
   if (!session) return null
   if (!session.machineId) return client
   try { return machineHub().clientFor(session.machineId) } catch { return null }
@@ -403,7 +406,7 @@ function noteThreadMaybeClosed(before: Pick<PaneState, 'selectedId' | 'machineId
 function releaseUnused() {
   const hidden: string[] = []
   for (const [key, session] of [...sessions]) if (!isShown(key)) {
-    clearHistory(session)
+    clearHistory(session, true)
     // One that never drew the daemon's content (left before it loaded) is not worth keeping.
     if (!session.stream?.fresh) { linger.hold(key); dropSession(key); continue }
     hidden.push(key)
@@ -509,8 +512,10 @@ addMemoryContext('panes', () => [...panes].map(([id, pane]) => ({
 addMemoryContext('sessions', () => sessions.size)
 export function getThreadOpen(id: string) { return sessionOf(id)?.open ?? [...panes.values()].find(p => p.selectedId === id)?.open }
 export function setThreadOpen(id: string, open: ThreadState, textOnly = false, machineId?: MachineId) {
-  const session = sessionOf(id, machineId)
-  const owner = machineId ?? machineOfThreadId(id)
+  setSessionOpen(id, machineId ?? machineOfThreadId(id), open, textOnly)
+}
+export function setSessionOpen(id: string, owner: MachineId | undefined, open: ThreadState, textOnly = false) {
+  const session = sessions.get(sessionKey(id, owner))
   if (session) { session.open = open; scheduleCacheWrite(sessionKey(id, owner), session) }
   for (const [paneId, pane] of panes) if (pane.selectedId === id && pane.machineId === owner) panes.set(paneId, { ...pane, open })
   mirrorFocus()
@@ -1002,14 +1007,14 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
           // A snapshot from before this event cannot repair newly exposed older
           // rows. Demand loading keeps its existing in-flight event replay.
           session.history.clear()
-          setThreadOpen(id, next, event!.kind === 'assistant_text_delta' || event!.kind === 'assistant_thinking_delta', machine)
-          for (const listener of threadEventListeners) listener(id, event!)
+          setSessionOpen(id, machine, next, event!.kind === 'assistant_text_delta' || event!.kind === 'assistant_thinking_delta')
+          for (const listener of threadEventListeners) listener(id, event!, machine)
           if (state.selectedId === id && state.selectedMachineId === machine) for (const listener of openEventListeners) listener(event!)
           return
         }
         if (source !== 'cache') { session.history.clear(); stopSyncing(key) }
         if (source === 'daemon' || source === 'snapshot') refreshed = true
-        setThreadOpen(id, next, false, machine)
+        setSessionOpen(id, machine, next)
         traceThreadContent(id, next, source, afterFrame)
         if (source !== 'cache') {
           startupMark('thread-ready', { id, from: source, blocks: next.blocks.length })
@@ -1046,8 +1051,8 @@ export function releaseOpenTranscripts() {
 export function reloadOpenTranscripts(startupRestore = false) {
   for (const [id, pane] of panes) if (pane.selectedId && !pane.open.loaded) void selectPaneThread(id, pane.selectedId, true, pane.machineId, startupRestore).catch(error => console.error('[pane] Unable to reload thread:', error))
 }
-const threadEventListeners = new Set<(id: string, event: ThreadEvent) => void>()
-export function onThreadEvent(listener: (id: string, event: ThreadEvent) => void) {
+const threadEventListeners = new Set<(id: string, event: ThreadEvent, machineId?: MachineId) => void>()
+export function onThreadEvent(listener: (id: string, event: ThreadEvent, machineId?: MachineId) => void) {
   threadEventListeners.add(listener)
   return () => { threadEventListeners.delete(listener) }
 }

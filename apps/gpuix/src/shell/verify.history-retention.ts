@@ -45,7 +45,7 @@ KokoClient.prototype.subscribeEvents = ((_params: unknown, _handler: unknown, on
 }) as typeof KokoClient.prototype.subscribeEvents
 
 // Imported after the client mocks are installed, like the other verify fixtures.
-const { connect, getState, resetClient, selectPaneThread } = await import('../state.ts')
+const { connect, createPane, closePaneState, getPaneState, getState, resetClient, selectPaneThread } = await import('../state.ts')
 const { loadEarlier } = await import('../transcript/store.ts')
 async function waitFor(check: () => boolean, label: string) {
   const deadline = Date.now() + 2000
@@ -87,4 +87,46 @@ assert.equal(reads.length, 3, 'a lingering session drops speculative history it 
 reads[2]!.resolve(earlier(7000, 10000, 'older3'))
 await demand
 assert.equal(reads.length, 3)
+
+// Keep a pending read through a quick switch. Hiding only one of two panes
+// must also leave the shared session available to its other reader.
+await waitFor(() => reads.length === 4, 'pending page before switch')
+await selectPaneThread('main', 'other')
+await selectPaneThread('main', 'big')
+createPane('second')
+await selectPaneThread('second', 'big')
+await selectPaneThread('main', 'other')
+const shared = loadEarlier('second')
+assert.equal(reads.length, 4, 'the shared session reuses the pending read')
+reads[3]!.resolve(earlier(6000, 10000, 'shared'))
+await shared
+assert.ok(getPaneState('second').open.blocks.some(block => block.id === 'shared#0'))
+
+// A machine can have its own thread with the same id and history cursor.
+process.env.KOKO_HISTORY_PREFETCH = '0'
+const { machineHub } = await import('../machines/index.ts')
+const remote = Object.create(KokoClient.prototype) as KokoClient
+const away = Promise.withResolvers<ThreadsGetResult>()
+let awayReads = 0
+remote.call = ((method: string, input: Record<string, unknown>) => {
+  if (method !== 'threads.get') return Promise.reject(Error(method))
+  if (input.before_seq === undefined) return Promise.resolve(page('big', turns, 6000))
+  awayReads++
+  return away.promise
+}) as typeof remote.call
+machineHub().clientFor = () => remote
+await selectPaneThread('main', 'big', false, 'remote')
+const localLoad = loadEarlier('second')
+const remoteLoad = loadEarlier('main')
+assert.equal(awayReads, 1, 'the remote machine receives its own read')
+assert.equal(reads.length, 5)
+away.resolve(earlier(5000, 10000, 'away'))
+reads[4]!.resolve(earlier(5000, 10000, 'here'))
+await Promise.all([localLoad, remoteLoad])
+for (const [pane, own, foreign] of [['main', 'away', 'here'], ['second', 'here', 'away']] as const) {
+  const blocks = getPaneState(pane).open.blocks
+  assert.ok(blocks.some(block => block.id === own + '#0'))
+  assert.ok(!blocks.some(block => block.id === foreign + '#0'))
+}
+closePaneState('second')
 resetClient()

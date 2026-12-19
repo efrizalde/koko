@@ -21,7 +21,7 @@ import { prependThreadHistory, type Block } from '../../../../packages/koko-clie
 import { EARLIER_HISTORY_PAGE, historyPageShowedNothing, historyTop } from '../../../../packages/koko-client/src/historyPaging.ts'
 import type { ApprovalDecision, Diff, ForkEnvironment, Thread, ThreadEvent, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
 import { useNav } from '../nav/store.ts'
-import { machineOfThreadId, threadClient, getPaneIds, getThreadSession, primeThreadHistory, takeThreadHistory, reloadPaneThread, getThreadOpen, setThreadOpen, getFocusedPaneId, getPane, getPaneState, onThreadEvent, subscribe, useApp, usePaneAccess, usePaneId } from '../state.ts'
+import { machineOfThreadId, threadClient, getPaneIds, getThreadSession, primeThreadHistory, historySession, sessionClient, setSessionOpen, threadSyncKey, reloadPaneThread, getThreadOpen, setThreadOpen, getFocusedPaneId, getPane, getPaneState, onThreadEvent, subscribe, useApp, usePaneAccess, usePaneId } from '../state.ts'
 import { readClipboardText as readSystemClipboardText, writeClipboardText } from '../platform/os.ts'
 
 export type ToolBlock = Extract<Block, { kind: 'tool' }>
@@ -308,57 +308,60 @@ export async function forkThread(threadId: ThreadId, turnId: TurnId | null, envi
 
 export const earlierError = createCell<string | null>(null)
 const earlierErrors = new Map<string, ReturnType<typeof createCell<string | null>>>()
-const earlierLoads = new Map<string, Promise<boolean>>()
+const earlierLoads = new WeakMap<NonNullable<ReturnType<typeof historySession>>, Promise<boolean>>()
 function errorFor(id: string) {
   let cell = earlierErrors.get(id)
   if (!cell) { cell = createCell<string | null>(null); earlierErrors.set(id, cell) }
   return cell
 }
 export function useEarlierError() {
-  const id = useApp(s => s.selectedId)
-  const cell = id ? errorFor(id) : earlierError
+  const key = useApp(s => s.selectedId && threadSyncKey(s.selectedId, s.selectedMachineId))
+  const cell = key ? errorFor(key) : earlierError
   return useSyncExternalStore(cell.subscribe, cell.get)
 }
 /** Shared paging per thread; each pane retains its own virtual-list anchor.
  *  Resolves true when the page left the oldest turn as it was (no new turn,
  *  prompt still missing): the reader at the top saw nothing new. */
 export function loadEarlier(paneId = getFocusedPaneId()): Promise<boolean> {
-  const threadId = getPaneState(paneId).selectedId
+  const { selectedId: threadId, selectedMachineId: machine } = getPaneState(paneId)
   if (!threadId) return Promise.resolve(false)
-  const pending = earlierLoads.get(threadId)
+  const session = historySession(threadId, machine)
+  if (!session) return Promise.resolve(false)
+  const pending = earlierLoads.get(session)
   if (pending) return pending
-  const base = getThreadOpen(threadId)
-  if (!base?.loaded || base.nextBeforeSeq == null || base.loadingEarlier) return Promise.resolve(false)
+  const base = session.open
+  if (!base.loaded || base.nextBeforeSeq == null || base.loadingEarlier) return Promise.resolve(false)
   const cursor = base.nextBeforeSeq
-  const owner = activeEnvironment(), client = liveClient(threadId), session = getThreadSession(threadId)
+  const owner = activeEnvironment(), client = sessionClient(session)
+  const error = errorFor(threadSyncKey(threadId, machine))
+  if (!client) { error.set('Not connected'); return Promise.resolve(false) }
   const events: ThreadEvent[] = []
-  const stop = onThreadEvent((id, event) => { if (id === threadId) events.push(event) })
-  const error = errorFor(threadId)
+  const stop = onThreadEvent((id, event, source) => { if (id === threadId && source === machine) events.push(event) })
   error.set(null)
-  setThreadOpen(threadId, { ...base, loadingEarlier: true })
-  const valid = (): boolean => owner === activeEnvironment() && client === liveClient(threadId) && earlierLoads.get(threadId) === pendingLoad && getThreadSession(threadId) === session && !!getThreadOpen(threadId)
-  const prefetched = takeThreadHistory(threadId, base)
-  const request = () => rpc(threadId).call('threads.get', {
+  setSessionOpen(threadId, machine, { ...base, loadingEarlier: true })
+  const valid = () => owner === activeEnvironment() && client === sessionClient(session) && historySession(threadId, machine) === session
+  const prefetched = session.history.take(base)
+  const request = () => client.call('threads.get', {
     thread_id: threadId, include_tool_output: false, defer_tool_stream: true,
     ...EARLIER_HISTORY_PAGE, before_seq: cursor, through_seq: base.lastSeq,
   })
   const pendingLoad: Promise<boolean> = (prefetched ? prefetched.then(page => page ?? (valid() ? request() : null)) : request()).then(page => {
     if (!page || !valid()) return false
     const started = performance.now()
-    const next = prependThreadHistory(base, page, events.filter(event => event.seq > base.lastSeq), getThreadOpen(threadId)!)
+    const next = prependThreadHistory(base, page, events.filter(event => event.seq > base.lastSeq), session.open)
     startupMark('history-projected', { cursor, durationMs: performance.now() - started, entries: page.transcript.length })
-    setThreadOpen(threadId, next)
+    setSessionOpen(threadId, machine, next)
     memoryStep('history-page', { id: threadId, entries: page.transcript.length, blocks: next.blocks.length })
     startupMark('history-ready', { cursor: base.nextBeforeSeq, entries: page.transcript.length })
-    primeThreadHistory(threadId)
+    primeThreadHistory(threadId, machine)
     return next.nextBeforeSeq != null && historyPageShowedNothing(historyTop(base.blocks), historyTop(next.blocks))
   }).catch(reason => {
     if (!valid()) return false
     error.set(problemSentence(reason, { action: 'load earlier messages' }))
-    setThreadOpen(threadId, { ...getThreadOpen(threadId)!, loadingEarlier: false })
+    setSessionOpen(threadId, machine, { ...session.open, loadingEarlier: false })
     return false
-  }).finally(() => { stop(); if (earlierLoads.get(threadId) === pendingLoad) earlierLoads.delete(threadId) })
-  earlierLoads.set(threadId, pendingLoad)
+  }).finally(() => { stop(); earlierLoads.delete(session) })
+  earlierLoads.set(session, pendingLoad)
   startupMark('history-start', { cursor: base.nextBeforeSeq, prefetched: !!prefetched })
   return pendingLoad
 }
