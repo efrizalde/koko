@@ -14,6 +14,7 @@ import { useLists } from "../state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../state/liveProgress";
 import { currentSpaceId, useSpaces } from "../state/spaces";
 import { useTasks } from "../state/tasks";
+import { usePals } from "../state/pals";
 import { activitySummary } from "../state/tasksModel";
 import {
   DEFAULT_FILTER,
@@ -230,7 +231,7 @@ function ShelfHeader({ name, count }: { name: string; count: number }) {
   );
 }
 
-type NavIcon = "checklist" | "doc.text" | "folder" | "waveform.path" | "gearshape";
+type NavIcon = "checklist" | "doc.text" | "folder" | "person" | "waveform.path" | "gearshape";
 
 /**
  * A destination row at iPadOS sidebar density: 40 pt at the default text size (it grows with Dynamic Type), the icon
@@ -282,6 +283,8 @@ export function Sidebar() {
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
   const taskActivity = activitySummary(useTasks().tasks);
+  const pals = usePals();
+  const palThreads = pals.threadIds;
   const { colors } = useTheme();
   const { toggleSidebar } = useLayout();
   const insets = useSafeAreaInsets();
@@ -304,8 +307,8 @@ export function Sidebar() {
   }, [pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf }),
-    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf, hidden: palThreads }),
+    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion, palThreads],
   );
   const filteringNow = isFiltering(filter);
   // Unfiltered, shelves (#436) sit above the project sections (Recent); search,
@@ -320,8 +323,8 @@ export function Sidebar() {
   );
   const children = useMemo(() => Object.values(list.children), [list.children]);
   const live = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf }),
-    [lists.threads, lists.projects, spaceId, isWorking, progressVersion],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf, hidden: palThreads }),
+    [lists.threads, lists.projects, spaceId, isWorking, progressVersion, palThreads],
   );
   const attention = useMemo(() => attentionItems(live, attentionSignals(list)), [live, list]);
   const agents = useMemo(() => threadAgents(live, filter.agent), [live, filter.agent]);
@@ -389,6 +392,7 @@ export function Sidebar() {
     { title: "Tasks", icon: "checklist", path: "/todo", meta: taskActivity || undefined },
     { title: "Notes", icon: "doc.text", path: "/notes" },
     { title: "Projects", icon: "folder", path: "/projects" },
+    ...(pals.supported ? [{ title: "Pals", icon: "person" as const, path: "/pals" }] : []),
     { title: "Activity", icon: "waveform.path", path: "/activity", meta: app.approvals.length ? String(app.approvals.length) : undefined },
   ];
   const empty = emptyText(filter, agentName);

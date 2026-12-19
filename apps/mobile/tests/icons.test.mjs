@@ -117,7 +117,7 @@ test("one glyph, one meaning: the registry covers every glyph exactly once", () 
 // one meaning, or the distinct action gets its own glyph shape.
 const SAME_MEANING_MULTI_TITLE = new Set([
   "archivebox", // Archive / Archive thread
-  "arrow.clockwise", // Refresh changes / Reload page
+  "arrow.clockwise", // Refresh changes / Reload page / Restart a Pal
   "arrow.up.doc", // Create a draft pull request / Create pull request…
   "arrow.up.right", // Open in Claude / Open on GitHub / Open repository
   "arrow.uturn.backward", // Undo / Move to To do / To do
@@ -127,7 +127,7 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "chevron.left", // Back / Back to …
   "cpu", // Model / Custom model ID
   "doc.badge.plus", // Changes / Review recent changes
-  "doc.on.doc", // Copy …
+  "doc.on.doc", // Copy … / Duplicate a Pal
   "ellipsis", // More / Thread actions
   "envelope.open", // Mark as read / Mark all as read / Dismiss mentions
   "folder", // Project / Projects
@@ -141,7 +141,8 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "paperplane", // Send to agent… / Deliver all
   "pencil", // Edit / Edit from here
   "person.2", // Agent / Agents / Models and configuration
-  "person.crop.circle", // Account / Accounts
+  "person.crop.circle", // Account / Accounts / a Pal's Profile
+  "pin.slash", // Unpin / Unpin message
   "play.fill", // Run now / Run in terminal
   "point.topleft.down.to.point.bottomright.curvepath", // Commit changes
   "puzzlepiece.extension", // Connectors and plugins …

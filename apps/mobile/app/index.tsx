@@ -25,6 +25,7 @@ import { queueNewChat } from "../src/state/outbox";
 import { newThreadId } from "../src/state/ids";
 import { groupCreateFields, supportsWorktree } from "../src/state/groups";
 import { currentSpaceId, loadSpacesThroughNetwork, useInSpace, useSpaceProjects, useSpaces } from "../src/state/spaces";
+import { usePalThreadIds } from "../src/state/pals";
 import { activityLine, bucketWord, BUCKET_RANK, byRecentRestoredLive, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
 import { reconcileRestoredPlaces, restoredSortTime } from "../src/state/restoredPlace";
 import { attentionSignals, useListState } from "../src/state/listState";
@@ -183,7 +184,12 @@ function HomeScreen() {
   const chosenMachine = target.remote || !target.reachable ? target.chosen : undefined;
   // The agents follow the machine: another machine's come from that machine.
   const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
-  const recent = useMemo(() => continueThreads(lists.threads, project?.id, progressOf), [lists.threads, project?.id, progressVersion]);
+  // A Pal's conversations show under the Pal, not among the threads to pick up (#248).
+  const palThreads = usePalThreadIds();
+  const recent = useMemo(
+    () => continueThreads(lists.threads.filter((t) => !palThreads.has(t.id)), project?.id, progressOf),
+    [lists.threads, project?.id, progressVersion, palThreads],
+  );
   // Home's overview (#436): the same shelves the thread list shows, counted
   // only from what the phone holds in this space. A count with none is
   // omitted, and the whole block hides when nothing runs or waits.
@@ -199,6 +205,7 @@ function HomeScreen() {
       filter: DEFAULT_FILTER,
       isWorking,
       progressOf,
+      hidden: palThreads,
     });
     const shelves = threadShelves(spaceThreads, signals, isWorking, progressOf);
     // The live line counts only this space's threads and their children.
@@ -208,7 +215,7 @@ function HomeScreen() {
     return { ...shelves, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
     // `signals` is rebuilt each render from listState; its fields are the deps that matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking, progressVersion]);
+  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking, progressVersion, palThreads]);
   // Pick-up order: what waits first, then running, then most recent.
   const pickupThreads = useMemo(
     () =>
