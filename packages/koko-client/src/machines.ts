@@ -1065,11 +1065,14 @@ export class MachineSet {
    * machine (its port moved, or an old daemon still holds the address and refuses sessions): the app reopens it on one of
    * these. A member's routes pass the identity check before they are returned, so no credential goes to an address that
    * did not prove it is the machine. Relay and SSH routes are left out: the app's own client cannot use them.
+   * A paused machine, or one whose access was confirmed revoked, is not probed at all: handing the
+   * app a fresh address to reopen would restart the knocking both states exist to stop. A manual
+   * reconnect or re-enable clears the state first, and only then are alternates looked for again.
    */
   async alternateRoutes(machineId: MachineId, except: readonly string[] = []): Promise<Route[]> {
     await this.load();
     const slot = this.slots.get(machineId);
-    if (!slot || this.disposed) return [];
+    if (!slot || this.disposed || slot.record.paused || slot.deauthorized) return [];
     const skip = new Set(except.map((url) => baseUrl(url)));
     const routes = orderRoutes(slot.record.routes, slot.record.learned).filter(
       (route) =>
@@ -1080,7 +1083,7 @@ export class MachineSet {
     );
     const verified: Route[] = [];
     for (const route of routes) {
-      if (this.disposed || this.slots.get(machineId) !== slot) return [];
+      if (this.disposed || this.slots.get(machineId) !== slot || slot.record.paused || slot.deauthorized) return [];
       if ((await this.verifyRoute(slot, route)).ok) verified.push(route);
     }
     return verified;
@@ -2470,7 +2473,9 @@ export class MachineSet {
         if (!current() || this.syncAgain) return;
       }
     for (const slot of this.slots.values()) {
-      if (!slot.record.member || slot === source) continue;
+      // No background route refresh for a paused machine or one whose access was confirmed
+      // revoked: its addresses are learned again only after a manual reconnect or re-enable.
+      if (!slot.record.member || slot === source || slot.record.paused || slot.deauthorized) continue;
       try {
         const result = await inner.call("network.routes", { machine_id: slot.record.machineId });
         if (!current() || this.syncAgain) return;
