@@ -115,3 +115,12 @@ export function scrollCollapseDetent(current: QuestionSheetDetent): QuestionShee
 export function overscrollCollapseDetent(current: QuestionSheetDetent, offsetY: number): QuestionSheetDetent | null {
   return current !== "collapsed" && offsetY <= -COMMIT_DRAG ? "collapsed" : null;
 }
+
+/** The same body pull on Android, where the scroll view never reports a
+ *  negative offset: `pullY` is the finger travel measured only while the
+ *  body already sits at its top, so scrolling back to the top and stopping
+ *  there never collapses the sheet. The commit distance matches the header
+ *  drag and the overscroll pull. */
+export function bodyPullCollapseDetent(current: QuestionSheetDetent, pullY: number): QuestionSheetDetent | null {
+  return current !== "collapsed" && pullY >= COMMIT_DRAG ? "collapsed" : null;
+}

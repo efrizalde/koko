@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bodyPullCollapseDetent,
   overscrollCollapseDetent,
   QUESTION_BAR_HEIGHT,
   questionSheetHeights,
@@ -74,4 +75,14 @@ test("pulling the body down past its top collapses; a small bounce does not", ()
   assert.equal(overscrollCollapseDetent("half", -20), null);
   assert.equal(overscrollCollapseDetent("half", 120), null);
   assert.equal(overscrollCollapseDetent("collapsed", -70), null);
+});
+
+test("an Android body pull at the top collapses past the commit distance only", () => {
+  assert.equal(bodyPullCollapseDetent("half", 56), "collapsed");
+  assert.equal(bodyPullCollapseDetent("full", 120), "collapsed");
+  // Travel spent scrolling back to the top is not counted, so a short pull
+  // once there settles back into the card.
+  assert.equal(bodyPullCollapseDetent("half", 20), null);
+  assert.equal(bodyPullCollapseDetent("half", 0), null);
+  assert.equal(bodyPullCollapseDetent("collapsed", 120), null);
 });
