@@ -4,7 +4,7 @@ use serde_json::json;
 
 pub(super) fn engine(label: &str) -> (TempDir, MemoryEngine) {
     let dir = TempDir::new(label);
-    let engine = MemoryEngine::open(dir.path()).unwrap_or_else(|error| panic!("{error}"));
+    let engine = MemoryEngine::open(dir.path());
     (dir, engine)
 }
 

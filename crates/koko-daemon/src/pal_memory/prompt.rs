@@ -87,6 +87,7 @@ pub(crate) enum UserIndex {
     /// Listed: the owner is the only person in the conversation.
     Listed,
     /// Withheld: other people can talk to the Pal here.
+    #[allow(dead_code, reason = "used by Pal group chats, where the About you index is withheld")]
     Withheld,
     /// Not available to this Pal at all.
     Omitted,

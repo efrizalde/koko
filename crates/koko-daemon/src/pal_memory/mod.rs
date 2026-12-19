@@ -17,8 +17,6 @@
 //! Every operation is synchronous and short (a few small files and one SQLite
 //! query); async callers on a hot path may wrap calls in `spawn_blocking`.
 
-#![allow(dead_code, reason = "wired by the Pals daemon integration")]
-
 mod fts;
 mod prompt;
 mod secrets;
@@ -39,10 +37,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
-#[allow(unused_imports, reason = "wired by the Pals daemon integration")]
 pub(crate) use prompt::MEMORY_GUIDANCE;
 use shard::Shard;
-#[allow(unused_imports, reason = "wired by the Pals daemon integration")]
 pub(crate) use tool::{MemoryToolContext, tool_definition};
 
 /// A memory operation failed. The message starts with a stable code
@@ -67,6 +63,7 @@ pub(crate) enum MemoryError {
 }
 
 impl MemoryError {
+    #[allow(dead_code, reason = "a stable kind for logs and future callers; RPC maps the variants directly")]
     pub fn code(&self) -> &'static str {
         match self {
             MemoryError::NotFound(_) => "not_found",
@@ -154,9 +151,9 @@ pub(crate) fn scope_key(scope: MemoryScope) -> String {
 
 impl MemoryEngine {
     /// A store rooted at the daemon's data folder. Touches nothing on disk.
-    pub fn open(data_dir: &Path) -> MemoryResult<Self> {
+    pub fn open(data_dir: &Path) -> Self {
         let (changed, _) = broadcast::channel(256);
-        Ok(Self { inner: Arc::new(Inner { data_dir: data_dir.to_path_buf(), state: Mutex::new(State::default()), changed }) })
+        Self { inner: Arc::new(Inner { data_dir: data_dir.to_path_buf(), state: Mutex::new(State::default()), changed }) }
     }
 
     /// Every write, delete and clear, from a tool or from the user.
@@ -332,11 +329,13 @@ impl MemoryEngine {
     // ---- index and prompt ----
 
     /// Cindy's derived index of `scope`.
+    #[allow(dead_code, reason = "used by Pal group chats, where the About you index is withheld, and by tests")]
     pub fn render_index(&self, scope: MemoryScope) -> MemoryResult<String> {
         let _state = self.lock();
         Ok(prompt::render_index(&self.load(scope)?))
     }
 
+    #[allow(dead_code, reason = "used by Pal group chats, where the About you index is withheld, and by tests")]
     pub fn index_bytes(&self, scope: MemoryScope) -> MemoryResult<usize> {
         Ok(self.render_index(scope)?.len())
     }
@@ -351,6 +350,7 @@ impl MemoryEngine {
 
     /// The memory block for a conversation other people can talk in: the
     /// "About you" index is withheld and only looked up on demand.
+    #[allow(dead_code, reason = "used by Pal group chats, where the About you index is withheld, and by tests")]
     pub fn shared_prompt_block(&self, pal_id: PalId) -> MemoryResult<String> {
         self.prompt_block_with(pal_id, prompt::UserIndex::Withheld)
     }

@@ -163,8 +163,8 @@ pub struct Pal {
     /// The current profile version; name it as `expected_version` when updating.
     pub version: u32,
     pub status: PalStatus,
-    /// The Pal Koko creates on first use. It cannot be duplicated, and deleting it
-    /// brings a fresh one back the next time Pals are listed.
+    /// The Pal Koko creates once, on first use. It cannot be duplicated; deleting it
+    /// is final, and the same starting point stays available as a preset.
     #[serde(default)]
     pub built_in: bool,
     #[serde(default)]
@@ -199,6 +199,17 @@ pub struct PalPreset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue: Option<u16>,
     pub soul: String,
+}
+
+/// Payload of [`PALS_CHANGED_NOTIFICATION`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PalsChangedNotification {
+    /// The Pal that changed; absent when several did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pal_id: Option<PalId>,
+    /// True when the Pal was deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

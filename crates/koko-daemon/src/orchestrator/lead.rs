@@ -338,6 +338,10 @@ impl Orchestrator {
     /// everything delegated from it, and every thread of a project that shares its
     /// brief. `None` for any other thread.
     pub(super) fn session_instructions(&self, thread: &Thread) -> Result<Option<SessionInstructions>> {
+        // A Pal's conversation gets its persona, memory index and guidance instead (#248).
+        if let Some(prompt) = self.pals().session_prompt(thread.id) {
+            return Ok(Some(SessionInstructions { text: prompt.text, brief_revision: 0, lead_settings: None }));
+        }
         if is_free_chat_project(thread.project_id) {
             return Ok(None);
         }

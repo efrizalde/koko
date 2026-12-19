@@ -7232,6 +7232,7 @@ export interface Pal {
   last_activity_at?: string | null;
 }
 export interface PalPreset { id: string; name: string; description: string; avatar: PalAvatar; hue?: number | null; soul: string }
+export interface PalsChangedNotification { pal_id?: PalId | null; deleted?: boolean }
 export interface PalsListResult { pals: Pal[]; presets: PalPreset[] }
 export interface PalIdParams { pal_id: PalId }
 export interface PalsCreateParams {

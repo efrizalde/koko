@@ -73,6 +73,7 @@ mod omp_recovery;
 mod open_work;
 mod outside_edits;
 mod oversized;
+mod pals;
 mod pick_request;
 mod picker_refusals;
 mod pins;
@@ -532,6 +533,9 @@ impl Orchestrator {
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
             }
+            if name == koko_protocol::PAL_MEMORY_TOOL {
+                return self.inner.pals.memory_tool(thread_id, arguments).map_err(|error| anyhow!(error.to_string()));
+            }
             let mut value = self.inner.app_tools.execute(thread_id, name, arguments).await?;
             if name == "koko_thread_context" {
                 let cached = self.cached_provider_statuses(thread.project_id).await?;
@@ -727,6 +731,10 @@ struct Inner {
     /// The daemon is stopping ([`Orchestrator::begin_shutdown`]): a turn whose agent fails now was
     /// interrupted by the stop, not by its own error.
     shutting_down: std::sync::atomic::AtomicBool,
+    /// Koko Pals (#248): profiles, folders, memory and session prompts.
+    pals: crate::pals::PalService,
+    /// Serializes creating a Pal's canonical conversation.
+    pal_opens: Mutex<()>,
     /// Note changes, forwarded to clients as `notes.changed`.
     notes_changed: tokio::sync::broadcast::Sender<methods::NotesChangedNotification>,
     /// Task changes, forwarded to clients as `tasks.items.changed`.
@@ -1899,6 +1907,7 @@ impl Orchestrator {
             tracing::warn!(%error, "could not load the threads that run tasks");
             HashSet::new()
         });
+        let pals = crate::pals::PalService::new(store.clone(), &paths.root);
         Self {
             inner: Arc::new(Inner {
                 commands: std::sync::Mutex::new(()),
@@ -1939,6 +1948,8 @@ impl Orchestrator {
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
                 queue_edit_locks: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
+                pals,
+                pal_opens: Mutex::new(()),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
                 tasks_changed: tokio::sync::broadcast::channel(1024).0,
                 projects_changed: tokio::sync::broadcast::channel(64).0,
@@ -7682,6 +7693,9 @@ impl Orchestrator {
                     }
                     if thread.coordinator_project_id.is_some() {
                         tools.extend(lead_proposals::tool_definitions());
+                    }
+                    if self.inner.pals.link_of(thread.id).is_some_and(|(pal_id, _)| self.inner.pals.memory_enabled(pal_id)) {
+                        tools.push(crate::pal_memory::tool_definition());
                     }
                     self.offer_machine_tools(thread, &mut tools);
                     let guide = self.agent_guide(&tools, &restrictions);
@@ -17325,6 +17339,7 @@ for line in sys.stdin:
     include!("orchestrator/older_tests.rs");
     include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/snooze_tests.rs");
+    include!("orchestrator/pals_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");
