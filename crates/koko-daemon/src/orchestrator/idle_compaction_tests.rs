@@ -28,6 +28,9 @@ fn facts() -> Facts {
         status: ThreadStatus::Idle,
         excluded: false,
         latest_turn: Some((turn(), false)),
+        snoozed: false,
+        settled: false,
+        model_changed: false,
         waiting_on_user: false,
         background_work: false,
         session: Some(session()),
@@ -81,6 +84,9 @@ fn every_skip_rule_holds() {
         ("an approval is pending", Facts { status: ThreadStatus::AwaitingApproval, ..facts() }, Skip::Busy),
         ("no turn yet", Facts { latest_turn: None, ..facts() }, Skip::NoTurn),
         ("the last turn compacted", Facts { latest_turn: Some((turn(), true)), ..facts() }, Skip::AlreadyCompacted),
+        ("snoozed", Facts { snoozed: true, ..facts() }, Skip::Snoozed),
+        ("settled", Facts { settled: true, ..facts() }, Skip::Settled),
+        ("model switched", Facts { model_changed: true, ..facts() }, Skip::ModelChanged),
         ("a question waits", Facts { waiting_on_user: true, ..facts() }, Skip::WaitingOnUser),
         ("tasks or agents will report", Facts { background_work: true, ..facts() }, Skip::BackgroundWork),
         ("below 200K", Facts { context_tokens: Some(IDLE_COMPACTION_TOKENS - 1), ..facts() }, Skip::Small),
@@ -111,6 +117,11 @@ fn at_fire_time_a_newer_turn_or_another_session_cancels_the_plan() {
         ..facts()
     };
     assert_eq!(still_due(&planned, &account, due), Err(Skip::OtherSession));
+    // A Snooze, Settle or model switch that lands after planning drops the
+    // plan at fire time: no turn runs, so nothing wakes or un-settles it.
+    assert_eq!(still_due(&planned, &Facts { snoozed: true, ..facts() }, due), Err(Skip::Snoozed));
+    assert_eq!(still_due(&planned, &Facts { settled: true, ..facts() }, due), Err(Skip::Settled));
+    assert_eq!(still_due(&planned, &Facts { model_changed: true, ..facts() }, due), Err(Skip::ModelChanged));
     // The rules that hold when planning hold again when it is due.
     assert_eq!(still_due(&planned, &Facts { status: ThreadStatus::Archived, ..facts() }, due), Err(Skip::Archived));
     assert_eq!(still_due(&planned, &Facts { mode: IdleCompaction::Never, ..facts() }, due), Err(Skip::Off));

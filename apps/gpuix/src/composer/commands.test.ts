@@ -22,6 +22,12 @@ describe('thread slash commands (shared with the desktop)', () => {
     expect(specs.find(spec => spec.name === 'claude:stop')).toMatchObject({ kind: 'native', invocation: 'stop', label: 'Stop', hint: 'Claude Code · Harness stop' })
     expect(specs.find(spec => spec.name === 'review')?.hint).toBe('Claude Code · Review a diff')
   })
+  test('/btw comes after new only on a daemon with side questions, and reserves the harness name', () => {
+    const withAside = threadCommandSpecs({ freeChat: false, canCompact: false, canAside: true, providerKind: 'claude-code', nativeCommands: [{ name: 'btw', description: 'Side question' }] })
+    expect(names(withAside).slice(2, 5)).toEqual(['claude:btw', 'new', 'btw'])
+    expect(withAside.find(spec => spec.name === 'btw')).toMatchObject({ kind: 'local', hint: 'Ask a side question; the agent keeps working' })
+    expect(names(threadCommandSpecs({ freeChat: false, canCompact: false, providerKind: 'codex', nativeCommands: [] }))).not.toContain('btw')
+  })
   test('every local command is reserved against harness names', () => {
     const specs = threadCommandSpecs({ freeChat: false, canCompact: true, providerKind: 'codex', nativeCommands: [] })
     for (const spec of specs) if (spec.kind === 'local' && spec.name !== 'compact' && spec.name !== 'reconnect' && spec.name !== 'agents') expect(LOCAL_COMMAND_NAMES as readonly string[]).toContain(spec.name)

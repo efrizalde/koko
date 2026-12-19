@@ -9,8 +9,8 @@
 // paint with no React state. The ghost label also lights on hover, which a native hover cannot do to a child, so a ghost tracks
 // the pointer itself. A disabled button drops to the disabled fill and label, loses its shadow and never reacts: it no longer
 // looks like the primary. `busy` keeps the label, leads it with a 12 px spinner and is disabled.
-import type { StyleDesc } from '@gpuix/react'
-import { useState, type ReactNode } from 'react'
+import type { PublicInstance, StyleDesc } from '@gpuix/react'
+import { useState, type ReactNode, type Ref } from 'react'
 import { Icon, ICONS, type IconName } from '../icons.tsx'
 import { SCALE, SwapOnChange } from '../motion/kit.tsx'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
@@ -63,9 +63,11 @@ export interface ButtonProps {
   block?: boolean
   testId?: string
   style?: StyleDesc
+  /** The button's element, for returning focus to it after a surface it opened closes. */
+  ref?: Ref<PublicInstance>
 }
 
-export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
+export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style, ref }: ButtonProps) {
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const c = useControls()
@@ -96,6 +98,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
   const only = children == null && !kbd
   return (
     <div
+      ref={ref as never}
       testId={testId}
       role="button"
       tabIndex={off || !onClick ? -1 : 0}

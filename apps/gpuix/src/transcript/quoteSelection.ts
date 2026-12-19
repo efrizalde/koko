@@ -176,6 +176,15 @@ export function messageMenuHandlers(
 }
 
 let windowSelectionActive: boolean | null = null
+const windowSelectionListeners = new Set<(active: boolean | null) => void>()
 /** Whether the window currently has an active text selection (`null` before any native selection event). */
 export const hasWindowSelection = (): boolean | null => windowSelectionActive
-export const noteWindowSelectionChange = (active: boolean | null) => { windowSelectionActive = active }
+export const noteWindowSelectionChange = (active: boolean | null) => {
+  windowSelectionActive = active
+  windowSelectionListeners.forEach((listener) => listener(active))
+}
+/** Follow selection activity, for a surface that keeps its content painted while text is selected. */
+export function subscribeWindowSelection(listener: (active: boolean | null) => void): () => void {
+  windowSelectionListeners.add(listener)
+  return () => windowSelectionListeners.delete(listener)
+}

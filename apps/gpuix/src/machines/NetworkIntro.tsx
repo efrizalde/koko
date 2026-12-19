@@ -28,7 +28,7 @@ import { StatusDot } from '../sidebar/MachineFilter.tsx'
 import { closeIntro, intro, introAction, introChoice, openIntro, recordIntroChoice, tailscaleGuide, tailscaleNote, useIntro, type IntroStep } from './intro.ts'
 import { setNetworkEnabled, useNetwork, useTailscaleSetup } from './network.ts'
 
-const ICON = { arrowUp: glyph('arrow-up-01'), arrowRight: glyph('arrow-right-02'), arrowUpRight: glyph('arrow-up-right-01'), terminal: glyph('computer-terminal-01'), fork: glyph('git-fork') }
+const ICON = { arrowUp: glyph('arrow-up-01'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), terminal: glyph('computer-terminal-01'), fork: glyph('git-fork') }
 export const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
 
 /** The branded artwork the update details use (`platform/UpdateSurface.tsx`). */

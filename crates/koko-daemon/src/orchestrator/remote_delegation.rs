@@ -1480,7 +1480,7 @@ impl Orchestrator {
                     .await
                     .map_err(|error| RpcError::new(codes::CONFLICT, format!("Could not create the worktrees for this group: {error:#}")))?;
                 members = group_members;
-                let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members);
+                let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members).await;
                 self.group_forget(matched, params.operation_id).await;
                 let base = params.base_commit.clone().or_else(|| matched.first().and_then(|member| member.work.commit.clone()));
                 (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch), Some(guard))
@@ -1501,7 +1501,7 @@ impl Orchestrator {
                 let guard = super::worktree_create::WorktreeCreateGuard::arm(
                     self,
                     child_id,
-                    vec![(std::path::PathBuf::from(&project.path), Some(dir.clone()), Some(branch.clone()))],
+                    vec![(std::path::PathBuf::from(&project.path), Some(dir.clone()), Some(branch.clone()), Some(base.clone()))],
                     None,
                 );
                 let progress = self.workspace_progress(child_id, 1);

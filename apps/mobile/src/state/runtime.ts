@@ -4,6 +4,7 @@ import { PairingError, pairWithCode } from "../../../../packages/koko-client/src
 import { applyThreadList, hasListCursor, moreParams, refreshParams, type ThreadListState } from "../../../../packages/koko-client/src/threadListCursor";
 import { createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
 import { isSnoozed } from "../../../../packages/koko-client/src/snooze";
+import { queueHoldMayChange } from "../../../../packages/koko-client/src/queueHold";
 import { createProviderFollowUp, followProviderRefresh } from "../../../../packages/koko-client/src/providerFollowUp";
 import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
 import {
@@ -1099,7 +1100,7 @@ export async function boot() {
   AppState.addEventListener("change", (next) => {
     voteVisibility(next === "active");
     if (next === "active") {
-      void client?.checkConnection();
+      void client?.checkConnection("resume");
       // Back in the app: warm the likely threads again once the machines
       // have had their chance to reconnect. A resume that refreshes the
       // lists warms from the fresher rows as well; the queue dedupes.
@@ -1466,11 +1467,15 @@ export function connect(id: string | null) {
       if (indexEvents) indexEvents.push(event);
       const nextIndex = applyIndexEvent(state, event);
       if (nextIndex !== state) publish(nextIndex);
-      // A settled turn may pause the queue, and emptying may clear the
-      // pause: re-read the daemon's hold for a thread with follow-ups.
+      // The daemon's hold may have changed (a settled turn pauses the
+      // queue, a manual send or a resume clears it, a follow-up queued
+      // behind it joins it, emptying clears it): re-read it for a thread
+      // with follow-ups or a pause on screen. The hold check matters
+      // when the last follow-up just left, so no row remains to match.
       if (
-        (event.kind === "turn_completed" || event.kind === "turn_failed" || event.kind === "message_removed") &&
-        state.queue.some((item) => item.thread_id === event.thread_id)
+        queueHoldMayChange(event.kind) &&
+        (state.queue.some((item) => item.thread_id === event.thread_id) ||
+          state.queueHolds.some((hold) => hold.thread_id === event.thread_id))
       )
         refreshQueue(event.thread_id);
       if (event.kind === "workspace_reverted") {
@@ -1911,9 +1916,11 @@ function ensureRemoteEvents(machineId: MachineId) {
         // Queued prompts of this machine's threads follow its events.
         const queue = applyIndexEvent(state, event).queue;
         if (queue !== state.queue) publish({ queue });
+        // Same hold re-read as the local machine's events above.
         if (
-          (event.kind === "turn_completed" || event.kind === "turn_failed" || event.kind === "message_removed") &&
-          state.queue.some((item) => item.thread_id === event.thread_id)
+          queueHoldMayChange(event.kind) &&
+          (state.queue.some((item) => item.thread_id === event.thread_id) ||
+            state.queueHolds.some((hold) => hold.thread_id === event.thread_id))
         )
           refreshQueue(event.thread_id);
         if (event.kind === "approval_requested" || event.kind === "user_input_requested" || event.kind === "approval_resolved")

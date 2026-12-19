@@ -287,3 +287,175 @@ async fn closing_never_lapses_a_same_harness_pending_pick() {
     assert_eq!(after.target.model.as_deref(), Some("sonnet"), "closing leaves the pending pick stored");
     assert!(after.pending_next_turn);
 }
+
+#[tokio::test]
+async fn a_switch_carries_unanswered_attachments_once_and_names_the_missing() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&thread).unwrap();
+    let emit = |turn: TurnId, payload: EventPayload| fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();
+    let answered_image = ContentPart::Image { media_type: "image/png".into(), data: pasted_png(1) };
+    let failed_image = ContentPart::Image { media_type: "image/png".into(), data: pasted_png(2_000) };
+    // One answered turn with an image, then a failed turn with an image, a
+    // voice note that is still here, and a file that is gone.
+    let answered = Uuid::now_v7();
+    emit(
+        answered,
+        EventPayload::TurnStarted {
+            message_id: Uuid::now_v7(),
+            message: UserMessage { parts: vec![ContentPart::Text { text: "this one".into() }, answered_image.clone()] },
+            interaction_mode: Default::default(),
+        },
+    );
+    emit(
+        answered,
+        EventPayload::AssistantMessageCompleted { message_id: Uuid::now_v7(), origin: EventOrigin::Root, text: "Seen.".into(), thinking: None },
+    );
+    emit(
+        answered,
+        EventPayload::TurnCompleted {
+            stop_reason: StopReason::Completed,
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 1,
+            terminal_message_id: None,
+            quiet: false,
+        },
+    );
+    let voice_id = Uuid::now_v7();
+    let assets = &fixture.orchestrator.inner.paths.assets;
+    std::fs::create_dir_all(assets).unwrap();
+    std::fs::write(assets.join(voice_id.to_string()), b"voice").unwrap();
+    fixture
+        .store
+        .asset_insert(&methods::AssetInfo {
+            id: voice_id,
+            name: "note.ogg".into(),
+            media_type: "audio/ogg".into(),
+            size: 5,
+            created_at: chrono::Utc::now(),
+        })
+        .unwrap();
+    let voice = ContentPart::Attachment {
+        asset_id: voice_id,
+        name: "note.ogg".into(),
+        media_type: "audio/ogg".into(),
+        size: 5,
+        duration_ms: None,
+    };
+    let gone = ContentPart::Attachment {
+        asset_id: Uuid::now_v7(),
+        name: "gone.pdf".into(),
+        media_type: "application/pdf".into(),
+        size: 9,
+        duration_ms: None,
+    };
+    let failed = Uuid::now_v7();
+    emit(
+        failed,
+        EventPayload::TurnStarted {
+            message_id: Uuid::now_v7(),
+            message: UserMessage {
+                parts: vec![ContentPart::Text { text: "and this".into() }, failed_image.clone(), voice.clone(), gone],
+            },
+            interaction_mode: Default::default(),
+        },
+    );
+    emit(failed, EventPayload::TurnFailed { error: "usage limit".into(), problem: None });
+
+    let mut row = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    fixture.orchestrator.admit_target(&mut row, switch_target(ProviderKind::Codex)).unwrap();
+    let portable = fixture.orchestrator.portable_message(&row, &UserMessage::text("try again")).unwrap();
+    let images: Vec<&ContentPart> = portable.parts.iter().filter(|part| matches!(part, ContentPart::Image { .. })).collect();
+    assert_eq!(images, vec![&failed_image], "only the unanswered image rides the switch: {:?}", portable.parts);
+    assert!(portable.parts.contains(&voice), "the voice note rides too: {:?}", portable.parts);
+    let text = portable.plain_text();
+    assert!(text.contains("never answered"), "{text}");
+    assert!(text.contains("gone.pdf is no longer on this machine"), "the missing file is named: {text}");
+
+    // A retry that already carries the image never sends it twice.
+    let retry = UserMessage { parts: vec![ContentPart::Text { text: "try again".into() }, failed_image.clone()] };
+    let portable = fixture.orchestrator.portable_message(&row, &retry).unwrap();
+    assert_eq!(
+        portable.parts.iter().filter(|part| matches!(part, ContentPart::Image { .. })).count(),
+        1,
+        "no duplicate image: {:?}",
+        portable.parts
+    );
+
+    // Without the switch flag the same handoff stays text only, as a size
+    // refusal recovery needs.
+    fixture.store.meta_set(&format!("handoff_attachments:{}", thread.id), "").unwrap();
+    let portable = fixture.orchestrator.portable_message(&row, &UserMessage::text("try again")).unwrap();
+    assert!(
+        !portable.parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Attachment { .. })),
+        "a non-switch handoff carries no attachments: {:?}",
+        portable.parts
+    );
+}
+
+#[tokio::test]
+async fn a_switch_to_a_text_only_model_refuses_the_carried_image_by_name() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&thread).unwrap();
+    let failed = Uuid::now_v7();
+    fixture
+        .orchestrator
+        .emit(
+            thread.id,
+            Some(failed),
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage {
+                    parts: vec![
+                        ContentPart::Text { text: "look".into() },
+                        ContentPart::Image { media_type: "image/png".into(), data: pasted_png(1) },
+                    ],
+                },
+                interaction_mode: Default::default(),
+            },
+        )
+        .unwrap();
+    fixture
+        .orchestrator
+        .emit(thread.id, Some(failed), EventPayload::TurnFailed { error: "usage limit".into(), problem: None })
+        .unwrap();
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.providers.entry(ProviderKind::Codex).or_default().model_image_input.insert("texty".into(), false);
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget {
+                provider: ProviderInstance::default_for(ProviderKind::Codex),
+                model: Some("texty".into()),
+                effort: None,
+            },
+            inherit_account: false,
+        })
+        .await
+        .unwrap();
+    let error = fixture
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("try again"),
+            message_id: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<super::image_capability::ImageInputRefused>().is_some(), "{error:#}");
+    assert!(error.to_string().contains("can't see images"), "{error}");
+    let starts = fixture
+        .store
+        .events_for_thread(thread.id)
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
+        .count();
+    assert_eq!(starts, 1, "nothing was persisted for the refused retry");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider.kind, ProviderKind::ClaudeCode);
+}

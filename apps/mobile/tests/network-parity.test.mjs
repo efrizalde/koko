@@ -99,10 +99,10 @@ const token = (id, label, last, extra = {}) => ({ id, label, scopes: [], created
 
 test("paired devices are grouped by device across machines and say where they reach", () => {
   const groups = groupDevices([
-    { machineId: "mac", machineName: "Mac Studio", token: token("1", "iPad", "2026-10-30T00:00:00Z") },
-    { machineId: "sat", machineName: "satyamas", token: token("2", "iPad", "2026-11-01T00:00:00Z") },
-    { machineId: "mac", machineName: "Mac Studio", token: token("3", "Phone", null) },
-    { machineId: "mac", machineName: "Mac Studio", token: token("4", "Old laptop", "2026-09-01T00:00:00Z", { revoked: true }) },
+    { machineId: "mac", machineName: "Mac Studio", writes: true, token: token("1", "iPad", "2026-10-30T00:00:00Z") },
+    { machineId: "sat", machineName: "satyamas", writes: false, token: token("2", "iPad", "2026-11-01T00:00:00Z") },
+    { machineId: "mac", machineName: "Mac Studio", writes: true, token: token("3", "Phone", null) },
+    { machineId: "mac", machineName: "Mac Studio", writes: true, token: token("4", "Old laptop", "2026-09-01T00:00:00Z", { revoked: true }) },
   ]);
   // A revoked device stays listed (so it can be restored or deleted), marked revoked.
   assert.deepEqual(groups.map((group) => group.label), ["iPad", "Old laptop", "Phone"]);
@@ -112,6 +112,10 @@ test("paired devices are grouped by device across machines and say where they re
   assert.equal(groups[0].revoked, false);
   assert.match(deviceSubtitle(groups[0]), /^On Mac Studio and satyamas · Last used /);
   assert.equal(groups[1].revoked, true);
+  // One read-only machine hides the group actions, so a change never lands on only some machines.
+  assert.equal(groups[0].writes, false);
+  assert.equal(groups[1].writes, true);
+  assert.equal(groups[2].writes, true);
   assert.match(deviceSubtitle(groups[1]), /^Revoked · On Mac Studio · Last used /);
   assert.equal(deviceSubtitle(groups[2]), "On Mac Studio · Not used yet");
 });
