@@ -51,7 +51,7 @@ function ChecksBar({ summary }: { summary: NonNullable<PrDetailResult['pull_requ
 function CheckRow({ group, canAgent, onFix, onOpenCheck }: { group: CheckGroup; canAgent: boolean; onFix: (group: CheckGroup) => void; onOpenCheck?: (url: string) => Promise<boolean> }) {
   const t = useTheme()
   const subtitle = groupSubtitle(group)
-  // A GitHub Actions check opens its run in Koko; any other check, or one that cannot be placed, opens in the browser.
+  // A check Koko can place opens in Koko; any other check opens in the browser.
   const open = group.url ? () => { const url = group.url!; void (onOpenCheck?.(url) ?? Promise.resolve(false)).then(done => { if (!done) openUrl(url) }) } : undefined
   return (
     <div testId="pr-check-row" style={{ display: 'flex', flexDirection: 'column', marginLeft: -6, marginRight: -6 }}>
@@ -161,7 +161,7 @@ export function Sidebar({ detail, assessment, groups, compact, pending, error, c
   onTimeline: () => void
   /** The checks' link to this branch's runs in the Actions tab (ADE-97). */
   onOpenActions?: () => void
-  /** Opens a check's link inside Koko; false when it is not a run of this repository's Actions. */
+  /** Opens a check's link inside Koko; false when it is not a run of this repository. */
   onOpenCheck?: (url: string) => Promise<boolean>
 }) {
   const t = useTheme()

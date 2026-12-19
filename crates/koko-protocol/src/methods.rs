@@ -6209,6 +6209,9 @@ pub struct ActionsRunParams {
     /// An earlier attempt to read instead of the latest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u32>,
+    /// The commit a check reports on: the run is only read when it built this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunResult {
@@ -6262,6 +6265,9 @@ pub struct ActionsLogParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     pub job_id: u64,
+    /// The run the job belongs to, for providers whose job ids are only unique inside a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
     /// First line to return, 0-based.
     #[serde(default)]
     pub offset: u32,
@@ -6372,8 +6378,17 @@ pub struct ActionsActionParams {
     /// `rerun_job` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<u64>,
+    /// The commit a check reports on: the action only runs when the run built this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
-method!(ActionsAction, "github.actions.action", Some(Scope::OrchestrationOperate), ActionsActionParams, Empty);
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsActionResult {
+    /// The run to show now: a re-run that starts a new run names it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
+}
+method!(ActionsAction, "github.actions.action", Some(Scope::OrchestrationOperate), ActionsActionParams, ActionsActionResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsDispatchParams {
