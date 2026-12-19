@@ -462,6 +462,7 @@ export class KokoClient {
   /** Resolves true when the connection is open again, false at the bound. */
   private waitForOpen(timeoutMs: number): Promise<boolean> {
     if (this._status === "open") return Promise.resolve(true);
+    if (this.stopped || this._status === "closed" || this._status === "failed") return Promise.resolve(false);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         off();
