@@ -11,7 +11,7 @@ import { problemFor, useMachineView } from "../src/state/runtime";
 import { isOutcomeUnknown } from "../src/state/protocol";
 import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";
 import { SCHEDULE_TEMPLATES } from "../../../packages/koko-client/src/scheduleTemplates";
-import { groupByMachine, scheduleRow, timingShort, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
+import { groupByMachine, scheduleRow, timingShort, waitingProposal, type ListedSchedule, type ScheduleRowModel } from "../src/state/schedulesModel";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader, type SwipeAction } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
@@ -85,7 +85,11 @@ const openEditor = (schedule: ListedSchedule) =>
 
 function actions(schedule: ListedSchedule, row: ScheduleRowModel): MenuItem[] {
   const items: MenuItem[] = [
-    { title: schedule.unavailable ? "View" : "Edit", icon: "pencil", onPress: () => openEditor(schedule) },
+    {
+      title: schedule.unavailable ? "View" : waitingProposal(schedule) ? "Review proposal" : "Edit",
+      icon: waitingProposal(schedule) && !schedule.unavailable ? "calendar" : "pencil",
+      onPress: () => openEditor(schedule),
+    },
   ];
   if (row.blocked) items.push({ title: "Can’t change it now", subtitle: row.blocked, icon: "exclamationmark.circle", disabled: true });
   if (row.canRun) items.push({ title: "Run now", icon: "play.fill", onPress: () => runNow(schedule) });

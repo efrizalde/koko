@@ -287,6 +287,17 @@ export function approvalHash(schedule: ListedSchedule): string | null {
   return null;
 }
 
+/**
+ * The proposal card (#770) approves only the revision the person reviewed:
+ * true when the waiting proposal's content moved on from that hash, so the
+ * card must be read again before Approve works. The daemon refuses a stale
+ * hash too; this keeps the phone from silently approving the new text.
+ */
+export function proposalChangedSinceReview(reviewedHash: string, schedule: Pick<ListedSchedule, "proposal">): boolean {
+  const proposal = schedule.proposal;
+  return !!proposal && proposal.approved_hash !== proposal.content_hash && reviewedHash !== "" && reviewedHash !== proposal.content_hash;
+}
+
 /** "Ran", "Failed", "Didn't start", "Skipped", "Starting": what one past run did. */
 export function runOutcomeLabel(run: Pick<ScheduleRun, "outcome" | "thread_id" | "queued">): string {
   if (run.queued) return "Queued";
