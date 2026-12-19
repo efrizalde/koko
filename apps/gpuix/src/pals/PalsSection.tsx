@@ -3,8 +3,9 @@
 // The sidebar's Pals section (#248 §1): pinned Pals as tiles, then the rest by last activity, each with one mark (waiting for
 // you beats unread). Every Pal has the same menu from a right-click, the context-menu key (it opens below the control) and a
 // visible overflow button. "New Pal" opens the create dialog; hidden Pals show from the section's options. On a daemon
-// without Pals the section is absent.
-import { useMemo, useRef, useState } from 'react'
+// without Pals the section is absent. While another computer publishes Pals a computer filter beside the title lists one
+// computer's Pals at a time, and New Pal creates on the selected computer.
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { palSections, palThreads, PAL_MARK_LABEL } from '../../../../packages/koko-client/src/pals.ts'
@@ -22,7 +23,10 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { PalMarkGlyph, usePalMark } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
-import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalSettings, setPalFlags, usePals } from './store.ts'
+import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
+import { ComputerFilter, PalsEmptyLine, PalTransferItems, RemotePalsList, useImportPal } from './transfer/ComputerPals.tsx'
+import { computerChoices, newPalLabel, selectedChoice, showComputerFilter } from './transfer/logic.ts'
+import { remotePalThreadIds, useComputerPals, useLocalComputerName, useRemotePals, useRemotePalsFeed } from './transfer/remote.ts'
 
 const HIDE = glyph('eye-off')
 const SHOW = glyph('eye')
@@ -69,16 +73,30 @@ export function PalsSection() {
   const sections = useMemo(() => palSections(pals), [pals])
   const [showHidden, setShowHidden] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  // Other computers' Pals: one computer at a time, behind a filter shown only while another computer publishes Pals.
+  useRemotePalsFeed()
+  const remotes = useComputerPals()
+  const localName = useLocalComputerName()
+  const selected = useRemotePals((s) => s.selected)
+  const byMachine = useRemotePals((s) => s.byMachine)
+  useEffect(() => { setRemotePalThreadIds(remotePalThreadIds()) }, [byMachine])
+  const choices = computerChoices({ name: localName, pals }, remotes, selected)
+  const choice = selectedChoice(choices, selected)
+  const importPal = useImportPal(choice.machineId)
   if (supported !== true) return null
+  const remote = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
+  const newLabel = newPalLabel(choice)
   const rows = showHidden ? [...sections.rows, ...sections.hidden] : sections.rows
   const shownRows = expanded ? rows : rows.slice(0, ROW_LIMIT)
   const more = rows.length - shownRows.length
   return (
     <div testId="pals-section" style={{ display: 'flex', flexDirection: 'column', paddingTop: 6, paddingBottom: 2 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
-        <Label color={muted(t, 0.58)} style={{ flexGrow: 1 }}>Pals</Label>
-        <Tip label="New Pal" side="bottom">
-          <IconButton icon={N.plus} label="New Pal" size="sm" glyph={15} testId="pals-new" onClick={openCreatePal} />
+        <Label color={muted(t, 0.58)}>Pals</Label>
+        {showComputerFilter(choices) ? <ComputerFilter choices={choices} choice={choice} /> : null}
+        <div style={{ flexGrow: 1 }} />
+        <Tip label={newLabel} side="bottom">
+          <IconButton icon={N.plus} label={newLabel} size="sm" glyph={15} testId="pals-new" onClick={openCreatePal} />
         </Tip>
         <Menu
           align="end"
@@ -86,7 +104,8 @@ export function PalsSection() {
           testId="pals-options"
           trigger={() => <IconButton icon={N.ellipsis} motion="fileActions" label="Pals options" size="sm" glyph={15} tabIndex={-1} testId="pals-options-button" />}
         >
-          <MenuItem id="new" icon={N.plus} label="New Pal" onSelect={openCreatePal} />
+          <MenuItem id="new" icon={N.plus} label={newLabel} onSelect={openCreatePal} />
+          <MenuItem id="import" testId="pals-import" icon={N.folderOpen} label="Import Pal…" onSelect={importPal} />
           <MenuItem
             id="hidden"
             testId="pals-show-hidden"
@@ -102,13 +121,14 @@ export function PalsSection() {
           ))}
         </Menu>
       </div>
-      {sections.tiles.length > 0 && (
+      {remote && <RemotePalsList machineId={remote.machineId} name={remote.name} pals={remote.pals ?? []} />}
+      {!remote && sections.tiles.length > 0 && (
         <div testId="pals-tiles" style={{ display: 'flex', flexWrap: 'wrap', gap: 2, paddingLeft: INSET.paddingLeft, paddingRight: INSET.paddingRight, paddingBottom: 2 }}>
           {sections.tiles.map((pal) => <PalTile key={pal.id} pal={pal} />)}
         </div>
       )}
-      {shownRows.map((pal) => <PalRow key={pal.id} pal={pal} />)}
-      {more > 0 || expanded ? (
+      {!remote && shownRows.map((pal) => <PalRow key={pal.id} pal={pal} />)}
+      {!remote && (more > 0 || expanded) ? (
         <div style={{ paddingTop: 2, ...INSET }}>
           <div
             testId="pals-more"
@@ -123,12 +143,13 @@ export function PalsSection() {
           </div>
         </div>
       ) : null}
-      {pals.length === 0 && (
+      {!remote && pals.length === 0 && !showComputerFilter(choices) && (
         <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft + 20 }}>
           <Label color={muted(t, 0.48)}>No Pals yet</Label>
         </div>
       )}
-      {pals.length > 0 && <PalGroupsArea />}
+      {!remote && showComputerFilter(choices) && <PalsEmptyLine pals={pals} computer={localName} />}
+      {!remote && pals.length > 0 && <PalGroupsArea />}
     </div>
   )
 }
@@ -255,6 +276,7 @@ export function PalMenuItems({ pal, open = true }: { pal: Pal; open?: boolean })
       <MenuItem id="hide" testId="pal-menu-hide" icon={pal.hidden ? SHOW : HIDE} label={pal.hidden ? 'Show' : 'Hide'} onSelect={() => void setPalFlags(pal, { hidden: !pal.hidden })} />
       {!pal.built_in && <MenuItem id="duplicate" testId="pal-menu-duplicate" icon={N.copy} label="Duplicate" onSelect={() => void duplicatePal(pal)} />}
       <MenuItem id="settings" testId="pal-menu-settings" icon={N.settings} label="Settings" onSelect={() => openPalSettings(pal.id)} />
+      <PalTransferItems pal={pal} />
       <MenuSeparator />
       <MenuItem id="delete" testId="pal-menu-delete" icon={N.trash} label="Delete…" destructive onSelect={() => askDeletePal(pal.id)} />
     </>
