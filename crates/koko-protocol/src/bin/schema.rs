@@ -565,6 +565,14 @@ fn main() {
     method::<PalsPackagesUpdate>(&mut methods);
     method::<PalsMove>(&mut methods);
     method::<PeerPalsAdopt>(&mut methods);
+    method::<PalChannelsList>(&mut methods);
+    method::<PalChannelsCreate>(&mut methods);
+    method::<PalChannelsUpdate>(&mut methods);
+    method::<PalChannelsDelete>(&mut methods);
+    method::<PalChannelsTest>(&mut methods);
+    method::<PalChannelsSetSecrets>(&mut methods);
+    method::<PalGroupsPlanAct>(&mut methods);
+    method::<PalGroupsPlanEdit>(&mut methods);
 
     let doc = json!({
         "protocol_version": PROTOCOL_VERSION,

@@ -6,6 +6,7 @@
 //! Rounds themselves run in `orchestrator/pal_groups.rs`, since they drive threads.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
@@ -18,7 +19,8 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use super::groups_store::{GroupRow, MemberRow, NewMessage};
-use super::{PalError, PalResult, PalService, check_len};
+use super::plans_store::PlanRow;
+use super::{PalError, PalResult, PalService, check_len, folder};
 
 /// How a turn in a Pal's group conversation ended, sent by the orchestrator when any
 /// thread's turn settles so a waiting round can pick it up.
@@ -41,10 +43,12 @@ pub(crate) struct ActiveRound {
     pub speaking: HashMap<PalId, ThreadId>,
     pub posted: u32,
     pub started_at: DateTime<Utc>,
+    /// 0 for a round the user started; n for the nth round "Keep talking" added.
+    pub auto_round: u32,
 }
 
 impl ActiveRound {
-    pub(crate) fn new(responders: Vec<PalId>) -> Self {
+    pub(crate) fn new(responders: Vec<PalId>, auto_round: u32) -> Self {
         Self {
             id: uuid::Uuid::now_v7(),
             token: CancellationToken::new(),
@@ -52,14 +56,38 @@ impl ActiveRound {
             speaking: HashMap::new(),
             posted: 0,
             started_at: Utc::now(),
+            auto_round,
         }
     }
 
     fn wire(&self) -> PalGroupRound {
         let mut speaking: Vec<PalId> = self.speaking.keys().copied().collect();
         speaking.sort_by_key(|pal| self.responders.iter().position(|other| other == pal).unwrap_or(usize::MAX));
-        PalGroupRound { id: self.id, responders: self.responders.clone(), speaking, posted: self.posted, started_at: self.started_at }
+        PalGroupRound {
+            id: self.id,
+            responders: self.responders.clone(),
+            speaking,
+            posted: self.posted,
+            started_at: self.started_at,
+            auto_round: self.auto_round,
+        }
     }
+}
+
+/// The organizer deciding whether to split a request (Cindy's planning state).
+#[derive(Debug, Clone)]
+pub(crate) struct ActivePlanning {
+    pub id: uuid::Uuid,
+    pub organizer: PalId,
+    pub token: CancellationToken,
+}
+
+/// A plan step whose turn is running.
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveStep {
+    pub id: uuid::Uuid,
+    pub token: CancellationToken,
+    pub lane: Option<ThreadId>,
 }
 
 /// In-memory group chat state, shared by every caller.
@@ -71,6 +99,8 @@ pub(crate) struct GroupRuntime {
     serial: Mutex<HashMap<PalGroupId, Arc<tokio::sync::Mutex<()>>>>,
     /// Conversations whose last turn was stopped before it was posted.
     interrupted: Mutex<HashSet<ThreadId>>,
+    planning: Mutex<HashMap<PalGroupId, ActivePlanning>>,
+    steps: Mutex<HashMap<PalGroupId, ActiveStep>>,
 }
 
 impl Default for GroupRuntime {
@@ -81,6 +111,8 @@ impl Default for GroupRuntime {
             rounds: Mutex::default(),
             serial: Mutex::default(),
             interrupted: Mutex::default(),
+            planning: Mutex::default(),
+            steps: Mutex::default(),
         }
     }
 }
@@ -162,6 +194,71 @@ impl GroupRuntime {
     pub(crate) fn forget(&self, group_id: PalGroupId) {
         locked(&self.serial).remove(&group_id);
     }
+
+    pub(crate) fn planning(&self, group_id: PalGroupId) -> Option<PalId> {
+        locked(&self.planning).get(&group_id).map(|planning| planning.organizer)
+    }
+
+    /// Start planning, cancelling any planning before it.
+    pub(crate) fn start_planning(&self, group_id: PalGroupId, organizer: PalId) -> ActivePlanning {
+        let planning = ActivePlanning { id: uuid::Uuid::now_v7(), organizer, token: CancellationToken::new() };
+        if let Some(old) = locked(&self.planning).insert(group_id, planning.clone()) {
+            old.token.cancel();
+        }
+        planning
+    }
+
+    /// Cancel the group's planning. Returns whether there was one.
+    pub(crate) fn cancel_planning(&self, group_id: PalGroupId) -> bool {
+        let Some(planning) = locked(&self.planning).remove(&group_id) else { return false };
+        planning.token.cancel();
+        true
+    }
+
+    /// Forget planning `id` when it is still the group's.
+    pub(crate) fn finish_planning(&self, group_id: PalGroupId, id: uuid::Uuid) {
+        let mut planning = locked(&self.planning);
+        if planning.get(&group_id).is_some_and(|current| current.id == id) {
+            planning.remove(&group_id);
+        }
+    }
+
+    /// Register a running step, cancelling any step before it.
+    pub(crate) fn start_step(&self, group_id: PalGroupId) -> ActiveStep {
+        let step = ActiveStep { id: uuid::Uuid::now_v7(), token: CancellationToken::new(), lane: None };
+        if let Some(old) = locked(&self.steps).insert(group_id, step.clone()) {
+            old.token.cancel();
+        }
+        step
+    }
+
+    /// Record the conversation step `id` speaks in.
+    pub(crate) fn set_step_lane(&self, group_id: PalGroupId, id: uuid::Uuid, lane: ThreadId) {
+        if let Some(step) = locked(&self.steps).get_mut(&group_id)
+            && step.id == id
+        {
+            step.lane = Some(lane);
+        }
+    }
+
+    /// Take the group's running step away and cancel it; its conversation is marked
+    /// as interrupted.
+    pub(crate) fn cancel_step(&self, group_id: PalGroupId) -> Option<ActiveStep> {
+        let step = locked(&self.steps).remove(&group_id)?;
+        step.token.cancel();
+        if let Some(lane) = step.lane {
+            locked(&self.interrupted).insert(lane);
+        }
+        Some(step)
+    }
+
+    /// Forget step `id` when it is still the group's.
+    pub(crate) fn finish_step(&self, group_id: PalGroupId, id: uuid::Uuid) {
+        let mut steps = locked(&self.steps);
+        if steps.get(&group_id).is_some_and(|step| step.id == id) {
+            steps.remove(&group_id);
+        }
+    }
 }
 
 fn check_name(name: &str) -> PalResult<String> {
@@ -178,8 +275,13 @@ impl PalService {
         &self.inner.groups
     }
 
-    fn group_wire(&self, row: GroupRow, last_message: Option<PalGroupMessage>) -> PalGroup {
+    fn group_wire(&self, row: GroupRow, last_message: Option<PalGroupMessage>, plan: Option<PlanRow>) -> PalGroup {
         PalGroup {
+            organizer_pal_id: row.organizer_pal_id,
+            keep_talking: row.keep_talking,
+            auto_continue_plan: row.auto_continue_plan,
+            plan: plan.map(|plan| plan.wire()),
+            planning: self.inner.groups.planning(row.id),
             id: row.id,
             name: row.name,
             reply_mode: row.reply_mode,
@@ -199,16 +301,17 @@ impl PalService {
             let mut out = Vec::new();
             for row in db.groups()? {
                 let last = db.last_message(row.id)?;
-                out.push((row, last));
+                let plan = db.plan_open(row.id)?;
+                out.push((row, last, plan));
             }
             Ok(out)
         })?;
-        Ok(rows.into_iter().map(|(row, last)| self.group_wire(row, last)).collect())
+        Ok(rows.into_iter().map(|(row, last, plan)| self.group_wire(row, last, plan)).collect())
     }
 
     pub(crate) fn group_get(&self, id: PalGroupId) -> PalResult<PalGroup> {
-        let (row, last) = self.with_db(|db| Ok((db.group(id)?, db.last_message(id)?)))?;
-        Ok(self.group_wire(row, last))
+        let (row, last, plan) = self.with_db(|db| Ok((db.group(id)?, db.last_message(id)?, db.plan_open(id)?)))?;
+        Ok(self.group_wire(row, last, plan))
     }
 
     pub(crate) fn group_row(&self, id: PalGroupId) -> PalResult<GroupRow> {
@@ -262,6 +365,9 @@ impl PalService {
                     lane_thread_id: None,
                 })
                 .collect(),
+            organizer_pal_id: None,
+            keep_talking: false,
+            auto_continue_plan: false,
         };
         self.with_db(|db| db.group_insert(&row))?;
         self.inner.groups.publish(row.id, None, false);
@@ -285,6 +391,28 @@ impl PalService {
             check_len("The group instructions", &prompt, PAL_GROUP_PROMPT_MAX_CHARS)?;
             row.group_prompt = prompt;
         }
+        if let Some(on) = params.keep_talking {
+            row.keep_talking = on;
+        }
+        if let Some(on) = params.auto_continue_plan {
+            row.auto_continue_plan = on;
+        }
+        if let Some(organizer) = params.organizer_pal_id {
+            row.organizer_pal_id = organizer;
+        }
+        // The organizer must be a member; one who leaves stops organizing.
+        let member_ids: Vec<PalId> = match &params.members {
+            Some(members) => members.iter().map(|member| member.pal_id).collect(),
+            None => row.members.iter().map(|member| member.pal_id).collect(),
+        };
+        if let Some(organizer) = row.organizer_pal_id
+            && !member_ids.contains(&organizer)
+        {
+            if params.organizer_pal_id.is_some() {
+                return Err(PalError::Invalid("The organizer must be one of the group's Pals.".into()));
+            }
+            row.organizer_pal_id = None;
+        }
         let mut removed = Vec::new();
         let mut members_changed = false;
         if let Some(members) = &params.members {
@@ -298,6 +426,11 @@ impl PalService {
                 && members_changed
             {
                 removed = db.group_set_members(row.id, members)?;
+                for old in &row.members {
+                    if !members.iter().any(|member| member.pal_id == old.pal_id) {
+                        removed.extend(db.plan_lanes_drop_pal(row.id, old.pal_id)?);
+                    }
+                }
             }
             Ok(())
         })?;
@@ -339,12 +472,52 @@ impl PalService {
         self.with_db(|db| db.messages_since(group_id, seq))
     }
 
+    /// Up to `limit` messages before `seq`, oldest first.
+    pub(crate) fn group_messages_before(&self, group_id: PalGroupId, seq: u64, limit: u32) -> PalResult<Vec<PalGroupMessage>> {
+        self.with_db(|db| db.messages(group_id, Some(seq), None, limit)).map(|(messages, _)| messages)
+    }
+
+    /// Start a member over: its next conversation is given the newest messages again.
+    pub(crate) fn group_member_forget_seen(&self, group_id: PalGroupId, pal_id: PalId) -> PalResult<()> {
+        self.with_db(|db| db.member_forget_seen(group_id, pal_id))
+    }
+
     pub(crate) fn group_member_seen(&self, group_id: PalGroupId, pal_id: PalId, seq: u64) -> PalResult<()> {
         self.with_db(|db| db.member_seen(group_id, pal_id, seq))
     }
 
     pub(crate) fn group_set_lane(&self, group_id: PalGroupId, pal_id: PalId, thread_id: Option<ThreadId>) -> PalResult<()> {
         self.with_db(|db| db.member_set_lane(group_id, pal_id, thread_id))
+    }
+
+    /// The group's plan that is proposed, running or waiting.
+    pub(crate) fn plan_open(&self, group_id: PalGroupId) -> PalResult<Option<PlanRow>> {
+        self.with_db(|db| db.plan_open(group_id))
+    }
+
+    pub(crate) fn plan_get(&self, plan_id: uuid::Uuid) -> PalResult<Option<PlanRow>> {
+        self.with_db(|db| db.plan_get(plan_id))
+    }
+
+    /// Save a plan (stamping its update time) and tell clients.
+    pub(crate) fn plan_save(&self, plan: &mut PlanRow) -> PalResult<()> {
+        plan.updated_at = Utc::now();
+        self.with_db(|db| db.plan_save(plan))?;
+        self.inner.groups.publish(plan.group_id, None, false);
+        Ok(())
+    }
+
+    pub(crate) fn plan_lane(&self, plan_id: uuid::Uuid, pal_id: PalId) -> PalResult<Option<ThreadId>> {
+        self.with_db(|db| db.plan_lane(plan_id, pal_id))
+    }
+
+    pub(crate) fn plan_lane_set(&self, plan_id: uuid::Uuid, group_id: PalGroupId, pal_id: PalId, thread_id: ThreadId) -> PalResult<()> {
+        self.with_db(|db| db.plan_lane_set(plan_id, group_id, pal_id, thread_id))
+    }
+
+    /// The folder a plan's steps work in: `<data dir>/pals/groups/<group>/plans/<plan>`.
+    pub(crate) fn plan_dir(&self, group_id: PalGroupId, plan_id: uuid::Uuid) -> PathBuf {
+        folder::pals_root(&self.inner.data_dir).join("groups").join(group_id.to_string()).join("plans").join(plan_id.to_string())
     }
 
     /// The group whose conversation `thread_id` is.

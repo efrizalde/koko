@@ -944,3 +944,19 @@ expression: scopes
   - "orchestration:operate"
 - - peer.pals.adopt
   - "machine:delegate"
+- - pals.channels.list
+  - "orchestration:read"
+- - pals.channels.create
+  - "orchestration:operate"
+- - pals.channels.update
+  - "orchestration:operate"
+- - pals.channels.delete
+  - "orchestration:operate"
+- - pals.channels.test
+  - "orchestration:operate"
+- - pals.channels.set_secrets
+  - "orchestration:operate"
+- - pals.groups.plan.act
+  - "orchestration:operate"
+- - pals.groups.plan.edit
+  - "orchestration:operate"

@@ -7308,10 +7308,18 @@ export type PalGroupSpeakingMode = "auto" | "sequential";
 export type PalGroupMemberStatus = "active" | "inactive";
 export interface PalGroupBotSettings { model?: PalModel | null }
 export interface PalGroupMember { pal_id: PalId; status?: PalGroupMemberStatus; settings?: PalGroupBotSettings }
-export interface PalGroupRound { id: string; responders: PalId[]; speaking: PalId[]; posted: number; started_at: string }
+export interface PalGroupRound {
+  id: string;
+  responders: PalId[];
+  speaking: PalId[];
+  posted: number;
+  started_at: string;
+  /** 0 for a round the user started; n for the nth round "Keep talking" added. */
+  auto_round?: number;
+}
 export type PalGroupAuthor = { kind: "user" } | { kind: "pal"; pal_id: PalId } | { kind: "system" };
-export type PalGroupMessageKind = "message" | "notice" | "round_end";
-export type PalGroupNotice = "member_unavailable" | "member_failed" | "member_timeout";
+export type PalGroupMessageKind = "message" | "notice" | "round_end" | "plan" | "plan_end";
+export type PalGroupNotice = "member_unavailable" | "member_failed" | "member_timeout" | "plan_failed" | "plan_stopped";
 export interface PalGroupMessage {
   id: string;
   group_id: PalGroupId;
@@ -7324,6 +7332,12 @@ export interface PalGroupMessage {
   kind?: PalGroupMessageKind;
   notice?: PalGroupNotice | null;
   created_at: string;
+  /** Files the user attached. */
+  attachments?: PalGroupAttachment[];
+  /** The plan a plan message, a step hand-off or a plan end belongs to. */
+  plan_id?: string | null;
+  /** Files a plan step made or changed, relative to the plan's folder. */
+  files?: string[];
 }
 export interface PalGroup {
   id: PalGroupId;
@@ -7336,6 +7350,16 @@ export interface PalGroup {
   updated_at: string;
   round?: PalGroupRound | null;
   last_message?: PalGroupMessage | null;
+  /** The Pal who splits work into a plan; set, it is asked about each request to the whole group. */
+  organizer_pal_id?: PalId | null;
+  /** After a round, the same Pals go on by themselves for up to PAL_GROUP_KEEP_TALKING_MAX_ROUNDS more rounds. */
+  keep_talking?: boolean;
+  /** A plan's next step starts by itself once the current one finished. */
+  auto_continue_plan?: boolean;
+  /** The plan that is proposed, running or waiting. */
+  plan?: PalGroupPlan | null;
+  /** The organizer deciding whether to split the newest request. */
+  planning?: PalId | null;
 }
 export interface PalGroupsChangedNotification { group_id: PalGroupId; seq?: number | null; deleted?: boolean }
 export interface PalGroupsListResult { groups: PalGroup[] }
@@ -7354,6 +7378,10 @@ export interface PalGroupsUpdateParams {
   speaking_mode?: PalGroupSpeakingMode;
   group_prompt?: string;
   members?: PalGroupMember[];
+  /** A member, or null for none. */
+  organizer_pal_id?: PalId | null;
+  keep_talking?: boolean;
+  auto_continue_plan?: boolean;
 }
 export interface PalGroupsMessagesParams {
   group_id: PalGroupId;
@@ -7368,6 +7396,10 @@ export interface PalGroupsSendParams {
   mentions?: PalId[];
   mention_all?: boolean;
   client_id?: string | null;
+  /** At most PAL_GROUP_ATTACHMENTS_MAX uploaded files; `text` may then be empty. */
+  attachments?: PalGroupAttachment[];
+  /** Ask the organizer to split this request into a plan. */
+  split_work?: boolean;
 }
 
 // ---- Koko Pals: packages and moves ----
@@ -7436,6 +7468,87 @@ export interface PalsMoveResult {
   kept_thread_id?: ThreadId | null;
   gaps?: PalTransferGap[];
 }
+// ---- Koko Pals: chat channels ----
+// A Pal reached from Slack, Telegram or Discord. Tokens go in once through
+// `pals.channels.set_secrets` and never come back: reads say only "set" or "missing".
+
+export type PalChannelId = string;
+export const PAL_CHANNELS_CHANGED_NOTIFICATION = "pals.channels.changed";
+export const PAL_CHANNEL_LABEL_MAX_CHARS = 60;
+export const PAL_CHANNEL_GUEST_LIMIT_MIN = 1;
+export const PAL_CHANNEL_GUEST_LIMIT_DEFAULT = 5;
+export const PAL_CHANNEL_GUEST_LIMIT_MAX = 50;
+export type PalChannelProvider = "slack" | "telegram" | "discord";
+export type PalChannelStatus = "connecting" | "connected" | "error" | "stopped";
+export type PalChannelAudience = "owner" | "listed" | "anyone";
+export type PalChannelGroupReplies = "mentioned" | "ambient";
+export type PalChannelGuestAccess = "ask_owner" | "auto" | "same_as_owner";
+export type PalChannelSecretState = "set" | "missing";
+export interface PalChannelSecrets { bot_token: PalChannelSecretState; app_token?: PalChannelSecretState | null }
+export interface PalChannel {
+  id: PalChannelId;
+  provider: PalChannelProvider;
+  label: string;
+  enabled: boolean;
+  status?: PalChannelStatus;
+  status_reason?: string | null;
+  bot_name?: string | null;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit: number;
+  secrets: PalChannelSecrets;
+  created_at: string;
+  updated_at: string;
+export interface PalChannelsChangedNotification { channel_id?: PalChannelId | null; pal_id?: PalId | null; deleted?: boolean }
+export interface PalChannelsListParams { pal_id?: PalId | null }
+export interface PalChannelsListResult { channels: PalChannel[] }
+export interface PalChannelIdParams { channel_id: PalChannelId }
+export interface PalChannelsCreateParams {
+  provider: PalChannelProvider;
+  label?: string | null;
+  owner_user_ids?: string[];
+export interface PalChannelsUpdateParams {
+  channel_id: PalChannelId;
+  label?: string;
+  enabled?: boolean;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit?: number;
+export interface PalChannelsSetSecretsParams { channel_id: PalChannelId; bot_token?: string; app_token?: string }
+export interface PalChannelTestResult { ok: boolean; bot_name?: string | null; problem?: string | null }
+// ---- Koko Pals: group conversations ----
+export const PAL_GROUP_ATTACHMENTS_MAX = 20;
+export const PAL_GROUP_TURN_ATTACHMENTS_MAX = 40;
+export const PAL_GROUP_PLAN_MAX_STEPS = 6;
+export const PAL_GROUP_PLAN_TASK_MAX_CHARS = 80;
+export const PAL_GROUP_KEEP_TALKING_MAX_ROUNDS = 3;
+export interface PalGroupAttachment { asset_id: string; name: string; media_type: string; size?: number }
+export type PalGroupPlanStatus = "proposed" | "running" | "waiting" | "done" | "cancelled";
+export type PalGroupPlanStepStatus = "pending" | "running" | "done" | "failed";
+export interface PalGroupPlanStep { pal_id: PalId; task: string; status?: PalGroupPlanStepStatus; pending_notes?: number }
+export interface PalGroupPlan {
+  id: string;
+  group_id: PalGroupId;
+  organizer_pal_id: PalId;
+  request_seq: number;
+  status?: PalGroupPlanStatus;
+  current_step?: number | null;
+  steps: PalGroupPlanStep[];
+  work_dir?: string | null;
+export type PalGroupPlanAction = "start" | "dismiss" | "continue" | "retry" | "stop";
+export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string; action: PalGroupPlanAction }
+export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
+export interface PalGroupsPlanEditParams { group_id: PalGroupId; plan_id: string; position: number; edit: PalGroupPlanStepEdit }
 
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
@@ -7920,6 +8033,14 @@ export interface Methods {
   "pals.packages.install": [PalsPackagesInstallParams, PalsPackagesInstallResult];
   "pals.packages.update": [PalsPackagesUpdateParams, PalsPackagesUpdateResult];
   "pals.move": [PalsMoveParams, PalsMoveResult];
+  "pals.channels.list": [PalChannelsListParams, PalChannelsListResult];
+  "pals.channels.create": [PalChannelsCreateParams, PalChannel];
+  "pals.channels.update": [PalChannelsUpdateParams, PalChannel];
+  "pals.channels.delete": [PalChannelIdParams, Record<string, never>];
+  "pals.channels.test": [PalChannelIdParams, PalChannelTestResult];
+  "pals.channels.set_secrets": [PalChannelsSetSecretsParams, PalChannel];
+  "pals.groups.plan.act": [PalGroupsPlanActParams, PalGroup];
+  "pals.groups.plan.edit": [PalGroupsPlanEditParams, PalGroup];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];
@@ -8182,7 +8303,7 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
 
 /** A feature a one-shot helper model generates text for. */
-export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text";
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "pal_group_plans";
 
 /** Why a helper candidate failed, which decides how fast the failure surfaces. */
 export type HelperFailureKind = "configuration" | "deterministic" | "runtime";

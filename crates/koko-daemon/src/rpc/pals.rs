@@ -10,7 +10,7 @@ pub(super) async fn dispatch_part_pals(
     method: &str,
     slot: &mut Option<Value>,
 ) -> Result<Value, RpcError> {
-    if !(method.starts_with("pals.") || method.starts_with("memory.")) {
+    if !(method.starts_with("pals.") || method.starts_with("memory.")) || method.starts_with("pals.channels.") {
         return Ok(Value::Null);
     }
     let params = slot.take().unwrap_or_default();
@@ -152,7 +152,7 @@ fn pal_err(error: PalError) -> RpcError {
 
 /// A Pal operation that also touched threads: a Pal error keeps its code, a thread
 /// error says what went wrong the usual way.
-fn pal_anyhow(error: anyhow::Error) -> RpcError {
+pub(super) fn pal_anyhow(error: anyhow::Error) -> RpcError {
     match error.downcast::<PalError>() {
         Ok(error) => pal_err(error),
         Err(error) => bad(error),

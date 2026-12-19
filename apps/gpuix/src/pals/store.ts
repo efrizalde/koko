@@ -37,7 +37,7 @@ export interface PalsState {
 }
 
 /** The settings drawer's pages, for deep links (a receipt opens Memory). */
-export type PalSettingsPage = 'profile' | 'personality' | 'about-you' | 'memory' | 'model' | 'capabilities' | 'advanced' | 'lifecycle'
+export type PalSettingsPage = 'profile' | 'personality' | 'about-you' | 'memory' | 'model' | 'capabilities' | 'chat-apps' | 'advanced' | 'lifecycle'
 
 export interface PalsUi {
   creating: boolean

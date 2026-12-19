@@ -20,6 +20,8 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_channels::*;
+use crate::pal_group_conversations::*;
 use crate::pal_packages::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
@@ -1331,6 +1333,7 @@ pub enum HelperTextFeature {
     ThreadRecaps,
     CommitMessages,
     PullRequestText,
+    PalGroupPlans,
 }
 
 impl HelperTextFeature {
@@ -1340,6 +1343,7 @@ impl HelperTextFeature {
             Self::ThreadRecaps => "thread recaps",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalGroupPlans => "Pal group plans",
         }
     }
 }
@@ -8568,6 +8572,18 @@ method!(
 method!(PalsPackagesUpdate, "pals.packages.update", Some(Scope::OrchestrationOperate), PalsPackagesUpdateParams, PalsPackagesUpdateResult);
 method!(PalsMove, "pals.move", Some(Scope::OrchestrationOperate), PalsMoveParams, PalsMoveResult);
 method!(PeerPalsAdopt, "peer.pals.adopt", Some(Scope::MachineDelegate), PeerPalsAdoptParams, PeerPalsAdoptResult);
+// ---- pals: chat channels ----
+
+method!(PalChannelsList, "pals.channels.list", Some(Scope::OrchestrationRead), PalChannelsListParams, PalChannelsListResult);
+method!(PalChannelsCreate, "pals.channels.create", Some(Scope::OrchestrationOperate), PalChannelsCreateParams, PalChannel);
+method!(PalChannelsUpdate, "pals.channels.update", Some(Scope::OrchestrationOperate), PalChannelsUpdateParams, PalChannel);
+method!(PalChannelsDelete, "pals.channels.delete", Some(Scope::OrchestrationOperate), PalChannelIdParams, Empty);
+method!(PalChannelsTest, "pals.channels.test", Some(Scope::OrchestrationOperate), PalChannelIdParams, PalChannelTestResult);
+method!(PalChannelsSetSecrets, "pals.channels.set_secrets", Some(Scope::OrchestrationOperate), PalChannelsSetSecretsParams, PalChannel);
+// ---- pals: group conversations ----
+
+method!(PalGroupsPlanAct, "pals.groups.plan.act", Some(Scope::OrchestrationOperate), PalGroupsPlanActParams, PalGroup);
+method!(PalGroupsPlanEdit, "pals.groups.plan.edit", Some(Scope::OrchestrationOperate), PalGroupsPlanEditParams, PalGroup);
 
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
@@ -9055,6 +9071,14 @@ registry!(
     PalsPackagesUpdate,
     PalsMove,
     PeerPalsAdopt,
+    PalChannelsList,
+    PalChannelsCreate,
+    PalChannelsUpdate,
+    PalChannelsDelete,
+    PalChannelsTest,
+    PalChannelsSetSecrets,
+    PalGroupsPlanAct,
+    PalGroupsPlanEdit,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
