@@ -57,7 +57,8 @@ import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, Run
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
 import { Icon, ICONS } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
+import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { isRetryNotice, retryNoticeText, retryRemainingMs } from '../../../../packages/koko-client/src/retryNotice.ts'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -80,6 +81,8 @@ import { A } from '../motion/actionGlyphs.ts'
 
 export interface RowContext {
   threadId: ThreadId
+  /** The turn is still running: a retry notice counts down instead of keeping its settled words. */
+  running?: boolean
   inlineItemIds?: ReadonlySet<string>
   tasksByToolCall: ReadonlyMap<string, RuntimeTask>
   childrenByParent: ReadonlyMap<string, ToolBlock[]>
@@ -429,6 +432,21 @@ function NarrationGate({ block, children }: { block: Block; children: React.Reac
   return <>{children}</>
 }
 
+/** A notice's words. A retry counts down once a second while its turn runs, on one clipped line. */
+function NoticeText({ block, running }: { block: Extract<Block, { kind: 'notice' }>; running?: boolean }) {
+  const t = useTheme()
+  const retry = isRetryNotice(block.data)
+  const remaining = retry ? retryRemainingMs(block, Date.now(), !!running) : null
+  useLoaderSecond(remaining !== null && remaining > 0)
+  const color = block.level === 'error' ? t.red : muted(t)
+  if (!retry) return <Para color={color} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>{block.text}</Para>
+  return (
+    <Label color={color} lineHeight={ROW_LINE} truncate style={{ flexGrow: 1 }}>
+      {retryNoticeText(block, Date.now(), !!running)}
+    </Label>
+  )
+}
+
 export const WorkRow = memo(function WorkRow({
   block,
   ctx,
@@ -497,9 +515,13 @@ export const WorkRow = memo(function WorkRow({
       return (
         <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
           <RowIcon box={20} size={16} source={T.alert} color={block.level === 'error' ? t.red : muted(t)} />
-          <Para color={block.level === 'error' ? t.red : muted(t)} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>
-            {fork ? forkNoticeText(fork, block.text) : block.text}
-          </Para>
+          {fork ? (
+            <Para color={block.level === 'error' ? t.red : muted(t)} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>
+              {forkNoticeText(fork, block.text)}
+            </Para>
+          ) : (
+            <NoticeText block={block} running={ctx.running} />
+          )}
           {open && <div style={{ display: 'flex', alignItems: 'center', height: ROW_LINE }}><ForkOpen machineId={open.machineId} threadId={open.threadId!} machineName={open.machineName} /></div>}
           {tree.lines}
         </div>
