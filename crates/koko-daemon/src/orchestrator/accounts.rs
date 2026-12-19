@@ -1627,6 +1627,11 @@ impl Orchestrator {
     }
 
     #[cfg(test)]
+    pub fn terminal_sign_ins_for_test(&self, provider: &ProviderInstance) -> u64 {
+        self.terminal_sign_ins(provider)
+    }
+
+    #[cfg(test)]
     pub fn admit_signed_out_for_test(&self, provider: &ProviderInstance) -> bool {
         self.ensure_account_signed_in(provider).is_err()
     }

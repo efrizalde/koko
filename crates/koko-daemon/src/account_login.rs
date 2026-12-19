@@ -729,6 +729,10 @@ impl AccountLogins {
             tracing::debug!(%error, "could not save the identity of an account signed in again");
         }
         let _ = state.orchestrator.mark_account_signed_out(instance, false);
+        // The sign-in ran in another process and wrote new credentials: a
+        // running agent may never re-read them, so the next chat starts a
+        // fresh process and live chats keep the old one.
+        state.orchestrator.note_terminal_sign_in(instance);
         if id == "default" && crate::accounts_shared::remember_terminal_email(&state.store, kind, identity.email.as_deref()) {
             // The terminal login may now be this machine's login for a shared account.
             let _ = state.settings.update(|current| Some((current.clone(), ())));
@@ -2383,6 +2387,7 @@ exit 2
         let done = wait_for(state, &login.id, |login| login.phase == AccountLoginPhase::SignedIn).await;
         assert_eq!(done.previous_email.as_deref(), Some("work@arunika.co"));
         assert_eq!(email_of(state).as_deref(), Some("work@arunika.co"), "nothing changes before Keep");
+        assert_eq!(state.orchestrator.terminal_sign_ins_for_test(&work), 0, "the running agent is untouched before Keep");
         assert!(state.orchestrator.admit_signed_out_for_test(&work));
         // A probe meanwhile doesn't learn the new identity either.
         crate::provider_accounts::list(state, AccountsListParams { kind: Some(ProviderKind::ClaudeCode), refresh: true }).await.unwrap();
@@ -2405,6 +2410,11 @@ exit 2
         assert_eq!(state.account_logins.finish(state, finish).await.unwrap(), work);
         assert_eq!(email_of(state).as_deref(), Some("other@arunika.co"));
         assert!(!state.orchestrator.admit_signed_out_for_test(&work));
+        assert_eq!(
+            state.orchestrator.terminal_sign_ins_for_test(&work),
+            1,
+            "the next chat starts a fresh process that reads the new credentials"
+        );
 
         // The duplicate check applies to a re-sign-in too.
         named_claude(&fixture, "home", "home@arunika.co");
