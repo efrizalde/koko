@@ -1691,6 +1691,14 @@ fn is_terminal_input(text: &str) -> bool {
 }
 
 async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, order: RequestOrder) {
+    // Invalid Unicode (a lone surrogate from a JS client string) is refused
+    // before dispatch, answered to the request that sent it: as a parse
+    // error it would go to id 0 and the sender would wait out its timeout.
+    if let Some((id, error)) = crate::invalid_unicode::reject(text) {
+        let resp = RpcResponse::err(id.unwrap_or(RpcId::Number(0)), error);
+        let _ = ctx.out.send(ServerFrame::Response(resp)).await;
+        return;
+    }
     let frame: ClientFrame = match serde_json::from_str(text) {
         Ok(f) => f,
         Err(e) => {
