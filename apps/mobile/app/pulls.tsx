@@ -8,6 +8,9 @@ import {
   byUpdated,
   emptyPrTitle,
   matchesPrQuery,
+  parsePrLink,
+  repoSlugOfRemote,
+  resolvePrLink,
   type PrFilter,
 } from "../../../packages/koko-client/src/pullRequests";
 import { PrRow, isSetupProblem } from "../src/features/PullRequests";
@@ -17,7 +20,7 @@ import { problemFor, rpc, useApp } from "../src/state/runtime";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { SectionHeader } from "../src/ui/List";
 import { ProblemState } from "../src/ui/Problem";
-import { Button, Empty, ErrorBanner } from "../src/ui/primitives";
+import { Button, Empty, ErrorBanner, T } from "../src/ui/primitives";
 import { SearchField } from "../src/ui/Search";
 import { Segmented } from "../src/ui/Segmented";
 import { space, useTheme } from "../src/ui/theme";
@@ -117,9 +120,55 @@ export default function PullRequestsScreen() {
   const otherErrors = data?.errors.filter((e) => !isSetupProblem(e)) ?? [];
   const project = targets.length === 1 && projectId ? targets[0] : undefined;
 
+  // A pasted pull request link opens directly, even outside the loaded rows or the state
+  // filter. Partial text keeps filtering; nothing navigates while typing.
+  const [openingLink, setOpeningLink] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const link = parsePrLink(query);
+  const linkTarget = link ? resolvePrLink(link, githubProjects, data?.items ?? []) : null;
+  const changeQuery = (text: string) => {
+    setQuery(text);
+    setLinkError(null);
+  };
+  const openLink = async () => {
+    if (!link || !linkTarget || openingLink) return;
+    if (linkTarget.kind === "open") {
+      router.push({
+        pathname: "/pull",
+        params: { projectId: linkTarget.projectId, number: String(linkTarget.number), ...(linkTarget.repo ? { repo: linkTarget.repo } : {}) },
+      });
+      return;
+    }
+    // A group project: the member holding this repository names the path to open with.
+    setOpeningLink(true);
+    try {
+      const members = await rpc("projects.members.status", { project_id: linkTarget.projectId });
+      const member = members.members.find((m) => m.status === "ok" && repoSlugOfRemote(m.remote_url) === link.slug);
+      if (!member) {
+        setLinkError(`${link.slug} is not in that group project any more.`);
+        return;
+      }
+      router.push({ pathname: "/pull", params: { projectId: linkTarget.projectId, number: String(linkTarget.number), repo: member.path } });
+    } catch {
+      setLinkError(`Could not reach the computer to open #${link.number}. Try again when it is back.`);
+    } finally {
+      setOpeningLink(false);
+    }
+  };
+
   const header = (
     <View style={{ gap: space.md, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm }}>
-      <SearchField value={query} onChangeText={setQuery} placeholder="Title, branch or number" />
+      <SearchField value={query} onChangeText={changeQuery} onSubmit={() => void openLink()} placeholder="Title, branch, number or link" />
+      {link && linkTarget ? (
+        <Button role="prominent" busy={openingLink} disabled={openingLink} onPress={() => void openLink()}>
+          {`Open #${link.number} · ${link.slug}`}
+        </Button>
+      ) : null}
+      {linkError ? (
+        <T variant="footnote" style={{ color: colors.negative }}>
+          {linkError}
+        </T>
+      ) : null}
       <Segmented compact label="Show pull requests" options={PR_FILTERS} value={filter} onChange={setFilter} />
       {otherErrors.slice(0, 3).map((problem, index) => (
         <ErrorBanner key={index} error={problem} onRetry={() => setRevision((n) => n + 1)} />
@@ -174,12 +223,23 @@ export default function PullRequestsScreen() {
               title="No GitHub projects"
               detail="Add a project with a GitHub remote on your computer to review its pull requests here."
             />
+          ) : link && linkTarget ? undefined : link ? (
+            <Empty
+              icon="arrow.triangle.pull"
+              title="That repository is not here"
+              detail={`${link.slug} is not in the projects on this phone. Add it on your computer, then paste the link again.`}
+              action={
+                <Button role="plain" size="medium" onPress={() => changeQuery("")}>
+                  Clear search
+                </Button>
+              }
+            />
           ) : query.trim() ? (
             <Empty
               icon="magnifyingglass"
               title={`No pull requests match “${query.trim()}”`}
               action={
-                <Button role="plain" size="medium" onPress={() => setQuery("")}>
+                <Button role="plain" size="medium" onPress={() => changeQuery("")}>
                   Clear search
                 </Button>
               }
