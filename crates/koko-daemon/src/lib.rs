@@ -53,6 +53,7 @@ mod native_tools_mcp;
 #[allow(dead_code)]
 mod network;
 mod orchestrator;
+mod pal_memory;
 mod pi_sessions;
 mod pick;
 mod policy;
