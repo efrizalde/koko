@@ -46,3 +46,13 @@ test("Antigravity has a name, a sign-in and one installer per OS", () => {
   assert.equal(antigravityInstallCommand("win32"), null);
   assert.equal(antigravityInstallCommand("darwin"), null);
 });
+
+test("a mode the harness does not report clamps to the nearest reported mode", () => {
+  const managed = { kind: "codex", supported_permission_modes: ["supervised", "accept-edits", "auto"] };
+  assert.equal(permissionModeFor(managed, "full-access"), "auto");
+  assert.equal(permissionModeFor(managed, "auto"), "auto");
+  assert.equal(permissionModeFor({ kind: "codex", supported_permission_modes: ["accept-edits", "auto"] }, "supervised"), "accept-edits");
+  assert.equal(permissionModeFor({ kind: "codex", supported_permission_modes: ["supervised"] }, "full-access"), "supervised");
+  assert.equal(permissionModeFor({ kind: "codex", supported_permission_modes: [] }, "full-access"), "full-access");
+  assert.equal(permissionModeFor(null, "full-access"), "full-access");
+});

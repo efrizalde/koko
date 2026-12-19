@@ -56,7 +56,7 @@ import {
 } from "../../../../packages/koko-client/src/models";
 import { useFavoriteModels } from "../state/favoriteModels";
 import { favoriteEntries, favoriteRowsInOrder, type FavoriteEntry } from "../state/favoriteModelsModel";
-import { onlyFullAccess, permissionLockNote } from "../../../../packages/koko-client/src/permissionModes";
+import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
 
 const modes: { value: PermissionMode; label: string; detail: string }[] = [
@@ -608,7 +608,7 @@ export function ComposerOptions({
                 title={m.label}
                 subtitle={isRefusedMode(refusals, m.value) ? "Not available for this agent" : m.detail}
                 leading={m.value === "full-access" ? <Icon name="lock.open" size={20} color={colors.warning} /> : m.value === "supervised" ? "lock" : "lock.shield"}
-                checked={mode === m.value}
+                checked={permissionModeFor(provider, mode) === m.value}
                 disabled={busy || locked || isRefusedMode(refusals, m.value)}
                 onPress={() => void update({ permission_mode: m.value }).then((saved) => saved && router.back())}
               />
