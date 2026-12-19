@@ -302,6 +302,11 @@ function Navigation() {
         <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
         <Stack.Screen name="pals" options={{ title: "Pals", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="pal-create" options={{ title: "New Pal", ...sheet }} />
+        <Stack.Screen name="pal" options={{ title: "" }} />
+        <Stack.Screen name="pal-edit" options={{ title: "" }} />
+        <Stack.Screen name="pal-model" options={{ title: "Model", ...sheet }} />
+        <Stack.Screen name="pal-memory" options={{ title: "Memory" }} />
+        <Stack.Screen name="memory-entry" options={{ title: "" }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
         <Stack.Screen name="pull-send" options={{ title: "Send to agent", ...sheet }} />

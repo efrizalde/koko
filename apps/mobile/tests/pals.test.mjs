@@ -129,6 +129,16 @@ test("memories group by type in the surface's order, newest first", () => {
   assert.equal(model.memoryChangeHits({ scope: { kind: "user" } }, { kind: "user" }, "x"), true);
 });
 
+test("a memory edit needs a title and text within its limits", () => {
+  assert.equal(model.utf8Bytes("aé😀"), 1 + 2 + 4);
+  assert.equal(model.memoryEditProblem({ title: " ", body: "x" }), "Add a title to save.");
+  assert.equal(model.memoryEditProblem({ title: "T", body: "\n" }), "Add some text to save.");
+  assert.equal(model.memoryEditProblem({ title: "t".repeat(102), body: "x" }), "The title is 2 characters too long.");
+  assert.equal(model.memoryEditProblem({ title: "T", body: "é".repeat(4097) }), "This memory is too long. Shorten it or split it in two.");
+  assert.equal(model.memoryEditProblem({ title: "T", body: "é".repeat(4096) }), null);
+  assert.equal(model.memoryTypeTitle("feedback"), "Your preferences");
+});
+
 const call = (id, input, output, patch = {}) => ({
   kind: "tool",
   id,

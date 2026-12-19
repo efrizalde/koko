@@ -7,6 +7,8 @@ import { attentionKind, type AttentionSignals } from "../../../../packages/koko-
 import { fields, findToolJson, nativeName } from "../../../../packages/koko-client/src/nativeToolResult.ts";
 import type { Block } from "../../../../packages/koko-client/src/transcript.ts";
 import {
+  MEMORY_BODY_HARD_BYTES,
+  MEMORY_TITLE_MAX_CHARS,
   PAL_DESCRIPTION_MAX_CHARS,
   PAL_NAME_MAX_CHARS,
   PAL_SOUL_MAX_CHARS,
@@ -289,6 +291,30 @@ export function memoryChangeHits(change: { scope?: MemoryScope | null; name?: st
   if (!change.scope || change.scope.kind !== scope.kind) return false;
   if (change.scope.kind === "pal" && scope.kind === "pal" && change.scope.pal_id !== scope.pal_id) return false;
   return !name || !change.name || change.name === name;
+}
+
+/** UTF-8 size of a memory body, for its byte budget. */
+export function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/** Why a memory edit can't be saved: an empty title or body, or one over its limit. */
+export function memoryEditProblem(edit: { title: string; body: string }): string | null {
+  if (!edit.title.trim()) return "Add a title to save.";
+  if (!edit.body.trim()) return "Add some text to save.";
+  const extra = over(edit.title.trim(), MEMORY_TITLE_MAX_CHARS);
+  if (extra > 0) return `The title is ${extra} ${extra === 1 ? "character" : "characters"} too long.`;
+  if (utf8Bytes(edit.body) > MEMORY_BODY_HARD_BYTES) return "This memory is too long. Shorten it or split it in two.";
+  return null;
+}
+
+export function memoryTypeTitle(type: MemoryType): string {
+  return MEMORY_GROUPS.find((group) => group.type === type)?.title ?? type;
 }
 
 // ---- receipts ----
