@@ -218,6 +218,7 @@ pub async fn blockers(state: &AppState) -> Vec<DaemonDrainBlocker> {
             remote_devices.push(name);
         }
     }
+    remote_devices.sort();
     let remote_queued = counted(state.store.outbox_list(None, Some(OutboxState::Queued))).unwrap_or(0);
     vec![
         blocker(DaemonDrainCategory::Turns, turns, "turns running or waiting on an approval".into()),
