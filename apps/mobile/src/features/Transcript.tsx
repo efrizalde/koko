@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useContext, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { GROUP_COPY, outsideChangeText } from "../../../../packages/koko-client/src/groups";
@@ -58,6 +58,7 @@ import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
 import { LongPressArea } from "./LongPressArea";
+import { copyStreamingReply } from "./streamingCopy";
 import { PrLinkCard } from "./PrLinkCard";
 import { TurnProblemLine } from "./TurnProblem";
 import { trailingLimitErrorId } from "../state/errorCardModel";
@@ -570,6 +571,11 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     expansions?.set(expansionKey, value);
     setExpandedValue(value);
   };
+  // The latest streamed text, for Copy while streaming (#1154): the menu's
+  // items are captured when it opens, so Copy reads this at tap time instead
+  // of closing over the text as it stood at menu-open.
+  const liveText = useRef("");
+  if (block.kind === "assistant") liveText.current = block.text;
   switch (block.kind) {
     case "user": {
       // Messages between agents and delegated results read as notices, not as the user's own bubble.
@@ -594,11 +600,23 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.text) return body;
       // While the turn runs, a long-press still quotes what has arrived so
-      // far (#39); the settled-only actions wait for the finished answer.
+      // far (#39) and copies it (#1154); the settled-only actions wait for
+      // the finished answer. Copy sits first, as on a settled answer, and
+      // snapshots the text at tap time via liveText.
       const source = { threadId, seq: block.seq, messageId: block.messageId, turnId: block.turnId, role: "assistant" as const };
       const items = block.complete
         ? answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned }, block.turnId)
         : [
+            {
+              title: "Copy",
+              icon: "doc.on.doc" as const,
+              onPress: () =>
+                void copyStreamingReply(
+                  () => liveText.current,
+                  async (text) => { await Clipboard.setStringAsync(text) },
+                  () => showToast("Copied"),
+                ),
+            },
             { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(block.text, source) },
             { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
           ];
