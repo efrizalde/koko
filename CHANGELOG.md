@@ -1,5 +1,15 @@
 # Versions and what shipped
 
+### Stable 0.3.6 · 2026-12-20
+
+Hotfix for native subagent lineage and rendering, failed turn timing, icon toggle pairs, model alias changes, and silent turn attention.
+
+- [fix(attention): persist a silent turn's policy on the thread](https://github.com/efrizalde/koko/pull/1255)
+- [fix(transcript): time a failed turn instead of showing 0s](https://github.com/efrizalde/koko/pull/1261)
+- [fix(icons): match solid toggle pairs and fix visually wrong icon mappings](https://github.com/efrizalde/koko/pull/1262)
+- [fix(settings): stop marking a model alias as a model change](https://github.com/efrizalde/koko/pull/1263)
+- [fix(subagents): native subagent lineage and rendering](https://github.com/efrizalde/koko/pull/1264)
+
 ### Stable 0.3.5 · 2026-12-19
 
 Desktop side questions with /btw, pull request following, lineage and preview polish, mobile navigation, menu, schedule and reconnect fixes, and daemon handoff, compaction, account and session reliability across 37 frozen updates.
