@@ -53,6 +53,8 @@ import {
 import { useNotes } from "../state/notes";
 import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
+import { seedComposerText, setDraft } from "../state/draft";
+import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../../packages/koko-client/src/types";
 import { failedToast } from "./failedToast";
 
 export function openLink(url: string) {
@@ -158,6 +160,13 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                     pathname: "/file",
                     params: { threadId: fileContext.threadId, projectId: fileContext.projectId, path: target.path, scope: fileContext.scope ?? "thread", ...(target.line ? { line: String(target.line) } : {}) },
                   });
+                  else if (target.kind === "prompt") {
+                    if (target.provider && (NATIVE_PROVIDER_KINDS as readonly string[]).includes(target.provider))
+                      setDraft({ provider: target.provider as ProviderKind, ...(target.model ? { model: target.model } : {}) });
+                    seedComposerText("new", target.pullRequest ? `${target.text}\n\nPull request: ${target.pullRequest}` : target.text);
+                    if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
+                    router.push("/");
+                  }
                   else if (target.kind === "thread") router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");
                 }}
