@@ -853,6 +853,33 @@ test("foreground gives every live machine the short resume check", async () => {
   set.dispose();
 });
 
+test("a short foreground absence probes live machines without restarting a drop's grace", async () => {
+  const { world, set, clock } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" }), rec("c", [tailnet("https://100.64.0.9:4173")], { signingKey: "key-c" })],
+    credentials: { b: "tok-b", c: "tok-c" },
+  });
+  const hostB = world.host(T, "b");
+  world.host("https://100.64.0.9:4173", "c");
+  world.lists("b", [], []);
+  world.lists("c", [], []);
+  await set.ensureAll();
+  // b drops and stays down past the reconnect window, so it reads offline.
+  hostB.online = false;
+  world.clients.filter((entry) => entry.machineId === "b").at(-1).client.setStatus("reconnecting", "Connection interrupted");
+  await clock.advance(15_000);
+  assert.equal(set.connection("b").phase, "offline");
+  // A brief switch away and back only probes what is live: b keeps reading
+  // offline instead of settling again, and c gets the short resume check.
+  await set.foreground("probe");
+  assert.equal(set.connection("b").phase, "offline", "a probe does not restart the grace");
+  const clientC = world.clients.filter((entry) => entry.machineId === "c").at(-1).client;
+  assert.deepEqual(clientC.checks, ["resume"]);
+  // The full recheck after a long absence still restarts the grace.
+  await set.foreground("full");
+  assert.equal(set.connection("b").phase, "settling");
+  set.dispose();
+});
+
 test("a machine that stays unreachable is retried with backoff and is back when it answers", async () => {
   const { world, set, clock } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
   world.lists("b", [], []);
