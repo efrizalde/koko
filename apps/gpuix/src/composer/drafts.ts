@@ -1,10 +1,12 @@
 // What a composer keeps while it is away: a thread's or project's text and attachments, by draft key. A request card that
 // replaces the composer (`transcript/Requests.tsx`) unmounts it; the new composer reads the draft back, so nothing typed
 // before the card, or while it waited for the reader to pause (`requests/typingGuard.ts`), is lost. Citation chips
-// (`quotes.ts`) ride along so a quote survives the same round trip.
+// (`quotes.ts`) ride along so a quote survives the same round trip, and so does the queued follow-up the draft is
+// editing (`queuedEdit.ts`), so a restart restores that edit in place instead of as an ordinary draft.
 import type { Quote } from './quotes.ts'
+import type { QueuedEditRef } from './queuedEdit.ts'
 
-export interface StoredDraft<A> { text: string; attachments: A[]; quotes?: Quote[] }
+export interface StoredDraft<A> { text: string; attachments: A[]; quotes?: Quote[]; queuedEdit?: QueuedEditRef }
 
 const LIMIT = 100
 
@@ -17,8 +19,9 @@ export function createDraftStore<A>(
   // Bumped only when a key's stored content actually changes, so an async send can
   // tell its own draft from one typed after it left (`token`/`drop` below).
   const versions = new Map<string, number>()
-  const same = (a: StoredDraft<A> | undefined, text: string, attachments: A[], quotes: Quote[]) =>
+  const same = (a: StoredDraft<A> | undefined, text: string, attachments: A[], quotes: Quote[], queuedEdit?: QueuedEditRef) =>
     !!a && a.text === text && a.attachments.length === attachments.length &&
+    a.queuedEdit?.id === queuedEdit?.id && a.queuedEdit?.fingerprint === queuedEdit?.fingerprint &&
     a.attachments.every((item, i) => item === attachments[i] ||
       (typeof item === 'object' && item !== null && 'id' in item && typeof attachments[i] === 'object' && attachments[i] !== null && 'id' in attachments[i]
         ? (item as { id: unknown }).id === (attachments[i] as { id: unknown }).id
@@ -53,10 +56,10 @@ export function createDraftStore<A>(
   return {
     get: (key: string) => drafts.get(key),
     /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
-    keep(key: string, text: string, attachments: A[], quotes: Quote[] = []) {
+    keep(key: string, text: string, attachments: A[], quotes: Quote[] = [], queuedEdit?: QueuedEditRef) {
       if (text || attachments.length || quotes.length) {
-        if (!same(drafts.get(key), text, attachments, quotes)) bump(key)
-        drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}) })
+        if (!same(drafts.get(key), text, attachments, quotes, queuedEdit)) bump(key)
+        drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}), ...(queuedEdit ? { queuedEdit } : {}) })
       } else {
         if (drafts.has(key)) bump(key)
         drafts.delete(key)
