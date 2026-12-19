@@ -108,7 +108,7 @@ export function installSelectionKeys(): () => void {
     // Copying takes the cleaned selection text (a boundary selection carries no following
     // block marker), then collapses the bar so the next drag starts clean.
     if (event.key === 'c' && isPrimaryChord(event.modifiers)) {
-      copyText(selection.text)
+      copyText(selection.copyText ?? selection.text)
       setTimeout(() => {
         if (getQuoteSelection() === selection) {
           clearQuoteSelection()

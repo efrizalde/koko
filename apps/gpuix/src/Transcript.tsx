@@ -1118,7 +1118,7 @@ const AnswerPiece = memo(function AnswerPiece({ seq, answer, start, text, code =
   }
   const onMouseUp = (event: { x?: number; y?: number; button?: number }) => {
     const at = source()
-    if (at) noteQuoteMouseUp(renderer, event, at)
+    if (at) noteQuoteMouseUp(renderer, event, { ...at, sourceText: answer })
   }
   const menu = () => {
     const at = source()

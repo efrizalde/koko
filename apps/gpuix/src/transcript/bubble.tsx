@@ -297,7 +297,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               <div
                 ref={flight ? (node) => { fillNode.current = node } : undefined}
                 {...(source && !pending ? {
-                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user' }),
+                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
                   ...messageMenuHandlers(renderer, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
                 } : {})}
                 style={{
