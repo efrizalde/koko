@@ -128,6 +128,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   // Select All arms the whole-file copy in `previewCopy.ts`. The arm and the
   // retention end together when the selection collapses.
   const interacted = useRef(false)
+  const copyOwner = useRef({})
   const [selecting, setSelecting] = useState(false)
   useEffect(() => subscribeWindowSelection((active) => {
     if (active === false) { setSelecting(false); disarmPreviewSelectAll() }
@@ -138,11 +139,11 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     const region = getActiveRegion()
     if (region !== 'dock' && region !== 'conversation') return false
     if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
-    armPreviewSelectAll(() => committedRef.current)
+    armPreviewSelectAll(() => committedRef.current, copyOwner.current)
     setSelecting(true)
     return false
   }), [])
-  useEffect(() => () => disarmPreviewSelectAll(), [])
+  useEffect(() => () => disarmPreviewSelectAll(copyOwner.current), [])
 
   const hasOutline = outline && headings.length >= 2
   const narrow = width > 0 && width < OUTLINE_MIN_WIDTH
