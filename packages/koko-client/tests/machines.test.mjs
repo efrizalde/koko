@@ -833,6 +833,26 @@ test("a drop settles, then reconnects, then reads offline after the window; a fa
   set.dispose();
 });
 
+test("foreground gives every live machine the short resume check", async () => {
+  const { world, set } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" }), rec("c", [tailnet("https://100.64.0.9:4173")], { signingKey: "key-c" })],
+    credentials: { b: "tok-b", c: "tok-c" },
+  });
+  world.host(T, "b");
+  world.host("https://100.64.0.9:4173", "c");
+  world.lists("b", [], []);
+  world.lists("c", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(set.connection("c").status, "online");
+  await set.foreground();
+  for (const machineId of ["b", "c"]) {
+    const client = world.clients.filter((entry) => entry.machineId === machineId).at(-1).client;
+    assert.deepEqual(client.checks, ["resume"], `${machineId} gets the resume check, not the heartbeat bound`);
+  }
+  set.dispose();
+});
+
 test("a machine that stays unreachable is retried with backoff and is back when it answers", async () => {
   const { world, set, clock } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
   world.lists("b", [], []);
@@ -1558,16 +1578,26 @@ test("confirmed revocation stops background attempts until a manual reconnect, o
     if (revoked) throw new Error("This device was revoked. Pair it again to connect.");
     return { token: "tok-b", scopes: [], routes: [] };
   });
+  let routeReads = 0;
+  world.on("a", "network.status", () => ({ enabled: true, self_machine: card("a"), members: [card("a"), card("b")] }));
+  world.on("a", "network.routes", () => {
+    routeReads++;
+    return { routes: [tailnet(T)] };
+  });
   await set.ensureAll();
   assert.equal(set.connection("a").status, "online");
   assert.equal(set.connection("b").status, "unpaired");
   const probesBefore = probesTo(world, T).length;
   const mintsBefore = mints;
+  const routeReadsBefore = routeReads;
   await clock.advance(10 * 60_000);
   await set.networkChanged();
   await set.refresh();
+  await set.syncMembers();
+  assert.deepEqual(await set.alternateRoutes("b"), [], "no alternate address is offered for a revoked machine");
   await clock.advance(10 * 60_000);
   assert.equal(mints, mintsBefore, "background refresh and network changes make no new mint attempts");
+  assert.equal(routeReads, routeReadsBefore, "background sync does not refresh a revoked machine's routes");
   assert.equal(probesTo(world, T).length, probesBefore, "background work does not knock on the revoked machine");
   assert.equal(set.connection("a").status, "online", "the other direction keeps working");
   // Reauthorized, then the user asks by hand: recovery is normal.
@@ -1619,6 +1649,8 @@ test("a paused machine gets no mirror recovery from other members until re-enabl
   await set.ensureAll();
   await set.refresh();
   assert.equal(mirrorReads, 0, "locally disabling a machine stops its background mirror refresh");
+  assert.deepEqual(await set.alternateRoutes("b"), [], "no alternate address is offered for a paused machine");
+  assert.equal(probesTo(world, T).length, 0, "a paused machine is not probed for alternate addresses");
   set.dispose();
 });
 

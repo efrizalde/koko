@@ -538,3 +538,402 @@ export function dictationTransition(session: DictationSession, event: DictationE
       return session.phase === "idle" ? session : { phase: "failed", pendingSend: false };
   }
 }
+
+export interface DictationComposerState {
+  /** Where the level meter sits, or null when no recording is live. */
+  meter: "above-editor" | null;
+  /** Whether the draft editor accepts typing right now. */
+  editorEditable: boolean;
+}
+
+/**
+ * How the composer renders a dictation session. The level meter sits
+ * above the editor and never replaces it, so the draft stays typable
+ * while recording and while the transcript finishes. Pressing send is
+ * the one lock: editing stops until the send settles and the session
+ * returns to idle or failed.
+ */
+export function dictationComposerState(session: DictationSession): DictationComposerState {
+  const live =
+    session.phase === "preparing" || session.phase === "recording" || session.phase === "transcribing";
+  return { meter: live ? "above-editor" : null, editorEditable: !session.pendingSend };
+}
+
+export interface DraftSelection {
+  start: number;
+  end: number;
+}
+
+/**
+ * Merge a finished transcript into the draft as it stands now, at the
+ * current selection. Text typed while recording is part of that draft
+ * and is preserved verbatim; only the selected range is replaced, and
+ * the selection lands collapsed after the transcript.
+ */
+export function mergeDictatedTranscript(
+  draft: string,
+  selection: DraftSelection,
+  transcript: string,
+  mode: DictationLanguageMode = "automatic",
+): { text: string; selection: DraftSelection } {
+  const start = Math.max(0, Math.min(selection.start, draft.length));
+  const end = Math.max(start, Math.min(selection.end, draft.length));
+  const merged = insertTranscript(draft.slice(0, start) + draft.slice(end), start, transcript, mode);
+  return { text: merged.text, selection: { start: merged.cursor, end: merged.cursor } };
+}
+
+/** A transcript that heard nothing: empty, or fillers only. */
+export function isSilentTranscript(transcript: string | null | undefined): boolean {
+  return !transcript || removeFillers(transcript) === "";
+}
+
+export type DictationOutcome =
+  | { kind: "transcript"; text: string }
+  | { kind: "silence" }
+  | { kind: "failure"; message: string };
+
+export function dictationOutcome(transcript: string | null | undefined): DictationOutcome {
+  return isSilentTranscript(transcript) ? { kind: "silence" } : { kind: "transcript", text: transcript ?? "" };
+}
+
+export interface DictationNotice {
+  tone: "quiet" | "error";
+  message: string;
+  /** Milliseconds before the notice clears itself, or null to stay. */
+  autoClearMs: number | null;
+  retry: boolean;
+}
+
+/** How long the quiet no-speech note stays before clearing itself. */
+export const NO_SPEECH_NOTE_MS = 3000;
+
+/**
+ * The one notice every surface renders for a finished dictation: the
+ * composer, the settings voice test, and text-field voice buttons all
+ * show silence as the same quiet note that clears itself. A real
+ * failure keeps the error state, stays until dismissed, and offers
+ * retry. A transcript needs no notice.
+ */
+export function dictationNotice(outcome: DictationOutcome): DictationNotice | null {
+  switch (outcome.kind) {
+    case "transcript":
+      return null;
+    case "silence":
+      return { tone: "quiet", message: "No speech heard", autoClearMs: NO_SPEECH_NOTE_MS, retry: false };
+    case "failure":
+      return { tone: "error", message: outcome.message, autoClearMs: null, retry: true };
+  }
+}
+
+export interface VoiceRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Rebase a deferred partial transcript onto manual edits. The partial
+ * replaces only the range the previous partial published, shifted by
+ * edits outside that range, so typed text before or after the voice
+ * range survives. An edit inside the published range, or edits on both
+ * sides at once, returns null: the partial is deferred rather than
+ * published over what the user typed.
+ */
+export function rebasePartial(
+  publishedDraft: string,
+  voiceRange: VoiceRange,
+  currentDraft: string,
+  nextPartial: string,
+): { text: string; voiceRange: VoiceRange } | null {
+  const start = Math.max(0, Math.min(voiceRange.start, publishedDraft.length));
+  const end = Math.max(start, Math.min(voiceRange.end, publishedDraft.length));
+  let prefix = 0;
+  while (
+    prefix < publishedDraft.length &&
+    prefix < currentDraft.length &&
+    publishedDraft[prefix] === currentDraft[prefix]
+  ) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < publishedDraft.length - prefix &&
+    suffix < currentDraft.length - prefix &&
+    publishedDraft[publishedDraft.length - 1 - suffix] === currentDraft[currentDraft.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const editStart = prefix;
+  const editEnd = publishedDraft.length - suffix;
+  if (editStart < end && editEnd > start) return null;
+  const delta = currentDraft.length - publishedDraft.length;
+  const shifted = editEnd <= start ? start + delta : start;
+  if (currentDraft.slice(shifted, shifted + (end - start)) !== publishedDraft.slice(start, end)) {
+    return null;
+  }
+  const text = currentDraft.slice(0, shifted) + nextPartial + currentDraft.slice(shifted + (end - start));
+  return { text, voiceRange: { start: shifted, end: shifted + nextPartial.length } };
+}
+
+/**
+ * Redact a synced voice credential from an error shown to the user,
+ * in both its raw and URL-encoded forms. Startup and microphone
+ * errors can echo the credential back; the shown text never does.
+ */
+export function redactVoiceCredential(text: string, credential: string | null | undefined): string {
+  if (!credential) return text;
+  let result = text.split(credential).join("[redacted]");
+  const encoded = encodeURIComponent(credential);
+  if (encoded !== credential) result = result.split(encoded).join("[redacted]");
+  return result;
+}
+
+/** Peak amplitude at or below this counts as silence, not speech. */
+export const SILENCE_PEAK = 0.01;
+
+export interface DictationRecognizer {
+  connect(): Promise<void>;
+  sendAudio(chunk: Float32Array): void;
+  /** Finish and resolve with the final transcript. */
+  finish(): Promise<string>;
+  cancel(): void;
+}
+
+export interface DictationControllerOptions {
+  recognizer: DictationRecognizer;
+  /** Synced voice credential to keep out of shown errors. */
+  credential?: string;
+  /**
+   * Loader for the speaker filter the user chose. Capture fails when
+   * it cannot load; audio is never sent unfiltered instead.
+   */
+  speakerFilter?: () => Promise<(chunk: Float32Array) => Float32Array>;
+  /** Clock for partial throttling, injectable for tests. */
+  now?: () => number;
+  /** Minimum gap between unstable partial publications. */
+  partialThrottleMs?: number;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The dictation controller both composers drive. Capture starts before
+ * recognition finishes connecting: audio spoken meanwhile is buffered
+ * and delivered in order once ready, and stopping early still delivers
+ * it or surfaces the connection failure through the stop result. A
+ * silent take ends at once without waiting for the connection. Voiced
+ * audio is retained after a recognition failure so retry replays it
+ * without reopening the microphone; silent takes, explicit cancel, and
+ * microphone errors retain nothing.
+ */
+export class DictationController {
+  session: DictationSession = IDLE_DICTATION;
+  private readonly recognizer: DictationRecognizer;
+  private readonly credential?: string;
+  private readonly speakerFilter?: DictationControllerOptions["speakerFilter"];
+  private readonly now: () => number;
+  private readonly partialThrottleMs: number;
+  private filter: ((chunk: Float32Array) => Float32Array) | null = null;
+  private connecting: Promise<void> | null = null;
+  private connected = false;
+  private connectionError: unknown = null;
+  private buffered: Float32Array[] = [];
+  private retained: Float32Array[] = [];
+  private voiced = false;
+  private cancelled = false;
+  private lastPartialAt = Number.NEGATIVE_INFINITY;
+  private deferredPartial: string | null = null;
+
+  constructor(options: DictationControllerOptions) {
+    this.recognizer = options.recognizer;
+    this.credential = options.credential;
+    this.speakerFilter = options.speakerFilter;
+    this.now = options.now ?? Date.now;
+    this.partialThrottleMs = options.partialThrottleMs ?? 400;
+  }
+
+  /** Whether voiced audio is kept for a retry replay. */
+  get hasRetainedAudio(): boolean {
+    return this.retained.length > 0;
+  }
+
+  composerState(): DictationComposerState {
+    return dictationComposerState(this.session);
+  }
+
+  private shown(error: unknown): string {
+    return redactVoiceCredential(errorMessage(error), this.credential);
+  }
+
+  private connect(): void {
+    this.connected = false;
+    this.connectionError = null;
+    this.connecting = this.recognizer.connect().then(
+      () => {
+        this.connected = true;
+        if (this.cancelled) return;
+        this.session = dictationTransition(this.session, "prepared");
+        const queued = this.buffered;
+        this.buffered = [];
+        for (const chunk of queued) this.recognizer.sendAudio(chunk);
+      },
+      (error: unknown) => {
+        this.connectionError = error;
+      },
+    );
+  }
+
+  /**
+   * Start capture. The chosen speaker filter loads first; when it
+   * cannot, capture fails with a redacted error and nothing is sent.
+   * Recognition connects in the background while audio buffers.
+   */
+  async start(): Promise<void> {
+    this.cancelled = false;
+    this.voiced = false;
+    this.buffered = [];
+    this.retained = [];
+    this.deferredPartial = null;
+    this.lastPartialAt = Number.NEGATIVE_INFINITY;
+    this.session = dictationTransition(this.session, "start");
+    if (this.speakerFilter) {
+      try {
+        this.filter = await this.speakerFilter();
+      } catch (error) {
+        this.session = dictationTransition(this.session, "fail");
+        throw new Error(this.shown(error));
+      }
+    }
+    if (this.cancelled) return;
+    this.connect();
+  }
+
+  /** One captured block. Buffered in order until recognition is ready. */
+  pushAudio(chunk: Float32Array): void {
+    if (this.cancelled || this.session.phase === "idle" || this.session.phase === "failed") return;
+    const filtered = this.filter ? this.filter(chunk) : chunk;
+    if (filtered.some((sample) => Math.abs(sample) > SILENCE_PEAK)) this.voiced = true;
+    this.retained.push(filtered);
+    if (this.connected) this.recognizer.sendAudio(filtered);
+    else this.buffered.push(filtered);
+  }
+
+  /** Send pressed: finish transcription, then submit once, locked. */
+  pressSend(): void {
+    this.session = dictationTransition(this.session, "send");
+  }
+
+  /**
+   * Stop and settle. Silence resolves at once, without waiting for a
+   * pending connection, and retains nothing. Voiced audio waits for
+   * the connection, delivers what was buffered, and a connection or
+   * recognition failure resolves as a failure outcome with the audio
+   * retained for retry.
+   */
+  async stop(): Promise<DictationOutcome> {
+    if (this.cancelled) return { kind: "silence" };
+    if (this.session.phase === "recording" || this.session.phase === "preparing") {
+      this.session = dictationTransition(this.session, "stop");
+    }
+    if (!this.voiced) {
+      this.retained = [];
+      this.buffered = [];
+      this.recognizer.cancel();
+      this.session = dictationTransition(this.session, "done");
+      return { kind: "silence" };
+    }
+    if (this.connecting) await this.connecting;
+    if (this.connectionError !== null) {
+      const message = this.shown(this.connectionError);
+      this.session = dictationTransition(this.session, "fail");
+      return { kind: "failure", message };
+    }
+    try {
+      const transcript = await this.recognizer.finish();
+      const outcome = dictationOutcome(transcript);
+      if (outcome.kind === "silence") this.retained = [];
+      this.session = dictationTransition(this.session, "done");
+      return outcome;
+    } catch (error) {
+      this.session = dictationTransition(this.session, "fail");
+      return { kind: "failure", message: this.shown(error) };
+    }
+  }
+
+  /**
+   * Replay retained audio after a failure, without reopening the
+   * microphone. With nothing retained this is a silent outcome.
+   */
+  async retry(): Promise<DictationOutcome> {
+    if (this.retained.length === 0) return { kind: "silence" };
+    this.cancelled = false;
+    this.session = { phase: "transcribing", pendingSend: this.session.pendingSend };
+    this.connect();
+    if (this.connecting) await this.connecting;
+    if (this.connectionError !== null) {
+      const message = this.shown(this.connectionError);
+      this.session = dictationTransition(this.session, "fail");
+      return { kind: "failure", message };
+    }
+    for (const chunk of this.retained) this.recognizer.sendAudio(chunk);
+    try {
+      const outcome = dictationOutcome(await this.recognizer.finish());
+      if (outcome.kind === "silence") this.retained = [];
+      this.session = dictationTransition(this.session, "done");
+      return outcome;
+    } catch (error) {
+      this.session = dictationTransition(this.session, "fail");
+      return { kind: "failure", message: this.shown(error) };
+    }
+  }
+
+  /** Explicit cancel discards the recording and only the recording. */
+  cancel(): void {
+    this.cancelled = true;
+    this.buffered = [];
+    this.retained = [];
+    this.deferredPartial = null;
+    this.recognizer.cancel();
+    this.session = dictationTransition(this.session, "cancel");
+  }
+
+  /**
+   * A microphone error retains nothing and shows redacted. Returns
+   * the failure outcome to render.
+   */
+  microphoneError(error: unknown): DictationOutcome {
+    this.retained = [];
+    this.buffered = [];
+    this.session = dictationTransition(this.session, "fail");
+    return { kind: "failure", message: this.shown(error) };
+  }
+
+  /**
+   * Offer a partial transcript for publication. Stable partials apply
+   * immediately; unstable ones are throttled, with the latest deferred
+   * for `flushDeferredPartial`. After cancellation a partial never
+   * publishes again. Pair with `rebasePartial` so a deferred partial
+   * lands around manual edits instead of over them.
+   */
+  offerPartial(text: string, stable: boolean): string | null {
+    if (this.cancelled || this.session.phase === "idle" || this.session.phase === "failed") return null;
+    if (stable || this.now() - this.lastPartialAt >= this.partialThrottleMs) {
+      this.lastPartialAt = this.now();
+      this.deferredPartial = null;
+      return text;
+    }
+    this.deferredPartial = text;
+    return null;
+  }
+
+  /** Publish the deferred partial once its throttle window passes. */
+  flushDeferredPartial(): string | null {
+    if (this.cancelled || this.deferredPartial === null) return null;
+    if (this.now() - this.lastPartialAt < this.partialThrottleMs) return null;
+    const text = this.deferredPartial;
+    this.deferredPartial = null;
+    this.lastPartialAt = this.now();
+    return text;
+  }
+}

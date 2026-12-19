@@ -1,13 +1,14 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { GROUP_COPY, outsideChangeText, outsideEditsText } from "../../../../packages/koko-client/src/groups";
 import { pageRowDone } from "../../../../packages/koko-client/src/browserOpen";
 import { forkNotice, forkNoticeText } from "../../../../packages/koko-client/src/forkMachine";
 import { accountNotice } from "../../../../packages/koko-client/src/accountNotices";
+import { isRetryNotice, retryNoticeText, retryRemainingMs } from "../../../../packages/koko-client/src/retryNotice";
 import { harnessSwitchDetails, harnessSwitchNotice } from "../../../../packages/koko-client/src/harnessSwitch";
 import { ACCOUNT_WAIT_CONTINUE_FEATURE } from "../../../../packages/koko-client/src/types";
 import { hookWarningDetails, hookWarningHelp } from "../../../../packages/koko-client/src/hookWarnings";
@@ -226,6 +227,24 @@ function ScheduleCaption({ block, threadId, row }: { block: Extract<Block, { kin
 
 const threadLive = (threadId: string) =>
   ["running", "awaiting-approval"].includes(getState().threads.find((thread) => thread.id === threadId)?.status ?? "");
+
+/** A retry notice counting down once a second while its turn runs; settled words after. */
+function RetryNoticeLine({ block, threadId }: { block: Extract<Block, { kind: "notice" }>; threadId: string }) {
+  const [now, setNow] = useState(Date.now);
+  const live = threadLive(threadId);
+  const remaining = retryRemainingMs(block, now, live);
+  const ticking = remaining !== null && remaining > 0;
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking, block.id, block.at]);
+  return (
+    <T variant="footnote" tone={block.level === "error" ? "negative" : "secondary"} numberOfLines={1} style={{ flexShrink: 1 }}>
+      {retryNoticeText(block, now, live)}
+    </T>
+  );
+}
 
 /** Space above a row: 32 between turns, 12 within one, work lines packed (ux-thread M1). */
 function rowGap(row: Extract<TurnRow, { kind: "block" }>) {
@@ -681,6 +700,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       }
       // A thread waiting for its account's limit to reset offers Continue now and Cancel until the wait ends.
       if (accountNotice(block.data)?.kind === "account_wait") return <AccountWaitRow threadId={threadId} text={block.text} />;
+      if (isRetryNotice(block.data)) return <RetryNoticeLine block={block} threadId={threadId} />;
       // A fork notice ("Forked to satyamas") offers the new thread, on the machine that holds it.
       const fork = block.data ? forkNotice(block.data) : null;
       const open = fork?.threadId ?? null;

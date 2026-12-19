@@ -52,35 +52,40 @@ impl Orchestrator {
         roots: &mut [ThreadRoot],
     ) -> Result<()> {
         let branch = format!("koko/{thread_id}");
-        let mut made: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut made: Vec<(PathBuf, PathBuf, Option<String>)> = Vec::new();
         for root in roots.iter_mut().filter(|root| wants_worktree(root)) {
             let checkout = checkout_of(project, root);
             let dir = root_worktree_dir(main_dir, root);
             let result = async {
-                std::fs::create_dir_all(dir.parent().ok_or_else(|| anyhow!("no parent folder"))?)?;
+                std::fs::create_dir_all(dir.parent().ok_or_else(|| anyhow!("no parent folder")).map_err(|error| (error, None))?)
+                    .map_err(|error| (anyhow!(error), None))?;
                 let repo = Repo::new(&checkout);
                 let base = repo.current_branch().await;
-                if !dir.exists() {
-                    // A cancelled earlier attempt at this chat may have left its branch behind.
-                    let _ = repo.delete_branch(&branch, true).await;
+                if !dir.exists()
+                    && let Ok(tip) = repo.rev_parse(&format!("refs/heads/{branch}")).await
+                {
+                    // A cancelled earlier attempt at this chat may have left
+                    // its branch behind; the name derives from the chat id.
+                    repo.delete_created_branch(&branch, &tip, Some(&dir)).await;
                 }
-                repo.worktree_add(&dir, &branch, None).await?;
-                Ok::<_, anyhow::Error>(base)
+                let source = repo.rev_parse("HEAD").await.ok();
+                repo.worktree_add(&dir, &branch, None).await.map_err(|error| (error, source.clone()))?;
+                Ok::<_, (anyhow::Error, Option<String>)>((base, source))
             }
             .await;
             match result {
-                Ok(base) => {
+                Ok((base, source)) => {
                     let inside = Path::new(&root.source_path).strip_prefix(&checkout).unwrap_or(Path::new(""));
                     let effective = if inside.as_os_str().is_empty() { dir.clone() } else { dir.join(inside) };
                     root.effective_path = effective.to_string_lossy().into_owned();
                     root.worktree = Some(WorktreeInfo { path: dir.to_string_lossy().into_owned(), branch: branch.clone() });
                     root.base_branch = base;
-                    made.push((checkout, dir));
+                    made.push((checkout, dir, source));
                 }
-                Err(error) => {
+                Err((error, source)) => {
                     // Leave nothing behind, so a retry with the same chat starts clean.
-                    for (checkout, dir) in made.into_iter().chain([(checkout, dir)]) {
-                        discard_tree(&checkout, &dir, &branch).await;
+                    for (checkout, dir, source) in made.into_iter().chain([(checkout, dir, source)]) {
+                        discard_tree(&checkout, &dir, &branch, source.as_deref()).await;
                     }
                     return Err(anyhow!(
                         "Couldn’t make this chat’s worktree of {} ({}): {error}. Start the chat without that folder, or without a worktree.",
@@ -135,12 +140,14 @@ impl Orchestrator {
 }
 
 /// Best-effort removal of a worktree this module just made, and of its branch.
-async fn discard_tree(checkout: &Path, dir: &Path, branch: &str) {
+async fn discard_tree(checkout: &Path, dir: &Path, branch: &str, source: Option<&str>) {
     let repo = Repo::new(checkout);
     if dir.exists() {
         let _ = repo.worktree_remove(dir, true).await;
         let _ = std::fs::remove_dir_all(dir);
         let _ = repo.worktree_prune().await;
     }
-    let _ = repo.delete_branch(branch, true).await;
+    if let Some(source) = source {
+        repo.delete_created_branch(branch, source, Some(dir)).await;
+    }
 }

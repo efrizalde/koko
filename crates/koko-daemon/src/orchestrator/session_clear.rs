@@ -323,6 +323,30 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// The session reported the model it runs (`claude-opus-5-5` for the selection `opus`): the turn's saved settings
+    /// take that name, so the next turn, which starts with it, is not marked as a model change.
+    pub(super) fn note_bound_model(&self, thread: &Thread, turn_id: Option<TurnId>, model: &str) -> Result<()> {
+        let mut keys = vec![last_settings_key(thread.id)];
+        keys.extend(turn_id.map(turn_settings_key));
+        for key in keys {
+            let Some(mut saved) = self
+                .inner
+                .store
+                .meta_get(&key)?
+                .filter(|saved| !saved.is_empty())
+                .and_then(|saved| serde_json::from_str::<TurnSettings>(&saved).ok())
+            else {
+                continue;
+            };
+            if saved.provider != thread.provider || saved.model.as_deref() == Some(model) {
+                continue;
+            }
+            saved.model = Some(model.to_owned());
+            self.inner.store.meta_set(&key, &serde_json::to_string(&saved)?)?;
+        }
+        Ok(())
+    }
+
     /// After a rewind that drops `turn_id` and later turns: the next turn compares with the turn before it.
     pub(super) fn rewind_turn_settings(&self, thread_id: ThreadId, kept: Option<TurnId>) -> Result<()> {
         let saved = match kept {

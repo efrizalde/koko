@@ -18,7 +18,7 @@ import { notesTokens } from './kit.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 
-const icons = { bold: glyph('text-bold'), italic: glyph('text-italic'), checklist: glyph('check-list'), bullet: glyph('left-to-right-list-bullet'), code: glyph('source-code-square'), quote: glyph('quote-down'), outline: glyph('text-align-left'), link: glyph('link-01'), image: glyph('image-01') }
+const icons = { bold: glyph('text-bold'), italic: glyph('text-italic'), checklist: glyph('check-list'), bullet: glyph('left-to-right-list-bullet'), code: glyph('source-code-square'), quote: glyph('message-square-quote'), outline: glyph('text-align-left'), link: glyph('link-01'), image: glyph('image-01') }
 
 export function Toolbar({ state, command, outlineOn, toggleOutline, image }: {
   state: EditorState | null

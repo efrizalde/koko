@@ -4,6 +4,7 @@
 // list current.
 import {
   canMarkUnread,
+  manualUnreadRecord,
   markAllReadTargets,
   markUnreadSignals,
   ownManualMark,
@@ -136,7 +137,7 @@ function sweepUnread(ids: readonly string[]) {
  * this machine's). Snoozed and other-machine threads are out of scope.
  */
 export function markAllReadHere(threads: readonly StateThread[], unread: Readonly<Record<string, unknown>>): StateThread[] {
-  return markAllReadTargets(threads, { unread }, (thread) => !thread.machineId)
+  return markAllReadTargets(threads, { unread, manualUnread: manualUnreadRecord(getNav().manualUnread) }, (thread) => !thread.machineId)
 }
 
 /** Mark every thread `markAllReadHere` names as read, through the shared sweep. */

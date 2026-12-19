@@ -75,8 +75,9 @@ function mountMenu(platform, reduced, closingMotion, material = { solid: false, 
     "@react-native-masked-view/masked-view": { default: "MaskedView" },
     "expo-blur": { BlurView: "BlurView" },
     "../../ui/primitives": { Icon: "Icon" },
+    "../../ui/EdgeFadeScroll": { EdgeFadeScroll: "ScrollView" },
     "../../ui/measure": { useOverlayOffset: () => 0 },
-    "../../ui/theme": { useTheme: () => ({ colors: {}, dark: true }) },
+    "../../ui/theme": { useTheme: () => ({ colors: { surface: "#202020" }, dark: true }) },
     "../../ui/useMaterial": { useMaterial: () => material },
     "./motion": {
       MENU_MASS: { stiffness: 1, damping: 1 }, MENU_SIZE: { stiffness: 1, damping: 1 },
@@ -149,6 +150,8 @@ for (const reduced of [false, true]) {
 test("a solid material menu drops the blur so it stays opaque", () => {
   const blurred = mountMenu("ios", false, "spring");
   assert.ok(blurred.find("BlurView"), "default material keeps the blur");
+  assert.equal(blurred.find("ScrollView").props.fadeColor, "#202020B8", "cut edges dissolve into the translucent menu fill");
   const solid = mountMenu("ios", false, "spring", { solid: true, edge: true });
   assert.equal(solid.find("BlurView"), undefined);
+  assert.equal(solid.find("ScrollView").props.fadeColor, "#202020", "solid material fades into the opaque surface");
 });

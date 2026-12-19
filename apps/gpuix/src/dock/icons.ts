@@ -11,9 +11,9 @@ export const DOCK_ICONS = {
   preview: glyph('app-window-mac'),
   commit: glyph('git-commit'),
   map: glyph('maps'),
-  refresh: glyph('maps-refresh'),
+  refresh: glyph('rotate-clockwise'),
   links: glyph('link-01'),
   noteAdd: glyph('note-add'),
   taskAdd: glyph('task-add-01'),
-  display: glyph('sliders-horizontal'),
+  display: glyph('preference-horizontal'),
 }

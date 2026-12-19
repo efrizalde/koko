@@ -16,7 +16,7 @@ export const S = {
   plugin: glyph('puzzle'),
   mcp: MCP,
   /** `RefreshCwIcon` = Refresh. */
-  refresh: glyph('refresh'),
+  refresh: glyph('rotate-clockwise'),
   /** `ExternalLinkIcon` = LinkSquare02. */
   externalLink: glyph('link-square-02'),
   /** `TriangleAlertIcon` = Alert02. */
@@ -31,13 +31,13 @@ export const S = {
   /** `BackgroundTrayIcon` = SquareArrowDown01 (the Background activity tab). */
   backgroundTray: glyph('square-arrow-down-01'),
   /** The Storage tab: the disk Koko's data takes. */
-  storage: glyph('floppy-disk'),
+  storage: glyph('hard-drive'),
   /** The Skills tab: a skill is instructions an agent reads. */
   skills: glyph('book-open-01'),
   /** Integrations (connectors): a plug, distinct from Plugins' puzzle piece. */
   integrations: glyph('cable'),
-  /** Computer use: a desktop, distinct from Machines' laptop/server. */
-  computer: glyph('mouse-01'),
+  /** Computer use: a laptop, distinct from Machines' server stack. */
+  computer: glyph('laptop'),
   /** Paired devices: a phone, distinct from Accounts' people. */
   devices: glyph('smart-phone-01'),
   /** Add account. */

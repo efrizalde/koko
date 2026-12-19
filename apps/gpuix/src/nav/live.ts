@@ -1,3 +1,4 @@
+import { ChildLoads } from './childLoads.ts'
 import { applyUsageLimits as applyLimits } from './limits.ts'
 import { notePendingAgentUpdateWait } from '../composer/pending.ts'
 import { environmentKey } from '../shell/environment.ts'
@@ -76,7 +77,7 @@ const childKey = (t: Thread) =>
 
 /** Fields the panel, title bar and palette show for a top-level thread. */
 const threadKey = (t: Thread) =>
-  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
+  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.last_turn_attention ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
 
 /** Threads archived here or by an event, with the event's sequence (Infinity until it arrives): a late `thread_updated`
  *  must not bring their rows back. Only an update after the archive (`threads.unarchive`) does. */
@@ -256,20 +257,18 @@ function onEvent(event: ThreadEvent) {
     case 'runtime_task_started':
     case 'runtime_task_updated':
     case 'runtime_task_completed':
-      if (event.task.kind === 'agent' && event.kind === 'runtime_task_started') void loadChildren(event.thread_id)
+      if (event.task.kind === 'agent' && event.kind !== 'runtime_task_updated') void loadChildren(event.thread_id)
       scheduleActivity()
       return
   }
 }
 
-const childLoads = new Map<ThreadId, Promise<void>>()
+const childLoads = new ChildLoads()
 /** A thread's subagent and delegated children (`loadSubagents`). Live changes arrive as events. */
 function loadChildren(parentId: ThreadId): Promise<void> {
-  const pending = childLoads.get(parentId)
-  if (pending) return pending
   const client = getClient()
   if (!client) return Promise.resolve()
-  const request = client
+  return childLoads.run(parentId, () => client
     .call('threads.list', { parent_thread_id: parentId })
     .then((result) => {
       if (getClient() !== client) return
@@ -284,10 +283,7 @@ function loadChildren(parentId: ThreadId): Promise<void> {
       }
       if (changed) setNav({ children })
     })
-    .catch(() => {})
-    .finally(() => childLoads.delete(parentId))
-  childLoads.set(parentId, request)
-  return request
+    .catch(() => {}))
 }
 
 /** What the machine the user is at reported; `publishActivity` adds the other machines'. */
@@ -515,13 +511,16 @@ export function startLive() {
   }))
   // An open thread here reads what its daemon records of its children on other machines.
   let openedHere = ''
-  stops.push(subscribe(() => {
+  const loadSelectedChildren = () => {
     const { selectedId, selectedMachineId } = getState()
     const id = selectedId && !selectedMachineId ? selectedId : ''
     if (id === openedHere) return
     openedHere = id
+    if (id) void loadChildren(id)
     if (id && machineHub().machineCount > 1) void delegations?.ensure(id)
-  }))
+  }
+  stops.push(subscribe(loadSelectedChildren))
+  loadSelectedChildren()
   // A listed child on another machine that still says it works: its parent's records say whether it really does (its
   // machine may be offline here, its end missed while the app was closed).
   let childrenSeen: NavState['children'] | undefined

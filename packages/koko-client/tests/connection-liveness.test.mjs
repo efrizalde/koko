@@ -333,3 +333,58 @@ test("short-lived successful handshakes keep backing off until the connection st
     client.close();
   }
 });
+
+test("a resume probe bounds a silent open socket at a few seconds and retries at once", async (t) => {
+  const daemon = fakeDaemon();
+  const { client, logs, statuses } = connect(daemon, { probeTimeoutMs: 60_000 });
+  const socket = await opened(client, daemon);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const probe = client.checkConnection("resume");
+    await new Promise(setImmediate);
+    assert.equal(socket.sent.filter((f) => f.method === "daemon.info").length, 2, "the resume probe is sent");
+    t.mock.timers.tick(2_999);
+    await new Promise(setImmediate);
+    assert.equal(client.status, "open", "still inside the resume bound");
+    t.mock.timers.tick(1);
+    await probe;
+    assert.equal(statuses.includes("reconnecting"), true);
+    assert.match(logs.join("\n"), /resume silence bound fired/);
+    // The retry is immediate: a new socket without waiting out any backoff timer.
+    await new Promise(setImmediate);
+    assert.equal(daemon.sockets.length, 2);
+  } finally {
+    client.close();
+  }
+});
+
+test("a resume keeps a socket attempt that only just began and restarts a suspended one", async () => {
+  const sockets = [];
+  let now = 1_000_000;
+  const client = track(
+    new KokoClient(
+      { url: "ws://127.0.0.1:1/ws", token: "t" },
+      {
+        heartbeatMs: 60_000,
+        now: () => now,
+        // Sockets that never open: the attempt hangs, as one suspended in the background would.
+        createSocket: () => {
+          const socket = { readyState: 0, closeCalls: 0, close() { socket.closeCalls++; }, send() {} };
+          sockets.push(socket);
+          return socket;
+        },
+      },
+    ),
+  );
+  client.connect();
+  await until(() => sockets.length === 1, "the first attempt");
+  now += 1_000;
+  await client.checkConnection("resume");
+  assert.equal(sockets.length, 1, "a fresh attempt may still finish");
+  assert.equal(sockets[0].closeCalls, 0);
+  now += 2_000;
+  await client.checkConnection("resume");
+  await until(() => sockets.length === 2, "the suspended attempt to restart at once");
+  assert.equal(sockets[0].closeCalls, 1, "the suspended socket is dropped");
+  client.close();
+});

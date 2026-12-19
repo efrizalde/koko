@@ -26,6 +26,7 @@ import { httpBase } from "./address.ts";
 import { routeRefusal } from "./machineRoutes.ts";
 import { problemOf } from "./problem.ts";
 import { normalizeSettings } from "./settingsShape.ts";
+import { isMutatingMethod, mintCommandId } from "./commandId.ts";
 import {
   BUSY_RETRY_ATTEMPTS,
   BUSY_RETRY_WINDOW_MS,
@@ -209,6 +210,11 @@ export interface Subscription {
   readonly lastSeq: number | undefined;
 }
 
+/** How long a foreground resume waits for an open socket to answer (#434). */
+const RESUME_PROBE_MS = 3_000;
+/** A socket attempt younger than this may still finish, so a resume keeps it. */
+const RESUME_FRESH_SOCKET_MS = 2_000;
+
 export class KokoClient {
   readonly endpoint: Endpoint;
   private readonly options: ClientOptions;
@@ -225,6 +231,8 @@ export class KokoClient {
   private stopped = true;
   private attempt = 0;
   private openedAt?: number;
+  /** When the current socket attempt began, so a resume can tell a fresh attempt from a suspended one. */
+  private socketStartedAt?: number;
   private generation = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeat: ReturnType<typeof setTimeout> | undefined;
@@ -235,6 +243,8 @@ export class KokoClient {
   private lastInboundAt: number | undefined;
   /** The heartbeat probe in flight, shared so a stall burst cannot stack probes. */
   private probe: Promise<void> | undefined;
+  /** The resume probe in flight, kept apart so it never waits out a heartbeat probe. */
+  private resumeProbe: Promise<void> | undefined;
   private openTimer: ReturnType<typeof setTimeout> | undefined;
   private opening: AbortController | undefined;
   // Discovery starts provider processes. Share concurrent requests and reuse
@@ -389,6 +399,11 @@ export class KokoClient {
     const timeoutMs = explicitTimeoutMs ?? requestTimeoutFor(method, this.options.requestTimeoutMs);
     if (!this.canSend(method)) return Promise.reject(this.notConnected());
     const lane = laneFor(method, params);
+    // One command id per logical mutating call, resent unchanged on every
+    // retry below: the daemon runs it at most once and replays the outcome
+    // when a reply is lost. Reads mint none and always read fresh state.
+    const commandId = isMutatingMethod(method) ? mintCommandId() : undefined;
+    let resends = 0;
     const started = Date.now();
     const deadline = started + timeoutMs;
     const retryUntil = Math.min(deadline, started + (this.options.busyRetry?.windowMs ?? BUSY_RETRY_WINDOW_MS));
@@ -399,7 +414,7 @@ export class KokoClient {
           lane,
           deadline,
           (release) => {
-            this.send(method, params, deadline - Date.now()).then(
+            this.send(method, params, deadline - Date.now(), commandId).then(
               (value) => {
                 release();
                 resolve(value);
@@ -411,6 +426,18 @@ export class KokoClient {
                   ? busyDelay(n, (error.data as { retry_after_ms?: number } | undefined)?.retry_after_ms)
                   : undefined;
                 if (delay === undefined || n + 1 >= attempts || Date.now() + delay >= retryUntil) {
+                  // Sent but never answered, and the call carries a command
+                  // id: resending the same id after reconnect cannot run it
+                  // twice, so recover the outcome instead of failing. The
+                  // deadline still bounds the whole call.
+                  if (commandId && isOutcomeUnknown(error) && resends < 3 && Date.now() < deadline) {
+                    resends++;
+                    void this.waitForOpen(deadline - Date.now()).then((open) => {
+                      if (open && !this.stopped && Date.now() < deadline) attempt(n);
+                      else reject(error);
+                    });
+                    return;
+                  }
                   reject(error);
                   return;
                 }
@@ -444,8 +471,31 @@ export class KokoClient {
     );
   }
 
+  /** Resolves true when the connection is open again, false at the bound. */
+  private waitForOpen(timeoutMs: number): Promise<boolean> {
+    if (this._status === "open") return Promise.resolve(true);
+    if (this.stopped || this._status === "closed" || this._status === "failed") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        off();
+        resolve(false);
+      }, Math.max(1, timeoutMs));
+      const off = this.onStatus((status) => {
+        if (status === "open") {
+          clearTimeout(timer);
+          off();
+          resolve(true);
+        } else if (status === "closed" || status === "failed") {
+          clearTimeout(timer);
+          off();
+          resolve(false);
+        }
+      });
+    });
+  }
+
   /** Writes one request to the socket and waits for its answer, at most `timeoutMs`. */
-  private send(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+  private send(method: string, params: unknown, timeoutMs: number, commandId?: string): Promise<unknown> {
     if (!this.canSend(method)) return Promise.reject(this.notConnected());
     const socket = this.ws!;
     const id = this.nextId++;
@@ -459,7 +509,7 @@ export class KokoClient {
       );
       this.pending.set(id, { resolve, reject, timer });
       try {
-        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params, ...(commandId ? { command_id: commandId } : {}) }));
       } catch (e) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -512,15 +562,37 @@ export class KokoClient {
     };
   }
 
-  /** Also used when the app returns from background or the network changes. */
-  checkConnection(): Promise<void> {
-    if (this.stopped) return Promise.resolve();
+  /**
+   * Check the socket now. The heartbeat mode is the periodic bound. The resume mode is for a
+   * return to the foreground (#434): an open socket gets a short probe instead of the heartbeat
+   * bound, an attempt that was opening while the app was suspended restarts at once unless it
+   * only just began, and nothing waits out a reconnect backoff.
+   */
+  checkConnection(mode: "heartbeat" | "resume" = "heartbeat"): Promise<void> {
+    if (this.stopped || this._status === "failed") return Promise.resolve();
     if (this._status !== "open") {
-      if (!this.ws && !this.opening) {
+      if (mode === "resume") {
+        const fresh =
+          (this.ws || this.opening) &&
+          this.socketStartedAt !== undefined &&
+          this.now() - this.socketStartedAt < RESUME_FRESH_SOCKET_MS;
+        if (fresh) return Promise.resolve();
+        this.attempt = 0;
+        clearTimeout(this.reconnectTimer);
+        this.generation++;
+        this.dropSocket(new ConnectionClosedError("Connection interrupted"));
+        void this.open();
+      } else if (!this.ws && !this.opening) {
         clearTimeout(this.reconnectTimer);
         void this.open();
       }
       return Promise.resolve();
+    }
+    if (mode === "resume") {
+      this.resumeProbe ??= this.runProbe(Math.min(RESUME_PROBE_MS, this.options.probeTimeoutMs ?? RESUME_PROBE_MS), true).finally(() => {
+        this.resumeProbe = undefined;
+      });
+      return this.resumeProbe;
     }
     // One probe at a time: timers bursting after a stall share the probe already running.
     this.probe ??= this.runProbe().finally(() => {
@@ -535,9 +607,8 @@ export class KokoClient {
    * proof of life, and only silence fails. A probe whose own timeout fires far late means this
    * client was stalled, so frames queued during the stall get a short grace to answer first.
    */
-  private async runProbe(): Promise<void> {
+  private async runProbe(timeoutMs = this.options.probeTimeoutMs ?? 10_000, immediateRetry = false): Promise<void> {
     const socket = this.ws;
-    const timeoutMs = this.options.probeTimeoutMs ?? 10_000;
     const sentAt = this.now();
     const framesAtSend = this.inboundFrames;
     try {
@@ -557,9 +628,12 @@ export class KokoClient {
     }
     if (aliveSinceProbe()) return; // Busy, not dead: the reply is queued behind frames.
     this.log(
-      `koko-client: heartbeat silence bound fired after ${this.now() - sentAt}ms with 0 frames received since the probe; reconnecting`,
+      `koko-client: ${immediateRetry ? "resume" : "heartbeat"} silence bound fired after ${this.now() - sentAt}ms with 0 frames received since the probe; reconnecting`,
     );
-    this.retry("Connection interrupted");
+    if (immediateRetry) {
+      this.attempt = 0;
+      this.retry("Connection interrupted", true);
+    } else this.retry("Connection interrupted");
   }
 
   private now(): number {
@@ -596,6 +670,7 @@ export class KokoClient {
       return;
     }
     const generation = ++this.generation;
+    this.socketStartedAt = this.now();
     this.setStatus(this.attempt ? "reconnecting" : "connecting");
     const controller = new AbortController();
     this.opening?.abort();
@@ -728,6 +803,7 @@ export class KokoClient {
     // A flapping socket can finish daemon.info on every retry. Reset only after a stable interval.
     if (this.openedAt !== undefined && this.now() - this.openedAt >= 20_000) this.attempt = 0;
     this.openedAt = undefined;
+    this.socketStartedAt = undefined;
     this.opening?.abort();
     this.opening = undefined;
     clearTimeout(this.openTimer);
@@ -762,14 +838,18 @@ export class KokoClient {
     }
   }
 
-  private retry(detail: string) {
+  private retry(detail: string, immediate = false) {
     if (this.stopped) return;
     this.generation++;
     this.dropSocket(new ConnectionClosedError(detail));
     clearTimeout(this.reconnectTimer);
+    this.setStatus("reconnecting", detail);
+    if (immediate) {
+      void this.open();
+      return;
+    }
     const delay =
       Math.min(15_000, 500 * 2 ** this.attempt++) * (0.5 + Math.random() / 2);
-    this.setStatus("reconnecting", detail);
     this.reconnectTimer = setTimeout(() => {
       void this.open();
     }, delay);

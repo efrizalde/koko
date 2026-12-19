@@ -1176,10 +1176,11 @@ impl PiSession {
                     st.retrying = true;
                     st.activity_revision += 1;
                 }
+                let reason = v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error");
                 self.emit(DriverEvent::Notice {
                     level: NoticeLevel::Warning,
-                    text: format!("retrying ({})", v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error")),
-                    data: None,
+                    text: format!("retrying ({reason})"),
+                    data: Some(crate::retry_notice_data(reason)),
                 })
                 .await;
             }
@@ -1194,12 +1195,20 @@ impl PiSession {
                 }
             }
             "compaction_start" | "auto_compaction_start" => {
-                {
+                let manual = {
                     let mut st = self.state.lock().await;
                     st.activity_revision += 1;
                     st.compacting = true;
-                }
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "compacting context".into(), data: None }).await
+                    st.manual_compacting
+                };
+                // Automatic compaction says so; a manual one keeps its words.
+                // Pi names the trigger in `reason` (`threshold` for its own),
+                // and the auto frame needs no reason at all.
+                let automatic = !manual
+                    && (v.get("type").and_then(Value::as_str) == Some("auto_compaction_start")
+                        || matches!(v.get("reason").and_then(Value::as_str), Some("threshold" | "overflow" | "auto" | "automatic")));
+                let text = if automatic { "Automatically compacting context" } else { "compacting context" };
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: text.into(), data: None }).await
             }
             "compaction_end" | "auto_compaction_end" => {
                 {

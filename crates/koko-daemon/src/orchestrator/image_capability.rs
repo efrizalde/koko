@@ -209,19 +209,43 @@ impl Orchestrator {
                     continue;
                 }
             }
-            if image_parts(&queued.message).0 == 0 && super::audio_capability::audio_parts(&queued.message).0 == 0 {
-                continue;
-            }
+            // Dispatch sends on the queued target, releasing to the current
+            // target only within the same harness, so that is what can hold
+            // or release the message here too.
+            let dispatch = queued_target.clone().or_else(|| current_target.clone());
             let mut refusal = None;
             let mut released = false;
-            for target in [queued_target, current_target].into_iter().flatten() {
-                let held = match self.image_refusal(thread.project_id, &target, &queued.message).await {
-                    Some(found) => Some(found.reason()),
-                    None => self.audio_refusal(thread.project_id, &target, &queued.message).await.map(|found| found.reason()),
+            for (target, is_dispatch) in [(dispatch, true), (current_target.clone(), false)] {
+                let Some(target) = target else { continue };
+                if !is_dispatch && Some(&target) == queued_target.as_ref() {
+                    continue;
+                }
+                // A switch target also carries unanswered turns' attachments;
+                // they hold the queued message the same way its own do.
+                let carried = if target.provider != thread.provider
+                    || self
+                        .inner
+                        .store
+                        .meta_get(&format!("handoff_attachments:{}", thread.id))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|saved| !saved.is_empty())
+                {
+                    self.switch_carried_attachments(&thread, &target, &queued.message)
+                } else {
+                    Vec::new()
                 };
-                match held {
-                    Some(found) => refusal = Some(found),
-                    None => released = true,
+                let effective = UserMessage { parts: queued.message.parts.iter().cloned().chain(carried).collect() };
+                let held = match self.image_refusal(thread.project_id, &target, &effective).await {
+                    Some(found) => Some(found.reason()),
+                    None => self.audio_refusal(thread.project_id, &target, &effective).await.map(|found| found.reason()),
+                };
+                if is_dispatch {
+                    refusal = held;
+                } else if held.is_none()
+                    && queued_target.as_ref().is_some_and(|queued| queued.provider.kind == target.provider.kind && *queued != target)
+                {
+                    released = true;
                 }
             }
             if !released && let Some(reason) = refusal {

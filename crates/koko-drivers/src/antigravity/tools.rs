@@ -119,11 +119,17 @@ fn map(agy_name: &str, params: &Value) -> (String, Value) {
             format!("mcp__{}__{}", mcp_part(&server), mcp_part(&tool))
         }
         "invoke_subagent" | "browser_subagent" | "define_subagent" => {
+            if agy_name == "invoke_subagent" {
+                input.insert("invoke_subagent".into(), Value::Bool(true));
+            }
             put(
                 &mut input,
                 "description",
-                text(params, &["Description", "TaskName", "Name", "Title"]).or_else(|| Some(agy_name.replace('_', " "))),
+                text(params, &["Role", "Description", "TaskName", "Name", "Title", "TypeName"])
+                    .or_else(|| Some(agy_name.replace('_', " "))),
             );
+            put(&mut input, "subagent_type", text(params, &["TypeName", "SubagentType", "AgentType"]));
+            put(&mut input, "model", text(params, &["Model"]).filter(|model| !model.eq_ignore_ascii_case("inherit")));
             put(&mut input, "prompt", text(params, &["Prompt", "Task", "Instructions", "Message", "TaskSummary"]));
             "Task".into()
         }

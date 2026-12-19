@@ -45,6 +45,7 @@ type Filter = 'open' | 'merged' | 'closed' | 'all'
 const FILTERS = [['open', 'Open'], ['merged', 'Merged'], ['closed', 'Closed'], ['all', 'All']] as const
 const cache = new Map<string, { until: number; rows: PullRequest[]; errors: LoadError[] }>()
 let lastSelection: PrTarget | null = null
+let appliedPullFocus = 0
 /** A group project's members can repeat a pull request number. */
 const refOf = (projectId: string, number: number, repo?: string) => `${projectId}${repo ? `/${repo}` : ''}:${number}`
 /** The repositories chosen per group project, kept across launches (`list/model.ts`, bounded). */
@@ -62,6 +63,8 @@ function PullRequestsList() {
   const projects = useSpaceProjects()
   const connected = useApp(s => s.status === 'open')
   const peek = useNav(s => s.pullsPeek)
+  const pullFocus = usePullsTab(s => s.pull)
+  const pullFocusSeq = usePullsTab(s => s.pullSeq)
   const [filter, setFilter] = useState<Filter>('open')
   const [requestedScope, setScope] = useState<Scope>(ALL_PROJECTS)
   const scope = availableScope(projects, requestedScope)
@@ -148,6 +151,14 @@ function PullRequestsList() {
     return m
   }, [data, filter])
   const open = (r: Row) => { const next = targetOf(r.project, r.pr); lastSelection = next; setSelection(next) }
+  // A followed pull request's notice opens it here, even when the list filter would hide it.
+  useEffect(() => {
+    if (!pullFocus || pullFocusSeq <= appliedPullFocus) return
+    appliedPullFocus = pullFocusSeq
+    lastSelection = pullFocus
+    setSelection(pullFocus)
+    setFilter('all')
+  }, [pullFocus, pullFocusSeq])
   const back = () => { lastSelection = null; setSelection(null) }
   useEffect(() => addWindowKeyHandler(e => {
     if (isPrimaryNotAltGr(e.modifiers) && e.key === 'f') { if (!wide) back(); renderer?.focusElement?.(search.current?.id ?? 0); return true }

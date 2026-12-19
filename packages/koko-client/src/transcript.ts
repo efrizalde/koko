@@ -733,7 +733,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         stopReason: "error",
         usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
         costUsd: null,
-        durationMs: 0,
+        durationMs: failedTurnDuration(blocks, turnId, at),
         terminalMessageId: null,
         error: ev.error,
         ...(ev.problem ? { problem: ev.problem } : {}),
@@ -1469,6 +1469,19 @@ function finishTurn(blocks: Block[], turnId: TurnId): Block[] {
   return blocks.map((b) =>
     b.turnId === turnId && (b.kind === "assistant" || b.kind === "tool") && !b.complete ? { ...b, complete: true } : b,
   )
+}
+
+/** `turn_failed` carries no duration: time it as the daemon's stored transcript does, from the turn's first
+ *  message, or from its latest reopening when a settled turn resumed. */
+function failedTurnDuration(blocks: Block[], turnId: string, at: string): number {
+  let start: string | undefined
+  for (const block of blocks) {
+    if (block.turnId !== turnId) continue
+    if (block.kind === "turn_end" && block.resumedAt) start = block.resumedAt
+    else if (block.kind === "user" && start === undefined) start = block.at
+  }
+  const ms = start === undefined ? NaN : Date.parse(at) - Date.parse(start)
+  return Number.isFinite(ms) && ms > 0 ? ms : 0
 }
 
 function findLast(blocks: Block[], id: string): number {

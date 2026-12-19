@@ -1118,7 +1118,7 @@ function ThreadRowContextMenu({
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
       {newestMention && <MenuItem id="jump-mention" testId="thread-menu-jump-mention" icon={A.mentionJump} motion="mentionJump" label="Jump to mention" onSelect={() => jumpToMention(newestMention)} />}
-      {newestMention && <MenuItem id="dismiss-mentions" testId="thread-menu-dismiss-mentions" icon={A.dismissMentions} motion="dismissMentions" label="Dismiss mentions" onSelect={() => dismissGroupMentionReminders(thread.id)} />}
+      {newestMention && <MenuItem id="dismiss-mentions" testId="thread-menu-dismiss-mentions" icon={N.dismissMentions} motion="dismissMentions" label="Dismiss mentions" onSelect={() => dismissGroupMentionReminders(thread.id)} />}
       <MenuItem id="rename" icon={A.rename} motion="rename" label="Rename thread" onSelect={onRename} />
       <MenuItem id="tags" testId="thread-menu-tags" icon={A.tags} motion="tags" label="Tags…" shortcut="T" onSelect={onTags} />
       {settleAction && <MenuItem id="settlement" testId="thread-menu-settlement" label={settleAction.label} icon={settleAction.icon} motion={settleAction.motion} onSelect={settleAction.run} />}
@@ -1225,17 +1225,17 @@ export const ChildRow = memo(function ChildRow({
   // Viewing the row, or it working again, stops the leave.
   const [leaveAsked, setLeaveAsked] = useState(false)
   const leaving = leaveAsked && !working && !selected
-  useSidebarRowLease(leaving || (!working && !selected))
+  useSidebarRowLease(leaving || (delegated && !working && !selected))
   if (leaveAsked && working) setLeaveAsked(false)
 
   // A finished row that is not open holds its check, then leaves.
   useEffect(() => {
-    if (working || selected || leaveAsked) return
+    if (!delegated || working || selected || leaveAsked) return
     const age = Number.isFinite(completedAt) ? Date.now() - completedAt : SUBAGENT_SIDEBAR_HOLD_MS
     const hold = Math.min(SUBAGENT_SIDEBAR_HOLD_MS, Math.max(0, SUBAGENT_SIDEBAR_HOLD_MS - age))
     const timer = setTimeout(() => setLeaveAsked(true), hold)
     return () => clearTimeout(timer)
-  }, [working, selected, leaveAsked, completedAt, thread.id])
+  }, [delegated, working, selected, leaveAsked, completedAt, thread.id])
 
   const reveal = hover && !working && !leaving
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
@@ -1299,9 +1299,9 @@ export const ChildRow = memo(function ChildRow({
           <div style={{ position: 'absolute', top: 0, bottom: 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
             <FadeBack play={wasRevealed} style={{ width: 15 }} testId={`child-result-${thread.id}`}>
               {phase === 'failed' ? (
-                <Dot color={t.red} />
+                <Icon source={N.statusFailed} size={12} color={t.red} />
               ) : phase === 'stopped' ? (
-                <Icon source={N.stop} size={8} color={muted(t, 0.45)} />
+                <Icon source={N.stop} size={10} color={muted(t, 0.5)} />
               ) : (
                 <Icon source={N.check} size={12} color={muted(t, 0.55)} />
               )}

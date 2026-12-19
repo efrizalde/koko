@@ -68,6 +68,7 @@ import { startTerminalNotifications } from './terminal/notify.ts'
 import { startProactivePanels } from './dock/proactive.ts'
 import { startOsBadge } from './shell/osBadge.ts'
 import { startRequestProgress } from './requests/progress.ts'
+import { startFollowWatch } from './pulls/follow.ts'
 import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
 import { MemoryBanner } from './shell/MemoryBanner.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
@@ -209,6 +210,7 @@ function Workspace() {
     startProactivePanels()
     startOsBadge()
     startRequestProgress()
+    startFollowWatch()
     installWindowSurface()
   }, [connectionStatus])
 

@@ -4,7 +4,7 @@
 import { nextFailedAttentionExpiry, type AttentionSignals } from '../../../../packages/koko-client/src/threadAttention.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { getState, subscribe } from '../state.ts'
-import { getNav, setNav, subscribeNav } from './store.ts'
+import { getNav, navAttentionSignals, setNav, subscribeNav } from './store.ts'
 
 export interface AttentionClockDeps {
   /** The threads and signals expiry is judged from, plus the clock the surfaces currently read. */
@@ -28,7 +28,7 @@ export function startAttentionClock(deps: AttentionClockDeps = {}): () => void {
       const nav = getNav()
       return {
         threads: getState().threads,
-        signals: { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending },
+        signals: navAttentionSignals(nav),
         attentionNow: nav.attentionNow,
       }
     })
