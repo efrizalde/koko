@@ -563,7 +563,12 @@ reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. Mobile has one list anatomy
+28px with radius 8; menu rows 26px. One quiet header control, Show
+current thread, opens only the group holding the open thread, scrolls
+only the sidebar to its row, and outlines it briefly; it is absent with
+no current thread, while searching, or when the thread is outside the
+sidebar scope, and it never changes selection, filters, or machine
+scope. Mobile has one list anatomy
 everywhere: inset groups (radius 14) of 44pt-minimum rows, hairline
 starting at the title edge, section headers in sentence case with an
 optional count and one trailing action. The one gallery exception is
