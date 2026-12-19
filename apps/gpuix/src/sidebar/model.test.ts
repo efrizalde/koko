@@ -385,6 +385,23 @@ describe('hide empty projects (#744)', () => {
     expect(projectIds(rows)).toEqual(['a', 'b'])
   })
 
+  test('an archive hold keeps a just-emptied project in place; without it the rows below shift up (#722)', () => {
+    const threads = [thread('ta', 'a'), thread('tc', 'c')]
+    expect(projectIds(build(threads))).toEqual(['a', 'c'])
+    const held = build(threads, { nav: { ...nav, hideEmptyProjects: true, heldProjects: ['b'] } })
+    expect(projectIds(held)).toEqual(['a', 'b', 'c'])
+    // Several archives in a row hold every emptied project, order unchanged.
+    const heldBoth = build([thread('tc', 'c')], { nav: { ...nav, hideEmptyProjects: true, heldProjects: ['a', 'b'] } })
+    expect(projectIds(heldBoth)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('an archive hold also keeps the project under a filter until navigation releases it (#722)', () => {
+    const threads = [thread('pin', 'a', { pinned: true }), thread('tc', 'c')]
+    const filter = { threads: 'pinned', agent: null, tag: null } as const
+    expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, filter } }))).toEqual(['a'])
+    expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, filter, heldProjects: ['c'] } }))).toEqual(['a', 'c'])
+  })
+
   test('everything hidden: a message offers showing empty projects again, Recents still list', () => {
     const rows = build([thread('chat', FREE_CHAT_PROJECT_ID)])
     expect(rows[0]).toMatchObject({ kind: 'message', key: '__empty-hidden', showEmptyProjects: true })
