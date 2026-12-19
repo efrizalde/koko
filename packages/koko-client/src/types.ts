@@ -5039,6 +5039,8 @@ export interface GitStatusParams {
 
 export interface GitStatus {
   is_git: boolean;
+  /** The working folder no longer exists (#479), as opposed to a plain folder. Absent when false and from an older daemon. */
+  missing?: boolean;
   branch?: string | null;
   dirty_files: number;
   /** Files with staged changes. Absent from an older daemon. */

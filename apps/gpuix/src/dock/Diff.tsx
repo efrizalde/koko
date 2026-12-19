@@ -20,7 +20,9 @@ import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { N } from '../nav/glyphs.ts'
-import { callThread, onOpenEvent, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
+import { callThread, machineOfThreadId, onOpenEvent, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
+import { activeEnvironment } from '../shell/environment.ts'
+import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-client/src/negativeCache.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { UnifiedDiff } from './UnifiedDiff.tsx'
 import { NativeDiffHeader } from '../native/DiffView.tsx'
@@ -151,7 +153,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     // still lands when a newer one failed or is still pending.
     const key = `diff:${thread.id}`
     const unsubscribe = gitStatusRefreshes.subscribe<GitStatus>(key, (status) => setGit(status))
-    void gitStatusRefreshes.refresh(key, () => client.call('git.status', { thread_id: thread.id }), () => {}).then((result) => {
+    void gitStatusRefreshes.refresh(key, () => gitStatusMisses.read(
+      // A deleted working folder answers the same until it is restored (#479): remembered for a short window.
+      activeEnvironment().id,
+      gitStatusMissKey(machineOfThreadId(thread.id) ?? 'local', thread.id),
+      () => client.call('git.status', { thread_id: thread.id }),
+    ), () => {}).then((result) => {
       if ('error' in result && current && gitStatusRefreshes.committedSequence(key) < result.sequence) setError(result.error ?? new Error('Unknown failure'))
     })
     // A commit or turn source with nothing picked yet waits for its picker data.

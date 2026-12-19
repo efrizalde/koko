@@ -149,5 +149,47 @@ export class NegativeCache {
   }
 }
 
+/** The cache key of a thread's Git status probe (#479), scoped to the device, the thread and the folder it reads. */
+export const gitStatusMissKey = (device: string, threadId: string, rootId?: string | null): string =>
+  `git:${device}:${threadId}${rootId ? `:root:${rootId}` : ""}`;
+
+/**
+ * Git status reads that remember a deleted working folder (#479). The daemon answers `missing: true` for a folder that
+ * no longer exists; that answer is served again for the cache's window instead of asking on every render, focus and
+ * reconnect, and the first read after the window asks again, so a restored folder reappears. Any other answer, and any
+ * failure, is never remembered. An explicit action (Refresh) always asks.
+ */
+export class GitStatusMisses {
+  private readonly last = new Map<string, { missing?: boolean }>();
+
+  constructor(private readonly cache: NegativeCache = sharedNegativeCache) {}
+
+  async read<T extends { missing?: boolean }>(account: string, key: string, fetch: () => Promise<T>, explicit = false): Promise<T> {
+    const remembered = this.cache.lookup(account, key, explicit) ? (this.last.get(key) as T | undefined) : undefined;
+    if (remembered) return remembered;
+    const probe = this.cache.begin(account);
+    const status = await fetch();
+    if (status.missing) {
+      this.cache.record(probe, key, "not_found");
+      if (this.cache.lookup(account, key)) {
+        this.last.delete(key);
+        this.last.set(key, status);
+        while (this.last.size > NEGATIVE_CACHE_MAX_ENTRIES) {
+          const oldest = this.last.keys().next().value;
+          if (oldest === undefined) break;
+          this.last.delete(oldest);
+        }
+      }
+    } else {
+      this.cache.forget(account, key);
+      this.last.delete(key);
+    }
+    return status;
+  }
+}
+
 /** The one cache every surface in a client shares, so a miss one view confirms spares the others the probe. */
 export const sharedNegativeCache = new NegativeCache();
+
+/** Git status reads through the shared cache: one surface confirming a deleted folder spares the others the probe. */
+export const gitStatusMisses = new GitStatusMisses();
