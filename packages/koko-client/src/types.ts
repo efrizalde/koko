@@ -1623,6 +1623,14 @@ export type TranscriptEntry =
       at: DateTime;
     }
   | {
+      /** This turn's tool records show edits outside the thread's folder; the turn diff cannot show them. */
+      role: "outside_edits_detected";
+      turn_id: TurnId;
+      seq: EventSeq;
+      edits: OutsideEdits;
+      at: DateTime;
+    }
+  | {
       /** A Coordinator context refresh: pending while the handoff is written, then its outcome. */
       role: "rotation";
       /** The turn the refresh followed (nil before the first turn). */
@@ -1795,6 +1803,16 @@ export interface OutsideRepoChange {
   dirty_files: number;
   /** HEAD moved during the turn (a commit, checkout or reset). */
   head_moved?: boolean;
+}
+
+/** Files a turn's tool records show it edited outside the thread's folder (`outside_edits_detected`). Detected only: shell writes are not tracked. */
+export interface OutsideEdits {
+  /** Distinct edited paths outside the thread's folder. */
+  files: number;
+  /** The folders those paths sit in, first seen first, capped. Absent when none could be named. */
+  folders?: string[];
+  /** More folders than `folders` lists. */
+  more_folders?: boolean;
 }
 
 /** A GitHub pull request a turn created or pushed to (`pull_request_linked`). */
@@ -1989,6 +2007,8 @@ export type EventPayload =
     }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
+  /** After a turn settles: its tool records show edits outside the thread's folder. Once per settle. */
+  | { kind: "outside_edits_detected"; edits: OutsideEdits }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
   | { kind: "pull_request_linked"; link: PullRequestLink }
   /** A Coordinator context refresh began; sends queue until `context_rotated`. */

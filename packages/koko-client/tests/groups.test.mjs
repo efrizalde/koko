@@ -16,6 +16,7 @@ import {
   memberSelectionHelper,
   orderMemberPaths,
   outsideChangeText,
+  outsideEditsText,
   prButtonLabel,
   prCaption,
   prResultToast,
@@ -65,6 +66,15 @@ test("labels match the mockups", () => {
   assert.equal(editedFilesTitle(1, ["api"]), "Edited 1 file in api");
   assert.equal(outsideChangeText(["infra"]), "infra changed outside this chat’s worktree");
   assert.equal(outsideChangeText(["docs", "infra"]), "docs and infra changed outside this chat’s worktree");
+  assert.equal(
+    outsideEditsText({ files: 1, folders: ["/work/other/src"] }),
+    "Detected 1 edited file outside this folder in /work/other/src, not shown here",
+  );
+  assert.equal(
+    outsideEditsText({ files: 4, folders: ["/a", "/b"], more_folders: true }),
+    "Detected 4 edited files outside this folder in /a and /b and other folders, not shown here",
+  );
+  assert.equal(outsideEditsText({ files: 2 }), "Detected 2 edited files outside this folder, not shown here");
   assert.equal(GROUP_COPY.addRepositoriesButton(1), "Add 1 repository");
 });
 
@@ -140,6 +150,25 @@ test("an outside change after a turn becomes a row of that turn, live and from a
     pending_approvals: [],
   });
   assert.equal(seeded.blocks.find((block) => block.kind === "outside_repo_changed")?.turnId, "turn");
+});
+
+test("detected outside edits after a turn become a row of that turn, live and from a snapshot", () => {
+  const thread = { id: "t", project_id: "p", title: "", provider: { kind: "claude-code" }, permission_mode: "supervised", status: "idle", cwd: "/c", pinned: false, created_at: "", updated_at: "", last_seq: 0 };
+  const edits = { files: 2, folders: ["/work/other/src"] };
+  let state = emptyThreadState();
+  state = applyEvent(state, { seq: 1, thread_id: "t", turn_id: "turn", at: "2026-10-24T00:00:00Z", kind: "turn_started", message_id: "m", message: { parts: [{ type: "text", text: "hi" }] } });
+  state = applyEvent(state, { seq: 2, thread_id: "t", turn_id: "turn", at: "2026-10-24T00:00:01Z", kind: "outside_edits_detected", edits });
+  const [group] = groupTurns(state.blocks);
+  assert.equal(group.outsideEdits?.length, 1);
+  assert.deepEqual(group.outsideEdits[0].edits, edits);
+  assert.equal(group.work.some((block) => block.kind === "outside_edits_detected"), false);
+
+  const seeded = seedFromGet({
+    thread,
+    transcript: [{ role: "outside_edits_detected", turn_id: "turn", seq: 2, edits, at: "2026-10-24T00:00:01Z" }],
+    pending_approvals: [],
+  });
+  assert.equal(seeded.blocks.find((block) => block.kind === "outside_edits_detected")?.turnId, "turn");
 });
 
 test("the instructions preview lists members and their own files", () => {

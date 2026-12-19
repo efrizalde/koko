@@ -2,7 +2,7 @@
 // Pure helpers and copy shared by GPUIX and mobile so both clients match. The
 // daemon owns validation and the agents' repository note; these rules only
 // mirror it so the UI can explain what is missing before a call fails.
-import type { Diff, FileChange, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
+import type { Diff, FileChange, OutsideEdits, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
 import { isGeneratedFile } from "./generatedFiles.ts";
 
 /** "." is the group folder itself when it is a repository. */
@@ -278,6 +278,22 @@ export function prResultToast(created: number, skipped: readonly { path: string;
 /** Quiet warning row after a turn: "infra changed outside this chat’s worktree". */
 export function outsideChangeText(names: readonly string[]): string {
   return `${joinNames(names)} changed outside this chat’s worktree`;
+}
+
+/**
+ * Quiet row after a turn whose tool records show edits the turn diff cannot:
+ * "Detected 2 edited files outside this folder in /work/other, not shown
+ * here". "Detected" because shell writes are not tracked; the count is
+ * never a completeness claim and no file list is promised.
+ */
+export function outsideEditsText(edits: OutsideEdits): string {
+  const folders = edits.folders ?? [];
+  const where = folders.length
+    ? ` in ${joinNames(folders)}${edits.more_folders ? " and other folders" : ""}`
+    : edits.more_folders
+      ? " in other folders"
+      : "";
+  return `Detected ${edits.files} edited ${edits.files === 1 ? "file" : "files"} outside this folder${where}, not shown here`;
 }
 
 // ---- instruction files ----

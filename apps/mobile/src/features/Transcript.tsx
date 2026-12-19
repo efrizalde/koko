@@ -4,7 +4,7 @@ import { router } from "expo-router";
 import { memo, useCallback, useContext, useMemo, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { GROUP_COPY, outsideChangeText } from "../../../../packages/koko-client/src/groups";
+import { GROUP_COPY, outsideChangeText, outsideEditsText } from "../../../../packages/koko-client/src/groups";
 import { pageRowDone } from "../../../../packages/koko-client/src/browserOpen";
 import { forkNotice, forkNoticeText } from "../../../../packages/koko-client/src/forkMachine";
 import { accountNotice } from "../../../../packages/koko-client/src/accountNotices";
@@ -120,6 +120,19 @@ function OutsideChangeRow({ block, threadId }: { block: Extract<Block, { kind: "
           {GROUP_COPY.outsideChangeOpen}
         </T>
       </Tap>
+    </View>
+  );
+}
+
+/** Quiet row after a turn whose tool records show edits outside the thread's folder, which its diff cannot show. */
+function OutsideEditsRow({ block }: { block: Extract<Block, { kind: "outside_edits_detected" }> }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.line, { gap: space.sm }]} accessibilityRole="alert">
+      <Icon name="exclamationmark.triangle" size={14} color={colors.warning} />
+      <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
+        {outsideEditsText(block.edits)}
+      </T>
     </View>
   );
 }
@@ -678,6 +691,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     case "outside_repo_changed":
       return <OutsideChangeRow block={block} threadId={threadId} />;
+    case "outside_edits_detected":
+      return <OutsideEditsRow block={block} />;
     case "browser_open":
       return <PageRow block={block} threadId={threadId} />;
     case "pull_request":

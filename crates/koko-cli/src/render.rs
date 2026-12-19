@@ -449,6 +449,15 @@ pub fn transcript(r: &ThreadsGetResult) {
                     println!("  ! {} changed outside this chat's worktree", repo.name);
                 }
             }
+            TranscriptEntry::OutsideEditsDetected { edits, .. } => {
+                let folders = if edits.folders.is_empty() { String::new() } else { format!(" in {}", edits.folders.join(", ")) };
+                println!(
+                    "  ! detected {} edited {} outside this folder{}, not shown here",
+                    edits.files,
+                    if edits.files == 1 { "file" } else { "files" },
+                    folders
+                );
+            }
             TranscriptEntry::TurnSummary { usage, cost_usd, duration_ms, error, stop_reason, .. } => {
                 let cost = cost_usd.map(|c| format!("  ${c:.4}")).unwrap_or_default();
                 match error {
