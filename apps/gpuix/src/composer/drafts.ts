@@ -10,10 +10,29 @@ export interface StoredDraft<A> { text: string; attachments: A[]; quotes?: Quote
 
 const LIMIT = 100
 
+/** The sidebar marks for the stored draft keys (`nav/store.ts` `composerDrafts`): a thread draft marks its
+ *  thread, a project or Coordinator draft marks its project, and the free draft marks New chat. Stored keys
+ *  carry a pane prefix (`ComposerView`); other composers (tasks, questions) have no sidebar mark. Derived
+ *  from the store itself, so a draft restored after a reload is listed again with no separate mark to lose. */
+export function sidebarDraftKeys(keys: Iterable<string>): Record<string, true> {
+  const marks: Record<string, true> = {}
+  for (const key of keys) {
+    const parts = key.split(':')
+    const kind = parts.findIndex((part) => part === 'thread' || part === 'project' || part === 'coordinator')
+    const id = kind >= 0 ? parts[kind + 1] : undefined
+    if (!id) continue
+    if (parts[kind] === 'thread') marks[`thread:${id}`] = true
+    else if (id === 'free') marks['free:main'] = true
+    else marks[`project:${id}:main`] = true
+  }
+  return marks
+}
+
 export function createDraftStore<A>(
   load: () => [string, StoredDraft<A>][],
   save: (entries: [string, StoredDraft<A>][]) => void,
   debounceMs = 0,
+  onChange?: (keys: string[]) => void,
 ) {
   const drafts = new Map<string, StoredDraft<A>>(load())
   // Bumped only when a key's stored content actually changes, so an async send can
@@ -53,8 +72,11 @@ export function createDraftStore<A>(
     if (timer) clearTimeout(timer)
     timer = setTimeout(persistNow, debounceMs)
   }
+  const changed = () => onChange?.([...drafts.keys()])
   return {
     get: (key: string) => drafts.get(key),
+    /** Every stored draft key, for listing what a reload restored. */
+    keys: () => [...drafts.keys()],
     /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = [], queuedEdit?: QueuedEditRef) {
       if (text || attachments.length || quotes.length) {
@@ -65,6 +87,7 @@ export function createDraftStore<A>(
         drafts.delete(key)
       }
       schedule()
+      changed()
     },
     /** The draft instance now stored under `key`: capture before an async send, pass to `drop`. */
     token(key: string) { return versions.get(key) ?? 0 },
@@ -78,6 +101,7 @@ export function createDraftStore<A>(
         dirty = true
         persistNow()
       }
+      changed()
       return true
     },
     /** Replaces everything with what storage holds (another environment became active). */
@@ -90,6 +114,7 @@ export function createDraftStore<A>(
       drafts.clear()
       versions.clear()
       for (const [key, value] of load()) drafts.set(key, value)
+      changed()
     },
     persist: persistNow,
   }

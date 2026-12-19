@@ -1,0 +1,110 @@
+// Following a pull request (#210, desktop slice): the pure half. A signature is
+// the part of a detail read worth announcing about; diffing two signatures
+// gives the changes to notify on, once each. Draft check updates stay quiet,
+// and CI progress with the same failures says nothing again.
+import { checkBucket } from '../../../../packages/koko-client/src/pullRequests.ts'
+import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
+
+export interface FollowTarget { projectId: string; number: number; repo?: string; machine?: string }
+export interface FollowSignature {
+  state: string
+  draft: boolean
+  head: string
+  /** Names of the checks currently failing, sorted. */
+  failing: string[]
+  review: string
+  comments: number | null
+  conflict: boolean
+  mergeState: string
+}
+export interface FollowRecord extends FollowTarget {
+  title: string
+  url: string
+  signature: FollowSignature | null
+}
+export type FollowEventKind = 'merged' | 'closed' | 'checks' | 'verdict' | 'comments' | 'conflict' | 'ready'
+export interface FollowEvent { kind: FollowEventKind; text: string }
+
+export const followKey = (target: FollowTarget) => `${target.machine ? `${target.machine}:` : ''}${target.projectId}${target.repo ? `/${target.repo}` : ''}:${target.number}`
+
+export function signatureOf(detail: PrDetailResult): FollowSignature {
+  const pr = detail.pull_request
+  const mergeState = (detail.merge_state_status ?? pr.merge_state_status ?? '').toUpperCase()
+  return {
+    state: pr.state.toUpperCase(),
+    draft: pr.is_draft,
+    head: detail.head_sha,
+    failing: detail.checks.filter(check => checkBucket(check) === 'failed').map(check => check.name).sort(),
+    review: (pr.review_decision ?? '').toUpperCase(),
+    comments: detail.comment_count ?? null,
+    conflict: pr.mergeable === 'CONFLICTING' || mergeState === 'DIRTY',
+    mergeState,
+  }
+}
+
+const READY_STATES = ['CLEAN', 'HAS_HOOKS']
+
+/** Changes worth one notice. No previous signature is the baseline: it announces nothing. */
+export function followEvents(previous: FollowSignature | null, next: FollowSignature): FollowEvent[] {
+  if (!previous) return []
+  if (next.state === 'MERGED' && previous.state !== 'MERGED') return [{ kind: 'merged', text: 'Merged' }]
+  if (next.state === 'CLOSED' && previous.state !== 'CLOSED') return [{ kind: 'closed', text: 'Closed' }]
+  if (next.state !== 'OPEN') return []
+  const events: FollowEvent[] = []
+  if (!next.draft) {
+    const fresh = next.failing.filter(name => !previous.failing.includes(name))
+    if (fresh.length) events.push({ kind: 'checks', text: fresh.length === 1 ? `Check failed: ${fresh[0]}` : `${fresh.length} checks failed` })
+  }
+  if (next.review !== previous.review && next.review === 'APPROVED') events.push({ kind: 'verdict', text: 'Approved' })
+  if (next.review !== previous.review && next.review === 'CHANGES_REQUESTED') events.push({ kind: 'verdict', text: 'Changes requested' })
+  if (previous.comments !== null && next.comments !== null && next.comments > previous.comments) {
+    const count = next.comments - previous.comments
+    events.push({ kind: 'comments', text: count === 1 ? '1 new comment' : `${count} new comments` })
+  }
+  if (next.conflict && !previous.conflict) events.push({ kind: 'conflict', text: 'Now has conflicts' })
+  if (!next.draft && !next.conflict && READY_STATES.includes(next.mergeState) && !READY_STATES.includes(previous.mergeState)) {
+    events.push({ kind: 'ready', text: 'Ready to merge' })
+  }
+  return events
+}
+
+/** A followed pull request stops being followed once it merges or closes. */
+export const followEnded = (signature: FollowSignature) => signature.state === 'MERGED' || signature.state === 'CLOSED'
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const isSignature = (value: unknown): value is FollowSignature =>
+  isRecord(value) && typeof value.state === 'string' && typeof value.draft === 'boolean' && typeof value.head === 'string' &&
+  Array.isArray(value.failing) && value.failing.every(name => typeof name === 'string') &&
+  typeof value.review === 'string' && (value.comments === null || typeof value.comments === 'number') &&
+  typeof value.conflict === 'boolean' && typeof value.mergeState === 'string'
+
+/** The persisted follows, dropping anything malformed and capping the list. */
+export function readFollows(value: unknown, cap = 50): FollowRecord[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: FollowRecord[] = []
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.projectId !== 'string' || !entry.projectId ||
+      typeof entry.number !== 'number' || !Number.isInteger(entry.number) || entry.number <= 0 ||
+      (entry.repo !== undefined && typeof entry.repo !== 'string') ||
+      (entry.machine !== undefined && typeof entry.machine !== 'string')) continue
+    const record: FollowRecord = {
+      projectId: entry.projectId,
+      number: entry.number,
+      ...(entry.repo ? { repo: entry.repo } : {}),
+      ...(entry.machine ? { machine: entry.machine } : {}),
+      title: typeof entry.title === 'string' ? entry.title : '',
+      url: typeof entry.url === 'string' ? entry.url : '',
+      signature: isSignature(entry.signature) ? entry.signature : null,
+    }
+    const key = followKey(record)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(record)
+    if (out.length >= cap) break
+  }
+  return out
+}
+
+/** Poll delay after `failures` consecutive failures: 60s, doubling to a 15 minute cap. */
+export const followDelayMs = (failures: number) => Math.min(60_000 * 2 ** Math.max(0, failures), 15 * 60_000)

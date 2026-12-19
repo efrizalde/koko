@@ -1334,6 +1334,7 @@ pub enum HelperTextFeature {
     ThreadRecaps,
     CommitMessages,
     PullRequestText,
+    ThreadAsides,
     /// Drafting a Pal from a description (#248).
     PalDrafts,
     PalGroupPlans,
@@ -1344,6 +1345,7 @@ impl HelperTextFeature {
         match self {
             Self::ThreadTitles => "thread titles",
             Self::ThreadRecaps => "thread recaps",
+            Self::ThreadAsides => "side questions",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
             Self::PalDrafts => "Pal drafts",
@@ -2838,6 +2840,28 @@ pub struct ThreadRecapState {
 }
 method!(ThreadRecapGet, "threads.recap.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadRecapState);
 method!(ThreadRecapGenerate, "threads.recap.generate", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadRecapState);
+/// A side question about a thread (`/btw`). A helper model answers it from the
+/// thread's transcript, the running turn included, while the agent keeps
+/// working. Nothing is written to the thread, its transcript or its agent
+/// session. Daemons that have it list `thread.aside.v1` in `daemon.info`
+/// features.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadAsideParams {
+    pub thread_id: ThreadId,
+    /// The question, in the person's own words.
+    pub question: String,
+}
+/// The answer to a side question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadAsideAnswer {
+    /// Markdown.
+    pub answer: String,
+    /// The last thread event the answer read: later output is not covered.
+    pub through_seq: EventSeq,
+    /// A turn was still running when the transcript was read.
+    pub running: bool,
+}
+method!(ThreadAside, "threads.aside", Some(Scope::OrchestrationOperate), ThreadAsideParams, ThreadAsideAnswer);
 /// A steer into a thread's running turn: a [`QueuedMessage`] plus the turn it
 /// means to join. With `expected_turn_id` set, the daemon refuses the steer
 /// before recording it (a conflict problem, subject `steer_turn_ended`) when
@@ -8714,6 +8738,7 @@ registry!(
     ThreadNotesSet,
     ThreadRecapGet,
     ThreadRecapGenerate,
+    ThreadAside,
     NotesList,
     NotesGet,
     NotesCreate,

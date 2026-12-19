@@ -15,6 +15,7 @@ import { closeRequestSource } from '../tabs/closeKey.ts'
 import { dirtyBufferKeys, getBuffer, overwriteBuffer, saveBuffer } from '../dock/fileBuffers.ts'
 import { bulkSavePrimary } from '../dock/leaveGuard.ts'
 import { flushAutosaves } from '../dock/autosave.ts'
+import { lapseArmedSwitchesOnWindowClose } from '../composer/store.ts'
 
 /** Threads still working or waiting, when the reader wants to be asked about them before the window closes. */
 function busyThreads(): Thread[] | null {
@@ -42,7 +43,7 @@ export function CloseGuard() {
         const dirty = dirtyBufferKeys()
         // Transcripts written behind are saved first, so the next launch draws them at once.
         if (!dirty.length && !busyThreads()) {
-          await flushBeforeClose()
+          await Promise.allSettled([flushBeforeClose(), lapseArmedSwitchesOnWindowClose()])
           return flushTranscriptCache().then(() => true, () => true)
         }
         setUnsaved(dirty.length ? dirty : null); setPending(dirty.length ? null : busyThreads()); setAskAgain(true); setError('')
@@ -67,7 +68,7 @@ export function CloseGuard() {
     // An allowed decision removes the native window immediately; do not queue
     // a React commit against a renderer whose window has gone.
     if (!allow) { setPending(null); setUnsaved(null); done?.(false); return }
-    void Promise.allSettled([flushBeforeClose(), flushTranscriptCache()]).then(() => done?.(true))
+    void Promise.allSettled([flushBeforeClose(), flushTranscriptCache(), lapseArmedSwitchesOnWindowClose()]).then(() => done?.(true))
   }
   // The unsaved files are settled: go on to the working threads, or close.
   const afterFiles = () => {

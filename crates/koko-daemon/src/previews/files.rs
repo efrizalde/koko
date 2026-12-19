@@ -696,7 +696,9 @@ mod tests {
             let text = body(get(&tickets, &ticket, plain).await).await;
             assert!(!text.contains("koko-preview"), "{plain} must not be injected");
         }
-        assert!(include_str!("bridge.js").len() <= 1536);
+        // Navigation plus console capture (#217); still a small first script.
+        assert!(include_str!("bridge.js").len() <= 4096);
+        assert!(include_str!("bridge.js").contains("unhandledrejection"));
         assert!(!include_str!("bridge.js").contains("token"));
     }
 

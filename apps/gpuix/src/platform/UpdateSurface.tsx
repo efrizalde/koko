@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { releasePresentation } from '@/lib/releaseNotes'
-import { glyph, Icon } from '../icons.tsx'
+import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { Dialog, Tip, muted } from '../nav/overlay.tsx'
 import { PopupLayer, surfaceShadow } from '../composer/Menu.tsx'
 import { Spinner } from '../shell/Connection.tsx'
@@ -34,7 +34,7 @@ import { writeClipboardText } from './os.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { NOTIFICATION_INSET } from '../shell/toastPlacement.ts'
 
-const ICON = { download: glyph('download-04'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), x: glyph('cancel-01') }
+const ICON = { download: glyph('download-04'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), x: identityGlyph('cancel-01') }
 
 /**
  * `release-background.png` (AGENTS.md: the branded artwork), from the desktop's public folder or the app's Resources.

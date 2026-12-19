@@ -1,5 +1,47 @@
 # Versions and what shipped
 
+### Stable 0.3.5 · 2026-12-19
+
+Desktop side questions with /btw, pull request following, lineage and preview polish, mobile navigation, menu, schedule and reconnect fixes, and daemon handoff, compaction, account and session reliability across 37 frozen updates.
+
+- [fix(handoff): carry unanswered attachments across a switch](https://github.com/efrizalde/koko/pull/1204)
+- [feat(instructions): tell agents their model and effort](https://github.com/efrizalde/koko/pull/1205)
+- [fix(icons): align icon semantics, solid fills, and motion archetypes](https://github.com/efrizalde/koko/pull/1207)
+- [test(settings): fail when a control lacks a search entry](https://github.com/efrizalde/koko/pull/1208)
+- [feat(menu): fade capped morphing menus at the cut edge](https://github.com/efrizalde/koko/pull/1209)
+- [feat(transcript): reserve exact diagram height when size is known](https://github.com/efrizalde/koko/pull/1210)
+- [fix(compaction): drop idle compaction after snooze, settle, or model switch](https://github.com/efrizalde/koko/pull/1211)
+- [fix(preview): copy the whole file after Select All in a long Markdown preview](https://github.com/efrizalde/koko/pull/1212)
+- [Hold sidebar project order while archiving threads](https://github.com/efrizalde/koko/pull/1213)
+- [fix(composer): list a restored draft in the sidebar again](https://github.com/efrizalde/koko/pull/1214)
+- [fix(media): decode encoded media names without spelling a step elsewhere](https://github.com/efrizalde/koko/pull/1215)
+- [fix(schedules): mark waiting proposals and withhold run actions](https://github.com/efrizalde/koko/pull/1216)
+- [fix(accounts): fresh agent process after a terminal sign-in](https://github.com/efrizalde/koko/pull/1217)
+- [feat(spaces): show a delayed switch indicator and roll back on failure](https://github.com/efrizalde/koko/pull/1218)
+- [fix(editor): offer Copy contents on the deleted-file notice](https://github.com/efrizalde/koko/pull/1222)
+- [fix(preview): keep keyboard focus across bookmark actions](https://github.com/efrizalde/koko/pull/1223)
+- [fix(reconnect): probe live sockets short on foreground resume](https://github.com/efrizalde/koko/pull/1224)
+- [fix(menu): expose checked state on menu rows](https://github.com/efrizalde/koko/pull/1225)
+- [fix(switch): lapse armed harness switches when the window closes](https://github.com/efrizalde/koko/pull/1227)
+- [feat(transcript): count down a provider retry and name automatic compaction](https://github.com/efrizalde/koko/pull/1228)
+- [feat(preview): show page console output in a panel](https://github.com/efrizalde/koko/pull/1229)
+- [fix(queue): re-read the queue pause when a turn starts](https://github.com/efrizalde/koko/pull/1230)
+- [fix(lineage): keep concurrent agents visible and separate side chats](https://github.com/efrizalde/koko/pull/1232)
+- [fix(helper): run Antigravity one-shots at the lightest tier](https://github.com/efrizalde/koko/pull/1233)
+- [feat(pulls): follow a pull request for updates](https://github.com/efrizalde/koko/pull/1234)
+- [fix(thread): collapse the question sheet from a body pull](https://github.com/efrizalde/koko/pull/1235)
+- [feat(lineage): show each thread's provider logo in the lineage list](https://github.com/efrizalde/koko/pull/1236)
+- [feat(dictation): keep the composer editable while dictating](https://github.com/efrizalde/koko/pull/1238)
+- [feat(rpc): run a resent mutating request at most once](https://github.com/efrizalde/koko/pull/1239)
+- [feat(navigation): slide Android pushes like iOS](https://github.com/efrizalde/koko/pull/1240)
+- [fix(ws): keep hidden sessions through keepalive frames](https://github.com/efrizalde/koko/pull/1241)
+- [fix(settings): hide device actions on read-only machines](https://github.com/efrizalde/koko/pull/1242)
+- [fix(machines): stop alternate-route probing after revocation](https://github.com/efrizalde/koko/pull/1243)
+- [fix(links): strip hidden tag characters from prompt links](https://github.com/efrizalde/koko/pull/1245)
+- [fix(worktrees): undo only the branch a failed create made](https://github.com/efrizalde/koko/pull/1252)
+- [feat(composer): ask side questions with /btw while the agent works](https://github.com/efrizalde/koko/pull/1253)
+- [fix(account): wait for dialog state in Antigravity test](https://github.com/efrizalde/koko/pull/1254)
+
 ### Stable 0.3.4 · 2026-12-19
 
 Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 33 frozen updates.

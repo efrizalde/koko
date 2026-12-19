@@ -12,7 +12,7 @@
 // Reduce Motion: opacity only, 90 ms.
 import { motion, useGpuix, type EventPayload, type PublicInstance } from '@gpuix/react'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { glyph, Icon } from '../icons.tsx'
+import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE, PATCHED_NATIVE } from '../native/local-build.ts'
@@ -26,7 +26,7 @@ import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { isRightToLeftText } from '../../../../packages/koko-client/src/textDirection.ts'
 
 const OVERFLOW = glyph('arrow-right-double')
-const X = glyph('cancel-01')
+const X = identityGlyph('cancel-01')
 const CHECK = glyph('tick-02')
 
 export interface TabsItem {
@@ -291,7 +291,16 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const { renderer } = useGpuix()
-  const [hover, setHover] = useState(false)
+  const [overTab, setOverTab] = useState(false)
+  const [overClose, setOverClose] = useState(false)
+  const hover = overTab || overClose
+  const prevHover = useRef(false)
+  useEffect(() => {
+    if (hover === prevHover.current) return
+    prevHover.current = hover
+    onHover(hover ? () => item.key : (key) => key === item.key ? null : key)
+  }, [hover, item.key, onHover])
+  useEffect(() => () => { if (prevHover.current) onHover((key) => key === item.key ? null : key) }, [item.key, onHover])
   const [focusWithin, setFocusWithin] = useState(false)
   const node = useRef<PublicInstance | null>(null)
   const closable = !item.pinned && !!props.onClose
@@ -365,8 +374,8 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   const tab = (
     <div
       ref={(el) => { node.current = el; register(el) }}
-      onMouseEnter={() => { setHover(true); onHover(() => item.key) }}
-      onMouseLeave={() => { setHover(false); onHover((key) => key === item.key ? null : key) }}
+      onMouseEnter={() => setOverTab(true)}
+      onMouseLeave={() => setOverTab(false)}
       style={{
         display: 'flex', alignItems: 'center', height: geometry.height, minWidth: item.pinned ? undefined : minWidth, maxWidth: item.pinned ? pinnedMax(item) : MAX, flexShrink: 0,
         paddingRight: closable ? geometry.pad - 3 : 0, borderRadius: 8, position: 'relative', ...(item.disabled ? { opacity: 0.55 } : {}),
@@ -382,11 +391,17 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
           role="button"
           aria-label={busy ? (slot === 'saving' ? 'Saving file' : 'Reloading file') : `Close ${item.label}`}
           aria-disabled={busy || undefined}
-          onClick={() => { if (!busy) props.onClose?.(item.key) }}
-          paintTransform={pressTransform(showClose)}
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: CLOSE, height: CLOSE, borderRadius: 5, flexShrink: 0, cursor: busy ? 'default' : 'pointer', pointerEvents: showClose ? 'auto' : 'none', hover: { backgroundColor: tok.closeHover } }}
+          onMouseEnter={() => setOverClose(true)}
+          onMouseLeave={() => setOverClose(false)}
+          onClick={() => {
+            if (busy) return
+            if (showClose) props.onClose?.(item.key)
+            else props.onSelect(item.key)
+          }}
+          paintTransform={pressTransform(closable && !busy)}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: CLOSE, height: CLOSE, borderRadius: 5, flexShrink: 0, cursor: busy ? 'default' : 'pointer', pointerEvents: 'auto', ...(showClose && !busy ? { hover: { backgroundColor: tok.closeHover } } : {}) }}
         >
-          {busy ? <Spinner size={12} color={t.textSecondary} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <div testId={`${item.testId ?? `tab-${item.key}`}-status`} role="status" aria-label="Saved" style={{ display: 'flex' }}><Icon source={CHECK} size={12} color={t.green} /></div> : showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary }} /> : null}
+          {busy ? <Spinner size={12} color={t.textSecondary} label={slot === 'saving' ? 'Saving file' : 'Reloading file'} testId={`${item.testId ?? `tab-${item.key}`}-status`} /> : slot === 'saved' ? <div testId={`${item.testId ?? `tab-${item.key}`}-status`} role="status" aria-label="Saved" style={{ display: 'flex', pointerEvents: 'none' }}><Icon source={CHECK} size={12} color={t.green} style={{ pointerEvents: 'none' }} /></div> : showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} style={{ pointerEvents: 'none' }} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary, pointerEvents: 'none' }} /> : null}
         </div>
       )}
       {active && (props.items.length > 1 || props.markSingle) && <div testId={`${item.testId ?? `tab-${item.key}`}-underline`} style={{ position: 'absolute', left: 8, right: 8, bottom: -underlineGap, height: 2, borderRadius: 2, backgroundColor: dim ? tok.dimLine : tok.accent, pointerEvents: 'none' }} />}

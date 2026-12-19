@@ -15,6 +15,7 @@ mod bounded_broadcast;
 mod browser_open;
 mod chips;
 mod cli_login;
+mod command_ledger;
 mod computer;
 mod config;
 mod cursor_setup;

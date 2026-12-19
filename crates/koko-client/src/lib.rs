@@ -172,7 +172,10 @@ impl Client {
             }
             guard.insert(id, tx);
         }
-        let req = RpcRequest::new(RpcId::Number(id), method, params);
+        // One command id per mutating call, so the daemon can tell a
+        // resent request from a new one and replay its outcome.
+        let command_id = koko_protocol::is_mutating_method(method).then(|| uuid::Uuid::now_v7().to_string());
+        let req = RpcRequest::new(RpcId::Number(id), method, params).with_command_id(command_id);
         tracing::debug!(id, method, "rpc ->");
         self.out.send(serde_json::to_string(&req)?).await.map_err(|_| anyhow!("connection closed"))?;
         let resp = rx.await.map_err(|_| anyhow!("connection closed before response"))?;
