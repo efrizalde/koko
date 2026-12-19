@@ -92,6 +92,7 @@ async function run(variant: 'dark' | 'light') {
     await f.app.getByTestId('environment-toggle').click()
     await waitForPainted(f.app, 'Lineage', 30_000)
     await waitForPainted(f.app, 'Plan the billing migration', 30_000)
+    await waitForPainted(f.app, 'Git actions', 30_000)
     await f.app.getByTestId('environment-lineage-more').click()
     await waitForPainted(f.app, 'Compare', 10_000)
     await f.app.mouse.move({ x: 640, y: 600 })
