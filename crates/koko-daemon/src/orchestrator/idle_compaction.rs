@@ -44,6 +44,13 @@ pub(super) struct Facts {
     pub excluded: bool,
     /// The latest turn and whether it was a compaction.
     pub latest_turn: Option<(TurnId, bool)>,
+    /// The person snoozed the thread, timed or indefinite: leave it alone.
+    pub snoozed: bool,
+    /// The person settled the thread: leave it alone.
+    pub settled: bool,
+    /// The selected model differs from the model the last turn ran on, so the
+    /// cache this compaction was timed for no longer applies.
+    pub model_changed: bool,
     /// An approval or question waits for the user.
     pub waiting_on_user: bool,
     /// Runtime tasks, delegated agents or queued messages will start the next turn.
@@ -81,6 +88,12 @@ pub(super) enum Skip {
     NoTurn,
     /// The latest turn was a compaction: one per idle spell.
     AlreadyCompacted,
+    /// Snoozed after the plan was made, or already snoozed when planning.
+    Snoozed,
+    /// Settled after the plan was made, or already settled when planning.
+    Settled,
+    /// The selected model no longer matches the last run's model.
+    ModelChanged,
     WaitingOnUser,
     BackgroundWork,
     /// Below [`IDLE_COMPACTION_TOKENS`], or the size is unknown.
@@ -114,6 +127,20 @@ pub(super) fn plan(facts: &Facts, now: DateTime<Utc>) -> Result<Plan, Skip> {
     let Some((turn_id, was_compaction)) = facts.latest_turn else { return Err(Skip::NoTurn) };
     if was_compaction {
         return Err(Skip::AlreadyCompacted);
+    }
+    // Snooze and Settle are explicit "leave this alone" signals, and a model
+    // switch retires the cache the timing was for. Checked here so the
+    // fire-time recheck in `still_due` repeats them on fresh facts: a plan
+    // made before any of them lands is dropped quietly, with no turn to
+    // wake or un-settle the thread.
+    if facts.snoozed {
+        return Err(Skip::Snoozed);
+    }
+    if facts.settled {
+        return Err(Skip::Settled);
+    }
+    if facts.model_changed {
+        return Err(Skip::ModelChanged);
     }
     if facts.waiting_on_user {
         return Err(Skip::WaitingOnUser);
@@ -255,6 +282,18 @@ impl Orchestrator {
         Some(PromptCache::from_request(ttl, Utc::now(), true))
     }
 
+    /// Whether the model selected for the next turn differs from the one the
+    /// last turn ran on: a pending pick naming another harness or model. An
+    /// alias of the running model is not a switch. An unreadable target is
+    /// not a switch either; the send path reports that itself.
+    fn selected_model_changed(&self, thread: &Thread) -> bool {
+        let Ok(selected) = self.thread_target(thread.id).map(|state| state.target) else { return false };
+        if selected.provider.kind == thread.provider.kind && selected.model == thread.model {
+            return false;
+        }
+        self.target_differs(thread, &selected).unwrap_or(true)
+    }
+
     /// Everything [`plan`] reads, from the store and the live session.
     pub(super) async fn idle_compaction_facts(&self, thread_id: ThreadId) -> Result<Facts> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow::anyhow!("thread not found"))?;
@@ -271,6 +310,9 @@ impl Orchestrator {
                 || thread.inbound.is_some()
                 || thread.moved.is_some(),
             latest_turn: None,
+            snoozed: thread.snoozed_indefinitely || thread.snoozed_until.is_some_and(|until| until > Utc::now()),
+            settled: thread.older_at.is_some(),
+            model_changed: self.selected_model_changed(&thread),
             waiting_on_user: false,
             background_work: false,
             session: thread.provider_session_id.clone().map(|id| (thread.provider.clone(), id)),

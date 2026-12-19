@@ -1,7 +1,7 @@
 // Icon sets: which artwork draws every meaning in meanings.ts.
 //
 // Six sets are predownloaded and ship in the app (Line by default,
-// Anime, Kawaii, Kubai, Koko Duotone, Clay); every other catalogue style is a
+// Koko Duotone, Hugeicons, Duo, Solid, Bauhaus); every other catalogue style is a
 // downloadable pack (iconPacks.ts, iconPackStore.ts) so unchosen styles
 // cost no bundle bytes. The choice is saved per device
 // (shell/persist.ts) and applies live everywhere: glyph() hands out a
@@ -22,7 +22,7 @@
 // mask with the caller's tint at paint time.
 // Contrast-critical glyphs (near-white on a filled disc) and identity
 // marks stay Koko Duotone monochrome in every set. A meaning a set cannot
-// draw falls back to the Anime artwork, then to Koko Duotone.
+// falls back to Koko Duotone.
 import { useSyncExternalStore } from 'react'
 import { load, save } from '../shell/persist.ts'
 import { currentArtwork, currentStrokeVariants } from './current.ts'
@@ -127,11 +127,11 @@ type Artwork = Partial<Record<MeaningId, string | readonly [string, string]>>
 // desktop executable. require keeps initialization lazy and caches the module.
 function loadArtwork(set: string): Artwork | null {
   switch (set) {
-    case 'anime': return require('./artwork/anime.ts').artwork
-    case 'kawaii': return require('./artwork/kawaii.ts').artwork
-    case 'kubai': return require('./artwork/kubai.ts').artwork
     case 'line': return require('./artwork/line.ts').artwork
-    case 'clay': return require('./artwork/clay.ts').artwork
+    case 'hugeicons': return require('./artwork/hugeicons.ts').artwork
+    case 'duo': return require('./artwork/duo.ts').artwork
+    case 'solid': return require('./artwork/solid.ts').artwork
+    case 'bauhaus': return require('./artwork/bauhaus.ts').artwork
     default: return downloadedArtwork(set)
   }
 }
@@ -210,11 +210,6 @@ export function resolveGlyph(
       const raw = typeof artwork === 'string' ? artwork : artwork[variant === 'dark' ? 0 : 1]
       if (raw.startsWith('<svg')) return resolvePackSvg(raw, pack, color)
       return { kind: 'sprite', src: raw, opacity: tintOpacity(color) }
-    }
-    const fallback = loadArtwork('anime')?.[token.meaning]
-    if (fallback) {
-      const src = typeof fallback === 'string' ? fallback : fallback[variant === 'dark' ? 0 : 1]
-      return { kind: 'sprite', src, opacity: tintOpacity(color) }
     }
   }
   return { kind: 'svg', source: currentSvg(token) }

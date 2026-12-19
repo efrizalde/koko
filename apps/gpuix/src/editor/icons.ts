@@ -10,7 +10,7 @@ export const SLASH_ICON: Record<SlashIcon, string> = {
   bullet: glyph('left-to-right-list-bullet'),
   number: glyph('left-to-right-list-number'),
   checklist: glyph('list-todo'),
-  quote: glyph('quote-down'),
+  quote: glyph('message-square-quote'),
   code: glyph('source-code'),
   divider: glyph('minus-sign'),
   image: glyph('image-01'),

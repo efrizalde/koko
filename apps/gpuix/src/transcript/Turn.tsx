@@ -191,13 +191,13 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const cards = useMemo(() => itemCards(group), [group.work, group.answer?.text])
   const signIn = useMemo(() => cachedSignIns(group.work), [group.work])
   const plain = useMemo<RowContext>(() => ({
-    threadId, tasksByToolCall: new Map(), childrenByParent: new Map(), children: [],
+    threadId, running, tasksByToolCall: new Map(), childrenByParent: new Map(), children: [],
     inlineItemIds: running ? undefined : new Set<string>(),
   }), [threadId, running])
   const ctx = useMemo<RowContext>(() => {
     if (!tasksByToolCall.size && !hierarchy.childrenByParent.size && !children.length &&
       !signIn.size && !cards.inlineCallIds.size) return plain
-    return { threadId, tasksByToolCall, childrenByParent: hierarchy.childrenByParent, children,
+    return { threadId, running, tasksByToolCall, childrenByParent: hierarchy.childrenByParent, children,
       inlineItemIds: running ? undefined : cards.inlineCallIds, signIn }
   }, [plain, threadId, tasksByToolCall, hierarchy, children, cards, running, signIn])
   const settled = useMemo(() => {
