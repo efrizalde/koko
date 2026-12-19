@@ -3324,6 +3324,8 @@ export interface McpGatewayServer {
   scope?: McpGatewayScope;
   /** Absent means `auto`: one process per thread for a browser-driving local server, one shared process otherwise. */
   process?: McpGatewayProcess;
+  /** Keep a local server running while no thread uses it. Absent (false): it stops after a quiet period and starts again when needed. */
+  keep_running?: boolean;
 }
 
 /** How many processes a local server runs. */
@@ -3339,6 +3341,8 @@ export interface McpGatewayServerStatus {
   missing_secrets?: string[];
   missing_variables?: string[];
   checked_at?: string | null;
+  /** Stopped because no thread used it for a while; it starts again when needed. */
+  stopped_idle?: boolean;
 }
 
 export interface McpGatewayServerView {

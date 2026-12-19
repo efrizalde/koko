@@ -1884,6 +1884,7 @@ impl Orchestrator {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
         let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
+        mcp_gateway.spawn_idle_stops();
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
         let usage = crate::usage::UsageMonitor::new(store.clone(), settings.clone());
         let task_threads = store.task_run_thread_ids().map(|ids| ids.into_iter().collect::<HashSet<_>>()).unwrap_or_else(|error| {

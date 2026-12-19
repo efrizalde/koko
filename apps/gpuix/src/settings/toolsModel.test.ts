@@ -81,3 +81,19 @@ describe('processes', () => {
     expect(formFromServer({ name: 'b', transport: { kind: 'stdio', command: 'npx' } }).process).toBe('auto')
   })
 })
+
+describe('idle stops', () => {
+  test('a server stopped for being idle says so and that it starts again', () => {
+    expect(serverStatus(view('a', 'not_running', { stopped_idle: true }), true)).toEqual({ line: 'Stopped because no thread used it for a while. It starts again when a thread needs it.', tone: 'normal', fix: 'check' })
+    expect(serverStatus(view('a', 'not_running'), true).line).toBe('Starts when a thread that may use it begins a turn.')
+  })
+  test('keep running is left out unless chosen, and round-trips', () => {
+    const form = { ...emptyForm(), name: 'db', command: 'npx', args: 'db-mcp' }
+    const plain = serverFromForm(form)
+    expect('server' in plain && plain.server.keep_running).toBeUndefined()
+    const warm = serverFromForm({ ...form, keepRunning: true })
+    expect('server' in warm && warm.server.keep_running).toBe(true)
+    expect(formFromServer({ name: 'db', transport: { kind: 'stdio', command: 'npx' }, keep_running: true }).keepRunning).toBe(true)
+    expect(formFromServer({ name: 'db', transport: { kind: 'stdio', command: 'npx' } }).keepRunning).toBe(false)
+  })
+})
