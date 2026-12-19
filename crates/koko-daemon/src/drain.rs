@@ -182,7 +182,7 @@ impl DrainGate {
 }
 
 fn blocker(category: DaemonDrainCategory, count: Option<usize>, detail: String) -> DaemonDrainBlocker {
-    DaemonDrainBlocker { category, count: count.map(|count| u32::try_from(count).unwrap_or(u32::MAX)), detail }
+    DaemonDrainBlocker { category, count: count.map(|count| u32::try_from(count).unwrap_or(u32::MAX)), detail, devices: Vec::new() }
 }
 
 fn counted<T>(result: anyhow::Result<Vec<T>>) -> Option<usize> {
@@ -203,7 +203,21 @@ pub async fn blockers(state: &AppState) -> Vec<DaemonDrainBlocker> {
     let background = sign_ins + imports + agent_updates;
     // Queued deliveries to offline machines survive a restart in the outbox;
     // only a delivery in flight would be interrupted, so only it blocks.
-    let remote = counted(state.store.outbox_list(None, Some(OutboxState::Sending)));
+    // The report names the machines those deliveries are headed to.
+    let sending = state.store.outbox_list(None, Some(OutboxState::Sending)).ok();
+    let remote = sending.as_ref().map(|items| items.len());
+    let mut remote_devices: Vec<String> = Vec::new();
+    for item in sending.iter().flatten() {
+        let name = state
+            .orchestrator
+            .remote_hub()
+            .and_then(|hub| hub.target(&item.target))
+            .map(|target| target.name)
+            .unwrap_or_else(|| item.target.clone());
+        if !remote_devices.contains(&name) {
+            remote_devices.push(name);
+        }
+    }
     let remote_queued = counted(state.store.outbox_list(None, Some(OutboxState::Queued))).unwrap_or(0);
     vec![
         blocker(DaemonDrainCategory::Turns, turns, "turns running or waiting on an approval".into()),
@@ -216,11 +230,14 @@ pub async fn blockers(state: &AppState) -> Vec<DaemonDrainBlocker> {
             Some(background),
             format!("{sign_ins} sign-ins, {imports} session imports, {agent_updates} agent updates"),
         ),
-        blocker(
-            DaemonDrainCategory::Remote,
-            remote,
-            format!("deliveries in flight to other machines; {remote_queued} queued deliveries are kept across a restart"),
-        ),
+        DaemonDrainBlocker {
+            devices: remote_devices,
+            ..blocker(
+                DaemonDrainCategory::Remote,
+                remote,
+                format!("deliveries in flight to other machines; {remote_queued} queued deliveries are kept across a restart"),
+            )
+        },
     ]
 }
 
@@ -340,6 +357,40 @@ mod tests {
         let cancelled = cancel(&state).await;
         assert!(cancelled.cancelled);
         assert!(state.drain.is_open(), "an explicit cancel resumes admission");
+    }
+
+    #[tokio::test]
+    async fn the_remote_blocker_names_the_machines_deliveries_are_headed_to() {
+        let dir = crate::network::testutil::TempDir::new("drain-remote");
+        let paths = crate::config::Paths::resolve(Some(dir.path().join("data"))).unwrap();
+        let state = AppState::initialize_in_memory(&paths).unwrap();
+        for target in ["laptop", "laptop", "studio"] {
+            let now = chrono::Utc::now();
+            state
+                .store
+                .outbox_insert(&koko_protocol::OutboxItem {
+                    id: uuid::Uuid::now_v7(),
+                    operation_id: uuid::Uuid::now_v7(),
+                    target: target.into(),
+                    kind: koko_protocol::OutboxKind::ThreadSend,
+                    payload: serde_json::json!({}),
+                    origin: None,
+                    state: OutboxState::Sending,
+                    attempts: 1,
+                    next_attempt_at: None,
+                    last_error: None,
+                    result: None,
+                    created_at: now,
+                    expires_at: now + chrono::Duration::days(1),
+                    updated_at: now,
+                })
+                .unwrap();
+        }
+        let report = blockers(&state).await;
+        let remote = report.iter().find(|blocker| blocker.category == DaemonDrainCategory::Remote).unwrap();
+        assert_eq!(remote.count, Some(3));
+        assert_eq!(remote.devices, ["laptop", "studio"], "each machine named once");
+        assert!(report.iter().filter(|blocker| blocker.category != DaemonDrainCategory::Remote).all(|blocker| blocker.devices.is_empty()));
     }
 
     #[test]
