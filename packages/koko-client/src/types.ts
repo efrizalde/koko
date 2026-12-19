@@ -7479,6 +7479,7 @@ export interface PalPackageSummary {
   package_id: string;
   package_version: string;
   format_version: number;
+  name: string;
   description?: string;
   avatar?: PalAvatar | null;
   hue?: number | null;
@@ -7495,6 +7496,7 @@ export interface PalPackageSummary {
   file_count: number;
   content_bytes: number;
   installed?: PalPackageInstalled | null;
+}
 export interface PalsPackagesExportParams { pal_id: PalId; include_memory?: boolean; include_user_context?: boolean }
 export interface PalsPackagesExportResult { file_name: string; package: string; summary: PalPackageSummary; gaps?: PalTransferGap[] }
 export interface PalsPackagesInspectParams { package: string }
@@ -7508,14 +7510,17 @@ export interface PalsPackagesUpdateResult {
   kept?: string[];
   routines_added?: number;
   gaps?: PalTransferGap[];
+}
 export interface PalsMoveParams { pal_id: PalId; machine_id: string; expected_version: number }
 export interface PalsMoveResult {
   machine_id: string;
   machine_name: string;
+  pal_id: PalId;
   thread_id?: ThreadId | null;
   carried_messages?: number;
   kept_thread_id?: ThreadId | null;
   gaps?: PalTransferGap[];
+}
 // ---- Koko Pals: chat channels ----
 // A Pal reached from Slack, Telegram or Discord. Tokens go in once through
 // `pals.channels.set_secrets` and never come back: reads say only "set" or "missing".
@@ -7535,6 +7540,7 @@ export type PalChannelSecretState = "set" | "missing";
 export interface PalChannelSecrets { bot_token: PalChannelSecretState; app_token?: PalChannelSecretState | null }
 export interface PalChannel {
   id: PalChannelId;
+  pal_id: PalId;
   provider: PalChannelProvider;
   label: string;
   enabled: boolean;
@@ -7552,14 +7558,17 @@ export interface PalChannel {
   secrets: PalChannelSecrets;
   created_at: string;
   updated_at: string;
+}
 export interface PalChannelsChangedNotification { channel_id?: PalChannelId | null; pal_id?: PalId | null; deleted?: boolean }
 export interface PalChannelsListParams { pal_id?: PalId | null }
 export interface PalChannelsListResult { channels: PalChannel[] }
 export interface PalChannelIdParams { channel_id: PalChannelId }
 export interface PalChannelsCreateParams {
+  pal_id: PalId;
   provider: PalChannelProvider;
   label?: string | null;
   owner_user_ids?: string[];
+}
 export interface PalChannelsUpdateParams {
   channel_id: PalChannelId;
   label?: string;
@@ -7572,6 +7581,7 @@ export interface PalChannelsUpdateParams {
   guest_access?: PalChannelGuestAccess;
   guest_memory?: boolean;
   guest_reply_limit?: number;
+}
 export interface PalChannelsSetSecretsParams { channel_id: PalChannelId; bot_token?: string; app_token?: string }
 export interface PalChannelTestResult { ok: boolean; bot_name?: string | null; problem?: string | null }
 // ---- Koko Pals: group conversations ----
@@ -7593,6 +7603,9 @@ export interface PalGroupPlan {
   current_step?: number | null;
   steps: PalGroupPlanStep[];
   work_dir?: string | null;
+  created_at: string;
+  updated_at: string;
+}
 export type PalGroupPlanAction = "start" | "dismiss" | "continue" | "retry" | "stop";
 export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string; action: PalGroupPlanAction }
 export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
