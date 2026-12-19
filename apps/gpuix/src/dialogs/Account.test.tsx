@@ -140,8 +140,11 @@ describe('PickStep Antigravity tile', () => {
       h.fire(h.find('account-provider-antigravity')!, { eventType: 'click' })
       h.fire(h.find('account-start')!, { eventType: 'click' })
       const added = () => (observed.dialog?.kind === 'account' ? observed.dialog.items?.map((item) => [item.kind, item.named, item.ownLogin ?? false, item.instance]) : undefined)
-      // Wait for the dialog state instead of reading it in the same tick as the click.
-      for (let i = 0; i < 50 && added() === undefined; i++) await new Promise<void>((resolve) => setImmediate(resolve))
+      // Wait for the dialog state instead of reading it in the same tick as the click. The observer
+      // re-renders on a timer, so the wait is bounded by time, not by event loop turns: fifty
+      // immediates can spin past in under two milliseconds on a fast runner.
+      const deadline = Date.now() + 2000
+      while (added() === undefined && Date.now() < deadline) await new Promise<void>((resolve) => setTimeout(resolve, 5))
       expect(added()).toEqual([['antigravity', true, false, undefined]])
     } finally {
       h.close()
