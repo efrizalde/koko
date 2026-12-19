@@ -13,6 +13,7 @@ import { Alert } from "../ui/Alert";
 import type { MenuItem } from "../ui/menuModel";
 import { Icon, T, Tap } from "../ui/primitives";
 import { StatusGlyph } from "../ui/TaskGlyphs";
+import { haptics } from "../ui/haptics";
 import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
 
@@ -36,6 +37,47 @@ export function PalAvatar({ pal, size = 36 }: { pal: Pal; size?: number }) {
       <T variant="headline" tone="onAccent" style={{ fontSize: size * 0.44, lineHeight: size * 0.56 }} maxFontSizeMultiplier={1}>
         {view.kind === "initial" ? view.letter : ""}
       </T>
+    </View>
+  );
+}
+
+/** A few faces to start from; any emoji can be typed instead. */
+export const PAL_EMOJI = ["🙂", "🦊", "🐙", "🌱", "🤖", "📚", "🎧", "🧭"];
+
+export function EmojiChoices({ value, onChange, disabled }: { value: string; onChange: (emoji: string) => void; disabled?: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <View accessibilityRole="radiogroup" style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+      {PAL_EMOJI.map((emoji) => {
+        const selected = value.trim() === emoji;
+        return (
+          <Tap
+            key={emoji}
+            label={`Use ${emoji}`}
+            selected={selected}
+            disabled={disabled}
+            feedback="scale"
+            onPress={() => {
+              haptics.select();
+              onChange(emoji);
+            }}
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: radius.full,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: colors.surface,
+              borderWidth: 2,
+              borderColor: selected ? colors.ink : "transparent",
+            }}
+          >
+            <T style={{ fontSize: 22, lineHeight: 28 }} maxFontSizeMultiplier={1}>
+              {emoji}
+            </T>
+          </Tap>
+        );
+      })}
     </View>
   );
 }
