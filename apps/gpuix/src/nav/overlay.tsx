@@ -421,12 +421,15 @@ export function ContextMenu({
   children,
   width = 192,
   testId,
+  priority = 2,
 }: {
   at: { x: number; y: number }
   onClose: () => void
   children: ReactNode
   width?: number
   testId?: string
+  /** Layer above dialogs (3/4) when a menu opens from inside one, as the field edit menu does. */
+  priority?: number
 }) {
   const t = useTheme()
   const { renderer } = useGpuix()
@@ -442,7 +445,7 @@ export function ContextMenu({
       ref={menu.panelRef}
       position={at}
       fit="switch"
-      priority={2}
+      priority={priority}
       testId={testId}
       tabIndex={0}
       autoFocus
