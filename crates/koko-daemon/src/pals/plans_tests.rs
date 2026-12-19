@@ -99,7 +99,7 @@ fn plan(steps: usize) -> PlanState {
 #[test]
 fn a_plan_runs_proposed_running_waiting_done() {
     let mut state = plan(2);
-    assert_eq!(state.route(), Some(PlanRoute::Revise));
+    assert_eq!(state.message_route(), Some(PlanRoute::Revise));
     assert_eq!(state.continue_next(), Err("Can't continue now."));
     assert_eq!(state.start(), Ok(0));
     assert_eq!(
@@ -107,16 +107,16 @@ fn a_plan_runs_proposed_running_waiting_done() {
         (PalGroupPlanStatus::Running, Some(0), PalGroupPlanStepStatus::Running)
     );
     assert_eq!(state.start(), Err("This plan has already started."));
-    assert_eq!(state.route(), Some(PlanRoute::Note(0)));
+    assert_eq!(state.message_route(), Some(PlanRoute::Note(0)));
     assert_eq!(state.dismiss(), Err("The plan is running. Stop it first."));
     assert!(!state.settle(0, true));
     assert_eq!(state.status, PalGroupPlanStatus::Waiting);
-    assert_eq!(state.route(), Some(PlanRoute::Rerun(0, NoteKind::Redo)));
+    assert_eq!(state.message_route(), Some(PlanRoute::Rerun(0, NoteKind::Redo)));
     assert_eq!(state.retry(), Err("This step is already done."));
     assert_eq!(state.continue_next(), Ok(1));
     assert!(state.settle(1, true), "the last step finishes the plan");
     assert_eq!(state.status, PalGroupPlanStatus::Done);
-    assert_eq!(state.route(), None);
+    assert_eq!(state.message_route(), None);
     assert_eq!(state.stop(), Err("This plan has ended or was replaced."));
 }
 
@@ -126,7 +126,7 @@ fn a_failed_step_waits_for_a_retry_and_a_plan_can_be_stopped_or_dismissed() {
     state.start().unwrap();
     assert!(!state.settle(0, false));
     assert_eq!((state.status, state.steps[0].status), (PalGroupPlanStatus::Waiting, PalGroupPlanStepStatus::Failed));
-    assert_eq!(state.route(), Some(PlanRoute::Rerun(0, NoteKind::Retry)));
+    assert_eq!(state.message_route(), Some(PlanRoute::Rerun(0, NoteKind::Retry)));
     assert_eq!(state.continue_next(), Err("Can't continue now."));
     assert_eq!(state.retry(), Ok(0));
     assert_eq!(state.steps[0].status, PalGroupPlanStepStatus::Running);

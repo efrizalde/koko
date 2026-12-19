@@ -351,7 +351,7 @@ impl PlanState {
     }
 
     /// Where a user message goes while this plan is open.
-    pub(crate) fn route(&self) -> Option<PlanRoute> {
+    pub(crate) fn message_route(&self) -> Option<PlanRoute> {
         match self.status {
             PalGroupPlanStatus::Proposed => Some(PlanRoute::Revise),
             PalGroupPlanStatus::Running => self.current_step.map(PlanRoute::Note),
