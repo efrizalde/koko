@@ -105,7 +105,7 @@ export const shortAddress = (url: string) =>
 
 type Limit = NonNullable<ProviderUsage["limits"]>[number];
 
-// Plain limit labels are shared with desktop: Session/Weekly for the primary
+// Plain limit labels are shared with desktop: 5h/Weekly for the primary
 // allowances, the model alone for a model weekly allowance, plan first for
 // plan-specific ones, custom labels untouched.
 export { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey, windowLabel } from "../../../../../packages/koko-client/src/limitLabel.ts";

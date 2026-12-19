@@ -9,7 +9,7 @@ export function contextUsage(context?: ProviderUsage["context"]) {
   return { used: context.used_tokens, window: context.window_tokens, percent: reportedPercent(context.used_tokens / context.window_tokens * 100)! }
 }
 
-// Plain limit labels are shared with mobile: Session/Weekly for the primary
+// Plain limit labels are shared with mobile: 5h/Weekly for the primary
 // allowances, the model alone for a model weekly allowance, plan first for
 // plan-specific ones, custom labels untouched.
 export { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey, windowLabel } from "../../../../../packages/koko-client/src/limitLabel.ts"

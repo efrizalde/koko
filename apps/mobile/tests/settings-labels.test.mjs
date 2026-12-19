@@ -41,12 +41,12 @@ test("the route comes from the address", () => {
 
 test("limit windows use plain words", () => {
   const session = { name: "five_hour", used_percent: 40, window_minutes: 300, resets_at: null };
-  assert.equal(limitLabel(session), "Session");
-  assert.equal(limitLabel(session), "Session");
+  assert.equal(limitLabel({ ...session, window_minutes: 1440 }), "24h");
+  assert.equal(limitLabel(session), "5h");
   assert.equal(limitLabel({ name: "monthlyCredits", used_percent: 1, window_minutes: null, resets_at: null }), "Monthly Credits");
   // Antigravity names the models a limit covers; the row keeps them.
   const covered = { name: "Claude and GPT models · 5-hour", used_percent: 0, window_minutes: 300, resets_at: null };
-  assert.equal(limitLabel(covered), "Claude and GPT models · Session");
+  assert.equal(limitLabel(covered), "Claude and GPT models · 5h");
   assert.equal(limitLabel({ ...covered, name: "Gemini Models · Weekly", window_minutes: 10080 }), "Gemini Models");
   assert.equal(limitTone(50), "accent");
   assert.equal(limitTone(80), "warning");
