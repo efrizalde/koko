@@ -195,6 +195,8 @@ function signingIn(status = "reconnecting") {
     onNotification: () => () => {},
     subscribeEvents: () => ({ unsubscribe() {}, lastSeq: undefined }),
     fetch: async (path) => (sent.push(path), new Response(path, { status: 200 })),
+    openPage: async (path) => (sent.push(path), { url: `https://machine.example${path}`, close() {} }),
+    request: (path) => ({ url: `https://machine.example${path}`, headers: { authorization: "Bearer tok-b" } }),
     set(next, detail) {
       inner.status = next;
       for (const fn of [...handlers]) fn(next, detail);
@@ -263,4 +265,66 @@ test("fetch held for a machine-set sign-in attempt releases on attach and fails 
   const doomed = revoked.fetch("/assets/early");
   revoked.signInAttempt(false, "instabox no longer accepts this device. Pair it again.");
   await assert.rejects(doomed, /no longer accepts this device/);
+});
+
+test("a page opened before sign-in completes is held in the same order as fetch", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox");
+  const { inner, sent } = signingIn("connecting");
+  proxy.attach(inner);
+  const first = proxy.fetch("/assets/one");
+  const page = proxy.openPage("/visual-frame/ticket");
+  const second = proxy.fetch("/assets/two");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [], "no page or request is sent on a half-established session");
+  inner.set("open");
+  assert.deepEqual(sent, ["/assets/one", "/visual-frame/ticket", "/assets/two"], "held work goes out in the order issued");
+  assert.equal(await (await first).text(), "/assets/one");
+  assert.equal((await page).url, "https://machine.example/visual-frame/ticket");
+  assert.equal(await (await second).text(), "/assets/two");
+});
+
+test("a revoked sign-in fails a held page exactly once, and a page held for an attempt fails with its reason", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox");
+  const { inner, sent } = signingIn("connecting");
+  proxy.attach(inner);
+  let failures = 0;
+  const held = proxy.openPage("/artifact-preview/ticket").catch((error) => (failures++, error));
+  inner.failure = "auth";
+  inner.set("failed", "Access to this computer was revoked. Pair it again");
+  inner.set("closed", "Access to this computer was revoked. Pair it again");
+  const error = await held;
+  assert.equal(failures, 1);
+  assert.ok(error instanceof OfflineError);
+  assert.match(error.message, /revoked/);
+  assert.deepEqual(sent, []);
+  await assert.rejects(proxy.openPage("/artifact-preview/ticket"), OfflineError, "after the failure, a page fails at once instead of holding");
+
+  const attempted = new MachineClientProxy("b", () => false, () => "instabox");
+  attempted.signInAttempt(true);
+  const doomed = attempted.openPage("/visual-frame/ticket");
+  attempted.signInAttempt(false, "instabox no longer accepts this device. Pair it again.");
+  await assert.rejects(doomed, /no longer accepts this device/);
+});
+
+test("held page is bounded by the hold timeout and never opened late", async () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox", 20);
+  const { inner, sent } = signingIn();
+  proxy.attach(inner);
+  await assert.rejects(proxy.openPage("/visual-frame/slow"), /did not finish connecting/);
+  inner.set("open");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [], "a timed-out page is never opened late");
+});
+
+test("request hands a native loader nothing while sign-in is in flight", () => {
+  const proxy = new MachineClientProxy("b", () => false, () => "instabox");
+  const { inner } = signingIn("reconnecting");
+  proxy.attach(inner);
+  assert.throws(() => proxy.request("/assets/x"), OfflineError, "no credential leaves for a half-established session");
+  inner.set("open");
+  assert.deepEqual(proxy.request("/assets/x"), { url: "https://machine.example/assets/x", headers: { authorization: "Bearer tok-b" } });
+
+  const attempted = new MachineClientProxy("b", () => false, () => "instabox");
+  attempted.signInAttempt(true);
+  assert.throws(() => attempted.request("/assets/x"), OfflineError);
 });
