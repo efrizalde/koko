@@ -1,3 +1,4 @@
+import { sideOwner } from '../dock/sideNavigation.ts'
 import { setAppearance } from '../settings/appearance.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { quickAdd, openTask, useTasks } from '../tasks/store.ts'
@@ -483,7 +484,7 @@ function PaletteDialog() {
         ),
         // Viewing an archived thread never un-archives it; its page offers that.
         // A message hit opens at the matched message; a title hit opens plainly.
-        run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query)),
+        run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query), sideOwner(thread)),
       }) })
       : []
     // Accent-insensitive matching over label and keywords; exact-accent

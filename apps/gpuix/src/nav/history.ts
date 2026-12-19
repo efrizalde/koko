@@ -6,11 +6,14 @@
 // Every change of the main view is a step, recorded by one subscription rather
 // than at each place that selects a view. Back/forward restore a step without
 // adding one.
+import { openSideThread, getDock } from '../dock/store.ts'
+import { cancelSideNavigation, requestSideNavigation, sideOwner } from '../dock/sideNavigation.ts'
+import { sidePaneId } from '../transcript/sideChatSelection.ts'
 import { traceThreadClick } from '../perf/startup.ts'
 import { useSyncExternalStore } from 'react'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { machineMemoryKey } from '../../../../packages/koko-client/src/machineTarget.ts'
-import { focusPane, getFocusedPaneId, getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
+import { focusPane, getFocusedPaneId, getPane, getState, machineOfThreadId, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
 import { cancelSearchJumpsExcept, getFind, jumpToSearchHit } from '../find/store.ts'
 import type { SearchJumpTarget } from '../find/model.ts'
 import { patchDraft } from '../composer/store.ts'
@@ -276,7 +279,37 @@ export function useNavigationAvailability(): { canBack: boolean; canForward: boo
  * search hit's matched message, #734) the thread opens at that message with
  * the match highlighted; a plain open supersedes any pending jump.
  */
-export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
+export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null, ownerHint?: string) {
+  const machine = machineOfThreadId(id, machineId)
+  const thread = getState().threads.find(t => t.id === id && t.machineId === machine)
+  const owner = thread ? sideOwner(thread) : ownerHint
+  if (!owner || owner === id) return openThreadInMain(id, machineId, jump)
+
+  cancelSideNavigation()
+  takeThreadRowPress(id)
+  cancelSearchJumpsExcept(null)
+  setNav({ page: 'home', settingsOpen: false })
+  const hosts = groupsOfThread(owner).filter(pane => getPane(pane)?.machineId === machine)
+  if (hosts.length) {
+    if (!hosts.includes(getFocusedPaneId())) focusPane(hosts[0]!)
+  } else if (getState().selectedId !== owner || getState().selectedMachineId !== machine) void selectThread(owner, machineId)
+  if (getState().selectedId !== owner || getState().selectedMachineId !== machine) return
+
+  const host = getFocusedPaneId()
+  const pane = sidePaneId(host, owner, id)
+  openSideThread(owner, id, machine)
+  requestSideNavigation(pane, () => {
+    const dock = getDock(owner, machine)
+    if (getFocusedPaneId() !== host || getState().selectedId !== owner || getState().selectedMachineId !== machine ||
+        !dock.open || dock.tab !== `side:${id}` || getNav().page !== 'home' || getNav().settingsOpen) return
+    if (jump) jumpToSearchHit(pane, id, jump)
+    else if (!navDialogOpen() && !dialogOpen() && !fullscreenLayerOpen() && !getFind(pane)) focusThreadComposer(pane)
+  })
+}
+
+/** Explicit promotion and “Open in main” bypass side-chat routing. */
+export function openThreadInMain(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
+  cancelSideNavigation()
   traceThreadClick(id)
   setNav({ page: 'home', settingsOpen: false })
   const rowPress = takeThreadRowPress(id)

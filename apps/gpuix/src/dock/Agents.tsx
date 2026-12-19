@@ -14,7 +14,7 @@ import { FILL_ISLAND, MatrixLoader } from '../MatrixLoader.tsx'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { WorktreeProblem } from '../dialogs/WorktreeCleanup.tsx'
 import { N } from '../nav/glyphs.ts'
-import { openThread } from '../nav/history.ts'
+import { openThreadInMain } from '../nav/history.ts'
 import { Dialog, DialogHeader, muted } from '../nav/overlay.tsx'
 import { getNav, setNav, useNav } from '../nav/store.ts'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -182,7 +182,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
 function OpenActions({ owner, thread }: { owner: Owner; thread: Thread }) {
   const title = thread.title || 'Untitled'
   return <>
-    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThread(thread.id, owner.machineId)}>Open in main</Button>
+    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThreadInMain(thread.id, owner.machineId)}>Open in main</Button>
     <Button size="sm" testId={`dock-lineage-side-${thread.id}`} label={`Open on side: ${title}`} onClick={() => openSideThread(owner.id, thread.id)}>Open on side</Button>
   </>
 }

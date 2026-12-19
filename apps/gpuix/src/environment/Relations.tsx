@@ -14,7 +14,7 @@ import { agentState, agentWorkflow, type WorkflowAgent } from '../dock/workflow.
 import { IconButton } from '../kit/IconButton.tsx'
 import { machineHub } from '../machines/index.ts'
 import { N } from '../nav/glyphs.ts'
-import { openThread } from '../nav/history.ts'
+import { openThread, openThreadInMain } from '../nav/history.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -52,8 +52,12 @@ function Related({ owner, thread, relation, side = false }: { owner: Props; thre
   const t = useTheme()
   const title = thread.title || 'Untitled'
   const state = childState(thread, useNav(s => s.pending[thread.id]?.own))
-  const main = () => { closeEnvironmentPanel(); openThread(thread.id, owner.machineId ?? machineHub().localMachineId) }
-  const alongside = () => viewSide(owner, thread.id)
+  const main = () => { closeEnvironmentPanel(); openThreadInMain(thread.id, owner.machineId ?? machineHub().localMachineId) }
+  const alongside = () => {
+    if (!side) return viewSide(owner, thread.id)
+    closeEnvironmentPanel()
+    openThread(thread.id, owner.machineId, null, owner.thread.id)
+  }
   const prefix = side || relation === 'Main chat' ? 'environment-side' : 'environment-lineage'
   const [sharing, setSharing] = useState(false)
   const sharingNow = useRef(false)
