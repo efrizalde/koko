@@ -140,13 +140,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending },
+        nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()

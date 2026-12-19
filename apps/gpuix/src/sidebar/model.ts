@@ -136,7 +136,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'manualUnread' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */

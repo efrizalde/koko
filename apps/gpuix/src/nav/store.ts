@@ -179,7 +179,9 @@ const listeners = new Set<() => void>()
 export const getNav = () => nav
 
 /** The signals the shared attention model reads, from one nav state: every surface builds them here so grouping matches. */
-export function navAttentionSignals(state: NavState = nav): AttentionSignals {
+export function navAttentionSignals(
+  state: Pick<NavState, 'unread' | 'attentionDismissals'> & Partial<Pick<NavState, 'manualUnread' | 'pending' | 'attentionNow'>> = nav,
+): AttentionSignals {
   return {
     unread: state.unread,
     manualUnread: manualUnreadRecord(state.manualUnread),
