@@ -8878,6 +8878,9 @@ impl Orchestrator {
                 // not look like a user-requested reconfiguration on the next send.
                 self.inner.store.meta_set(&format!("live_identity:{thread_id}"), &self.session_identity(&t)?)?;
                 self.record_live_target(&t)?;
+                if let Some(model) = &model {
+                    self.note_bound_model(&t, turn_id.or(last_turn_id), model)?;
+                }
                 if changed {
                     self.update_thread(t)?;
                 }
