@@ -109,6 +109,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ANTIGRAVITY_ACCOUNTS_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_ASIDE_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
@@ -886,6 +887,14 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
+        ThreadAside::NAME => {
+            let p: ThreadAsideParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if p.question.trim().is_empty() {
+                return Err(RpcError::invalid_params("Type a question after /btw."));
+            }
+            ok(state.orchestrator.thread_aside(p.thread_id, &p.question).await.map_err(internal)?)
         }
         NotesList::NAME => {
             let p: NotesListParams = parse_or_default(params)?;

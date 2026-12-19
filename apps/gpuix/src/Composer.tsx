@@ -61,6 +61,7 @@ import {
   type TaskItem,
   type Thread,
   type UserMessage,
+  THREAD_ASIDE_FEATURE,
 } from '../../../packages/koko-client/src/types.ts'
 import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
@@ -128,6 +129,8 @@ import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
 import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
+import { AsideStack } from './aside/AsideStack.tsx'
+import { askAside, parseAside } from './aside/store.ts'
 import { G } from './composer/glyphs.ts'
 import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
@@ -310,6 +313,13 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
     patch({ target: { threadId, state } })
   }
 
+  // Side questions (`/btw`) need `threads.aside` on the thread's machine; a subagent's composer has its own.
+  const canAside = !thread.subagent && !!threadClientOrNull(threadId, thread.machineId)?.info?.features?.includes(THREAD_ASIDE_FEATURE)
+  const askThread = useCallback(
+    (question: string) => requireThreadClient(threadId, thread.machineId).call('threads.aside', { thread_id: threadId, question }),
+    [threadId, thread.machineId],
+  )
+
   const switchHarness = async (next: ProviderInstance, model?: string, effort?: string) => {
     if (running) throw new Error("Finish or stop the Coordinator's current turn before changing its harness.")
     const available = providers.find(p => p.kind === next.kind && p.available)
@@ -352,6 +362,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const waiting = pendingVisualAnswer(threadId)
         return (waiting && replyToVisual(waiting, message)) || sendToThread(threadId, message, delivery)
       }}
+      onAside={canAside ? (question) => void askAside(threadId, question, askThread) : undefined}
       advanceHint={running || hosted ? undefined : `Send & next ${advanceChordLabel()}`}
       onAdvance={hosted ? undefined : async (sendId) => {
         // Advance only after the send is accepted locally: a failed bubble keeps the reader here (#256).
@@ -388,7 +399,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
+      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
@@ -857,6 +868,9 @@ export interface ComposerViewProps {
   /** After an advance send the daemon accepted (or queued locally): move on. Returns a feedback line to show, if any.
    *  A failed send never reaches here; the composer keeps the draft and its failure surface. */
   onAdvance?: (sendId: string | void) => Promise<string | void> | string | void
+  /** A typed `/btw <question>`: a side question for a helper model, never a message to the agent. Absent sends
+   *  `/btw` as typed (a daemon without `threads.aside`, a draft, a subagent). */
+  onAside?: (question: string) => void
   /** The advance chord's name for the Send tooltip (`Send & next ⌘↵`); absent hides the hint. */
   advanceHint?: string
   canSteer?: boolean
@@ -1652,6 +1666,21 @@ export function ComposerView(input: ComposerViewProps) {
         }
         return
       }
+    }
+    // A typed /btw asks a helper model beside the running turn; the agent never sees it.
+    const aside = props.onAside && !editingQueuedRef.current && !attachments.length && !quotes.length ? parseAside(text) : null
+    if (aside !== null && props.onAside) {
+      if (!aside) {
+        setFeedback('Type a question after /btw.')
+        return
+      }
+      setText('')
+      textNow.current = ''
+      drafts.drop(props.draftKey)
+      completion.reset()
+      props.onAside(aside)
+      focusEditor()
+      return
     }
     if (quotes.some(quote => quote.side && (!fitsDraft(quote) || machineOfThreadId(quote.side.hostId) !== quote.side.machineId))) {
       setError('This side chat belongs to another machine. Remove it before sending.')

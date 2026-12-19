@@ -28,6 +28,7 @@ mod accounts;
 mod agent_items;
 mod antigravity_rules;
 mod archive_cascade;
+mod aside;
 mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
