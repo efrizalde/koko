@@ -1,0 +1,119 @@
+// A Pal's avatar picker (#248 §1): a row of emoji, a field for any other emoji, and an image upload. A PNG is cropped to its
+// centred square here (`squarePng.ts`); JPEG and WebP go as they are and draw cropped to the circle. Images over 5 MB are refused.
+import { useState } from 'react'
+import { useGpuixRequired } from '@gpuix/react'
+import { PAL_AVATAR_MAX_BYTES, type PalAvatar } from '../../../../packages/koko-client/src/types.ts'
+import { firstGrapheme } from '../../../../packages/koko-client/src/text.ts'
+import { Button } from '../kit/Button.tsx'
+import { TextField } from '../kit/Field.tsx'
+import { muted } from '../nav/overlay.tsx'
+import { storeImageBytes } from '../transcript/imageFiles.ts'
+import { ink, Label, useTheme } from '../ui.tsx'
+import { PalAvatarView } from './PalAvatar.tsx'
+import { squarePng } from './squarePng.ts'
+
+export const PAL_EMOJI = ['🙂', '😺', '🦊', '🐻', '🐼', '🦉', '🐙', '🐢', '🌱', '🌻', '🌙', '⭐', '🔥', '🌊', '🍀', '🎧', '📚', '🧭', '🛠️', '🎨', '🧪', '🚀', '💡', '🤖']
+
+const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', webp: 'image/webp' }
+
+/** An uploaded picture ready for `pals.avatar.set`, with the file that previews it. */
+export interface PickedImage { mime: string; data_base64: string; preview: string }
+
+/** Read, crop and check a chosen file. Throws a sentence to show when it can't be used. */
+export async function readAvatarImage(path: string): Promise<PickedImage> {
+  const mime = IMAGE_TYPES[path.split('.').pop()?.toLowerCase() ?? '']
+  if (!mime) throw new Error('Choose a PNG, JPEG or WebP image')
+  const file = Bun.file(path)
+  let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer())
+  let type = mime
+  if (mime === 'image/png') {
+    const square = squarePng(bytes)
+    if (square) { bytes = square; type = 'image/png' }
+  }
+  if (bytes.length > PAL_AVATAR_MAX_BYTES) throw new Error('Choose an image under 5 MB')
+  const preview = await storeImageBytes(bytes, type)
+  return { mime: type, data_base64: Buffer.from(bytes).toString('base64'), preview }
+}
+
+export function AvatarPicker({ avatar, name, seed, hue, image, onEmoji, onImage, testId = 'pal-avatar' }: {
+  avatar: PalAvatar | null
+  name: string
+  seed: string
+  hue?: number | null
+  /** The picture file of an image avatar (saved or just picked). */
+  image: string | null
+  onEmoji: (emoji: string) => void
+  onImage: (image: PickedImage) => void
+  testId?: string
+}) {
+  const t = useTheme()
+  const renderer = useGpuixRequired()
+  const [custom, setCustom] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const choose = async () => {
+    if (busy) return
+    const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Choose' })
+    const path = paths?.[0]
+    if (!path) return
+    setBusy(true); setError('')
+    try { onImage(await readAvatarImage(path)) } catch (e) { setError(e instanceof Error ? e.message : 'Unable to read the image') } finally { setBusy(false) }
+  }
+  const current = avatar?.kind === 'emoji' ? avatar.emoji : null
+  return (
+    <div testId={testId} style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label="Upload an image"
+        onClick={() => void choose()}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void choose() }}
+        onFileDrop={(e) => { const path = e.paths?.[0]; if (path) { setBusy(true); setError(''); void readAvatarImage(path).then(onImage, (err) => setError(err instanceof Error ? err.message : 'Unable to read the image')).finally(() => setBusy(false)) } }}
+        style={{ display: 'flex', flexShrink: 0, borderRadius: 30, cursor: 'pointer' }}
+      >
+        <PalAvatarView avatar={avatar} name={name || 'Pal'} seed={seed} hue={hue} image={image} size={56} testId={`${testId}-preview`} />
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexGrow: 1, minWidth: 0 }}>
+        <div role="radiogroup" aria-label="Emoji" style={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+          {PAL_EMOJI.map((emoji) => (
+            <div
+              key={emoji}
+              testId={`${testId}-emoji-${emoji}`}
+              role="radio"
+              tabIndex={0}
+              aria-checked={current === emoji}
+              aria-label={emoji}
+              onClick={() => onEmoji(emoji)}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onEmoji(emoji) }}
+              style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, cursor: 'pointer',
+                backgroundColor: current === emoji ? ink(t, 0.12) : undefined, hover: { backgroundColor: ink(t, 0.08) },
+              }}
+            >
+              <Label color={t.text} size={17} lineHeight={20} style={{ pointerEvents: 'none' }}>{emoji}</Label>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <TextField
+            label="Another emoji"
+            placeholder="Another emoji"
+            value={custom}
+            width={150}
+            size="sm"
+            testId={`${testId}-custom`}
+            onChange={(value) => {
+              setCustom(value)
+              const emoji = firstGrapheme(value.trim())
+              if (emoji && /\p{Extended_Pictographic}/u.test(emoji)) onEmoji(emoji)
+            }}
+          />
+          <Button size="sm" busy={busy} testId={`${testId}-upload`} onClick={() => void choose()}>{avatar?.kind === 'image' ? 'Replace image' : 'Upload image'}</Button>
+        </div>
+        {error
+          ? <Label color={t.red} size={12}>{error}</Label>
+          : <Label color={muted(t, 0.7)} size={12}>PNG, JPEG or WebP, under 5 MB. Images are cropped to a square.</Label>}
+      </div>
+    </div>
+  )
+}
