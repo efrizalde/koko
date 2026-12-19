@@ -1,8 +1,11 @@
-// The Pals dialogs, mounted once over the workspace: New Pal, a Pal's settings drawer, the delete confirmation, and a saved
-// memory opened in place from a reply's receipt.
+// The Pals dialogs, mounted once over the workspace: New Pal, a Pal's settings drawer, the delete confirmation, a saved
+// memory opened in place from a reply's receipt, and the group chats (New group, a group's drawer, its delete confirmation).
 import { useState } from 'react'
 import { Sheet } from '../kit/Sheet.tsx'
+import { CreateGroupDialog, DeleteGroupDialog } from './CreateGroup.tsx'
 import { CreatePalDialog } from './CreatePal.tsx'
+import { GroupChatSheet } from './GroupChat.tsx'
+import { usePalGroupsFeed } from './groups.ts'
 import { DeletePalDialog } from './DeletePal.tsx'
 import { PalSettingsDrawer } from './PalSettings.tsx'
 import { MemoryEntryEditor } from './SavedMemories.tsx'
@@ -17,6 +20,18 @@ export function PalsLayer() {
       <PalSettingsDrawer />
       <DeletePalDialog />
       <MemoryEntrySheet />
+      <GroupsLayer />
+    </>
+  )
+}
+
+function GroupsLayer() {
+  usePalGroupsFeed()
+  return (
+    <>
+      <CreateGroupDialog />
+      <GroupChatSheet />
+      <DeleteGroupDialog />
     </>
   )
 }

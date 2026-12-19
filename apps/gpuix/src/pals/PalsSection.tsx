@@ -20,6 +20,7 @@ import { iconGap, rowIndent } from '../sidebar/marks.tsx'
 import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { PalMarkGlyph, usePalMark } from './marks.tsx'
+import { PalGroupsArea } from './GroupsSection.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
 import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalSettings, setPalFlags, usePals } from './store.ts'
 
@@ -127,6 +128,7 @@ export function PalsSection() {
           <Label color={muted(t, 0.48)}>No Pals yet</Label>
         </div>
       )}
+      {pals.length > 0 && <PalGroupsArea />}
     </div>
   )
 }
