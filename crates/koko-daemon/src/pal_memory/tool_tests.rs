@@ -146,8 +146,8 @@ fn secrets_are_refused() {
     let (dir, engine) = engine("pal-memory-tool-secret");
     let pal_id = pal();
     let ctx = MemoryToolContext::owner(pal_id, uuid::Uuid::now_v7());
-    // Assembled at run time so secret scanners do not flag the synthetic values.
-    let key = ["My key is sk-", "proj-abcdef0123456789abcdef0123"].concat();
+    // Low-entropy and assembled at run time so secret scanners do not flag the synthetic values.
+    let key = format!("My key is sk-proj-{}", "a1".repeat(12));
     let pem = ["-----BEGIN RSA ", "PRIVATE KEY-----\nMIIE"].concat();
     for body in [key.as_str(), "password: Hunter2!", pem.as_str()] {
         let refused = call(
@@ -193,7 +193,7 @@ fn consolidate_merges_atomically() {
     let secret = call(
         &engine,
         &ctx,
-        json!({"action": "consolidate", "type": "feedback", "name": "style", "title": "Style", "description": "reply style", "body": "token=abc123def456", "sources": ["feedback_short"]}),
+        json!({"action": "consolidate", "type": "feedback", "name": "style", "title": "Style", "description": "reply style", "body": format!("token={}", "x1".repeat(6)), "sources": ["feedback_short"]}),
     );
     assert!(matches!(secret, Err(MemoryError::Refused(_))));
     let scope = MemoryScope::Pal { pal_id };
