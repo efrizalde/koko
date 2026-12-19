@@ -22,7 +22,7 @@ import { getNav } from './nav/store.ts'
 import { pendingFor, removePending } from './composer/pending.ts'
 import { advanceChordLabel, advanceToNextThread, isAdvanceKey, waitForSendSettlement } from './composer/sendAdvance.ts'
 import { goPage, openThread } from './nav/history.ts'
-import { setNav } from './nav/store.ts'
+import { setComposerDrafts, setNav } from './nav/store.ts'
 import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource.ts'
 import { N } from './nav/glyphs.ts'
 import { A } from './motion/actionGlyphs.ts'
@@ -88,7 +88,7 @@ import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
-import { createDraftStore, type StoredDraft } from './composer/drafts.ts'
+import { createDraftStore, sidebarDraftKeys, type StoredDraft } from './composer/drafts.ts'
 import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
@@ -823,7 +823,16 @@ const EMPTY_MODELS: ProviderModel[] = []
 const NO_TOKEN_REFS: TokenReference[] = []
 /** Keys the composer handles before native editing: completion navigation, send, and Cmd/Ctrl+V (image and large-text paste). */
 const COMPOSER_KEYS = chordKeys(['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'mod+v'])
-const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, StoredDraft<Attachment>][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
+const drafts = createDraftStore<Attachment>(
+  () => loadEnvironmentPreference<[string, StoredDraft<Attachment>][]>('koko.composer.drafts', []),
+  (entries) => saveEnvironmentPreference('koko.composer.drafts', entries),
+  400,
+  (keys) => setComposerDrafts(sidebarDraftKeys(keys)),
+)
+// A reload mid-send restores the persisted draft here: list it in the sidebar at once, before any
+// composer mounts, so navigating away never strands it. A completed send drops and flushes it, and the
+// mark follows the store, so no duplicate draft is left behind.
+setComposerDrafts(sidebarDraftKeys(drafts.keys()))
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
 const keptSecrets = new Set<string>()

@@ -213,12 +213,12 @@ export function useNav<T>(select: (s: NavState) => T): T {
   return useSyncExternalStore(subscribeNav, () => select(nav))
 }
 
-/** For the composer: mark or clear an unsent draft so the sidebar shows its pencil. */
-export function setComposerDraft(key: string, present: boolean) {
-  if (!!nav.composerDrafts[key] === present) return
-  const composerDrafts = { ...nav.composerDrafts }
-  if (present) composerDrafts[key] = true
-  else delete composerDrafts[key]
+/** The sidebar's draft marks, replaced whole from the drafts store (`composer/drafts.ts`): one source, so
+ *  a draft a reload restored is listed again and a sent draft leaves no stale pencil. */
+export function setComposerDrafts(composerDrafts: Record<string, true>) {
+  const current = nav.composerDrafts
+  const keys = Object.keys(composerDrafts)
+  if (keys.length === Object.keys(current).length && keys.every((key) => current[key])) return
   setNav({ composerDrafts })
 }
 
