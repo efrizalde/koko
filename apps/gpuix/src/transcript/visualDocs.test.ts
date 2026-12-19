@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 
 // The document store with a fake native host and daemon client: placements, tickets and revocations are recorded,
 // so retention, expiry and the document cap can be checked without a window.
@@ -7,7 +7,14 @@ const hidden: string[] = []
 const revoked: string[] = []
 let tickets = 0
 
+// Copy the exports: the module namespaces have live bindings that mock.module replaces. Other test files share
+// this process, so each mock spreads the real module and is handed back in afterAll.
+const realWebview = { ...await import('../native/webview.ts') }
+const realState = { ...await import('../state.ts') }
+const realEnvironment = { ...await import('../shell/environment.ts') }
+const realBrowser = { ...await import('../preview/browser.ts') }
 mock.module('../native/webview.ts', () => ({
+  ...realWebview,
   webHost: {
     available: true,
     subscribe: () => () => {},
@@ -20,6 +27,7 @@ mock.module('../native/webview.ts', () => ({
   },
 }))
 mock.module('../state.ts', () => ({
+  ...realState,
   threadClient: () => ({
     call: (method: string, params: { ticket?: string }) => {
       if (method === 'threads.visuals.revoke') { revoked.push(params.ticket ?? ''); return Promise.resolve({}) }
@@ -28,10 +36,16 @@ mock.module('../state.ts', () => ({
     openPage: () => Promise.resolve({ url: 'http://127.0.0.1/page', close: () => {} }),
   }),
 }))
-mock.module('../shell/environment.ts', () => ({ activeEnvironment: () => 'local' }))
-mock.module('../preview/browser.ts', () => ({ launchBrowser: () => Promise.resolve(), launchPage: () => Promise.resolve() }))
+mock.module('../shell/environment.ts', () => ({ ...realEnvironment, activeEnvironment: () => 'local' }))
+mock.module('../preview/browser.ts', () => ({ ...realBrowser, launchBrowser: () => Promise.resolve(), launchPage: () => Promise.resolve() }))
 
 const { claimDoc, docState, liveDocCount, markDocReady, mcpDocId, releaseDoc, MAX_DOCS } = await import('./visualDocs.ts')
+afterAll(() => {
+  mock.module('../native/webview.ts', () => realWebview)
+  mock.module('../state.ts', () => realState)
+  mock.module('../shell/environment.ts', () => realEnvironment)
+  mock.module('../preview/browser.ts', () => realBrowser)
+})
 const theme = { appearance: 'dark', variables: {} } as never
 const tick = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const appSource = (toolCallId: string) => ({ kind: 'mcp' as const, toolCallId, allow: '' })
