@@ -474,6 +474,39 @@ fn the_effort_picks_the_tier_slug() {
 }
 
 #[test]
+fn a_helper_one_shot_runs_at_the_lightest_tier() {
+    let pair = |model: Option<&str>, effort: Option<&str>| (model.map(str::to_string), effort.map(str::to_string));
+    // A tiered default runs its lightest tier slug, not the high default.
+    assert_eq!(one_shot_model(&parse_models(TIERED_MODELS)), pair(Some("gemini-3.8-flash-low"), None));
+    // No low tier listed: the lightest tier there is.
+    let medium_first = "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\n";
+    assert_eq!(one_shot_model(&parse_models(medium_first)), pair(Some("gemini-3.8-flash-medium"), None));
+    // A plain default, or no catalog read yet, keeps agy's model and pins low.
+    assert_eq!(one_shot_model(&parse_models("claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n")), pair(None, Some("low")));
+    assert_eq!(one_shot_model(&[]), pair(None, Some("low")));
+    let args: Vec<String> = one_shot_args(Some("gemini-3.8-flash-low"), None, Path::new("/tmp/s/agy.log"))
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+            "--mode",
+            "plan",
+            "--model",
+            "gemini-3.8-flash-low",
+            "--log-file",
+            "/tmp/s/agy.log",
+            "-p="
+        ]
+    );
+}
+
+#[test]
 fn one_turn_is_built_exactly_as_the_spec_says() {
     let log = Path::new("/tmp/s/agy.log");
     let args: Vec<String> = turn_args(Some("gemini-3.8-flash-low"), Some("high"), Some("abc"), log)

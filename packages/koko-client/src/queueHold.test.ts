@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { queueHoldFor, queueHoldLabel, queueHoldNotice, queuedPausedCount, queuedSummary } from "./queueHold.ts";
+import { queueHoldFor, queueHoldLabel, queueHoldMayChange, queueHoldNotice, queuedPausedCount, queuedSummary } from "./queueHold.ts";
 import type { QueueHold } from "./types.ts";
 
 const hold = (thread_id: string, reason: QueueHold["reason"]): QueueHold => ({ thread_id, turn_id: "turn", reason });
@@ -30,4 +30,20 @@ test("individually paused follow-ups are counted and named in the summary", () =
   expect(queuedSummary(3, 3)).toBe("3 queued · paused");
   expect(queuedSummary(3, 1, true)).toBe("3 queued · paused");
   expect(queuedSummary(1, 1)).toBe("1 queued · paused");
+});
+
+test("events that can pause or clear the hold ask for a queue re-read", () => {
+  // A settled turn may pause the queue.
+  expect(queueHoldMayChange("turn_completed")).toBe(true);
+  expect(queueHoldMayChange("turn_failed")).toBe(true);
+  // A manual send or a resume starts a newer turn, which clears it.
+  expect(queueHoldMayChange("turn_started")).toBe(true);
+  expect(queueHoldMayChange("turn_resumed")).toBe(true);
+  // A follow-up queued behind a held queue, and emptying the queue.
+  expect(queueHoldMayChange("message_queued")).toBe(true);
+  expect(queueHoldMayChange("message_removed")).toBe(true);
+  // Row edits and streaming output never change the hold.
+  expect(queueHoldMayChange("message_queue_updated")).toBe(false);
+  expect(queueHoldMayChange("message_queue_moved")).toBe(false);
+  expect(queueHoldMayChange("assistant_text")).toBe(false);
 });

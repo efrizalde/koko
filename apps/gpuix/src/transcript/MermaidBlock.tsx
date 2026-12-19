@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { memo, useEffect, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { glyph } from '../icons.tsx'
+import { N } from '../nav/glyphs.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { ZoomPane, useZoomController } from '../motion/ZoomSurface.tsx'
 import { PopupLayer } from '../composer/Menu.tsx'
@@ -29,7 +30,7 @@ import { T } from './glyphs.ts'
 import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { mermaidAvailable, renderMermaid, type DiagramImage } from './mermaid.ts'
-import { diagramBody, diagramLabel, diagramNote, diagramPlaceholderHeight, type DiagramStatus } from './mermaidFallback.ts'
+import { diagramBody, diagramImageHeight, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize, type DiagramStatus } from './mermaidFallback.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
@@ -58,7 +59,11 @@ export function useDiagram(code: string, dark: boolean, embedded: boolean = merm
   useEffect(() => {
     if (!embedded) return
     const control = new AbortController()
-    void renderMermaid(code, dark, control.signal).then(image => { if (!control.signal.aborted) setResult({ code, dark, image }) })
+    void renderMermaid(code, dark, control.signal).then(image => {
+      // Remember the size even when this mount is gone: the next placeholder reserves it exactly.
+      if (image) rememberDiagramSize(code, image)
+      if (!control.signal.aborted) setResult({ code, dark, image })
+    })
     return () => control.abort()
   }, [code, dark, embedded])
   if (!embedded) return { status: 'unsupported' }
@@ -99,7 +104,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
     return () => clearTimeout(timer)
   }, [body])
   const inner = Math.max(40, width - 2 * CANVAS.side)
-  const imageHeight = image ? Math.min(CANVAS.maxHeight, inner * image.height / image.width) : 0
+  const imageHeight = image ? diagramImageHeight(inner, CANVAS.maxHeight, image) : 0
   const outline = ink(t, 0.1)
   const chunks = lineChunks(code)
   return <div ref={setMounted} testId="mermaid-block" data-state={diagram.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
@@ -117,7 +122,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
       </div>
       : body === 'placeholder'
         ? <div testId="diagram-placeholder" role="status" aria-label="Rendering diagram" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: inner, height: diagramPlaceholderHeight(inner, CANVAS.maxHeight), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: inner, height: diagramPlaceholderHeight(inner, CANVAS.maxHeight, knownDiagramSize(code)), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
             {labelled && <Label color={muted(t)}>{diagramLabel('loading')}</Label>}
           </div>
         </div>
@@ -159,10 +164,10 @@ export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((e
     return () => noteFullscreenLayer(false)
   }, [full])
   const toolbar = () => <>
-    <Tip label="Zoom out" side="bottom" size={24}><IconButton testId="mermaid-zoom-out" label="Zoom out" icon={MINUS} motion="zoomOut" size="sm" onClick={() => controller.step(-1)} /></Tip>
+    <Tip label="Zoom out" side="bottom" size={24}><IconButton testId="mermaid-zoom-out" label="Zoom out" icon={N.zoomOut} motion="zoomOut" size="sm" onClick={() => controller.step(-1)} /></Tip>
     <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={A.zoomIn} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
     <div style={{ width: 1, height: 16, backgroundColor: t.borderLight, marginLeft: 2, marginRight: 2 }} />
-    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={A.diagramSource} motion="diagramSource" size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
+    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={source ? N.eye : A.diagramSource} motion="diagramSource" size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
     <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copy} motion="copySource" size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
     <Tip label="Copy image" side="bottom" size={24}><IconButton testId="mermaid-tab-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>
     <Tip label={full ? 'Exit full screen' : 'Full screen'} side="bottom" size={24}><IconButton testId="mermaid-tab-fullscreen" label={full ? 'Exit full screen' : 'Full screen'} icon={full ? EXIT_FULL : FULL_SCREEN} motion={full ? 'exitFullscreen' : 'fullscreen'} size="sm" onClick={() => setFull(v => !v)} /></Tip>

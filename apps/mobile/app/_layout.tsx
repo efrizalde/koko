@@ -36,6 +36,7 @@ import {
 import { SendTransitionProvider } from "../src/components/liquid/SendTransition";
 import { DialogHost } from "../src/ui/Alert";
 import { sheetOptions } from "../src/ui/Sheet";
+import { PUSH_DURATION_MS, pushAnimation } from "../src/ui/pushModel";
 import { ToastHost } from "../src/ui/Toast";
 import { ShareImageHost } from "../src/features/shareImage";
 import { PreviewRequests } from "../src/features/Preview";
@@ -250,7 +251,12 @@ function Navigation() {
           headerTintColor: colors.ink,
           contentStyle: { backgroundColor: colors.background },
           headerBackButtonDisplayMode: "minimal",
-          animation: reduced ? "fade" : "default",
+          // Android pushes slide like iOS, with the covered page drifting
+          // under a veil. Sheets and instant routes override this below.
+          animation: pushAnimation(Platform.OS, reduced),
+          ...(Platform.OS === "android"
+            ? { animationDuration: PUSH_DURATION_MS }
+            : {}),
         }}
       >
         <Stack.Screen name="index" options={{ headerShown: false }} />

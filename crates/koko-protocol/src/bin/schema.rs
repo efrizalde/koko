@@ -209,6 +209,7 @@ fn main() {
     method::<ThreadsPinsSet>(&mut methods);
     method::<ThreadRecapGet>(&mut methods);
     method::<ThreadRecapGenerate>(&mut methods);
+    method::<ThreadAside>(&mut methods);
     method::<NotesList>(&mut methods);
     method::<NotesGet>(&mut methods);
     method::<NotesCreate>(&mut methods);

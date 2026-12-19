@@ -7,6 +7,54 @@ use sha2::{Digest, Sha256};
 /// Held calls remembered at once (`note_catastrophic_call`).
 const CATASTROPHIC_CALLS_KEPT: usize = 64;
 
+/// Total bytes of unanswered-turn attachments one switch handoff carries:
+/// the same bound as one uploaded file.
+const CARRIED_ATTACHMENTS_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+fn is_attachment_part(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Image { .. } | ContentPart::Media { .. } | ContentPart::Audio { .. } | ContentPart::Attachment { .. })
+}
+
+/// Identities one attachment can be recognised by, so a retry that already
+/// carries it (the same upload, the same image bytes, or a re-upload with
+/// the same name, type and size) is never sent twice.
+fn attachment_keys(part: &ContentPart) -> Vec<String> {
+    match part {
+        ContentPart::Attachment { asset_id, name, media_type, size, .. } => {
+            vec![format!("asset:{asset_id}"), format!("file:{name}\0{media_type}\0{size}")]
+        }
+        ContentPart::Image { data, .. } => {
+            vec![format!("bytes:{}", Sha256::digest(data.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())]
+        }
+        ContentPart::Audio { data, .. } => {
+            vec![format!("bytes:{}", Sha256::digest(data.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())]
+        }
+        ContentPart::Media { media } => vec![format!("media:{}", media.hash)],
+        _ => Vec::new(),
+    }
+}
+
+fn attachment_size(part: &ContentPart) -> u64 {
+    match part {
+        ContentPart::Attachment { size, .. } => *size,
+        ContentPart::Media { media } => media.size,
+        ContentPart::Image { data, .. } | ContentPart::Audio { data, .. } => (data.len() as u64).saturating_mul(3) / 4,
+        _ => 0,
+    }
+}
+
+/// How a notice names one attachment. Stored images keep no file name, so
+/// they are named by kind.
+fn attachment_label(part: &ContentPart) -> String {
+    match part {
+        ContentPart::Attachment { name, .. } => name.clone(),
+        ContentPart::Audio { name: Some(name), .. } => name.clone(),
+        ContentPart::Audio { .. } => "A recording from an unanswered message".into(),
+        ContentPart::Image { .. } | ContentPart::Media { .. } => "An image from an unanswered message".into(),
+        _ => "An attachment from an unanswered message".into(),
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Binding {
     session_id: Option<String>,
@@ -702,8 +750,27 @@ impl Orchestrator {
         if let Some(digest) = self.inner.mcp_gateway.scope_digest(thread) {
             input.extend(format!("mcp-gateway:{digest}").into_bytes());
         }
+        // A terminal sign-in that succeeded after this process started wrote credentials it may
+        // never re-read: the count makes the next send retire it (background work keeps it
+        // retained) and start a fresh process. Accounts with no terminal sign-in keep their
+        // identity unchanged.
+        let sign_ins = self.terminal_sign_ins(&thread.provider);
+        if sign_ins > 0 {
+            input.extend(format!("terminal-sign-in:{sign_ins}").into_bytes());
+        }
         let bytes = Sha256::digest(input);
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// A terminal sign-in for `provider` exited successfully: processes started before it
+    /// must not serve another turn, since they may never re-read the new credentials.
+    pub fn note_terminal_sign_in(&self, provider: &ProviderInstance) {
+        let mut sign_ins = self.inner.terminal_sign_ins.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *sign_ins.entry(provider.clone()).or_insert(0) += 1;
+    }
+
+    fn terminal_sign_ins(&self, provider: &ProviderInstance) -> u64 {
+        self.inner.terminal_sign_ins.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(provider).copied().unwrap_or(0)
     }
 
     pub(super) fn binding_key(thread: &Thread) -> String {
@@ -827,7 +894,14 @@ impl Orchestrator {
                 after
             };
             // The provider receives only a saved, attributed delta. The UI keeps its original messages.
-            self.inner.store.meta_set(&format!("handoff:{}", thread.id), &serde_json::to_string(&(after, thread.last_seq))?)?;
+            // A switch handoff also carries the attachments of turns that were
+            // never answered; the flag holds this exact range so a later
+            // handoff for another reason (a rewind, a size refusal) never
+            // inherits the carry.
+            let range = serde_json::to_string(&(after, thread.last_seq))?;
+            self.inner
+                .store
+                .meta_set_many(&[(&format!("handoff:{}", thread.id), &range), (&format!("handoff_attachments:{}", thread.id), &range)])?;
             self.emit(
                 thread.id,
                 None,
@@ -878,6 +952,128 @@ impl Orchestrator {
         self.record_admitted(thread, &selected)
     }
 
+    /// The attachments a switch to `target` would carry from unanswered
+    /// turns, for the capability checks a fresh attachment passes. Best
+    /// effort: a read failure reports none, like unknown capability.
+    pub(super) fn switch_carried_attachments(&self, thread: &Thread, target: &SessionTarget, message: &UserMessage) -> Vec<ContentPart> {
+        self.carried_attachments_for(thread, target, message).unwrap_or_default()
+    }
+
+    fn carried_attachments_for(&self, thread: &Thread, target: &SessionTarget, message: &UserMessage) -> Result<Vec<ContentPart>> {
+        let Some((after, through)) = self.carried_range(thread, target)? else { return Ok(Vec::new()) };
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        let after = after.max(super::session_clear::cleared_through(&events, through));
+        let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
+        Ok(self.unanswered_attachments(&entries, after, message).0)
+    }
+
+    /// The handoff range a send on `target` would carry attachments over:
+    /// a provider or account switch, an account configuration change, or a
+    /// switch handoff still waiting after a failed delivery. A model or
+    /// effort change on the same session carries nothing, and neither does
+    /// an account that shares the conversation store.
+    fn carried_range(&self, thread: &Thread, target: &SessionTarget) -> Result<Option<(EventSeq, EventSeq)>> {
+        if target.provider == thread.provider {
+            let waiting = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|saved| !saved.is_empty());
+            if let Some(range) = waiting
+                && self.inner.store.meta_get(&format!("handoff_attachments:{}", thread.id))?.as_deref() == Some(range.as_str())
+            {
+                return Ok(Some(serde_json::from_str(&range)?));
+            }
+            // An account configuration change starts a fresh session too.
+            let binding =
+                self.inner.store.meta_get(&Self::binding_key(thread))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+            let fingerprint = self.environment_fingerprint(thread)?;
+            let changed = self
+                .inner
+                .store
+                .meta_get(&format!("live_fingerprint:{}", thread.id))?
+                .as_deref()
+                .or(binding.as_ref().map(|binding| binding.environment_fingerprint.as_str()))
+                .is_some_and(|previous| previous != fingerprint);
+            if !changed {
+                return Ok(None);
+            }
+            let after = binding.filter(|binding| binding.environment_fingerprint == fingerprint).map_or(0, |binding| binding.through);
+            return Ok(Some((after, thread.last_seq)));
+        }
+        if target.provider.kind == thread.provider.kind && self.shares_history(thread, &target.provider) {
+            return Ok(None);
+        }
+        let mut receiving = thread.clone();
+        receiving.provider = target.provider.clone();
+        let binding =
+            self.inner.store.meta_get(&Self::binding_key(&receiving))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+        let fingerprint = self.environment_fingerprint(&receiving)?;
+        let after = binding.filter(|binding| binding.environment_fingerprint == fingerprint).map_or(0, |binding| binding.through);
+        Ok(Some((after, thread.last_seq)))
+    }
+
+    /// Attachments of user turns in the handoff range that no completed
+    /// turn answered, newest kept first under the size cap, never repeating
+    /// one the current message already carries. The second value names each
+    /// attachment left behind, so it is announced instead of vanishing.
+    fn unanswered_attachments(
+        &self,
+        entries: &[TranscriptEntry],
+        after: EventSeq,
+        message: &UserMessage,
+    ) -> (Vec<ContentPart>, Vec<String>) {
+        let answered: std::collections::HashSet<TurnId> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::TurnSummary { turn_id, stop_reason: StopReason::Completed, .. } => Some(*turn_id),
+                _ => None,
+            })
+            .collect();
+        let mut seen: std::collections::HashSet<String> = message.parts.iter().flat_map(attachment_keys).collect();
+        let mut candidates: Vec<ContentPart> = Vec::new();
+        let mut dropped: Vec<String> = Vec::new();
+        for entry in entries {
+            let TranscriptEntry::User { seq, turn_id, message: earlier, .. } = entry else { continue };
+            if *seq <= after || answered.contains(turn_id) {
+                continue;
+            }
+            for part in &earlier.parts {
+                if !is_attachment_part(part) {
+                    continue;
+                }
+                let keys = attachment_keys(part);
+                if keys.iter().any(|key| seen.contains(key)) {
+                    continue;
+                }
+                seen.extend(keys);
+                if let ContentPart::Attachment { asset_id, name, .. } = part
+                    && (self.inner.store.asset_get(*asset_id).ok().flatten().is_none()
+                        || !self.inner.paths.assets.join(asset_id.to_string()).is_file())
+                {
+                    dropped.push(format!("{name} is no longer on this machine, so it was not carried over."));
+                    continue;
+                }
+                candidates.push(part.clone());
+            }
+        }
+        // The newest unanswered attachment is the one being recovered; older
+        // ones give way first when the total would pass one upload's cap.
+        let mut kept: Vec<ContentPart> = Vec::new();
+        let mut total: u64 = 0;
+        for part in candidates.into_iter().rev() {
+            let size = attachment_size(&part);
+            if total.saturating_add(size) > CARRIED_ATTACHMENTS_MAX_BYTES {
+                dropped.push(format!(
+                    "{} was not carried over: the attachments from unanswered messages pass the {} MB carry limit.",
+                    attachment_label(&part),
+                    CARRIED_ATTACHMENTS_MAX_BYTES / (1024 * 1024)
+                ));
+                continue;
+            }
+            total = total.saturating_add(size);
+            kept.push(part);
+        }
+        kept.reverse();
+        (kept, dropped)
+    }
+
     pub(super) fn portable_message(&self, thread: &Thread, message: &UserMessage) -> Result<UserMessage> {
         let switch_context = self.switch_context(thread.id)?;
         let Some(range) = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|s| !s.is_empty()) else {
@@ -895,6 +1091,28 @@ impl Orchestrator {
         // Nothing from before a `/clear` reaches the agent again.
         let after = after.max(super::session_clear::cleared_through(&events, through));
         let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
+        // A switch handoff carries the attachments of turns that were never
+        // answered, resolved the same way a fresh attachment is. Other
+        // handoffs (a rewind, a size refusal) keep text only.
+        let (carried, mut notices) =
+            if self.inner.store.meta_get(&format!("handoff_attachments:{}", thread.id))?.as_deref() == Some(range.as_str()) {
+                self.unanswered_attachments(&entries, after, message)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        let mut carried_parts: Vec<ContentPart> = Vec::new();
+        for part in carried {
+            let label = attachment_label(&part);
+            let mut one = UserMessage { parts: vec![part] };
+            self.resolve_attachments(&mut one);
+            for resolved in one.parts {
+                if matches!(resolved, ContentPart::Media { .. }) {
+                    notices.push(format!("{label} is no longer on this machine, so it was not carried over."));
+                } else {
+                    carried_parts.push(resolved);
+                }
+            }
+        }
         // Tool calls the provider rejected, left out of this handoff with a
         // note in their place (#1051). An exclusion recorded for a different
         // handoff range is stale and dropped, never applied to this one.
@@ -936,16 +1154,23 @@ impl Orchestrator {
             }
         }
         let mut copy = message.clone();
+        let mut context_inserted = false;
         if items.is_empty() {
             // The note still rides, even when nothing else does: the fresh
             // session must not repeat the rejected call as it was.
             let front = [switch_context, rejected_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
             if !front.is_empty() {
                 copy.parts.insert(0, ContentPart::Text { text: front });
+                context_inserted = true;
             }
         } else {
-            let attachment_reserve =
-                message.parts.iter().filter(|part| !matches!(part, ContentPart::Text { .. })).count().saturating_mul(8192);
+            let attachment_reserve = message
+                .parts
+                .iter()
+                .filter(|part| !matches!(part, ContentPart::Text { .. }))
+                .count()
+                .saturating_add(carried_parts.len())
+                .saturating_mul(8192);
             let capacity_key = format!(
                 "model_context:{}:{}:{}",
                 thread.provider.kind,
@@ -983,6 +1208,21 @@ impl Orchestrator {
                 text = format!("{note}\n\n{text}");
             }
             copy.parts.insert(0, ContentPart::Text { text });
+            context_inserted = true;
+        }
+        if !carried_parts.is_empty() || !notices.is_empty() {
+            let mut lead: Vec<ContentPart> = Vec::new();
+            if !carried_parts.is_empty() {
+                lead.push(ContentPart::Text {
+                    text: "Attachments from earlier messages that were never answered follow. Treat each one as part of the message it came with.".into(),
+                });
+                lead.extend(carried_parts);
+            }
+            if !notices.is_empty() {
+                lead.push(ContentPart::Text { text: notices.join("\n") });
+            }
+            let at = usize::from(context_inserted);
+            copy.parts.splice(at..at, lead);
         }
         Ok(copy)
     }

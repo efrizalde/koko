@@ -44,7 +44,7 @@ export interface IconButtonProps {
   /** Overrides the focus stop (-1 inside a trigger that is the stop itself, a `Menu`'s). */
   tabIndex?: number
   testId?: string
-  /** Bespoke glyph micro-motion on hover/focus/active (`motion/iconMotion.ts`); rest is still. */
+  /** Bespoke glyph micro-motion on hover/focus (`motion/iconMotion.ts`); rest and active stay upright. */
   motion?: IconMotion | false
   style?: StyleDesc
   /** The button's element (a view that asks whether focus is still inside it). */
@@ -58,7 +58,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
-  const lit = (hover || false) && !disabled
+  const lit = (hover || focused) && !disabled
   const fg = disabled ? c.disabled.fg : active ? c.iconButton.activeFg : color ? color : lit || secondary ? t.text : t.iconSecondary
   const rest = active ? c.iconButton.activeBg : secondary ? c.secondary.bg : 'rgba(0, 0, 0, 0)'
   return (
@@ -90,7 +90,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
         ...style,
       }}
     >
-      {children ? <div paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused || !!active), label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div> : <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} paintTransform={iconMotionTransform?.(motion, !disabled && (hover || focused || !!active), label)} style={{ pointerEvents: 'none' }} />}
+      {children ? <div paintTransform={iconMotionTransform?.(motion, lit, label)} style={{ display: 'flex', flexShrink: 0, pointerEvents: 'none' }}>{children}</div> : <Icon source={glyphSource(icon)} size={glyph ?? g.iconOnly} color={fg} paintTransform={iconMotionTransform?.(motion, lit, label)} style={{ pointerEvents: 'none' }} />}
     </div>
   )
 }

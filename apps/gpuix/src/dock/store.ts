@@ -182,6 +182,7 @@ export function chooseTab(id: string | null, tab: DockTab, instant?: boolean) {
 export function openSideThread(ownerId: string, targetId: string, machine = ownerMachine(ownerId)) {
   if (ownerId === targetId) return
   const tab: DockTab = `side:${targetId}`
+  if (guardDockSwitch(ownerId, tab, () => openSideThread(ownerId, targetId, machine))) return
   const { tabs } = getDock(ownerId, machine)
   setDock(ownerId, { open: true, tab, tabs: tabs.includes(tab) ? tabs : [...tabs, tab] }, machine)
 }

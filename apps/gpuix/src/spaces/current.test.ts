@@ -3,7 +3,7 @@ import { FREE_CHAT_PROJECT_ID, type Project, type Space, type Thread } from '../
 import { currentEntry, goPage } from '../nav/history.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { getState, set } from '../state.ts'
-import { activateSpace, currentSpaceId, scopedProjects, startSpaces, switchSpace } from './current.ts'
+import { activateSpace, currentSpaceId, getSwitchIndicator, runSwitchFeedback, scopedProjects, startSpaces, switchSpace } from './current.ts'
 import { setSpacesState } from './store.ts'
 
 const space = (id: string, position: number): Space => ({
@@ -182,5 +182,27 @@ describe('the follow rule', () => {
     setNav({ spaceId: 'gone' })
     set({ selectedId: 'tc' })
     expect(getNav().spaceId).toBe('s2')
+  })
+})
+
+describe('switch feedback', () => {
+  test('a fast switch never shows the indicator', async () => {
+    expect(await runSwitchFeedback('s2', () => {}, () => {})).toBe(true)
+    expect(getSwitchIndicator()).toBeNull()
+  })
+  test('a slower switch shows the indicator until it lands', async () => {
+    let release!: () => void
+    const done = runSwitchFeedback('s2', () => new Promise<void>((resolve) => { release = resolve }), () => {})
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(getSwitchIndicator()).toBe('s2')
+    release()
+    expect(await done).toBe(true)
+    expect(getSwitchIndicator()).toBeNull()
+  })
+  test('a failed switch rolls back', async () => {
+    let rolledBack = false
+    expect(await runSwitchFeedback('s2', () => { throw new Error('read failed') }, () => { rolledBack = true })).toBe(false)
+    expect(rolledBack).toBe(true)
+    expect(getSwitchIndicator()).toBeNull()
   })
 })

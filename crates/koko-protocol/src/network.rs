@@ -26,6 +26,9 @@ pub const WELL_KNOWN_PROOF_DOMAIN: &str = "koko-wk-v1\0";
 /// Feature names a daemon lists in `DaemonInfo.features` and `peer.presence`.
 pub mod features {
     pub const PREFERENCES_SYNC_V1: &str = "preferences.sync.v1";
+    /// Mutating requests may carry a `command_id` the daemon runs at most
+    /// once per caller, replaying the original outcome on a resend.
+    pub const COMMAND_ID_V1: &str = "commands.idempotency.v1";
     /// `peer.groups.sync` and `peer.groups.bundle`: group projects keep the same member repositories on every machine,
     /// copied from another machine when this one can't clone them.
     pub const GROUPS_SYNC_V1: &str = "groups.sync.v1";
@@ -98,6 +101,9 @@ pub mod features {
     /// `threads.session.clear` (`/clear`) and the `session_cleared` / `turn_settings_changed` events.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const SESSION_CLEAR_V1: &str = "session.clear.v1";
+    /// `threads.aside` (`/btw`): a side question answered from the thread's transcript by a helper
+    /// model while the agent keeps working. A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const THREAD_ASIDE_V1: &str = "thread.aside.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

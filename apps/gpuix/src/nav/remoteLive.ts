@@ -1,3 +1,4 @@
+import { ChildLoads } from './childLoads.ts'
 // Keeps the threads of the other machines as live as the local ones (design §5.2).
 //
 // `live.ts` follows the daemon the user is at. A thread on another machine would
@@ -73,7 +74,7 @@ export class RemoteLive {
   pending: NavState['pending'] = {}
   private readonly reads = new Map<MachineId, unknown>()
   private readonly seen = new Map<MachineId, readonly ThreadActivitySummary[] | undefined>()
-  private readonly childLoads = new Map<string, Promise<void>>()
+  private readonly childLoads = new ChildLoads()
   private stops: (() => void)[] = []
   private viewStop: (() => void) | undefined
   private disposed = false
@@ -170,17 +171,12 @@ export class RemoteLive {
   loadChildren(machineId: MachineId, parentId: ThreadId): Promise<void> {
     if (this.disposed || machineId === this.deps.hub.localMachineId) return Promise.resolve()
     const key = scopedKey(machineId, parentId)
-    const pending = this.childLoads.get(key)
-    if (pending) return pending
     let client: ReturnType<RemoteLiveDeps['hub']['clientFor']>
     try { client = this.deps.hub.clientFor(machineId) } catch { return Promise.resolve() }
-    const request = client
+    return this.childLoads.run(key, () => client
       .call('threads.list', { parent_thread_id: parentId })
       .then((result) => { if (!this.disposed) this.deps.children.put(machineId, result.threads) })
-      .catch(() => {})
-      .finally(() => this.childLoads.delete(key))
-    this.childLoads.set(key, request)
-    return request
+      .catch(() => {}))
   }
 
   /** One lists read per machine after a quiet moment: its activity comes with `threads.list`. */

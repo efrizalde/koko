@@ -1,0 +1,60 @@
+import { expect, test } from 'bun:test'
+import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
+import { followDelayMs, followEnded, followEvents, readFollows, signatureOf, type FollowSignature } from './followModel.ts'
+
+const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
+  state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
+})
+const detail = (partial: Partial<PrDetailResult['pull_request']> = {}, checks: PrDetailResult['checks'] = []): PrDetailResult => ({
+  pull_request: { number: 7, title: 'Fix it', url: 'https://github.com/acme/app/pull/7', state: 'OPEN', head: 'fix', base: 'main', is_draft: false, author: 'me', updated_at: '', ...partial },
+  body: '', head_sha: 'abc', reviewers: [], checks, changed_files: 1, comment_count: 2,
+})
+
+test('the first read is a baseline and announces nothing', () => {
+  expect(followEvents(null, sig({ failing: ['Tests'], review: 'APPROVED' }))).toEqual([])
+})
+
+test('check failures announce once per new failing check, never for drafts or allowed failures', () => {
+  const failing = signatureOf(detail({}, [
+    { name: 'Tests', status: 'COMPLETED', conclusion: 'FAILURE', url: '' },
+    { name: 'Lint', status: 'COMPLETED', conclusion: 'FAILURE', url: '', allow_failure: true },
+    { name: 'Build', status: 'IN_PROGRESS', conclusion: '', url: '' },
+  ]))
+  expect(failing.failing).toEqual(['Tests'])
+  expect(followEvents(sig(), failing)).toEqual([{ kind: 'checks', text: 'Check failed: Tests' }])
+  // Same failures on the next poll: silent.
+  expect(followEvents(failing, failing)).toEqual([])
+  // A second check joining the failures announces again, naming only the count.
+  expect(followEvents(failing, sig({ failing: ['Tests', 'Types'] }))).toEqual([{ kind: 'checks', text: 'Check failed: Types' }])
+  expect(followEvents(sig({ draft: true }), sig({ draft: true, failing: ['Tests'] }))).toEqual([])
+})
+
+test('verdicts, new comments, conflicts and readiness each announce once', () => {
+  expect(followEvents(sig(), sig({ review: 'APPROVED' }))).toEqual([{ kind: 'verdict', text: 'Approved' }])
+  expect(followEvents(sig({ review: 'APPROVED' }), sig({ review: 'APPROVED' }))).toEqual([])
+  expect(followEvents(sig(), sig({ review: 'CHANGES_REQUESTED' }))).toEqual([{ kind: 'verdict', text: 'Changes requested' }])
+  expect(followEvents(sig(), sig({ comments: 3 }))).toEqual([{ kind: 'comments', text: '1 new comment' }])
+  expect(followEvents(sig({ comments: null }), sig({ comments: 9 }))).toEqual([])
+  expect(followEvents(sig(), sig({ conflict: true, mergeState: 'DIRTY' }))).toEqual([{ kind: 'conflict', text: 'Now has conflicts' }])
+  expect(followEvents(sig(), sig({ mergeState: 'CLEAN' }))).toEqual([{ kind: 'ready', text: 'Ready to merge' }])
+  expect(followEvents(sig({ mergeState: 'CLEAN' }), sig({ mergeState: 'CLEAN' }))).toEqual([])
+})
+
+test('merge and close announce alone and end the follow', () => {
+  expect(followEvents(sig(), sig({ state: 'MERGED', comments: 5 }))).toEqual([{ kind: 'merged', text: 'Merged' }])
+  expect(followEvents(sig(), sig({ state: 'CLOSED' }))).toEqual([{ kind: 'closed', text: 'Closed' }])
+  expect(followEnded(sig({ state: 'MERGED' }))).toBe(true)
+  expect(followEnded(sig())).toBe(false)
+})
+
+test('persisted follows drop malformed entries and duplicates', () => {
+  const good = { projectId: 'p', number: 7, title: 'Fix it', url: 'u', signature: sig() }
+  expect(readFollows([good, good, { projectId: 'p', number: 0 }, { number: 3 }, 'x', null])).toEqual([good])
+  expect(readFollows('nope')).toEqual([])
+  expect(readFollows([{ projectId: 'p', repo: 'core', number: 8, signature: { bad: true } }]))
+    .toEqual([{ projectId: 'p', repo: 'core', number: 8, title: '', url: '', signature: null }])
+})
+
+test('polling backs off from a minute to fifteen', () => {
+  expect([0, 1, 2, 3, 4, 9].map(followDelayMs)).toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000])
+})

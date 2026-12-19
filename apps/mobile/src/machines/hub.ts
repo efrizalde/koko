@@ -361,10 +361,10 @@ export class MachineHub {
     if (!paused) this.watchOthers();
   }
 
-  /** Try a machine again now (a tap on "Offline"). */
+  /** Try a machine again now (a tap on "Offline"): a manual reconnect of that machine. */
   async retry(machineId: MachineId): Promise<void> {
     if (this.set.connection(machineId)?.record.blockedRoutes?.length) await this.set.clearBlockedRoutes(machineId);
-    await this.set.networkChanged();
+    else await this.set.retry(machineId);
   }
 
   // ---- reading ----
