@@ -79,6 +79,8 @@ pub(crate) enum LinkRole {
     Thread,
     /// A conversation a routine runs in.
     Routine,
+    /// The Pal's conversation for one group chat (its "lane").
+    Group,
 }
 
 impl LinkRole {
@@ -88,6 +90,7 @@ impl LinkRole {
             LinkRole::History => "history",
             LinkRole::Thread => "thread",
             LinkRole::Routine => "routine",
+            LinkRole::Group => "group",
         }
     }
 
@@ -96,6 +99,7 @@ impl LinkRole {
             "canonical" => LinkRole::Canonical,
             "history" => LinkRole::History,
             "routine" => LinkRole::Routine,
+            "group" => LinkRole::Group,
             _ => LinkRole::Thread,
         }
     }
@@ -119,7 +123,7 @@ pub(crate) struct PalRow {
 }
 
 pub(crate) struct PalDb {
-    conn: Connection,
+    pub(super) conn: Connection,
 }
 
 fn status_str(status: PalStatus) -> &'static str {
@@ -188,6 +192,7 @@ impl PalDb {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -195,6 +200,7 @@ impl PalDb {
     pub(crate) fn in_memory() -> Result<Self, PalError> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
         Ok(Self { conn })
     }
 

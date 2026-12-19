@@ -460,3 +460,11 @@ expression: names
 - memory.update
 - memory.delete
 - memory.clear
+- pals.groups.list
+- pals.groups.create
+- pals.groups.update
+- pals.groups.delete
+- pals.groups.messages
+- pals.groups.send
+- pals.groups.continue
+- pals.groups.stop

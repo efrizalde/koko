@@ -12,6 +12,7 @@ fn input() -> PromptInput {
         roster: Vec::new(),
         skills: Vec::new(),
         memory: Some("## Pal Memory\n# Memory Index".into()),
+        group_instructions: None,
     }
 }
 

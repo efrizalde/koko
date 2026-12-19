@@ -918,3 +918,19 @@ expression: scopes
   - "orchestration:operate"
 - - memory.clear
   - "orchestration:operate"
+- - pals.groups.list
+  - "orchestration:read"
+- - pals.groups.create
+  - "orchestration:operate"
+- - pals.groups.update
+  - "orchestration:operate"
+- - pals.groups.delete
+  - "orchestration:operate"
+- - pals.groups.messages
+  - "orchestration:read"
+- - pals.groups.send
+  - "orchestration:operate"
+- - pals.groups.continue
+  - "orchestration:operate"
+- - pals.groups.stop
+  - "orchestration:operate"

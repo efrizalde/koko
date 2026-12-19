@@ -350,7 +350,6 @@ impl MemoryEngine {
 
     /// The memory block for a conversation other people can talk in: the
     /// "About you" index is withheld and only looked up on demand.
-    #[allow(dead_code, reason = "used by Pal group chats, where the About you index is withheld, and by tests")]
     pub fn shared_prompt_block(&self, pal_id: PalId) -> MemoryResult<String> {
         self.prompt_block_with(pal_id, prompt::UserIndex::Withheld)
     }

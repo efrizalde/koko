@@ -65,6 +65,36 @@ pub(super) async fn dispatch_part_pals(
             let p: PalsAvatarSetParams = parse(params)?;
             ok(pals.set_avatar(p.pal_id, p.expected_version, &p.mime, &p.data_base64).map_err(pal_err)?)
         }
+        PalGroupsList::NAME => ok(state.orchestrator.pal_groups_list().map_err(pal_anyhow)?),
+        PalGroupsCreate::NAME => {
+            let p: PalGroupsCreateParams = parse(params)?;
+            ok(pals.group_create(p).map_err(pal_err)?)
+        }
+        PalGroupsUpdate::NAME => {
+            let p: PalGroupsUpdateParams = parse(params)?;
+            ok(state.orchestrator.pal_group_update(p).await.map_err(pal_anyhow)?)
+        }
+        PalGroupsDelete::NAME => {
+            let p: PalGroupIdParams = parse(params)?;
+            state.orchestrator.pal_group_delete(p.group_id).await.map_err(pal_anyhow)?;
+            ok(Empty {})
+        }
+        PalGroupsMessages::NAME => {
+            let p: PalGroupsMessagesParams = parse(params)?;
+            ok(pals.group_messages(&p).map_err(pal_err)?)
+        }
+        PalGroupsSend::NAME => {
+            let p: PalGroupsSendParams = parse(params)?;
+            ok(state.orchestrator.pal_group_send(p).await.map_err(pal_anyhow)?)
+        }
+        PalGroupsContinue::NAME => {
+            let p: PalGroupIdParams = parse(params)?;
+            ok(state.orchestrator.pal_group_continue(p.group_id).await.map_err(pal_anyhow)?)
+        }
+        PalGroupsStop::NAME => {
+            let p: PalGroupIdParams = parse(params)?;
+            ok(state.orchestrator.pal_group_stop(p.group_id).await.map_err(pal_anyhow)?)
+        }
         MemoryScopes::NAME => ok(MemoryScopesResult { scopes: pals.memory_scopes().map_err(pal_err)? }),
         MemoryList::NAME => {
             let p: MemoryListParams = parse(params)?;
