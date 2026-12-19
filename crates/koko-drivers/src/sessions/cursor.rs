@@ -211,7 +211,7 @@ fn parse_sdk(session: SavedSession, messages: &Value) -> Result<SessionHistory> 
             } else {
                 for block in content.as_array().into_iter().flatten() {
                     match block["type"].as_str().unwrap_or("") {
-                        "text" => history.assistant(at, block["text"].as_str().unwrap_or("").to_string(), None),
+                        "text" | "refusal" => history.assistant(at, crate::assistant_block_text(block).unwrap_or("").to_string(), None),
                         "thinking" => history.assistant(
                             at,
                             String::new(),

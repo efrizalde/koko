@@ -5,6 +5,7 @@ import { motion } from '@gpuix/react'
 import { PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { gitFolders } from './gitFolders.ts'
 import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
+import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-client/src/negativeCache.ts'
 import type { ProblemView } from '../../../../packages/koko-client/src/problems.ts'
 import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -168,7 +169,12 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       // repository information (branch, remotes and working-tree status).
       // A folder's changes are not in the thread's checkpoints: its status alone describes it.
       const changesOf = folder ? Promise.reject(new Error('thread has no checkpoints yet')) : client.call('threads.diff', { thread_id: threadId, include_patch: false })
-      const [status, changes] = await Promise.allSettled([client.call('git.status', { thread_id: threadId, ...scoped }), changesOf])
+      const [status, changes] = await Promise.allSettled([gitStatusMisses.read(
+        // A deleted working folder answers the same until it is restored (#479): remembered for a short window.
+        activeEnvironment().id,
+        gitStatusMissKey(machineId ?? 'local', threadId, folder?.root_id),
+        () => client.call('git.status', { thread_id: threadId, ...scoped }),
+      ), changesOf])
       // One cause usually fails both calls (Git missing, the machine away): the
       // status failure is the one to explain, and the refresh commits nothing,
       // so an earlier refresh still in flight can land after it.

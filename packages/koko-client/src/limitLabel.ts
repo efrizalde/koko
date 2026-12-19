@@ -1,6 +1,6 @@
 // Plain words for a plan limit, shared by desktop and mobile so the same
 // allowance reads the same everywhere. The distinguishing name comes first:
-// the primary short and weekly allowances are "Session" and "Weekly", a
+// the primary short and weekly allowances are "5h" and "Weekly", a
 // model-specific weekly allowance is the model alone ("Opus"), and a
 // plan-specific allowance names the plan before its window ("Max weekly").
 // A name Koko does not recognise as one of those forms is a custom label
@@ -96,20 +96,30 @@ function modelWeeklyName(name: string): string | null {
   return null;
 }
 
-/** The window alone in plain words: "Session", "Weekly", "Monthly". */
+function duration(minutes?: number | null): string | null {
+  if (!minutes || minutes < 0 || !Number.isInteger(minutes)) return null;
+  if (minutes === WEEK_MINUTES) return "Weekly";
+  if (minutes > 1440 && minutes % 1440 === 0) return `${minutes / 1440}d`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (!hours) return `${rest}m`;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
 export function windowLabel(limit: LimitLike): string {
-  if (limit.window_minutes === SESSION_MINUTES) return "Session";
-  if (limit.window_minutes === WEEK_MINUTES) return "Weekly";
+  const reported = duration(limit.window_minutes);
+  if (reported) return reported;
   const name = limit.name?.trim() ?? "";
   const lower = name.toLowerCase();
-  if (PRIMARY_SESSION.has(lower)) return "Session";
+  if (["primary", "secondary", "session", "current session"].includes(lower)) return name;
+  if (PRIMARY_SESSION.has(lower)) return "5h";
   if (PRIMARY_WEEKLY.has(lower) || modelWeeklyName(name)) return "Weekly";
   const cut = name.lastIndexOf(" · ");
   if (cut > 0) return windowLabel({ name: name.slice(cut + 3) });
   const words = machineWords(name);
   if (words) {
     const split = splitWindow(words);
-    if (split) return WINDOW_WORD[split.window];
+    if (split) return split.window === "session" && !words.includes("session") ? "5h" : WINDOW_WORD[split.window];
     return title(words.join(" "));
   }
   return name || "Usage limit";
@@ -117,6 +127,11 @@ export function windowLabel(limit: LimitLike): string {
 
 /** The limit's plain label, distinguishing name first. */
 export function limitLabel(limit: LimitLike): string {
+  return formatLimit(limit, false);
+}
+
+// Saved choices use the original Session/Weekly names even when the UI shows hours.
+function formatLimit(limit: LimitLike, identity: boolean): string {
   const name = limit.name?.trim() ?? "";
   const lower = name.toLowerCase();
 
@@ -127,6 +142,11 @@ export function limitLabel(limit: LimitLike): string {
     const family = name.slice(0, cut).trim();
     const suffix = name.slice(cut + 3).trim();
     const suffixLower = suffix.toLowerCase();
+    if (!identity) {
+      if (!PRIMARY_WEEKLY.has(suffixLower) && !PRIMARY_SESSION.has(suffixLower)) return name;
+      const window = windowLabel(limit);
+      return window === "Weekly" ? family : `${family} · ${window}`;
+    }
     if (PRIMARY_WEEKLY.has(suffixLower) || limit.window_minutes === WEEK_MINUTES) return family;
     if (PRIMARY_SESSION.has(suffixLower) || limit.window_minutes === SESSION_MINUTES) return `${family} · Session`;
     return name; // A custom suffix is part of the custom label.
@@ -135,7 +155,9 @@ export function limitLabel(limit: LimitLike): string {
   const model = modelWeeklyName(name);
   if (model) return model;
 
-  if (!name) return windowLabel(limit);
+  if (!identity && lower === "daily") return duration(limit.window_minutes) ?? name;
+  if (!identity && (!name || PRIMARY_SESSION.has(lower) || PRIMARY_WEEKLY.has(lower))) return windowLabel(limit);
+  if (!name) return limit.window_minutes === SESSION_MINUTES ? "Session" : windowLabel(limit);
   if (lower === "primary" || lower === "secondary") {
     // A bare "Primary"/"Secondary" only means Session/Weekly with its window.
     return limit.window_minutes === WEEK_MINUTES ? "Weekly" : "Session";
@@ -145,7 +167,7 @@ export function limitLabel(limit: LimitLike): string {
 
   // Machine ids naming a plan or scope plus a window: the distinguishing
   // words first, the window in plain words after ("seven_day_overage_included"
-  // is "Overage weekly", "pro_five_hour" is "Pro session"). A model-scoped
+  // is "Overage weekly", "pro_five_hour" is "Pro 5h"). A model-scoped
   // weekly id is the model alone ("seven_day_opus" is "Opus").
   const words = machineWords(name);
   if (words) {
@@ -156,9 +178,10 @@ export function limitLabel(limit: LimitLike): string {
       }
       // "monthlyCredits" already reads distinguishing-first; keep its order.
       if (split.window === "monthly" && words[0] === "monthly") return title(words.join(" "));
-      return `${title(split.rest.join(" "))} ${WINDOW_WORD[split.window].toLowerCase()}`;
+      const window = identity ? WINDOW_WORD[split.window] : windowLabel(limit);
+      return `${title(split.rest.join(" "))} ${window.toLowerCase()}`;
     }
-    if (split) return WINDOW_WORD[split.window];
+    if (split) return identity ? WINDOW_WORD[split.window] : windowLabel(limit);
     return title(words.join(" "));
   }
 
@@ -169,8 +192,11 @@ export function limitLabel(limit: LimitLike): string {
 /** Effective window length for ordering; a model weekly row reports none. */
 function effectiveMinutes(limit: LimitLike): number {
   if (limit.window_minutes != null && limit.window_minutes > 0) return limit.window_minutes;
+  const name = limit.name?.trim().toLowerCase() ?? "";
+  if (PRIMARY_SESSION.has(name)) return SESSION_MINUTES;
+  if (PRIMARY_WEEKLY.has(name)) return WEEK_MINUTES;
   const label = windowLabel(limit);
-  if (label === "Session") return SESSION_MINUTES;
+  if (label === "5h" || label === "Session") return SESSION_MINUTES;
   if (label === "Weekly") return WEEK_MINUTES;
   return Number.MAX_SAFE_INTEGER;
 }
@@ -181,7 +207,7 @@ function effectiveMinutes(limit: LimitLike): number {
  * still matches the same limit under its plain label.
  */
 export function limitIdentityKey(limit: LimitLike): string {
-  return `${effectiveMinutes(limit)}:${limitLabel(limit).toLowerCase()}`;
+  return `${effectiveMinutes(limit)}:${formatLimit(limit, true).toLowerCase()}`;
 }
 
 /**
@@ -192,7 +218,7 @@ export function limitSortKey(limit: LimitLike): string {
   // The primary allowance of a window sorts before its model/plan/custom
   // allowances, as the daemon's window order has always placed them (a model
   // weekly row reports no length and lands after the primary week).
-  const label = limitLabel(limit).toLowerCase();
+  const label = formatLimit(limit, true).toLowerCase();
   const primary = label === "session" || label === "weekly" ? 0 : 1;
   return `${String(effectiveMinutes(limit)).padStart(12, "0")}:${primary}:${label}`;
 }

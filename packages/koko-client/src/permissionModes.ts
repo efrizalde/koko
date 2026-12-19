@@ -23,9 +23,22 @@ export function permissionLockNote(harness: ProviderKind | Pick<ProviderStatus, 
   return kind === "antigravity" && onlyFullAccess(harness) ? ANTIGRAVITY_FULL_ACCESS_NOTE : null;
 }
 
-/** `mode` limited to what the harness accepts: Full access for a locked harness, otherwise unchanged. */
+const MODE_ORDER: PermissionMode[] = ["supervised", "accept-edits", "auto", "full-access"];
+
+/**
+ * `mode` limited to what the harness accepts: Full access for a locked harness, and
+ * otherwise the strongest reported mode at or below the chosen one (the weakest
+ * above it when none is below), so a thread set to a mode managed requirements
+ * forbid shows and runs the clamped mode instead of the forbidden one. A harness
+ * that reports no modes keeps the chosen one.
+ */
 export function permissionModeFor(harness: ProviderKind | Pick<ProviderStatus, "kind" | "supported_permission_modes"> | null | undefined, mode: PermissionMode): PermissionMode {
-  return onlyFullAccess(harness) ? "full-access" : mode;
+  if (onlyFullAccess(harness)) return "full-access";
+  const modes = typeof harness === "object" && harness ? harness.supported_permission_modes : undefined;
+  if (!modes?.length || modes.includes(mode)) return mode;
+  const rank = (candidate: PermissionMode) => MODE_ORDER.indexOf(candidate);
+  const below = modes.filter((candidate) => rank(candidate) < rank(mode)).sort((a, b) => rank(b) - rank(a))[0];
+  return below ?? [...modes].sort((a, b) => rank(a) - rank(b))[0] ?? mode;
 }
 
 /** The modes the picker offers for a harness. */

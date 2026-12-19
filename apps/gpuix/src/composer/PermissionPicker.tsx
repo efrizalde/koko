@@ -7,7 +7,7 @@ import { Icon } from '../icons.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import type { PermissionMode, PickerRefusals, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { NO_REFUSALS, isRefusedMode, modeOffered } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import { onlyFullAccess, permissionLockNote } from '../../../../packages/koko-client/src/permissionModes.ts'
+import { onlyFullAccess, permissionLockNote, permissionModeFor } from '../../../../packages/koko-client/src/permissionModes.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
@@ -72,12 +72,16 @@ export function PermissionPicker({
   // reason below it. On ACP its status reports every mode and the menu is free.
   const fullAccessOnly = status ? onlyFullAccess(status) : kind === 'antigravity'
   const note = permissionLockNote(status ?? (kind as ProviderStatus['kind'] | undefined))
-  const modes = (fullAccessOnly ? MODES.filter((m) => m.mode === 'full-access') : modesFor(kind, legacyCursor)).filter((m) =>
-    modeOffered(refusals, m.mode, modeProp),
+  const supported = (m: PermissionMode) =>
+    legacyCursor || !status || !status.supported_permission_modes.length || status.supported_permission_modes.includes(m)
+  // Modes the agent does not report are hidden, not dead rows: managed
+  // requirements forbidding Full access leave no Full access row to pick.
+  const modes = (fullAccessOnly ? MODES.filter((m) => m.mode === 'full-access') : modesFor(kind, legacyCursor)).filter(
+    (m) => supported(m.mode) && modeOffered(refusals, m.mode, modeProp),
   )
-  const supported = (m: PermissionMode) => legacyCursor || !status || status.supported_permission_modes.includes(m)
   if (fullAccessOnly) mode = 'full-access'
-  const current = modes.find((m) => m.mode === mode && supported(m.mode))
+  else if (!legacyCursor && status) mode = permissionModeFor(status, mode)
+  const current = modes.find((m) => m.mode === mode)
   const effective = MODES.find((m) => m.mode === mode)!
   const info = current ?? { ...effective, label: 'Choose permissions', description: `${effective.label} is not supported by the selected agent` }
   const accent = mode === 'full-access' ? t.fullAccess : mode === 'auto' ? t.link : undefined

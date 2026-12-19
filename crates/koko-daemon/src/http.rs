@@ -41,6 +41,7 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/icon", get(get_project_icon).options(asset_preflight))
         .route("/threads/{id}/file", get(get_thread_file).options(asset_preflight))
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
+        .route("/threads/{id}/diff-blob", get(get_thread_diff_blob).options(asset_preflight))
         .route("/github/image", get(get_github_image).options(asset_preflight))
         .route("/threads/{id}/snapshot", post(post_thread_snapshot).options(asset_preflight))
         .route("/threads/{id}/visuals/{visual}/snapshot/{file}", get(get_visual_snapshot).options(asset_preflight))
@@ -440,9 +441,10 @@ pub(crate) fn allowed_asset_origin(headers: &HeaderMap) -> Option<HeaderValue> {
 fn with_asset_cors(mut response: Response, origin: Option<HeaderValue>) -> Response {
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag"));
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"),
+        );
         response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     }
     response
@@ -453,9 +455,10 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
     let mut response = get_asset_inner(state, headers, id).await;
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag"));
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"),
+        );
     }
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     response
@@ -1065,6 +1068,209 @@ async fn get_thread_image(
 /// Weak, as a preview is made from the file rather than being it.
 fn image_tag(version: &str, kind: &str) -> String {
     format!("W/\"{version}-{kind}\"")
+}
+
+#[derive(Deserialize)]
+struct DiffBlobQuery {
+    rev: String,
+    path: String,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    meta: bool,
+}
+
+const MAX_DIFF_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const DIFF_BLOB_HEADER_BYTES: usize = 64;
+
+fn detect_binary_kind(header: &[u8], path: &str) -> (&'static str, Option<&'static str>) {
+    if let Some(mime) = crate::thread_image::image_mime(header) {
+        let label = match mime {
+            "image/png" => "PNG image",
+            "image/jpeg" => "JPEG image",
+            "image/gif" => "GIF image",
+            "image/webp" => "WebP image",
+            "image/avif" => "AVIF image",
+            _ => "Image",
+        };
+        return (label, Some(mime));
+    }
+    if header.starts_with(b"SQLite format 3\0") {
+        return ("SQLite database", None);
+    }
+    if header.starts_with(b"%PDF-") {
+        return ("PDF document", None);
+    }
+    if header.starts_with(b"\x00asm") {
+        return ("WebAssembly module", None);
+    }
+    if header.starts_with(b"\x7fELF") {
+        return ("ELF binary", None);
+    }
+    if header.starts_with(b"MZ") {
+        return ("Windows executable", None);
+    }
+    if header.len() >= 4
+        && matches!(
+            &header[..4],
+            b"\xcf\xfa\xed\xfe" | b"\xce\xfa\xed\xfe" | b"\xfe\xed\xfa\xcf" | b"\xfe\xed\xfa\xce" | b"\xca\xfe\xba\xbe"
+        )
+    {
+        return ("Mach-O binary", None);
+    }
+    if header.starts_with(b"PK\x03\x04") {
+        return ("ZIP archive", None);
+    }
+    if header.starts_with(b"\x1f\x8b") {
+        return ("Gzip archive", None);
+    }
+    if header.starts_with(b"\x28\xb5\x2f\xfd") {
+        return ("Zstandard archive", None);
+    }
+    if header.starts_with(b"BM") {
+        return ("BMP image", Some("image/bmp"));
+    }
+    if header.starts_with(b"\x00\x00\x01\x00") {
+        return ("ICO icon", Some("image/x-icon"));
+    }
+    if header.starts_with(b"wOFF") || header.starts_with(b"wOF2") || header.starts_with(b"\x00\x01\x00\x00") || header.starts_with(b"OTTO")
+    {
+        return ("Font file", None);
+    }
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let label = match ext.as_str() {
+        "db" | "sqlite" | "sqlite3" => "Database file",
+        "ico" => "ICO icon",
+        "bmp" => "BMP image",
+        "tiff" | "tif" => "TIFF image",
+        "heic" | "heif" => "HEIF image",
+        "pdf" => "PDF document",
+        "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "zst" => "Archive",
+        "wasm" => "WebAssembly module",
+        "woff" | "woff2" | "ttf" | "otf" => "Font file",
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" => "Audio file",
+        "mp4" | "mov" | "webm" | "mkv" => "Video file",
+        "exe" | "dll" | "so" | "dylib" | "bin" => "Binary file",
+        _ => "Binary file",
+    };
+    (label, None)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Resolve the git repo workdir and repo-relative path for a diff blob request.
+/// Single-repo threads use `thread.cwd` directly; group threads match an
+/// included member folder so callers cannot escape the thread's repositories.
+fn resolve_diff_blob_target<'a>(
+    thread: &koko_protocol::Thread,
+    repo_param: Option<&str>,
+    raw_path: &'a str,
+) -> Option<(std::path::PathBuf, &'a str)> {
+    let base = std::path::PathBuf::from(&thread.cwd);
+    if thread.members.is_empty() {
+        return Some((base, raw_path));
+    }
+    let repo_name = repo_param.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty() && *r != ".")?;
+    let member = thread.members.iter().find(|m| m.included && m.path.trim_matches('/') == repo_name)?;
+    let member_dir = member.worktree.as_ref().map(|w| std::path::PathBuf::from(&w.path)).unwrap_or_else(|| base.join(&member.path));
+    let rel_path = raw_path.strip_prefix(&format!("{repo_name}/")).unwrap_or(raw_path);
+    Some((member_dir, rel_path))
+}
+
+async fn get_thread_diff_blob(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DiffBlobQuery>,
+) -> Response {
+    let origin = allowed_asset_origin(&headers);
+    let response = async {
+        let Some(raw) = bearer(&headers) else { return (StatusCode::UNAUTHORIZED, "missing token").into_response() };
+        let principal = match authenticate(&state.store, raw) {
+            Ok(Some(p))
+                if p.has(koko_protocol::Scope::OrchestrationRead)
+                    && crate::auth::effective_scopes(&state, &p).contains(&koko_protocol::Scope::OrchestrationRead) =>
+            {
+                p
+            }
+            _ => return (StatusCode::FORBIDDEN, "token cannot read diff blobs").into_response(),
+        };
+        if !koko_git::is_valid_oid(&query.rev) {
+            return (StatusCode::BAD_REQUEST, "invalid revision").into_response();
+        }
+        let Ok(Some(thread)) = state.store.thread_get(id) else { return (StatusCode::NOT_FOUND, "thread not found").into_response() };
+        if !principal.allows_project(thread.project_id) {
+            return (StatusCode::FORBIDDEN, "project access restricted").into_response();
+        }
+        let Some((repo_dir, rel_path)) = resolve_diff_blob_target(&thread, query.repo.as_deref(), &query.path) else {
+            return (StatusCode::BAD_REQUEST, "invalid repository path").into_response();
+        };
+        let repo = koko_git::Repo::new(repo_dir);
+        if query.meta {
+            return match repo.blob_info(&query.rev, rel_path, DIFF_BLOB_HEADER_BYTES).await {
+                Ok(Some(info)) => {
+                    let (kind, mime) = detect_binary_kind(&info.header, rel_path);
+                    let mut res = Json(serde_json::json!({
+                        "exists": true,
+                        "oid": info.oid,
+                        "size": info.size,
+                        "kind": kind,
+                        "mime": mime,
+                        "header_hex": hex_encode(&info.header),
+                    }))
+                    .into_response();
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+                    res
+                }
+                Ok(None) => {
+                    let mut res = Json(serde_json::json!({ "exists": false })).into_response();
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+                    res
+                }
+                Err(koko_git::BlobReadError::InvalidArg) => (StatusCode::BAD_REQUEST, "invalid path or revision").into_response(),
+                Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to inspect blob").into_response(),
+            };
+        }
+        match repo.blob_bytes(&query.rev, rel_path, MAX_DIFF_IMAGE_BYTES).await {
+            Ok(Some(data)) => {
+                let Some(mime) = crate::thread_image::image_mime(&data.bytes) else {
+                    return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not a supported image").into_response();
+                };
+                let mut res = (
+                    [
+                        (header::CONTENT_TYPE, mime),
+                        (header::CACHE_CONTROL, "private, max-age=3600"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
+                    data.bytes,
+                )
+                    .into_response();
+                if let Ok(val) = HeaderValue::from_str(&data.oid) {
+                    res.headers_mut().insert("x-blob-oid", val);
+                }
+                if let Ok(val) = HeaderValue::from_str(&data.size.to_string()) {
+                    res.headers_mut().insert("x-blob-size", val);
+                }
+                res
+            }
+            Ok(None) => (StatusCode::NOT_FOUND, "blob not found").into_response(),
+            Err(koko_git::BlobReadError::TooLarge { .. }) => {
+                (StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 20 MB diff preview limit").into_response()
+            }
+            Err(koko_git::BlobReadError::InvalidArg) => (StatusCode::BAD_REQUEST, "invalid path or revision").into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to read blob").into_response(),
+        }
+    }
+    .await;
+    with_asset_cors(response, origin)
 }
 
 #[derive(Deserialize)]

@@ -897,6 +897,15 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
             let names: Vec<&str> = repos.iter().map(|repo| repo.repo.as_str()).collect();
             format!("\n> Changed outside the worktree: {}\n", names.join(", "))
         }
+        TranscriptEntry::OutsideEditsDetected { edits, .. } => {
+            let folders = if edits.folders.is_empty() { String::new() } else { format!(" in {}", edits.folders.join(", ")) };
+            format!(
+                "\n> Detected {} edited {} outside this folder{}, not shown here\n",
+                edits.files,
+                if edits.files == 1 { "file" } else { "files" },
+                folders
+            )
+        }
         TranscriptEntry::PullRequestLinked { link, .. } => {
             format!("\n> Pull request: [{}/{}#{}]({})\n", link.owner, link.repo, link.number, link.url)
         }

@@ -3,7 +3,7 @@
 // run's state, time and title, and a bead string per workflow. A branch opens its latest run; a bead opens its own run.
 // Rows are memoized on their group's beads, so a 10 s refresh re-renders only the groups whose runs changed.
 import { memo, useCallback } from 'react'
-import { isActive, isGitLabRun, runWord } from '../../../../../packages/koko-client/src/actions.ts'
+import { isActive, isPipelineRun, runWord } from '../../../../../packages/koko-client/src/actions.ts'
 import type { BeadRow, BranchGroup } from '../../../../../packages/koko-client/src/actionsPipeline.ts'
 import { sameRow } from '../../../../../packages/koko-client/src/actionsPipeline.ts'
 import { relativeTime } from '@/lib/format'
@@ -31,13 +31,13 @@ const groupHas = (g: BranchGroup, selected: number | null) => selected !== null 
 function LatestState({ group, testId }: { group: BranchGroup; testId: string }) {
   const t = useTheme()
   const run = group.latest
-  const gitlab = isGitLabRun(run)
-  const running = gitlab ? run.status === 'in_progress' && !!run.started_at : isActive(run)
+  const pipeline = isPipelineRun(run)
+  const running = pipeline ? run.status === 'in_progress' && !!run.started_at : isActive(run)
   return <div testId={testId} aria-label={runWord(run)} style={{ ...row, gap: 5, flexShrink: 0 }}>
     <RunGlyph item={run} size={13} />
     {running
       ? <LiveClock since={run.started_at ?? run.created_at} format="clock" color={toneColor(t, 'warning')} size={12} />
-      : <Label color={t.textTertiary} size={12} lineHeight={16} truncate style={{ maxWidth: 104 }}>{gitlab ? runWord(run) : relativeTime(run.created_at)}</Label>}
+      : <Label color={t.textTertiary} size={12} lineHeight={16} truncate style={{ maxWidth: 104 }}>{pipeline ? runWord(run) : relativeTime(run.created_at)}</Label>}
   </div>
 }
 
@@ -103,12 +103,12 @@ export const BranchItem = memo(function BranchItem({ group, selected, last, onOp
 }, (a, b) => a.onOpen === b.onOpen && a.last === b.last && sameGroup(a.group, b.group) && (a.selected === b.selected || (!groupHas(a.group, a.selected) && !groupHas(b.group, b.selected))))
 
 /** "Branches N" over the list, "Latest push first" opposite. */
-export function BranchesHeading({ count, gitlab }: { count: number; gitlab: boolean }) {
+export function BranchesHeading({ count, pipeline }: { count: number; pipeline: boolean }) {
   const t = useTheme()
   return <div style={{ ...row, gap: 6, paddingLeft: 20, paddingRight: 20, paddingTop: 12, paddingBottom: 4 }}>
-    <Label color={t.textTertiary} size={12} lineHeight={16} weight={500}>{gitlab ? 'Branches and tags' : 'Branches'}</Label>
+    <Label color={t.textTertiary} size={12} lineHeight={16} weight={500}>{pipeline ? 'Branches and tags' : 'Branches'}</Label>
     <Label color={t.textTertiary} size={12} lineHeight={16}>{String(count)}</Label>
     <div style={{ flexGrow: 1 }} />
-    <Label color={t.textTertiary} size={12} lineHeight={16}>{gitlab ? 'Latest pipeline first' : 'Latest push first'}</Label>
+    <Label color={t.textTertiary} size={12} lineHeight={16}>{pipeline ? 'Latest pipeline first' : 'Latest push first'}</Label>
   </div>
 }

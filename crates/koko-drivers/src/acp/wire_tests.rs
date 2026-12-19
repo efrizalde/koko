@@ -184,6 +184,17 @@ fn a_whole_message_shows_t3_codes_placeholders_for_what_is_not_text() {
 }
 
 #[test]
+fn a_whole_message_keeps_a_refusals_explanation() {
+    let wire = v2();
+    let content = json!([
+        { "type": "text", "text": "Here:" },
+        { "type": "refusal", "refusal": "I can't help with that. Try rephrasing." },
+    ]);
+    let whole = wire.incoming(update(json!({ "sessionUpdate": "agent_message", "messageId": "m5", "content": content })));
+    assert_eq!(whole[0]["params"]["update"]["content"]["text"], "Here:\nI can't help with that. Try rephrasing.");
+}
+
+#[test]
 fn a_v1_prompt_answer_keeps_its_usage_in_meta() {
     let wire = negotiated(json!({ "protocolVersion": 1, "agentInfo": { "name": "glm", "version": "1" }, "agentCapabilities": {} }));
     let usage = json!({ "totalTokens": 150, "inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 100 });

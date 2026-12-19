@@ -62,6 +62,7 @@ import { over } from './theme.ts'
 import type { Diff } from '../../../packages/koko-client/src/types.ts'
 import { AnswerImages, DateSeparator, hasAnswerImages, hasTurnFooterPre, Turn, TurnFooter, TurnFooterPre, turnTimestamp } from './transcript/Turn.tsx'
 import { EditedFileRow, EditedFilesHeader, EditedFilesMoreRow, EditedFilesRepoRow, MAX_VISIBLE_CHANGED_FILES, noteEditedFilesScroll, prepareEditedFiles } from './transcript/EditedFiles.tsx'
+import { diffRangeFor } from './dock/binaryDiffInfo.ts'
 import { MessageMenu, QuoteToolbar } from './transcript/QuoteToolbar.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
@@ -529,6 +530,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
                   file={f}
                   threadId={threadId!}
                   turnId={turn.turnId}
+                  diffRange={diffRangeFor(diff, f)}
                   first={fi === 0 || firstRepo}
                   repo={repo?.repo.path}
                   discarded={turn.discarded}
@@ -1118,7 +1120,7 @@ const AnswerPiece = memo(function AnswerPiece({ seq, answer, start, text, code =
   }
   const onMouseUp = (event: { x?: number; y?: number; button?: number }) => {
     const at = source()
-    if (at) noteQuoteMouseUp(renderer, event, at)
+    if (at) noteQuoteMouseUp(renderer, event, { ...at, sourceText: answer })
   }
   const menu = () => {
     const at = source()

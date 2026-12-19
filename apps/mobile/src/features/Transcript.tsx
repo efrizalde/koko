@@ -1,10 +1,10 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useContext, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { GROUP_COPY, outsideChangeText } from "../../../../packages/koko-client/src/groups";
+import { GROUP_COPY, outsideChangeText, outsideEditsText } from "../../../../packages/koko-client/src/groups";
 import { pageRowDone } from "../../../../packages/koko-client/src/browserOpen";
 import { forkNotice, forkNoticeText } from "../../../../packages/koko-client/src/forkMachine";
 import { accountNotice } from "../../../../packages/koko-client/src/accountNotices";
@@ -32,7 +32,7 @@ import { displayCommand } from "../../../../packages/koko-client/src/displayComm
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { sendFollowUp } from "../state/followUp";
-import { clearQuestionDraft } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
 import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
@@ -58,6 +58,7 @@ import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
 import { LongPressArea } from "./LongPressArea";
+import { copyStreamingReply } from "./streamingCopy";
 import { PrLinkCard } from "./PrLinkCard";
 import { TurnProblemLine } from "./TurnProblem";
 import { trailingLimitErrorId } from "../state/errorCardModel";
@@ -120,6 +121,19 @@ function OutsideChangeRow({ block, threadId }: { block: Extract<Block, { kind: "
           {GROUP_COPY.outsideChangeOpen}
         </T>
       </Tap>
+    </View>
+  );
+}
+
+/** Quiet row after a turn whose tool records show edits outside the thread's folder, which its diff cannot show. */
+function OutsideEditsRow({ block }: { block: Extract<Block, { kind: "outside_edits_detected" }> }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.line, { gap: space.sm }]} accessibilityRole="alert">
+      <Icon name="exclamationmark.triangle" size={14} color={colors.warning} />
+      <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
+        {outsideEditsText(block.edits)}
+      </T>
     </View>
   );
 }
@@ -376,7 +390,8 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
           disabled={!!sent}
           onPress={() => {
             setSent(option.label);
-            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraft(approval.id)).catch((e) => {
+            const sentDraft = questionDraft(approval.id)?.answers;
+            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraftIfUnchanged(approval.id, sentDraft)).catch((e) => {
               setSent("");
               failedToast(e, "send your answer", { params: { thread_id: threadId } });
             });
@@ -570,6 +585,11 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     expansions?.set(expansionKey, value);
     setExpandedValue(value);
   };
+  // The latest streamed text, for Copy while streaming (#1154): the menu's
+  // items are captured when it opens, so Copy reads this at tap time instead
+  // of closing over the text as it stood at menu-open.
+  const liveText = useRef("");
+  if (block.kind === "assistant") liveText.current = block.text;
   switch (block.kind) {
     case "user": {
       // Messages between agents and delegated results read as notices, not as the user's own bubble.
@@ -594,11 +614,23 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.text) return body;
       // While the turn runs, a long-press still quotes what has arrived so
-      // far (#39); the settled-only actions wait for the finished answer.
+      // far (#39) and copies it (#1154); the settled-only actions wait for
+      // the finished answer. Copy sits first, as on a settled answer, and
+      // snapshots the text at tap time via liveText.
       const source = { threadId, seq: block.seq, messageId: block.messageId, turnId: block.turnId, role: "assistant" as const };
       const items = block.complete
         ? answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned }, block.turnId)
         : [
+            {
+              title: "Copy",
+              icon: "doc.on.doc" as const,
+              onPress: () =>
+                void copyStreamingReply(
+                  () => liveText.current,
+                  async (text) => { await Clipboard.setStringAsync(text) },
+                  () => showToast("Copied"),
+                ),
+            },
             { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(block.text, source) },
             { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
           ];
@@ -678,6 +710,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     case "outside_repo_changed":
       return <OutsideChangeRow block={block} threadId={threadId} />;
+    case "outside_edits_detected":
+      return <OutsideEditsRow block={block} />;
     case "browser_open":
       return <PageRow block={block} threadId={threadId} />;
     case "pull_request":

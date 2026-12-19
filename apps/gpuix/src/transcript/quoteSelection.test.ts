@@ -57,3 +57,12 @@ test('a left click never opens the message menu', () => {
   handlers.onAuxClick({ button: 0, x: 0, y: 0 })
   expect(getMessageMenu()).toBeNull()
 })
+
+test('a selection inside a callout records its marked copy form, quoting keeps the words', () => {
+  const sourceText = '> [!WARNING]\n> - Warm the cache\n> - Ship it'
+  noteQuoteMouseUp(renderer('- Warm the cache\n- Ship it'), { x: 1, y: 2, button: 0 },
+    { paneId: 'main', threadId: 't1' as never, seq: 3, role: 'assistant', sourceText })
+  expect(getQuoteSelection()?.text).toBe('- Warm the cache\n- Ship it')
+  expect(getQuoteSelection()?.copyText).toBe(sourceText)
+  clearQuoteSelection()
+})
