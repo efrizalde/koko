@@ -3157,8 +3157,10 @@ impl Orchestrator {
         }
         // Until the thread row below commits, a cancellation removes the
         // worktree again instead of orphaning it (#597).
-        let mut worktree_guard =
-            worktree.as_ref().map(|worktree| self.guard_created_worktree(id, Path::new(&project.path), worktree, &members));
+        let mut worktree_guard = match &worktree {
+            Some(worktree) => Some(self.guard_created_worktree(id, Path::new(&project.path), worktree, &members).await),
+            None => None,
+        };
         // An isolated chat works in its own worktree of each read-write Git folder too.
         if let Some(worktree) = &worktree {
             self.create_root_worktrees(&project, id, Path::new(&worktree.path), &mut roots).await?;
@@ -3336,11 +3338,19 @@ impl Orchestrator {
         // the retry creates exactly one worktree (#597).
         self.reclaim_unreferenced_worktree(thread_id, Path::new(&project.path), &dir, &branch).await;
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
+        // The source commit the new branch will point at; rollback undoes
+        // the branch only while it still points there.
+        let source = repo.rev_parse(start.as_deref().unwrap_or("HEAD")).await.ok();
         // Dropping this future from here on removes what it made.
         let mut guard = worktree_create::WorktreeCreateGuard::arm(
             self,
             thread_id,
-            vec![(PathBuf::from(&project.path), (!had_dir).then(|| dir.clone()), (!had_branch).then(|| branch.clone()))],
+            vec![(
+                PathBuf::from(&project.path),
+                (!had_dir).then(|| dir.clone()),
+                (!had_branch).then(|| branch.clone()),
+                (!had_branch).then(|| source.clone()).flatten(),
+            )],
             None,
         );
         let added = self.worktree_add_reported(&progress, &repo, &dir, &branch, start.as_deref()).await;
@@ -3355,8 +3365,8 @@ impl Orchestrator {
                 let _ = std::fs::remove_dir_all(&dir);
                 let _ = repo.worktree_prune().await;
             }
-            if !had_branch {
-                let _ = repo.delete_branch(&branch, true).await;
+            if !had_branch && let Some(source) = &source {
+                repo.delete_created_branch(&branch, source, Some(&dir)).await;
             }
             progress.finish(0);
             guard.disarm();

@@ -16,9 +16,12 @@
 use super::*;
 
 /// One worktree a guard may have to remove: the repository it was added
-/// from, its folder, and the branch created for it. A missing folder or
-/// branch already existed before the attempt and is never removed.
-pub(super) type GuardedTree = (PathBuf, Option<PathBuf>, Option<String>);
+/// from, its folder, the branch created for it, and the source commit
+/// that branch was created from. A missing folder or branch already
+/// existed before the attempt and is never removed. A branch with no
+/// known source commit is kept: rollback only undoes a branch it can
+/// prove is still the one this attempt made.
+pub(super) type GuardedTree = (PathBuf, Option<PathBuf>, Option<String>, Option<String>);
 
 pub(super) struct WorktreeCreateGuard {
     orchestrator: Option<Orchestrator>,
@@ -104,7 +107,7 @@ impl Orchestrator {
             owned.push(worktree.path.as_str());
         }
         owned.extend(thread.members.iter().filter_map(|member| member.worktree.as_ref().map(|tree| tree.path.as_str())));
-        trees.iter().filter_map(|(_, dir, _)| dir.as_deref()).chain(container).any(|dir| owned.iter().any(|path| Path::new(path) == dir))
+        trees.iter().filter_map(|(_, dir, _, _)| dir.as_deref()).chain(container).any(|dir| owned.iter().any(|path| Path::new(path) == dir))
     }
 
     /// Remove worktrees made for a creation that never committed. A thread
@@ -115,7 +118,7 @@ impl Orchestrator {
             return;
         }
         // Nested member worktrees first, then the container folder.
-        for (repo, dir, branch) in trees.iter().rev() {
+        for (repo, dir, branch, expected) in trees.iter().rev() {
             let repo = Repo::new(repo);
             if let Some(dir) = dir
                 && dir.exists()
@@ -124,8 +127,8 @@ impl Orchestrator {
                 let _ = std::fs::remove_dir_all(dir);
             }
             let _ = repo.worktree_prune().await;
-            if let Some(branch) = branch {
-                let _ = repo.delete_branch(branch, true).await;
+            if let (Some(branch), Some(expected)) = (branch, expected) {
+                repo.delete_created_branch(branch, expected, dir.as_deref()).await;
             }
         }
         if let Some(container) = container {
@@ -139,14 +142,22 @@ impl Orchestrator {
     /// row references the folder: then the worktree is that thread's.
     pub(super) async fn reclaim_unreferenced_worktree(&self, thread_id: ThreadId, repo_path: &Path, dir: &Path, branch: &str) {
         self.wait_worktree_settling(thread_id).await;
-        if self.thread_owns_worktrees(thread_id, &[(repo_path.to_path_buf(), Some(dir.to_path_buf()), Some(branch.to_string()))], None) {
+        if self.thread_owns_worktrees(
+            thread_id,
+            &[(repo_path.to_path_buf(), Some(dir.to_path_buf()), Some(branch.to_string()), None)],
+            None,
+        ) {
             return;
         }
         let repo = Repo::new(repo_path);
-        if dir.exists() || repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok() {
+        // The folder and branch names derive from the thread id and no
+        // thread row references them, so this leftover is this identity's
+        // own uncommitted attempt; its current tip is the expected value.
+        let tip = repo.rev_parse(&format!("refs/heads/{branch}")).await.ok();
+        if dir.exists() || tip.is_some() {
             self.discard_uncommitted_worktrees(
                 thread_id,
-                &[(repo_path.to_path_buf(), Some(dir.to_path_buf()), Some(branch.to_string()))],
+                &[(repo_path.to_path_buf(), Some(dir.to_path_buf()), Some(branch.to_string()), tip)],
                 None,
             )
             .await;
@@ -155,25 +166,29 @@ impl Orchestrator {
 
     /// The guard for a creation whose worktree (and group members) already
     /// exist, covering the window until the thread row is committed.
-    pub(super) fn guard_created_worktree(
+    pub(super) async fn guard_created_worktree(
         &self,
         thread_id: ThreadId,
         project_path: &Path,
         worktree: &WorktreeInfo,
         members: &[ThreadMember],
     ) -> WorktreeCreateGuard {
-        let mut trees: Vec<GuardedTree> = members
-            .iter()
-            .filter(|member| member.included)
-            .filter_map(|member| {
-                member
-                    .worktree
-                    .as_ref()
-                    .map(|tree| (PathBuf::from(&member.source_path), Some(PathBuf::from(&tree.path)), Some(tree.branch.clone())))
-            })
-            .collect();
+        let mut trees: Vec<GuardedTree> = Vec::new();
+        for member in members.iter().filter(|member| member.included) {
+            if let Some(tree) = &member.worktree {
+                // The member's recorded base is the source commit; without
+                // one, the branch tip now is the expected value, so a later
+                // move still keeps the branch.
+                let expected = match &member.base_commit {
+                    Some(base) => Some(base.clone()),
+                    None => Repo::new(&member.source_path).rev_parse(&format!("refs/heads/{}", tree.branch)).await.ok(),
+                };
+                trees.push((PathBuf::from(&member.source_path), Some(PathBuf::from(&tree.path)), Some(tree.branch.clone()), expected));
+            }
+        }
         let container = if trees.is_empty() {
-            trees.push((project_path.to_path_buf(), Some(PathBuf::from(&worktree.path)), Some(worktree.branch.clone())));
+            let expected = Repo::new(project_path).rev_parse(&format!("refs/heads/{}", worktree.branch)).await.ok();
+            trees.push((project_path.to_path_buf(), Some(PathBuf::from(&worktree.path)), Some(worktree.branch.clone()), expected));
             None
         } else {
             Some(PathBuf::from(&worktree.path))
