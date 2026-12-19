@@ -977,12 +977,14 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
     // A first page fetched ahead of the click, else the disk copy: either is drawn before any round trip.
     const prefetched = refresh ? undefined : takePrefetched(key)
     const warm = prefetched ?? (refresh ? undefined : await cache().load(cacheMachine(machine), id))
+    const diskSeq = !prefetched && warm ? warm.lastSeq : undefined
     // A cold restore verifies its disk copy against the in-flight index; a prefetched page, a warm restore,
     // a manual selection and another machine's chat all open at once (#530).
     const startupIndex = startupRestore && !prefetched && !machine ? startupIndexFor(owner) : undefined
     if (!valid()) return
     if (warm) noteCachedSeq(key, warm.lastSeq)
     else startSyncing(key)
+    let refreshed = false
     const stream = openThreadStream(owner, { threadId: id, ...(warm ? { cached: warm } : {}), capable: isCapable(owner), ...(startupIndex ? { startupIndex: { index: startupIndex } } : {}) }, {
       get: () => session.open,
       learned: value => learnCapable(owner, value),
@@ -998,6 +1000,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
           return
         }
         if (source !== 'cache') { session.history.clear(); stopSyncing(key) }
+        if (source === 'daemon' || source === 'snapshot') refreshed = true
         setThreadOpen(id, next, false, machine)
         traceThreadContent(id, next, source, afterFrame)
         if (source !== 'cache') {
@@ -1011,7 +1014,8 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
     if (!valid()) { stream.stop(); return }
     try { await stream.ready } finally { stopSyncing(key) }
     if (!valid()) return
-    scheduleCacheWrite(key, session)
+    // A warm disk copy that matched the daemon cursor is already on disk: no write needed.
+    if (diskSeq === undefined || refreshed || session.open.lastSeq !== diskSeq) scheduleCacheWrite(key, session)
     primeThreadHistory(id)
   })()
   try { await session.ready } catch (error) {

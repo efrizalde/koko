@@ -40,10 +40,16 @@ try {
   console.log('shell ms', performance.now() - start, 'pid', f.pid)
   const painted = async (text: string) => {
     const deadline = performance.now() + 8000
+    let polls = 0, maxPollMs = 0
     while (performance.now() < deadline) {
-      if ((await f!.app.call('getPaintedText', {})).text.join(' ').includes(text)) return
+      const before = performance.now()
+      const result = await f!.app.call('getPaintedText', {})
+      maxPollMs = Math.max(maxPollMs, performance.now() - before)
+      polls++
+      if (result.text.join(' ').includes(text)) return { polls, maxPollMs }
       await Bun.sleep(16)
     }
+    console.error('Marker timeout', { text, polls, maxPollMs })
     console.error('Last painted text', (await f!.app.call('getPaintedText', {})).text.join(' ').slice(-500))
     console.error('Recent renderer errors', telemetry.raw.split('\n').filter(line => /error|panic|warn/i.test(line)).slice(-5))
     throw Error('Missing painted marker ' + text)
@@ -101,8 +107,10 @@ try {
   }
   const mark = telemetry.mark()
   const begin = performance.now()
+  let maxSendDelayMs = 0
   for (let i = 0; i < 150; i++) {
     await Bun.sleep(Math.max(0, begin + i * 40 - performance.now()))
+    maxSendDelayMs = Math.max(maxSendDelayMs, performance.now() - (begin + i * 40))
     checkFocus()
     const delta = ' **Step ' + i + '** with inline code. '
     message += delta
@@ -111,7 +119,7 @@ try {
   const last = performance.now()
   const tail = telemetry.mark()
   fixture.stream(' LastMarker')
-  await painted('LastMarker')
+  const marker = await painted('LastMarker')
   const elapsed = performance.now() - begin
   const tailMs = performance.now() - last
   const { frames, work } = telemetry.result(mark)
@@ -123,7 +131,7 @@ try {
   }
   console.log('release dialog', visible)
   console.log({
-    elapsed, tailMs, tailRenders: telemetry.costs.length - tail.costs,
+    elapsed, tailMs, marker, maxSendDelayMs, tailRenders: telemetry.costs.length - tail.costs,
     submissionsPerSecond: frames.count * 1000 / elapsed, frames, render: work.renderMs, layout: work.layoutMs,
   })
   if (capture) {

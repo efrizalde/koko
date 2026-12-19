@@ -19,7 +19,7 @@ import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { motion, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
-import { calendarDateKey } from './shared/lib/format.ts'
+import { createRowDates } from './transcript/rowDates.ts'
 import { Icon } from './icons.tsx'
 import { useIconMotion } from './motion/iconMotion.ts'
 import { MatrixLoader } from './MatrixLoader.tsx'
@@ -37,7 +37,7 @@ import { ImageGallery } from './transcript/ImageGallery.tsx'
 import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/imageGallery.ts'
 import { EventNoticeRow, isEventNotice } from './transcript/EventNotices.tsx'
 import { leftOffAfter, leftOffTurn, rememberLeftOff } from './transcript/leftOff.ts'
-import { eventShown, pauseLabel, publishEvents, requestRowJump, rewindLabel, useEventDensity, useRowJump, type EventImportance } from './transcript/eventLines.ts'
+import { eventShown, publishEvents, requestRowJump, rewindLabel, useEventDensity, useRowJump, type EventImportance } from './transcript/eventLines.ts'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
 import { harnessSwitchNotice } from '../../../packages/koko-client/src/harnessSwitch.ts'
 import { branchChangeText, permissionChangeText, settingsChangeText } from '../../../packages/koko-client/src/transcript.ts'
@@ -339,12 +339,17 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; lastOfTurn: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; gap: string; diff: Diff | undefined; filesKey: string; rows: RenderRow[]}>(), [threadId])
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
   const membersKey = threadMembers ? threadMembers.map((m) => `${m.path}:${m.included}:${m.missing ?? false}`).join('|') : ''
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const dates = useMemo(createRowDates, [threadId, zone])
   const rows = useMemo(() => {
     const keep = new Set<string>()
+    let previousDayKey = ''
     const next = turns.flatMap((turn, i) => {
       const key = keyOf(turn, i)
       const at = turnTimestamp(turn)
-      const startsDay = !!at && ((!hasEarlier && i === 0) || (i > 0 && calendarDateKey(at) !== calendarDateKey(turnTimestamp(turns[i - 1]!))))
+      const dayKey = dates.timestamp(turn, at).day
+      const startsDay = !!at && ((!hasEarlier && i === 0) || (i > 0 && dayKey !== previousDayKey))
+      previousDayKey = dayKey
       const running = turn.running || (i === turns.length - 1 && threadRunning && !turn.end)
       const date = startsDay ? at : null, isLast = i === turns.length - 1, lastOfTurn = turns[i + 1]?.turnId !== turn.turnId
       const diff = !running && lastOfTurn && turn.end ? loadedTurnDiff(threadId, turn.turnId) : undefined
@@ -607,14 +612,14 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     for(const key of rowCache.keys()) if(!keep.has(key)) rowCache.delete(key)
     // Lines that depend on more than one turn, so they stay out of the per-turn cache: a rewind before the first turn it
     // took out, and a pause between two turns hours apart on the same day.
-    const prompts = new Map(navigationItems.map(item => [item.id, item.label]))
     const withSpans: RenderRow[] = []
+    let prompts: Map<string, string> | undefined
     let previous: TurnGroup | null = null
     for (const row of next) {
       if (row.turn !== previous) {
         if (previous) {
           const at = turnTimestamp(row.turn)
-          const label = pauseLabel(previous.end?.at ?? turnTimestamp(previous), at)
+          const label = dates.pause(row.turn, previous.end?.at ?? turnTimestamp(previous), at)
           if (label) withSpans.push({ key: `pause:${row.turn.turnId}`, turn: row.turn, estimate: WAVE_ROW_ESTIMATE, event: { label, importance: 'minor', at }, node: <Row><PauseRow label={label} at={at} /></Row> })
         }
         const revert = row.turn.reverted
@@ -622,7 +627,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           const from = turns.indexOf(row.turn)
           const removedTurns = turns.slice(Math.max(0, from)).filter(turn => turn.rewound)
           const count = revert.removedTurnIds?.length ?? removedTurns.length
-          const removed = removedTurns.flatMap(turn => { const label = turn.user ? prompts.get(turn.user.id) : undefined; return label ? [label] : [] })
+          const labels = prompts ??= new Map(navigationItems.map(item => [item.id, item.label]))
+          const removed = removedTurns.flatMap(turn => { const label = turn.user ? labels.get(turn.user.id) : undefined; return label ? [label] : [] })
           withSpans.push({ key: `rewind:${revert.id}`, turn: row.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: rewindLabel(count, revert.filesRestored), importance: 'important', at: revert.at }, node: <Row><RewindRow block={revert} count={count} removed={removed} /></Row> })
         }
         previous = row.turn
@@ -636,12 +642,12 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       if (at >= 0) withSpans.splice(at + 1, 0, { key: `left-off:${leftOffTurnId}`, turn: withSpans[at]!.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: 'Where you left off', importance: 'important' }, node: <Row><LeftOffRow at={leftOffAt} /></Row> })
     }
     return eventDensity === 'all' ? withSpans : withSpans.filter(row => !row.event || eventShown(eventDensity, row.event.importance))
-  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
+  }, [dates, turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
   surfaceLive.current = { surfaceNode, count }
-  const freshUntil = useMemo(() => new Map(turns.map(turn => [turn, Date.parse(turnTimestamp(turn) ?? '') + 3000])), [turns])
+  const freshUntil = useMemo(() => new Map(turns.map(turn => [turn, dates.timestamp(turn, turnTimestamp(turn)).ms + 3000])), [dates, turns])
   const now = Date.now()
   const rowKeys = useMemo(() => rows.map(row => row.key), [rows])
   const estimates = useMemo(() => rows.map(row => row.estimate ?? 160), [rows])
