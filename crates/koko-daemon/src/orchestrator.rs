@@ -3750,20 +3750,30 @@ impl Orchestrator {
             (image == Some(false) && image_capability::image_parts(message).0 > 0)
                 || (audio == Some(false) && audio_capability::audio_parts(message).0 > 0)
         };
+        // A switch also carries the attachments of turns that were never
+        // answered; they pass the same capability checks as a fresh
+        // attachment, so a model that cannot take one refuses by name
+        // before anything is persisted.
+        let mut carried = self.switch_carried_attachments(&current, &selected_target, &message);
+        let effective = |message: &UserMessage, carried: &[ContentPart]| UserMessage {
+            parts: message.parts.iter().cloned().chain(carried.iter().cloned()).collect(),
+        };
         if queued
-            && held_by(image_capability, audio_capability, &message)
+            && held_by(image_capability, audio_capability, &effective(&message, &carried))
             && let Ok(state) = self.thread_target(thread_id)
             && state.target.provider.kind == selected_target.provider.kind
             && state.target != selected_target
         {
             let (capability, label) = self.image_capability(current.project_id, &state.target).await;
             let (audio, audio_label) = self.audio_capability(current.project_id, &state.target).await;
-            if !held_by(capability, audio, &message) {
+            let released_carried = self.switch_carried_attachments(&current, &state.target, &message);
+            if !held_by(capability, audio, &effective(&message, &released_carried)) {
                 selected_target = state.target;
                 image_capability = capability;
                 image_model_label = label;
                 audio_capability = audio;
                 audio_model_label = audio_label;
+                carried = released_carried;
             }
         }
         // An armed harness switch executes on this send (#218): the current
@@ -3771,7 +3781,7 @@ impl Orchestrator {
         // admission gate so the arm cannot change underneath it. A compact
         // request is not a switch send, and a message the target cannot take
         // (an image for a text-only model) refuses before any handoff turn.
-        if !is_compact_message(&message) && !held_by(image_capability, audio_capability, &message) {
+        if !is_compact_message(&message) && !held_by(image_capability, audio_capability, &effective(&message, &carried)) {
             // Boxed: the send future is already deep (schedules and relays
             // recurse through it), and the handoff future must not grow it.
             Box::pin(self.prepare_harness_switch(&current, &selected_target, selected_mode)).await?;
@@ -3805,7 +3815,7 @@ impl Orchestrator {
         }
         // Names for a possible image refusal, before resolving turns named
         // attachments into anonymous inline images.
-        let message_images = image_capability::image_parts(&message);
+        let message_images = image_capability::image_parts(&effective(&message, &carried));
         self.resolve_attachments(&mut message);
         if retryable
             && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(thread_id, message_id)?
@@ -3891,7 +3901,7 @@ impl Orchestrator {
         // queued head) survives a model switch. Unknown capability falls
         // back to a visible file reference instead of blocking.
         if audio_capability == Some(false) {
-            let (audio_count, files, mixed) = audio_capability::audio_parts(&message);
+            let (audio_count, files, mixed) = audio_capability::audio_parts(&effective(&message, &carried));
             if audio_count > 0 {
                 return Err(audio_capability::AudioInputRefused { model: audio_model_label.clone(), files, audio_count, mixed }.into());
             }
@@ -5353,7 +5363,9 @@ impl Orchestrator {
             return Err(e.into());
         }
         if !is_compact_message(&message) {
-            self.inner.store.meta_set(&format!("handoff:{}", thread.id), "")?;
+            self.inner
+                .store
+                .meta_set_many(&[(&format!("handoff:{}", thread.id), ""), (&format!("handoff_attachments:{}", thread.id), "")])?;
             self.switch_context_delivered(thread.id)?;
             if let Some(sequence) = workspace_transition {
                 self.workspace_transition_delivered(thread.id, sequence)?;
