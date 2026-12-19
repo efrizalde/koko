@@ -1403,6 +1403,9 @@ enum ActionsCmd {
         limit: u32,
         #[arg(long)]
         excerpt: bool,
+        /// The run the job belongs to, when job ids repeat across runs.
+        #[arg(long)]
+        run: Option<u64>,
         #[arg(long)]
         repo: Option<String>,
     },
@@ -3311,12 +3314,16 @@ pub async fn run() -> Result<()> {
             }
             ActionsCmd::View { project, run, attempt, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
-                let r = client.call::<ActionsRun>(ActionsRunParams { project_id, repo, run_id: run, job_id: None, attempt }).await?;
+                let r = client
+                    .call::<ActionsRun>(ActionsRunParams { project_id, repo, run_id: run, job_id: None, attempt, head_sha: None })
+                    .await?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
             }
-            ActionsCmd::Log { project, job, offset, limit, excerpt, repo } => {
+            ActionsCmd::Log { project, job, offset, limit, excerpt, run, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
-                let r = client.call::<ActionsLog>(ActionsLogParams { project_id, repo, job_id: job, offset, limit, excerpt }).await?;
+                let r = client
+                    .call::<ActionsLog>(ActionsLogParams { project_id, repo, job_id: job, run_id: run, offset, limit, excerpt })
+                    .await?;
                 if !r.available {
                     eprintln!("The job is still running; its log appears when it finishes.");
                 }
@@ -3342,7 +3349,9 @@ pub async fn run() -> Result<()> {
                     (None, true) => ActionsActionKind::RerunFailed,
                     (None, false) => ActionsActionKind::Rerun,
                 };
-                client.call::<ActionsAction>(ActionsActionParams { project_id, repo, action, run_id: run, job_id: job }).await?;
+                client
+                    .call::<ActionsAction>(ActionsActionParams { project_id, repo, action, run_id: run, job_id: job, head_sha: None })
+                    .await?;
             }
             ActionsCmd::Cancel { project, run, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
@@ -3353,6 +3362,7 @@ pub async fn run() -> Result<()> {
                         action: ActionsActionKind::Cancel,
                         run_id: run,
                         job_id: None,
+                        head_sha: None,
                     })
                     .await?;
             }

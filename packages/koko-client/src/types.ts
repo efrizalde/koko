@@ -5527,7 +5527,7 @@ export interface WorkflowJob {
   downstream_url?: string
 }
 /** `attempt`: an earlier attempt instead of the latest. */
-export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number }
+export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number; head_sha?: string }
 export interface ActionsRunResult {
   run: WorkflowRun
   jobs: WorkflowJob[]
@@ -5542,7 +5542,7 @@ export interface ActionsRunResult {
 export interface WorkflowJobSpec { id: string; name?: string; needs?: string[]; matrix?: string[]; uses?: string; conditional?: boolean }
 export interface RunAttempt { attempt: number; status: string; conclusion?: string }
 /** `excerpt`: instead of `offset`, the lines around the job's errors (or its tail), bounded for an agent prompt. */
-export interface ActionsLogParams { project_id: ProjectId; repo?: string; job_id: number; offset?: number; limit?: number; excerpt?: boolean }
+export interface ActionsLogParams { project_id: ProjectId; repo?: string; job_id: number; run_id?: number; offset?: number; limit?: number; excerpt?: boolean }
 export interface ActionsLogResult {
   /** False while the job runs: GitHub publishes the log when it finishes. */
   available: boolean
@@ -5562,7 +5562,8 @@ export interface WorkflowInput { name: string; description?: string; required?: 
 export interface ActionsWorkflowParams { project_id: ProjectId; repo?: string; workflow: string; ref?: string }
 export interface ActionsWorkflowResult { dispatchable: boolean; inputs: WorkflowInput[] }
 export type ActionsActionKind = "rerun" | "rerun_failed" | "rerun_job" | "cancel"
-export interface ActionsActionParams { project_id: ProjectId; repo?: string; action: ActionsActionKind; run_id: number; job_id?: number }
+export interface ActionsActionParams { project_id: ProjectId; repo?: string; action: ActionsActionKind; run_id: number; job_id?: number; head_sha?: string }
+export interface ActionsActionResult { run_id?: number }
 export interface ActionsDispatchParams { project_id: ProjectId; repo?: string; workflow: string; ref: string; inputs?: Record<string, string> }
 /** `github.starred` / `github.star`: the daemon's configured Koko repository through `gh`. */
 export type GithubStarredParams = Record<string, never>
@@ -7496,7 +7497,7 @@ export interface Methods {
   "github.actions.log": [ActionsLogParams, ActionsLogResult];
   "github.actions.workflows": [ActionsWorkflowsParams, ActionsWorkflowsResult];
   "github.actions.workflow": [ActionsWorkflowParams, ActionsWorkflowResult];
-  "github.actions.action": [ActionsActionParams, Empty];
+  "github.actions.action": [ActionsActionParams, ActionsActionResult];
   "github.actions.dispatch": [ActionsDispatchParams, Empty];
   "github.starred": [GithubStarredParams, GithubStarredResult];
   "github.star": [GithubStarParams, Empty];
