@@ -10,6 +10,7 @@ import { ThemeProvider, useTheme } from '../ui.tsx'
 import { PalSettingsView } from './PalSettings.tsx'
 import { PalsSection } from './PalsSection.tsx'
 import { setPalsState, type PalSettingsPage } from './store.ts'
+import { setChannelsState } from './channels/store.ts'
 
 const capabilities = { memory: true, tasks: true, automations: false, own_skills: false, model: {} }
 function pal(id: string, name: string, avatar: Pal['profile']['avatar'], patch: Partial<Pal> = {}, profile: Partial<Pal['profile']> = {}): Pal {
@@ -45,6 +46,22 @@ const PRESETS: PalPreset[] = [
 ]
 
 setPalsState({ supported: true, pals: PALS, presets: PRESETS })
+// Koko answers on Telegram; its Discord bot stopped on a missing intent.
+setChannelsState({
+  supported: true,
+  channels: [
+    {
+      id: 'chan-telegram', pal_id: 'koko', provider: 'telegram', label: 'Koko on Telegram', enabled: true, status: 'connected', bot_name: '@koko_pal_bot',
+      owner_user_ids: ['100200300'], audience: 'listed', allowed_user_ids: ['400500600'], allowed_chat_ids: ['-1001234567'], group_replies: 'mentioned',
+      guest_access: 'ask_owner', guest_memory: false, guest_reply_limit: 5, secrets: { bot_token: 'set' }, created_at: '2026-12-18T09:00:00Z', updated_at: '2026-12-18T09:00:00Z',
+    },
+    {
+      id: 'chan-discord', pal_id: 'koko', provider: 'discord', label: 'Koko on Discord', enabled: true, status: 'error',
+      status_reason: 'Discord needs the Message Content intent. Turn it on under Privileged Gateway Intents on the Bot page.',
+      owner_user_ids: ['123456789012345678'], guest_reply_limit: 5, secrets: { bot_token: 'set' }, created_at: '2026-12-18T09:00:00Z', updated_at: '2026-12-18T09:00:00Z',
+    },
+  ],
+})
 // Rhea waits on an approval; Scout has a reply you have not read.
 setNav({ pending: { 'thread-rhea': { own: 'approval' } }, unread: { 'thread-scout': true } })
 set({ selectedId: 'thread-koko' })
