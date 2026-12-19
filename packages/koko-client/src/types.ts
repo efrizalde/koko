@@ -4588,7 +4588,7 @@ export interface ResetCredits {
  * Why a provider's live read left its limits as they were. `signed_out` (the provider itself has no login)
  * is newer than the others: older daemons never send it, and a client that doesn't know it shows no reason.
  */
-export type LimitsStale = "login_refresh" | "throttled" | "unavailable" | "signed_out" | "from_last_run";
+export type LimitsStale = "login_refresh" | "throttled" | "unavailable" | "signed_out" | "from_last_run" | "network_edge";
 export interface ProviderLimits {
   provider: ProviderKind;
   limits: NonNullable<ProviderUsage["limits"]>;

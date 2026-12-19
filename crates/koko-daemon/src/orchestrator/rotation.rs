@@ -550,6 +550,7 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
                 tool_loop: Default::default(),
             });
         }

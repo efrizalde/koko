@@ -857,6 +857,16 @@ fn login_refresh_due() -> UsageUnread {
 }
 
 fn native_usage_unread(text: Option<&str>) -> UsageUnread {
+    // A temporary network-edge block is transient: keep the last values,
+    // refresh or re-authenticate nothing, and retry after a cooldown.
+    if text.is_some_and(crate::failure::is_network_edge_block) {
+        return UsageUnread {
+            reason: koko_protocol::methods::LimitsStale::NetworkEdge,
+            retry_at: Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+            detail: "Claude Code's native /usage was temporarily blocked by the network; the login is fine and the last limits stand"
+                .into(),
+        };
+    }
     let lower = text.unwrap_or_default().to_ascii_lowercase();
     if ["expired", "refresh token", "oauth token"].iter().any(|marker| lower.contains(marker)) {
         return UsageUnread {
@@ -1165,6 +1175,10 @@ struct TurnState {
     /// re-announcing it must not rebind the thread's selection to it, or a
     /// later resume would start on the fallback.
     rerouted_fallback: Option<String>,
+    /// The root assistant frame's API error label (`authentication_failed`)
+    /// for the result that follows it, so a failure whose text carries a
+    /// 403 challenge keeps the label it was reported under.
+    last_api_error: Option<String>,
 }
 
 /// How long Claude Code may go without answering `initialize` and without writing a line before its turn
@@ -2531,6 +2545,9 @@ impl ClaudeSession {
         // An API error Koko can name (signed out, rate limited, offline) ends the turn as a failure with a
         // problem; the synthetic reply that quotes it ("Invalid API key · Please run /login") and its notice
         // would only repeat the failure in the harness's words.
+        if parent.is_none() {
+            self.state.lock().await.last_api_error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+        }
         let named_error = v.get("error").and_then(|e| e.as_str()).is_some_and(|err| {
             crate::failure::classify(ProviderKind::ClaudeCode, err).is_some()
                 || msg.get("content").and_then(|c| c.as_array()).is_some_and(|blocks| {
@@ -2743,10 +2760,24 @@ impl ClaudeSession {
             && v.get("result")
                 .and_then(Value::as_str)
                 .is_some_and(|text| crate::failure::classify(ProviderKind::ClaudeCode, text).is_some());
+        // The result text alone may carry only the 403 challenge; the
+        // authentication-failed label it was reported under rides along so
+        // the daemon can tell the retryable shape from an unlabelled block.
+        let api_error_label = self.state.lock().await.last_api_error.take();
+        let failure_text = |text: &str| match &api_error_label {
+            Some(label)
+                if crate::failure::is_network_edge_block(text)
+                    && !crate::failure::is_network_edge_auth_failure(text)
+                    && (label == "authentication_failed" || label == "authentication failed") =>
+            {
+                format!("{label}: {text}")
+            }
+            _ => text.to_string(),
+        };
         let ev = match subtype {
             _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
-                v.get("result").and_then(Value::as_str).unwrap_or_default(),
+                failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
                 crate::TurnAccounting { usage, cost_usd, duration_ms },
             ),
             "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },
@@ -3486,6 +3517,60 @@ mod tests {
         assert_eq!(problem.action.unwrap().id, "sign_in");
         // The synthetic reply and its notice would only repeat the failure in Claude's words.
         assert!(rx.try_recv().is_err(), "no notice or message besides the failure");
+    }
+
+    /// A network-edge challenge reported as `authentication_failed`: the
+    /// failure keeps its label beside the 403 challenge text (so the daemon
+    /// can retry it in place) and its problem is a temporary block with no
+    /// sign-in action, never signed out.
+    #[tokio::test]
+    async fn an_edge_challenge_keeps_its_auth_label_and_is_not_signed_out() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("m1", &UserMessage::text("hello")).await.unwrap();
+        let text = "API Error: 403 Attention Required! Please complete the security check";
+        session
+            .handle_frame(json!({"type":"assistant", "error":"authentication_failed", "message":{"id":"msg","model":"<synthetic>",
+            "content":[{"type":"text","text":text}]}}))
+            .await;
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "is_error":true, "result":text,
+            "total_cost_usd":0, "duration_ms":1, "usage":{}}))
+            .await;
+        let Some(DriverEvent::TurnFailed { error, problem, .. }) = rx.recv().await else { panic!("the turn must fail") };
+        assert!(crate::failure::is_network_edge_auth_failure(&error), "{error}");
+        let problem = problem.expect("a temporary-block problem");
+        assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::Offline, Some("network_edge")));
+        assert_eq!(problem.action.map(|action| action.id).as_deref(), Some("retry"), "no sign-in action");
+    }
+
+    #[test]
+    fn native_usage_edge_block_is_transient_with_a_cooldown() {
+        use koko_protocol::methods::LimitsStale;
+        let unread = super::native_usage_unread(Some("authentication failed: 403 Just a moment..."));
+        assert_eq!(unread.reason, LimitsStale::NetworkEdge);
+        assert!(unread.retry_at.is_some_and(|at| at > chrono::Utc::now()), "retry waits out a cooldown");
+        assert!(unread.detail.contains("login is fine"), "{}", unread.detail);
+        // A bare 403 and a real sign-out keep their current readings.
+        assert_eq!(super::native_usage_unread(Some("403 Forbidden")).reason, LimitsStale::Unavailable);
+        assert_eq!(super::native_usage_unread(Some("Please sign in")).reason, LimitsStale::SignedOut);
     }
 
     #[tokio::test]

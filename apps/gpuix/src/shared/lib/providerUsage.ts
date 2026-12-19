@@ -151,6 +151,8 @@ export function staleReason(entry: Pick<ProviderLimits, "provider" | "stale" | "
       return `Sign in to ${name} to update limits.`
     case "from_last_run":
       return "From the last time Koko ran."
+    case "network_edge":
+      return "Temporarily blocked by the network. Your login is fine; showing the last limits."
     default:
       return null
   }

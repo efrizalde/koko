@@ -158,6 +158,8 @@ export function staleLabel(stale: LimitsStale | undefined, signIn?: { agent: str
       return `Sign in to ${signIn?.agent ?? "the agent"} on ${signIn?.computer || "your computer"} to update limits.`;
     case "from_last_run":
       return "From the last run.";
+    case "network_edge":
+      return "Temporarily blocked by the network. Your login is fine.";
     default:
       return null;
   }
