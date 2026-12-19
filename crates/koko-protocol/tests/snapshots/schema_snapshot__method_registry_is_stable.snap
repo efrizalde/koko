@@ -467,3 +467,5 @@ expression: names
 - pals.groups.send
 - pals.groups.continue
 - pals.groups.stop
+- pals.groups.plan.act
+- pals.groups.plan.edit

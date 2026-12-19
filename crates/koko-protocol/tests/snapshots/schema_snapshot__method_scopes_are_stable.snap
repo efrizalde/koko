@@ -932,3 +932,7 @@ expression: scopes
   - "orchestration:operate"
 - - pals.groups.stop
   - "orchestration:operate"
+- - pals.groups.plan.act
+  - "orchestration:operate"
+- - pals.groups.plan.edit
+  - "orchestration:operate"

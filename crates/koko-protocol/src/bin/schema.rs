@@ -559,6 +559,8 @@ fn main() {
     method::<PalGroupsSend>(&mut methods);
     method::<PalGroupsContinue>(&mut methods);
     method::<PalGroupsStop>(&mut methods);
+    method::<PalGroupsPlanAct>(&mut methods);
+    method::<PalGroupsPlanEdit>(&mut methods);
 
     let doc = json!({
         "protocol_version": PROTOCOL_VERSION,

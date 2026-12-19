@@ -20,6 +20,7 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_group_conversations::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
@@ -1330,6 +1331,7 @@ pub enum HelperTextFeature {
     ThreadRecaps,
     CommitMessages,
     PullRequestText,
+    PalGroupPlans,
 }
 
 impl HelperTextFeature {
@@ -1339,6 +1341,7 @@ impl HelperTextFeature {
             Self::ThreadRecaps => "thread recaps",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalGroupPlans => "Pal group plans",
         }
     }
 }
@@ -8553,6 +8556,11 @@ method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), Pa
 method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
+// ---- pals: group conversations ----
+
+method!(PalGroupsPlanAct, "pals.groups.plan.act", Some(Scope::OrchestrationOperate), PalGroupsPlanActParams, PalGroup);
+method!(PalGroupsPlanEdit, "pals.groups.plan.edit", Some(Scope::OrchestrationOperate), PalGroupsPlanEditParams, PalGroup);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9033,6 +9041,8 @@ registry!(
     PalGroupsSend,
     PalGroupsContinue,
     PalGroupsStop,
+    PalGroupsPlanAct,
+    PalGroupsPlanEdit,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
