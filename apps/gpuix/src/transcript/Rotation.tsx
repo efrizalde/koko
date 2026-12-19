@@ -81,7 +81,7 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
             style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: block.pending ? 'default' : 'pointer', ...(block.pending ? {} : { hover: { backgroundColor: t.hover } }) }}
           >
             {block.reason === 'harness_switch' && block.to && <ProviderMark kind={block.to.kind} size={11} />}
-            <SwapOnChange kind="state" active={block.pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start' }} innerStyle={{ minWidth: 0 }}>
+            <SwapOnChange kind="state" active={block.pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
               {block.pending
                 ? <Shimmer text={label} color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} />
                 : <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}
