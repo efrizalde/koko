@@ -6,6 +6,7 @@ import type { GitStatus, Project, TaskItem, Thread } from '../../../../packages/
 import { useRuntimeTasks } from '../dock/Activity.tsx'
 import { openLinkedItem } from '../dock/LinkedItems.tsx'
 import { chooseTab, setDock } from '../dock/store.ts'
+import { glyph } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -299,7 +300,7 @@ function LinkForm({ project, machine, urls, add, cancel }: { project: Project; m
     <Label size={12} color={t.textSecondary}>PR, MR or GitHub issue URL</Label>
     <div style={{ ...row, gap: 4 }}>
       <TextField testId="environment-link-url" autoFocus size="sm" label="PR, MR or GitHub issue URL" value={text} onChange={value => { setText(value); setError(undefined) }} shell={{ flexGrow: 1, minWidth: 0 }} disabled={!!pending} invalid={!!error} onSubmit={submit} onKeyDown={e => { if (e.key === 'escape') cancel() }} />
-      <Tip label="Cancel linking"><IconButton size="sm" label="Cancel linking" testId="environment-link-cancel" icon={A.cancelLinking} onClick={cancel} /></Tip>
+      <Tip label="Cancel linking"><IconButton size="sm" label="Cancel linking" testId="environment-link-cancel" icon={N.x} onClick={cancel} /></Tip>
       <Button testId="environment-link-submit" size="sm" busy={!!pending} disabled={!text.trim() || !!pending} onClick={submit}>Link</Button>
     </div>
     {error && <Label color={t.red} size={12}>{error}</Label>}
@@ -327,7 +328,7 @@ function LinkedRow({ thread, machineId, project, link, initial, unlink }: Props 
   }
   return <div style={{ ...row, gap: 0 }}>
     <div style={{ ...column, flexGrow: 1, flexBasis: 0 }}>
-      <DetailRow icon={pull ? N.pullRequest : N.info} label={title} detail={meta} tooltip={`${title} · ${meta}`} onClick={open} testId={`environment-linked-${link.kind}-${link.number}`} />
+      <DetailRow icon={pull ? N.pullRequest : glyph('target-01')} label={title} detail={meta} tooltip={`${title} · ${meta}`} onClick={open} testId={`environment-linked-${link.kind}-${link.number}`} />
     </div>
     <Tip label={`Unlink ${name}`}><IconButton size="sm" icon={A.unlinkRepository} label={`Unlink ${name}`} testId={`environment-unlink-${link.kind}-${link.number}`} onClick={unlink} /></Tip>
   </div>

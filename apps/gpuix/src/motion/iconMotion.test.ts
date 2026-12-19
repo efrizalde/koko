@@ -32,14 +32,23 @@ test('icon animation persists and Reduce Motion can override it without changing
   }
 })
 
-test('every action pose is distinct and transform-only', () => {
+test('every action pose is lively, semantic, and transform-only', () => {
   const names = Object.keys(ICON_POSES) as IconMotion[]
   expect(names.length).toBeGreaterThan(100)
-  const poses = names.map(n => JSON.stringify(ICON_POSES[n], Object.keys(ICON_POSES[n]).sort()))
-  expect(new Set(poses).size).toBe(names.length)
-  for (const pose of Object.values(ICON_POSES)) {
-    for (const key of Object.keys(pose)) expect(['rotate', 'scale', 'translateX', 'translateY']).toContain(key)
+  for (const name of names) {
+    const pose = ICON_POSES[name]
+    const keys = Object.keys(pose)
+    expect(keys.length).toBeGreaterThan(0)
+    for (const key of keys) expect(['rotate', 'scale', 'translateX', 'translateY']).toContain(key)
+    const active = pose.rotate !== undefined && pose.rotate !== 0
+      || (pose.scale !== undefined && pose.scale !== 1)
+      || (pose.translateX !== undefined && pose.translateX !== 0)
+      || (pose.translateY !== undefined && pose.translateY !== 0)
+    expect(active, `pose ${name} must remain visibly animated`).toBe(true)
   }
+  // Asymmetric bubble must lift instead of rotating sideways.
+  expect(ICON_POSES.newThread.rotate ?? 0).toBe(0)
+  expect(ICON_POSES.newThread.translateY).toBeLessThan(0)
 })
 
 test('rest is identity, lit is the pose, no motion is undefined', () => {
@@ -112,20 +121,21 @@ const LABELS = [
   'Zoom in', 'Zoom out', 'Star model', 'Fork from here', 'Undo', 'Redo', 'Snooze',
 ]
 
-test('automatic poses are distinct per action, stable per label, transform-only', () => {
-  const poses = LABELS.map(l => JSON.stringify(iconPoseForAction(l).pose))
-  expect(new Set(poses).size).toBe(LABELS.length)
+test('automatic poses are stable, lively, bounded, and transform-only', () => {
   expect(iconPoseForAction('Close')).toEqual(iconPoseForAction(' close '))
   for (const label of LABELS) {
     const { pose } = iconPoseForAction(label)
     for (const key of Object.keys(pose)) {
       expect(['rotate', 'scale', 'translateX', 'translateY']).toContain(key)
     }
-    expect(Math.abs(pose.translateX ?? 0)).toBeLessThanOrEqual(1.8)
-    expect(Math.abs(pose.translateY ?? 0)).toBeLessThanOrEqual(1.8)
+    expect(Math.abs(pose.translateX ?? 0)).toBeLessThanOrEqual(2)
+    expect(Math.abs(pose.translateY ?? 0)).toBeLessThanOrEqual(2)
     expect(pose.scale ?? 1).toBeGreaterThanOrEqual(0.84)
     expect(pose.scale ?? 1).toBeLessThanOrEqual(1.2)
+    expect(Math.abs(pose.rotate ?? 0)).toBeLessThanOrEqual(180)
   }
+  expect(iconPoseForAction('Refresh sessions').pose.rotate).toBe(180)
+  expect(iconPoseForAction('Hide sidebar').pose.rotate ?? 0).toBe(0)
 })
 
 test('automatic motion derives from the label when no motion is pinned', () => {

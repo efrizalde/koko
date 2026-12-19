@@ -532,11 +532,11 @@ export function MenuItem({
   return (
     <div
       testId={testId}
-      {...(described
+      {...(described || checked !== undefined
         ? {
             role: checked === undefined ? 'menuitem' : keepOpen ? 'menuitemcheckbox' : 'menuitemradio',
             'aria-label': label,
-            'aria-description': described,
+            ...(described ? { 'aria-description': described } : {}),
             ...(checked !== undefined ? { 'aria-checked': checked } : {}),
             ...(disabled ? { 'aria-disabled': true } : {}),
           }

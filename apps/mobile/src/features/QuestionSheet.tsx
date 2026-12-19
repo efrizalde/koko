@@ -1,8 +1,9 @@
 // The pending-question bottom sheet (#599): question cards hoisted out of the
 // transcript into one sheet above the composer, so the transcript stays
 // readable above it. It opens at half height (or content height when shorter),
-// drags by its header between a slim bar, half, and full, and collapses when
-// the reader starts scrolling the transcript. Collapsing only hides the cards:
+// drags by its header between a slim bar, half, and full, collapses when
+// the reader starts scrolling the transcript, and collapses when its body
+// is pulled down past the top. Collapsing only hides the cards:
 // they stay mounted, so typed input survives and nothing is answered,
 // cancelled, or timed out by the sheet itself. Detent geometry and snap rules
 // live in `state/questionSheetModel.ts`.
@@ -23,6 +24,7 @@ import { SIZE, withMomentum } from "../components/liquid/motion";
 import { QuestionScrollResetContext } from "../components/beui/ApprovalCard";
 import {
   QUESTION_BAR_HEIGHT,
+  overscrollCollapseDetent,
   questionSheetHeights,
   resetQuestionDetent,
   scrollCollapseDetent,
@@ -83,6 +85,9 @@ export function QuestionSheet({
   const resetScroll = questionIds.length === 1 ? scrollToTop : null;
 
   const settle = (next: QuestionSheetDetent, velocityY = 0) => {
+    // Every collapse path (tap, drag, transcript scroll, body pull,
+    // accessibility action) drops the keyboard from here.
+    if (next === "collapsed") Keyboard.dismiss();
     setDetent(next);
     const target = heightsRef.current[next];
     // Reduced motion: state changes are instant, no spring travel.
@@ -106,10 +111,7 @@ export function QuestionSheet({
     if (collapseSignal === seenCollapse.current) return;
     seenCollapse.current = collapseSignal;
     const next = scrollCollapseDetent(detentRef.current);
-    if (next) {
-      Keyboard.dismiss();
-      settleRef.current(next);
-    }
+    if (next) settleRef.current(next);
   }, [collapseSignal]);
 
   // Content or viewport changes (rotation, a card growing) re-fit the detent
@@ -132,7 +134,6 @@ export function QuestionSheet({
       velocityY,
       heights: heightsRef.current,
     });
-    if (next === "collapsed") Keyboard.dismiss();
     settleRef.current(next, velocityY);
   };
   const applyTap = () => settleRef.current(tapQuestionDetent(detentRef.current, heightsRef.current));
@@ -160,8 +161,8 @@ export function QuestionSheet({
 
   return (
     <Animated.View
-      entering={FadeIn.duration(180)}
-      exiting={FadeOut.duration(140)}
+      entering={FadeIn.duration(180).reduceMotion(ReduceMotion.System)}
+      exiting={FadeOut.duration(140).reduceMotion(ReduceMotion.System)}
       style={[
         {
           borderRadius: radius.lg,
@@ -187,10 +188,7 @@ export function QuestionSheet({
           accessibilityActions={[{ name: "expand", label: "Expand" }, { name: "collapse", label: "Collapse" }]}
           onAccessibilityAction={(e) => {
             if (e.nativeEvent.actionName === "expand") settle(detent === "collapsed" ? "half" : "full");
-            if (e.nativeEvent.actionName === "collapse") {
-              Keyboard.dismiss();
-              settle(detent === "full" ? "half" : "collapsed");
-            }
+            if (e.nativeEvent.actionName === "collapse") settle(detent === "full" ? "half" : "collapsed");
           }}
           style={{ height: QUESTION_BAR_HEIGHT, paddingHorizontal: space.lg, justifyContent: "center" }}
         >
@@ -207,6 +205,12 @@ export function QuestionSheet({
       <ScrollView
         ref={scrollRef}
         nestedScrollEnabled
+        alwaysBounceVertical
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          const next = overscrollCollapseDetent(detentRef.current, e.nativeEvent.contentOffset.y);
+          if (next) settleRef.current(next);
+        }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
         pointerEvents={collapsed ? "none" : "auto"}
