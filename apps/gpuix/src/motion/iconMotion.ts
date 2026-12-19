@@ -63,7 +63,7 @@ export type IconMotion =
   'backNotes' | 'pinNote' | 'shareNote' | 'menuNote' | 'displayNotes' | 'filterProjectNotes' |
   'previewBack' | 'previewForward' | 'previewBrowser' | 'pickElement' | 'devicePreview' | 'floatPreview' |
   'menuPreview' | 'zoomOut' | 'zoomIn' | 'zoomReset' | 'reloadPreview' | 'stopLoading' |
-  'closePortForward' | 'dismissNotice' | 'removeRecent' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
+  'closePortForward' | 'dismissNotice' | 'removeRecent' | 'bookmarkPage' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
   'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' |
   'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' |
   'keyboardShortcuts' | 'openFullDiff' | 'prevHunk' | 'nextHunk' |
@@ -249,6 +249,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   closePortForward: { rotate: 90, scale: 0.92 },
   dismissNotice: { rotate: 45, scale: 0.96 },
   removeRecent: { rotate: 10, scale: 0.94, translateY: 0.5 },
+  bookmarkPage: { rotate: 18, scale: 1.16 },
   hideDeviceBar: { scale: 0.96, translateY: 1.5 },
   returnTab: { scale: 1.06, translateX: -2 },
   closePreview: { rotate: 90, scale: 1.02 },

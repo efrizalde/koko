@@ -35,6 +35,7 @@ mod harness_updates;
 mod helper_health;
 mod http;
 mod integrations;
+mod invalid_unicode;
 mod keep_awake;
 mod lead_git;
 mod link_icon;

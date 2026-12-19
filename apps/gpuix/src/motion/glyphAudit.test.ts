@@ -153,7 +153,7 @@ const ALLOWED: Record<string, string[]> = {
   'cancel-circle': ['Close terminal', 'Close active terminal tab'],
   'history': ['recap', 'Recap'],
   'calendar-setting-01': ['Manage schedule', 'Manage schedules'],
-  'sidebar-right': ['toggleDock', 'Toggle right sidebar', 'returnTab'],
+  'sidebar-right': ['toggleDock', 'Toggle right sidebar', 'openChangesTab', 'returnTab'],
   'plus-sign': ['add'],
   'smart-phone-01': ['panelDevices'],
   'note-add': ['newNote', 'New note'],

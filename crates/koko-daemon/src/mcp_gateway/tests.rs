@@ -98,6 +98,7 @@ fn fake(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope, token: Op
     McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -236,6 +237,7 @@ async fn refuses_bad_names_and_insecure_addresses() {
     let server = |name: &str, url: &str| McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Http { url: url.into(), headers: BTreeMap::new() },
@@ -301,6 +303,7 @@ fn missing_variables_name_each_unset_reference_once() {
     }
     let server = McpGatewayServer {
         process: Default::default(),
+        keep_running: false,
         name: "refs".into(),
         enabled: true,
         transport: McpGatewayTransport::Stdio {
@@ -370,6 +373,7 @@ async fn an_http_server_with_an_unset_reference_saves_but_does_not_start() {
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: "webby".into(),
             enabled: true,
             transport: McpGatewayTransport::Http {
@@ -432,6 +436,7 @@ async fn stopping_a_server_stops_everything_it_started() {
             McpGatewaySaveServerParams {
                 server: McpGatewayServer {
                     process: Default::default(),
+                    keep_running: false,
                     name: "launched".into(),
                     enabled: true,
                     transport: McpGatewayTransport::Stdio {
@@ -514,6 +519,7 @@ async fn a_token_on_stderr_reaches_settings_only() {
         McpGatewaySaveServerParams {
             server: McpGatewayServer {
                 process: Default::default(),
+                keep_running: false,
                 name: name.into(),
                 enabled: true,
                 transport: McpGatewayTransport::Stdio {
@@ -630,6 +636,7 @@ for line in sys.stdin:
     let params = || McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: "loopy".into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -824,6 +831,7 @@ fn delayed(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope) -> (Mc
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -1070,6 +1078,7 @@ async fn a_cmd_server_gets_its_arguments_as_typed_and_stops_with_its_script() {
             McpGatewaySaveServerParams {
                 server: McpGatewayServer {
                     process: Default::default(),
+                    keep_running: false,
                     name: "batch".into(),
                     enabled: true,
                     transport: McpGatewayTransport::Stdio {
@@ -1165,6 +1174,7 @@ async fn a_tool_list_change_refreshes_the_cached_tools_once() {
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: "dyn".into(),
             enabled: true,
             transport: McpGatewayTransport::Stdio {
@@ -1233,6 +1243,7 @@ async fn case_variant_headers_and_oversized_values_are_refused() {
     let (gateway, _, _) = gateway(dir.path());
     let http = |headers: BTreeMap<String, McpGatewayValue>| McpGatewayServer {
         process: Default::default(),
+        keep_running: false,
         name: "web".into(),
         enabled: true,
         transport: McpGatewayTransport::Http { url: "https://example.com/mcp".into(), headers },
@@ -1632,6 +1643,7 @@ async fn an_expired_http_session_reinitializes_and_retries_once() {
     let params = McpGatewaySaveServerParams {
         server: McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: "web".into(),
             enabled: true,
             transport: McpGatewayTransport::Http { url: server.url.clone(), headers: BTreeMap::new() },
@@ -1744,6 +1756,7 @@ async fn shutdown_deletes_every_http_session_without_stacking_silent_servers() {
         let fake = fake_http("delete-hang").await;
         let server = McpGatewayServer {
             process: Default::default(),
+            keep_running: false,
             name: name.into(),
             enabled: true,
             transport: McpGatewayTransport::Http { url: fake.url.clone(), headers: BTreeMap::new() },
@@ -1968,7 +1981,7 @@ async fn a_timed_out_http_call_posts_a_cancellation_with_the_session() {
 #[cfg(target_os = "linux")]
 /// A stdio MCP server with one tool, `whoami`, that answers with its process id and arguments.
 const WHOAMI_SERVER: &str = r#"
-import json, os, sys
+import json, os, sys, time
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg:
@@ -1979,6 +1992,7 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {"tools": [{"name": "whoami", "inputSchema": {"type": "object"}}]}
     elif method == "tools/call":
+        time.sleep(msg.get("params", {}).get("arguments", {}).get("sleep", 0))
         result = {"content": [{"type": "text", "text": json.dumps({"pid": os.getpid(), "args": sys.argv[1:]})}]}
     else:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}) + "\n")
@@ -2001,6 +2015,7 @@ fn whoami(dir: &Path, python: &Path, name: &str, extra: &[&str], process: McpGat
             transport: McpGatewayTransport::Stdio { command: python.to_string_lossy().into_owned(), args, cwd: None, env: BTreeMap::new() },
             scope: McpGatewayScope::default(),
             process,
+            keep_running: false,
         },
         previous_name: None,
         found: None,
@@ -2061,4 +2076,64 @@ async fn a_browser_server_runs_once_per_thread_on_its_own_profile_and_others_sha
     assert!(running(fresh));
     gateway.shutdown().await;
     assert!(stopped(b_pid).await && stopped(fresh).await);
+}
+
+// Process liveness is read from /proc.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_idle_local_server_stops_after_its_quiet_period_and_starts_again_on_the_next_call() {
+    use std::sync::atomic::Ordering;
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    gateway.save_server(whoami(dir.path(), &python, "plain", &[], McpGatewayProcess::Shared), None).await.unwrap();
+    let mut warm = whoami(dir.path(), &python, "warm", &[], McpGatewayProcess::Shared);
+    warm.server.keep_running = true;
+    gateway.save_server(warm, None).await.unwrap();
+    let thread = thread(Uuid::now_v7());
+    let (plain_pid, _) = ask_whoami(&gateway, &thread, "plain").await;
+    let (warm_pid, _) = ask_whoami(&gateway, &thread, "warm").await;
+    let status = |name: &str| gateway.view().servers.into_iter().find(|s| s.server.name == name).unwrap().status;
+
+    // Inside the quiet period nothing stops.
+    gateway.stop_idle_processes().await;
+    assert!(running(plain_pid) && running(warm_pid));
+
+    // A call in flight keeps its process, however long it takes.
+    gateway.inner.idle_stop_ms.store(0, Ordering::Relaxed);
+    let slow = {
+        let (gateway, thread) = (gateway.clone(), thread.clone());
+        tokio::spawn(async move {
+            let call = Uuid::now_v7().to_string();
+            gateway.call(&thread, "session", &call, "plain__whoami", json!({ "sleep": 1.0 })).await
+        })
+    };
+    loop {
+        let busy = gateway.inner.running.lock().await.get("plain").is_some_and(|r| r.in_flight.load(Ordering::SeqCst) > 0);
+        if busy {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    gateway.stop_idle_processes().await;
+    assert!(running(plain_pid), "a server answering a call is never stopped for being idle");
+    slow.await.unwrap().unwrap();
+
+    // Past the quiet period with nothing in flight: stopped, and its status says why. A server that keeps running stays.
+    gateway.stop_idle_processes().await;
+    assert!(stopped(plain_pid).await, "the idle server's process is stopped");
+    let idle = status("plain");
+    assert_eq!(idle.state, McpGatewayServerState::NotRunning);
+    assert!(idle.stopped_idle, "{idle:?}");
+    assert!(running(warm_pid), "a server set to keep running is not stopped");
+    assert!(!status("warm").stopped_idle);
+
+    // The next call starts it again, without anyone asking.
+    gateway.inner.idle_stop_ms.store(60_000, Ordering::Relaxed);
+    let (again, _) = ask_whoami(&gateway, &thread, "plain").await;
+    assert_ne!(again, plain_pid);
+    let back = status("plain");
+    assert_eq!(back.state, McpGatewayServerState::Connected);
+    assert!(!back.stopped_idle);
 }

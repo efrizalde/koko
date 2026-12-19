@@ -114,6 +114,9 @@ export function problemModel(rawError: unknown, context: PhoneContext): ProblemM
       return make(view.title, `Update Koko on ${where}, then try again.`, [{ id: "retry", label: "Try again" }]);
     case "offline":
       if (!view.subject && !name) return make("Can't reach your computer", "Check your connection and that it is awake. Koko keeps trying.", [...retryButton, MACHINES]);
+      // A temporary network-edge block is the provider's edge, not this
+      // computer: no machine settings, just try again.
+      if (view.subject === "network_edge") return make(view.title, view.body, retryButton);
       return make(view.title, view.body, [...retryButton, MACHINES]);
     case "internal":
       if (view.subject === "clock") return make("Check this phone's clock", `This phone and ${where} disagree about the time. Turn on automatic time on both, then try again.`, retryButton);

@@ -348,6 +348,8 @@ export function createTurnRows(threadId: string) {
       if (group.reverted) add(group.reverted);
       // Group worktree threads: repositories changed outside the worktree, after the turn's answer.
       group.outside?.forEach((block) => add(block));
+      // Edits outside the thread's folder: the card above cannot show them.
+      group.outsideEdits?.forEach((block) => add(block));
       // Pull requests this turn created or pushed to (#297 §6).
       group.pulls?.forEach((block) => add(block));
       rotations.forEach((block) => add(block));

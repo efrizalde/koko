@@ -40,7 +40,7 @@ import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { approvalHeadline, toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import type { QuestionDeadline } from "../state/protocol";
 import { actOnRequest, useRequestProgress } from "../state/requestProgress";
-import { clearQuestionDraft, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
 import {
   agentFor,
   LoginRequestCard,
@@ -107,13 +107,14 @@ export function AsyncQuestions({
   }, [answers, request.id, threadId]);
   async function send() {
     setBusy(true);
+    const sentDraft = questionDraft(`async:${request.id}`)?.answers;
     try {
       await rpc("threads.answer", {
         thread_id: threadId,
         request_id: request.id,
         answers,
       });
-      clearQuestionDraft(`async:${request.id}`);
+      clearQuestionDraftIfUnchanged(`async:${request.id}`, sentDraft);
       await loadThread(threadId);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
@@ -336,9 +337,10 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
   async function respond(decision: ApprovalDecision) {
     setBusy(true);
     setError("");
+    const sentDraft = questionDraft(approval.id)?.answers;
     try {
       await respondApproval(approval, decision);
-      clearQuestionDraft(approval.id);
+      clearQuestionDraftIfUnchanged(approval.id, sentDraft);
       setFields((current) =>
         Object.fromEntries(
           Object.entries(current).filter(

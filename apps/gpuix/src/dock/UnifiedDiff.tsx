@@ -14,34 +14,45 @@ import { parseUnifiedDiff, type DiffLine } from '../shared/lib/diff.ts'
 import { alpha } from '../transcript/kit.tsx'
 import { Label } from '../ui.tsx'
 import { diffViewport, hunkWordSegments } from './diffPatch.ts'
+import { useAutoHideScrollbar } from './autoHideScrollbar.ts'
 import { WordDiffText } from './WordDiff.tsx'
 import type { DiffSettings } from './diffSettings.ts'
 
 const SIZE = 13
 const ROW_CAP = 600
 
-export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pickLine, t, viewportWidth }: {
+export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pickLine, t, viewportWidth, glass = false, bounded: boundedOverride, testId }: {
   viewportWidth: number
   path: string
   patch: string
-  palette: DiffSettings['palette']
+  palette?: DiffSettings['palette']
   /** Pick out changed words inside paired lines (#302). */
   wordDiff?: boolean
   pickLine: (side: 'new' | 'old', line: number) => void
   t: Theme
+  glass?: boolean
+  bounded?: boolean
+  testId?: string
 }) {
   const theme = useMemo(() => {
-    const base = desktopDiffTheme(t, false, SIZE, { palette })
+    const base = desktopDiffTheme(t, false, SIZE, { palette, glass })
     return { ...base, diff: { ...base.diff, horizontalScroll: false } }
-  }, [t, palette])
-  const { bounded, columns } = useMemo(() => diffViewport(patch), [patch])
+  }, [t, palette, glass])
+  const { bounded: autoBounded, columns } = useMemo(() => diffViewport(patch), [patch])
+  const bounded = boundedOverride ?? autoBounded
+  const scrollbar = useAutoHideScrollbar(t.variant === 'dark')
   // GPUIX restricts overflowX to its own axis. The built-in diff scroller
   // converts vertical wheel ticks to horizontal movement on wide patches.
   // Reserve space for the two line-number gutters, marker and row padding.
   const minWidth = Math.ceil(columns * SIZE * MONO_ADVANCE) + 140
   if (wordDiff) return <WordUnifiedDiff path={path} patch={patch} palette={palette} pickLine={pickLine} t={t} viewportWidth={viewportWidth} minWidth={minWidth} />
-  return <div style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: t.textTertiary }}>
-    <diff testId={`dock-native-diff-${path}`} patch={patch} theme={theme}
+  return <div
+    onScrollChange={scrollbar.onScroll}
+    onMouseEnter={scrollbar.onMouseEnter}
+    onMouseLeave={scrollbar.onMouseLeave}
+    style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: scrollbar.scrollbarColor, scrollbarWidth: scrollbar.scrollbarWidth }}
+  >
+    <diff testId={testId ?? `dock-native-diff-${path}`} patch={patch} theme={theme}
       scroll={bounded} {...(bounded ? PR_SCROLL_LAYOUT : {})}
       style={{ userSelect: 'text', width: Math.max(viewportWidth, minWidth), ...(bounded ? { height: 360 } : {}) }}
       onLineClick={({ oldLine, newLine }) => {
@@ -54,13 +65,14 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
 const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pickLine, t, viewportWidth, minWidth }: {
   path: string
   patch: string
-  palette: DiffSettings['palette']
+  palette?: DiffSettings['palette']
   pickLine: (side: 'new' | 'old', line: number) => void
   t: Theme
   viewportWidth: number
   minWidth: number
 }) {
   const [expanded, setExpanded] = useState(false)
+  const scrollbar = useAutoHideScrollbar(t.variant === 'dark')
   const file = useMemo(() => parseUnifiedDiff(patch)[0], [patch])
   const add = palette === 'colorblind' ? '#0072B2' : t.green
   const del = palette === 'colorblind' ? '#D55E00' : t.red
@@ -87,7 +99,12 @@ const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pi
     )
   }
   return (
-    <div style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: t.textTertiary }}>
+    <div
+      onScrollChange={scrollbar.onScroll}
+      onMouseEnter={scrollbar.onMouseEnter}
+      onMouseLeave={scrollbar.onMouseLeave}
+      style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: scrollbar.scrollbarColor, scrollbarWidth: scrollbar.scrollbarWidth }}
+    >
       <div testId={`dock-word-diff-${path}`} style={{ display: 'flex', flexDirection: 'column', width: Math.max(viewportWidth, minWidth), flexShrink: 0 }}>
         {file.hunks.map((hunk, hi) => {
           const shown = hunk.lines.slice(0, Math.max(0, budget))

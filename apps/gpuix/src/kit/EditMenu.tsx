@@ -1,0 +1,63 @@
+// Right-click edit menu for kit text fields (#177). Actions run through the
+// native input edit path, so onChange, validation, and undo behave as typed.
+import { useGpuix } from '@gpuix/react'
+import { useState, type ReactNode } from 'react'
+import { nativeCapabilities } from '../native/api.ts'
+import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
+import { readClipboardText, writeClipboardText } from '../platform/os.ts'
+import { editReplacement, editRows, selectedText, type EditAction, type EditMenuState } from './editMenuModel.ts'
+
+export function useEditMenu(opts: {
+  value: string
+  disabled?: boolean
+  secure?: boolean
+  testId?: string
+  elementId: () => number | null
+  focus: () => void
+}): { onAuxClick: (e: { isRightClick?: boolean; button?: number; x?: number; y?: number }) => void; menu: ReactNode } {
+  const { renderer } = useGpuix()
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null)
+  const [state, setState] = useState<EditMenuState>({ value: opts.value, start: 0, end: 0 })
+  const caps = () => { try { return renderer ? nativeCapabilities(renderer) : null } catch { return null } }
+  const onAuxClick = (e: { isRightClick?: boolean; button?: number; x?: number; y?: number }) => {
+    if (!e.isRightClick && e.button !== 2) return
+    const id = opts.elementId()
+    let start = 0, end = 0
+    try { const sel = id != null ? caps()?.getInputSelection(id) : null; if (sel) { start = Math.min(sel.start, sel.end); end = Math.max(sel.start, sel.end) } } catch { /* no selection known */ }
+    setState({ value: opts.value, start, end, disabled: opts.disabled, secure: opts.secure })
+    setAt({ x: e.x ?? 0, y: e.y ?? 0 })
+    void readClipboardText().then(text => setState(s => ({ ...s, clipboardHasText: text.length > 0 }))).catch(() => setState(s => ({ ...s, clipboardHasText: false })))
+  }
+  const act = (action: EditAction) => {
+    setAt(null)
+    const id = opts.elementId()
+    const api = caps()
+    if (action === 'copy' || action === 'cut') {
+      const text = selectedText(state)
+      if (text) void writeClipboardText(text).catch(() => {})
+    }
+    if (action === 'select-all') {
+      opts.focus()
+      try { if (id != null) api?.setInputSelection(id, 0, opts.value.length, false) } catch { /* field unmounted */ }
+      return
+    }
+    if (action === 'paste') {
+      void readClipboardText().then(text => {
+        const edit = editReplacement(state, 'paste', text)
+        if (edit && id != null) { opts.focus(); try { api?.editInput(id, { ...edit, expectedValue: state.value }) } catch { /* stale value */ } }
+      }).catch(() => {})
+      return
+    }
+    const edit = editReplacement(state, action)
+    if (edit && id != null) { opts.focus(); try { api?.editInput(id, { ...edit, expectedValue: state.value }) } catch { /* stale value */ } }
+  }
+  const menu = at ? (
+    <ContextMenu at={at} priority={5} width={192} testId={opts.testId ? `${opts.testId}-edit-menu` : 'field-edit-menu'} onClose={() => setAt(null)}>
+      {editRows(state).map(row => (
+        <MenuItem key={row.action} id={row.action} label={row.label} shortcut={row.shortcut} disabled={row.disabled}
+          testId={opts.testId ? `${opts.testId}-edit-${row.action}` : undefined} onSelect={() => act(row.action)} />
+      ))}
+    </ContextMenu>
+  ) : null
+  return { onAuxClick, menu }
+}

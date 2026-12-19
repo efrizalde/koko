@@ -63,6 +63,48 @@ describe('composer drafts', () => {
     expect(drafts.get('pane:project:1')).toBeUndefined()
   })
 
+  test('the queued follow-up a draft edits survives a restart with its text, attachments and quotes', () => {
+    let saved: [string, StoredDraft<string>][] = []
+    const before = createDraftStore<string>(() => saved, (entries) => { saved = JSON.parse(JSON.stringify(entries)) as typeof saved })
+    const quote = { id: 'quote-1', text: 'earlier words', role: 'assistant' as const, truncated: false, sourceThreadId: 'thread-1', sourceSeq: 3, comment: '' }
+    before.keep('pane:thread:1', 'edited words @file1', ['a.png'], [quote], { id: 'q1', fingerprint: 'abc-3' })
+    const afterRestart = createDraftStore<string>(() => saved, () => {})
+    expect(afterRestart.get('pane:thread:1')).toEqual({
+      text: 'edited words @file1',
+      attachments: ['a.png'],
+      quotes: [quote],
+      queuedEdit: { id: 'q1', fingerprint: 'abc-3' },
+    })
+    // Removing the attachment during the edit stays removed after a restart; the edit itself stays.
+    before.keep('pane:thread:1', 'edited words', [], [quote], { id: 'q1', fingerprint: 'abc-3' })
+    const afterRemoval = createDraftStore<string>(() => saved, () => {})
+    expect(afterRemoval.get('pane:thread:1')?.attachments).toEqual([])
+    expect(afterRemoval.get('pane:thread:1')?.queuedEdit).toEqual({ id: 'q1', fingerprint: 'abc-3' })
+  })
+
+  test('cancelling or clearing forgets the remembered edit, and a later draft never inherits it', () => {
+    const { drafts } = store()
+    drafts.keep('k', 'edited words', [], [], { id: 'q1', fingerprint: 'abc-3' })
+    // Cancel: the same text kept without the edit is a plain draft from there.
+    drafts.keep('k', 'edited words', [])
+    expect(drafts.get('k')).toEqual({ text: 'edited words', attachments: [] })
+    drafts.keep('k', 'edited words', [], [], { id: 'q1', fingerprint: 'abc-3' })
+    // Clearing the draft forgets the key whole, edit included.
+    drafts.keep('k', '', [])
+    expect(drafts.get('k')).toBeUndefined()
+    drafts.keep('k', 'typed after', [])
+    expect(drafts.get('k')?.queuedEdit).toBeUndefined()
+  })
+
+  test('an edit-only change is a new draft instance for the send token', () => {
+    const { drafts } = store()
+    drafts.keep('k', 'same words', [])
+    const plain = drafts.token('k')
+    drafts.keep('k', 'same words', [], [], { id: 'q1', fingerprint: 'abc-3' })
+    expect(drafts.token('k')).not.toBe(plain)
+    expect(drafts.drop('k', true, plain)).toBe(false)
+  })
+
   test('only the newest hundred are written out', () => {
     const { drafts, saved } = store()
     for (let i = 0; i < 105; i++) drafts.keep(`k${i}`, `t${i}`, [])

@@ -116,7 +116,7 @@ export function pickerTabs({
           : signedOutThere
             ? `${base} · signed out on ${machineName}`
             : needsSignIn
-              ? `${base} — needs sign-in`
+              ? `${base}, needs sign-in`
               : base
       tabs.push({
         type: "account",

@@ -14,7 +14,9 @@
 //! - Costs price from the user's per-model prices when set (an
 //!   API-equivalent estimate), else from the agent's reported cost, else
 //!   from a known model's built-in list rate. Tokens with none of those are
-//!   flagged unpriced instead of reading as free. Model mappings apply
+//!   flagged unpriced instead of reading as free. A negative reported cost
+//!   is bad data and reads as unreported, so a detail row from an older
+//!   machine cannot subtract from pooled totals. Model mappings apply
 //!   before totals and are reversible by editing settings.
 
 use std::borrow::Cow;
@@ -67,9 +69,12 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
         // Pi accumulates a missing /cost/total as zero. For API comparisons only,
         // use list rates for those tokens, never in place of a custom price.
         let pi_zero = params.api_equivalent && matches!(row.provider, ProviderKind::Pi | ProviderKind::Omp) && row.reported_cost_usd == 0.0;
+        // A negative reported cost is no reported cost: price from the rate
+        // table below, or read as unpriced, never subtract from the total.
+        let has_reported_cost = row.has_reported_cost && row.reported_cost_usd >= 0.0;
         let (cost, estimated, unpriced) = match pricing.price_for(mapped) {
             Some(price) => (price.cost(&row.usage), row.usage != Usage::default(), false),
-            None if row.has_reported_cost && !pi_zero => (row.reported_cost_usd, false, false),
+            None if has_reported_cost && !pi_zero => (row.reported_cost_usd, false, false),
             None => {
                 // Antigravity doesn't itemize planner/executor usage. The desktop
                 // names Neon as the reference rate, not the model of every call.
@@ -400,6 +405,33 @@ mod tests {
         assert!((rows[0].cost_usd - 0.325_429_6).abs() < 1e-9, "{}", rows[0].cost_usd);
         assert!(rows[0].cost_estimated && !rows[0].unpriced);
         assert!(total.cost_estimated && !total.unpriced);
+    }
+
+    #[test]
+    fn a_negative_reported_cost_reads_as_unreported_never_as_a_refund() {
+        // Known rate: the turn prices from the rate table, not below zero.
+        let known = detail("2026-01-01", ProviderKind::Codex, Some("gpt-6.2-sol"), "t1", 1_000_000, 0, Some(-4.0));
+        let (rows, total) = summarize(&[known], &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(rows[0].cost_usd, 2.0, "1M input at the $2 list rate replaces the negative figure");
+        assert!(rows[0].cost_estimated && !rows[0].unpriced);
+        assert_eq!(total.cost_usd, 2.0);
+
+        // No known rate: unpriced at zero, and it cannot pull a real charge down.
+        let rows = vec![
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-unknown"), "t2", 1_000_000, 0, Some(-4.0)),
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-unknown"), "t3", 10, 0, Some(1.5)),
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-unknown"), "t4", 10, 0, Some(0.0)),
+        ];
+        let (rows, total) = summarize(&rows, &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(total.cost_usd, 1.5, "the positive charge stands; zero stays measured; negative adds nothing");
+        assert!(total.unpriced && !total.cost_estimated);
+        assert_eq!(rows[0].cost_usd, 1.5);
+
+        // A custom price still overrides, exactly as for a positive report.
+        let custom = detail("2026-01-01", ProviderKind::ClaudeCode, Some("model-a"), "t5", 1_000_000, 0, Some(-99.0));
+        let (rows, _) = summarize(&[custom], &pricing(), UsageGroup::Model);
+        assert_eq!(rows[0].cost_usd, 3.0, "the custom $3 rate prices the tokens");
+        assert!(rows[0].cost_estimated && !rows[0].unpriced);
     }
 
     #[test]

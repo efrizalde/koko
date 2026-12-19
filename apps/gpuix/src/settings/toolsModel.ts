@@ -36,7 +36,9 @@ export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { 
     case 'needs_sign_in': return { line: status.problem ?? 'The server refused Koko’s credentials.', tone: 'warning', fix: 'add_token' }
     case 'failed': return { line: status.problem ?? 'It didn’t start.', tone: 'danger', fix: 'check' }
     case 'off': return { line: 'Turned off.', tone: 'normal', fix: null }
-    default: return { line: 'Starts when a thread that may use it begins a turn.', tone: 'normal', fix: 'check' }
+    default: return status.stopped_idle
+      ? { line: 'Stopped because no thread used it for a while. It starts again when a thread needs it.', tone: 'normal', fix: 'check' }
+      : { line: 'Starts when a thread that may use it begins a turn.', tone: 'normal', fix: 'check' }
   }
 }
 
@@ -86,9 +88,11 @@ export interface ServerForm {
   threads: string[] | null
   /** One process for every thread, or one per thread; `auto` decides by whether the server drives a browser. */
   process: McpGatewayProcess
+  /** Keep a local server running while no thread uses it, instead of stopping it after a quiet period. */
+  keepRunning: boolean
 }
 
-export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null, process: 'auto' })
+export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null, process: 'auto', keepRunning: false })
 
 export function formFromServer(server: McpGatewayServer): ServerForm {
   const transport = server.transport
@@ -106,6 +110,7 @@ export function formFromServer(server: McpGatewayServer): ServerForm {
     harnesses: server.scope?.harnesses ?? null,
     threads: server.scope?.threads ?? null,
     process: server.process ?? 'auto',
+    keepRunning: server.keep_running === true,
   }
 }
 
@@ -147,7 +152,7 @@ export function serverFromForm(form: ServerForm): { server: McpGatewayServer } |
     if (!command) return { problem: 'Enter the command that starts the server.' }
     const cwd = form.cwd.trim()
     const args = form.args.split('\n').map((line) => line.trim()).filter(Boolean)
-    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope, ...(form.process !== 'auto' ? { process: form.process } : {}) } }
+    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope, ...(form.process !== 'auto' ? { process: form.process } : {}), ...(form.keepRunning ? { keep_running: true } : {}) } }
   }
   const url = form.url.trim()
   if (!url) return { problem: 'Enter the server’s address.' }

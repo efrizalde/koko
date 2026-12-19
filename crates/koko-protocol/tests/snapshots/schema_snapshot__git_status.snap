@@ -96,6 +96,10 @@ expression: schema_for!(GitStatus)
         "null"
       ]
     },
+    "missing": {
+      "description": "The working folder no longer exists (#479), as opposed to a plain folder that is not a repository: clients\nremember it for a short window instead of asking again on every render, focus and reconnect.",
+      "type": "boolean"
+    },
     "files": {
       "description": "Every changed file with its staged/unstaged state, so the changes view\ncan offer stage, unstage and discard per file truthfully.",
       "type": "array",
@@ -510,6 +514,10 @@ expression: schema_for!(GitStatus)
             "string",
             "null"
           ]
+        },
+        "missing": {
+          "description": "The working folder no longer exists (#479), as opposed to a plain folder that is not a repository: clients\nremember it for a short window instead of asking again on every render, focus and reconnect.",
+          "type": "boolean"
         },
         "files": {
           "description": "Every changed file with its staged/unstaged state, so the changes view\ncan offer stage, unstage and discard per file truthfully.",

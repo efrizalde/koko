@@ -134,6 +134,30 @@ async fn a_root_turn_maps_v2_events_and_anchors_the_user_message() {
 }
 
 #[tokio::test]
+async fn a_refusal_streams_and_ends_as_text() {
+    let (session, mut rx) = session("http://127.0.0.1:9");
+    for frame in [
+        event("session.execution.started", json!({"sessionID":"ses_root"})),
+        event("session.refusal.delta", json!({"sessionID":"ses_root","assistantMessageID":"msg_r","ordinal":0,"delta":"I can't help. "})),
+        event(
+            "session.refusal.ended",
+            json!({"sessionID":"ses_root","assistantMessageID":"msg_r","ordinal":0,"refusal":"I can't help. Try rephrasing."}),
+        ),
+    ] {
+        session.handle_event(&frame).await;
+    }
+    let mut shape = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+            DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(shape, ["delta:I can't help. ", "done:I can't help. Try rephrasing."]);
+}
+
+#[tokio::test]
 async fn interrupted_and_failed_executions_end_the_turn() {
     let (session, mut rx) = session("http://127.0.0.1:9");
     session.handle_event(&event("session.execution.started", json!({"sessionID":"ses_root"}))).await;

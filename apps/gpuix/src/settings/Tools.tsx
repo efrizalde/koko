@@ -156,6 +156,9 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
           <Field title="Processes" hint="Automatic runs a browser server once per thread, so chats never share its tabs or sign-ins, and any other server once for every thread.">
             <Segmented testId="tools-form-process" aria-label="Processes" value={form.process} options={[{ value: 'auto', label: 'Automatic' }, { value: 'shared', label: 'One shared' }, { value: 'per_thread', label: 'One per thread' }]} onChange={(process) => patch({ process: process as ServerForm['process'] })} />
           </Field>
+          <Field title="When idle" hint="Off: stopped after 30 minutes with no thread using it, and started again when one does. On: kept running, for a server that holds state that must stay warm.">
+            <Switch testId="tools-form-keep-running" aria-label="Keep running when idle" checked={form.keepRunning} onCheckedChange={(keepRunning) => patch({ keepRunning })} />
+          </Field>
         </> : <Field title="Address" hint="https://, or http:// for a server on this computer.">
           <TextField testId="tools-form-url" label="Address" value={form.url} onChange={(url) => patch({ url })} placeholder="https://example.com/mcp" mono />
         </Field>}

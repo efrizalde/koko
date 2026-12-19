@@ -279,6 +279,21 @@ test("an outside-change warning stays visible after a collapsed group worktree t
 });
 
 
+test("a detected outside-edits row stays visible after a collapsed turn", () => {
+  const outside = {
+    ...base,
+    kind: "outside_edits_detected",
+    id: "outside-edits:6",
+    seq: 6,
+    edits: { files: 2, folders: ["/work/other/src"] },
+  };
+  const rendered = content(createTurnRows()([...blocks, outside], new Set()));
+  assert.deepEqual(
+    rendered.map((block) => block.kind),
+    ["user", "assistant", "turn_end", "outside_edits_detected"],
+  );
+});
+
 test("a running turn folds finished processes into its steps and collapses running ones into one row", () => {
   const command = (id, seq, status, kind = "process") => ({
     ...base, kind: "runtime_task", id, seq,

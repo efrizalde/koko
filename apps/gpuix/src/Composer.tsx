@@ -88,7 +88,8 @@ import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
-import { createDraftStore } from './composer/drafts.ts'
+import { createDraftStore, type StoredDraft } from './composer/drafts.ts'
+import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
   idleRecall,
@@ -572,7 +573,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             backgroundNote.current = isQueuedCreate(result)
               ? result.queued.held
                 ? `Waiting for ${target?.name ?? 'the other machine'} · keep Koko open to send its attachments`
-                : `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
+                : `Queued for ${target?.name ?? 'the other machine'}, it starts when that machine is back`
               : 'Started in the background'
             await refreshLists()
             return
@@ -822,7 +823,7 @@ const EMPTY_MODELS: ProviderModel[] = []
 const NO_TOKEN_REFS: TokenReference[] = []
 /** Keys the composer handles before native editing: completion navigation, send, and Cmd/Ctrl+V (image and large-text paste). */
 const COMPOSER_KEYS = chordKeys(['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'mod+v'])
-const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
+const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, StoredDraft<Attachment>][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
 const keptSecrets = new Set<string>()
@@ -1055,7 +1056,12 @@ export function ComposerView(input: ComposerViewProps) {
   }, [refusalsKey])
   const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
   const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[]; savedAttachments?: Attachment[] }>(idleRecall)
-  const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
+  // A remembered queued edit (#1153) restores with its draft: the banner and
+  // save-in-place behavior return before the queue loads, and the validation
+  // effect below settles it once the rows arrive. Restoring touches neither
+  // focus nor scroll; the saved text is already the composer's text.
+  const [editingQueued, setEditingQueued] = useState<QueuedEditRef | null>(() =>
+    props.currentThreadId && saved?.queuedEdit ? saved.queuedEdit : null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
@@ -1113,8 +1119,16 @@ export function ComposerView(input: ComposerViewProps) {
   useEffect(() => {
     // A caught key is never written to a draft: the text stays out of storage until the person chooses.
     if (secretCatch) return
-    drafts.keep(props.draftKey, text, attachments, quotes)
-  }, [text, attachments, quotes, props.draftKey, !!secretCatch])
+    // Clearing the draft whole forgets the remembered queued edit with it
+    // (#1153): words typed after the clear are a new draft, never the edit.
+    if (editingQueued && !text.trim() && !attachments.length && !quotes.length) {
+      setEditingQueued(null)
+      setFeedback('Queued edit cleared, the follow-up is unchanged')
+      drafts.keep(props.draftKey, text, attachments, quotes)
+      return
+    }
+    drafts.keep(props.draftKey, text, attachments, quotes, editingQueued ?? undefined)
+  }, [text, attachments, quotes, props.draftKey, !!secretCatch, editingQueued])
 
   // The pasted file left (removed, or the message sent): its notice goes with it.
   useEffect(() => {
@@ -1403,12 +1417,19 @@ export function ComposerView(input: ComposerViewProps) {
   /** Loads a queued follow-up for editing; submitting saves it back in place (`queue.update`). */
   const editQueuedItem = (item: QueuedMessage) => {
     if (props.readOnly) return
+    // Already editing this row (including a remembered edit restored after a
+    // restart): Edit again must not reload the queued copy over the saved text.
+    if (editingQueuedRef.current?.id === item.id) {
+      setFeedback('Already editing this follow-up: Enter saves it in place, Esc cancels')
+      focusEditor()
+      return
+    }
     if (!empty && !stashCurrent()) return
     const draft = partsToDraft(item.message.parts)
-    setEditingQueued({ id: item.id })
+    setEditingQueued(queuedEditRef(item))
     setRecall(idleRecall())
     loadPromptDraft(draft, seedAttachments(draft.attachments))
-    setFeedback('Editing queued follow-up — Enter saves it in place, Esc cancels')
+    setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
   }
   // The tray holds merges touching the row being edited; removal stays
   // available, and cancelling (or the row sending or merging away) clears
@@ -1420,12 +1441,18 @@ export function ComposerView(input: ComposerViewProps) {
     return () => setQueuedEditing(props.currentThreadId!, null)
   }, [props.currentThreadId, editingQueued])
   useEffect(() => {
-    if (!editingQueued || !queuedRows) return
-    if (!queuedRows.some((item) => item.id === editingQueued.id)) {
+    // While a save is in flight the row's parts are becoming the edited text;
+    // that change is this edit landing, not a change elsewhere.
+    if (!editingQueued || !queuedRows || sending) return
+    const state = queuedEditState(editingQueued, queuedRows)
+    if (state === 'gone') {
       setEditingQueued(null)
-      setFeedback('That follow-up left the queue — your text stays here as a draft')
+      setFeedback('That follow-up left the queue, your text stays here as a draft')
+    } else if (state === 'changed') {
+      setEditingQueued(null)
+      setFeedback('That follow-up changed elsewhere, your text stays here as a draft')
     }
-  }, [editingQueued, queuedRows])
+  }, [editingQueued, queuedRows, sending])
   const editQueuedLatest = useRef(editQueuedItem)
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])
@@ -2175,7 +2202,7 @@ export function ComposerView(input: ComposerViewProps) {
     addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
     openStash: () => setStashOpen(true),
-    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
+    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet, ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
@@ -2386,7 +2413,7 @@ export function ComposerView(input: ComposerViewProps) {
     e.preventDefault()
     e.stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
-    else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft') }
+    else if (action === 'cancel-queued-edit') { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft') }
     else if (action === 'dismiss-completion') completion.onKey('escape', false)
     else if (action === 'close-stash') setStashOpen(false)
     else if (action === 'clear-selection') { closeMessageMenu(); clearQuoteSelection(); clearNativeSelection() }
@@ -2590,7 +2617,7 @@ export function ComposerView(input: ComposerViewProps) {
                     }
                     if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
                     // Esc leaves a queued edit: the text stays as a normal draft.
-                    if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); return }
+                    if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); return }
                     // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
                     // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
                     if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
@@ -2644,9 +2671,9 @@ export function ComposerView(input: ComposerViewProps) {
             {editingQueued && (
               <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
                 <Icon source={G.pencil} size={13} color={t.textSecondary} />
-                <Label color={t.textSecondary} size={12}>Editing queued follow-up — Enter saves it in place</Label>
+                <Label color={t.textSecondary} size={12}>Editing queued follow-up: Enter saves it in place</Label>
                 <div style={{ flexGrow: 1 }} />
-                <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); focusEditor() }}>Cancel</Button>
+                <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); focusEditor() }}>Cancel</Button>
                 <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
               </div>
             )}

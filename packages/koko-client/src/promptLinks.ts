@@ -1,0 +1,52 @@
+// Shareable prompt links (#45): `koko://prompt?text=...` opens a new-thread draft
+// prefilled with the prompt. A link only prefills. It never sends, and it cannot
+// change permission mode, branch, or worktree: those parameters are ignored.
+
+export interface PromptLink {
+  text: string
+  repo?: string
+  provider?: string
+  model?: string
+  pullRequest?: string
+  /** Invisible characters removed from the carried prompt. */
+  removedInvisible: number
+}
+
+export const PROMPT_LINK_MAX = 8000
+// Zero-width, bidi-control, BOM, and soft-hyphen characters hide inside pasted prompts.
+const INVISIBLE = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g
+const clean = (value: string | null, max: number) => {
+  const text = (value ?? "").replace(INVISIBLE, "").trim().slice(0, max)
+  return text || undefined
+}
+
+/** Parse a prompt link, or null when it is not one or names an unknown host. */
+export function parsePromptLink(href: string): PromptLink | null {
+  let value = href.trim()
+  if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1)
+  let url: URL
+  try { url = new URL(value) } catch { return null }
+  if (url.protocol !== "koko:" || url.hostname !== "prompt" || (url.pathname && url.pathname !== "/")) return null
+  const raw = url.searchParams.get("text") ?? ""
+  const removedInvisible = (raw.match(INVISIBLE) ?? []).length
+  const text = raw.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX)
+  if (!text.trim()) return null
+  return {
+    text,
+    repo: clean(url.searchParams.get("repo"), 256),
+    provider: clean(url.searchParams.get("provider"), 64),
+    model: clean(url.searchParams.get("model"), 128),
+    pullRequest: clean(url.searchParams.get("pr"), 256),
+    removedInvisible,
+  }
+}
+
+/** Build a prompt link. Invisible characters are stripped before sharing. */
+export function promptLinkHref(link: Omit<PromptLink, "removedInvisible">): string {
+  const params = new URLSearchParams({ text: link.text.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX) })
+  if (link.repo) params.set("repo", link.repo)
+  if (link.provider) params.set("provider", link.provider)
+  if (link.model) params.set("model", link.model)
+  if (link.pullRequest) params.set("pr", link.pullRequest)
+  return `koko://prompt?${params}`
+}
