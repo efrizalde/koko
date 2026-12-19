@@ -62,8 +62,10 @@ export function useSideChatLauncher(thread: Thread, machine?: string, onStarted?
         const active = getSideSelection()
         if (active?.ownerId !== thread.id || active.machineId !== machine) finishSideChat(thread.id, result.thread.id, machine)
       }
+      operation.current = null
     } catch (e) {
       setError(e)
+    } finally {
       starting.current = false
       setBusy(false)
     }
@@ -109,7 +111,12 @@ export function SideThread({ ownerId, targetId }: { ownerId: string; targetId: s
     const stop = registerHostedPane(pane, host)
     setError(null)
     void selectPaneThread(pane, targetId, false, ownerMachine).then(() => {
-      if (current) setReady(pane)
+      if (!current) return
+      if (getPane(pane)?.open.thread?.id !== targetId) {
+        setError(new Error('The side chat did not load. Reconnect and try again.'))
+        return
+      }
+      setReady(pane)
     }, e => { if (current) setError(e) })
     return () => { current = false; stop(); closePaneState(pane) }
   }, [host, pane, targetId, ownerMachine, connected, live, retry])

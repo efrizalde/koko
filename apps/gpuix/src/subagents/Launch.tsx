@@ -1,9 +1,10 @@
+import { nativeLaunchState } from './nativeLaunch.ts'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ProviderKind, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { delegateTitle, parseDelegateInput, parseDelegateResult } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 import { childStartedAt, childEndedAt, conflictsLabel, delegationMeta, launchState, delegationState, workspaceLabel } from '../../../../packages/koko-client/src/delegations.ts'
-import { subagentSpan, subagentThreadPhase, subagentPhaseWord, subagentTypeLabel } from '../../../../packages/koko-client/src/subagents.ts'
+import { subagentSpan, subagentTypeLabel } from '../../../../packages/koko-client/src/subagents.ts'
 import { defaultOverrideText } from '../../../../packages/koko-client/src/coordinatorSettings.ts'
 import { toolLine } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { useNav } from '../nav/store.ts'
@@ -37,7 +38,7 @@ export function LaunchMember({ block, thread, task, delegated = false, grouped =
   // The child's own harness (any kind, Antigravity and Grok Build included); not known yet draws the generic mark, never Claude's.
   const provider = (rawProvider ?? '') as ProviderKind
   const title = thread?.title || task?.title || (call ? delegated ? delegateTitle(call.call.input, result) : toolLine(call.call, call.complete).detail : '') || 'Subagent'
-  const known = thread?.subagent ? { phase: subagentThreadPhase(thread), word: subagentPhaseWord(thread) } : result?.status && !thread ? delegationState(result.status) : launchState(thread, { complete: call?.complete ?? true, isError: call?.isError ?? task?.status === 'failed' })
+  const known = !delegated ? nativeLaunchState(thread, task?.status, call) : result?.status && !thread ? delegationState(result.status) : launchState(thread, { complete: call?.complete ?? true, isError: call?.isError ?? task?.status === 'failed' })
   // A delegated agent waiting on a request says so, a question as "Needs input" (the sidebar's words), even before its thread loads.
   const pending = useNav(s => delegated && id ? s.pending[id]?.own : undefined)
   const state = pending && (known.phase === 'working' || known.phase === 'waiting') ? { phase: 'waiting' as const, word: pending === 'question' ? 'Needs input' : 'Needs approval' } : known
