@@ -5364,6 +5364,8 @@ impl Orchestrator {
         }
         if !is_compact_message(&message) {
             self.inner.store.meta_set(&format!("handoff:{}", thread.id), "")?;
+            // The rejected-tool note rode that handoff only; it is gone now.
+            self.inner.store.meta_set(&oversized::rejected_tool_key(thread.id), "")?;
             self.switch_context_delivered(thread.id)?;
             if let Some(sequence) = workspace_transition {
                 self.workspace_transition_delivered(thread.id, sequence)?;
@@ -9354,7 +9356,8 @@ impl Orchestrator {
                 }
                 // A login another machine lent was rejected (the broker rotated it): borrow again, resume and
                 // send the message once more instead of failing the turn. Or Claude Code no longer has the
-                // conversation this session resumed: continue on a fresh one. The resend is registered while
+                // conversation this session resumed, or the provider rejected one tool call in its history:
+                // continue on a fresh one. The resend is registered while
                 // `live.turn` is held, so a Stop waiting for it finds the resend, and carried out after it is
                 // released: it takes `sessions`, which `force_interrupt` takes first.
                 let resend = turn
@@ -9368,6 +9371,7 @@ impl Orchestrator {
                             })
                             .flatten()
                             .or_else(|| self.plan_antigravity_signature(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
+                            .or_else(|| self.plan_rejected_tool_call(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
                             .or_else(|| self.plan_catalog_rebuild(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
                     })
                     .flatten();

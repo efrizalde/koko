@@ -230,3 +230,161 @@ async fn background_work_in_the_session_is_left_alone() {
     assert_eq!(launches_now.len(), 1, "the live session is reused, not closed from under its background work");
     assert_eq!(launches_now[0].closes.load(Ordering::SeqCst), 0);
 }
+
+/// A prior turn whose history holds the rejected `toolu_bad1` call (completed
+/// as an error), a successful sibling, and a later successful call reusing the
+/// same id.
+fn rejected_tool_history(fixture: &Fixture, thread: &Thread) {
+    let turn = Uuid::now_v7();
+    let emit = |payload: EventPayload| fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();
+    emit(EventPayload::TurnStarted {
+        message_id: Uuid::now_v7(),
+        message: UserMessage::text("Run the checks"),
+        interaction_mode: Default::default(),
+    });
+    let call = |id: &str, name: &str, command: &str| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        input: serde_json::json!({ "command": command }),
+        parent_id: None,
+    };
+    emit(EventPayload::ToolCallStarted { call: call("toolu_bad1", "Bash", "bad command"), origin: EventOrigin::Root });
+    emit(EventPayload::ToolCallCompleted {
+        tool_call_id: "toolu_bad1".into(),
+        output: serde_json::json!("bad output"),
+        output_omitted: false,
+        stream_recoverable: false,
+        is_error: true,
+    });
+    emit(EventPayload::ToolCallStarted { call: call("toolu_ok1", "Read", "sibling command"), origin: EventOrigin::Root });
+    emit(EventPayload::ToolCallCompleted {
+        tool_call_id: "toolu_ok1".into(),
+        output: serde_json::json!("sibling output"),
+        output_omitted: false,
+        stream_recoverable: false,
+        is_error: false,
+    });
+    emit(EventPayload::ToolCallStarted { call: call("toolu_bad1", "Bash", "later command"), origin: EventOrigin::Root });
+    emit(EventPayload::ToolCallCompleted {
+        tool_call_id: "toolu_bad1".into(),
+        output: serde_json::json!("later output"),
+        output_omitted: false,
+        stream_recoverable: false,
+        is_error: false,
+    });
+    emit(EventPayload::AssistantMessageCompleted {
+        message_id: Uuid::now_v7(),
+        origin: EventOrigin::Root,
+        text: "Checks ran".into(),
+        thinking: Some("orphaned reasoning".into()),
+    });
+    emit(EventPayload::TurnCompleted {
+        stop_reason: StopReason::Completed,
+        usage: Usage::default(),
+        cost_usd: None,
+        duration_ms: 1,
+        terminal_message_id: None,
+        quiet: false,
+    });
+}
+
+#[tokio::test]
+async fn a_rejected_tool_call_retries_once_on_a_fresh_session_without_that_call() {
+    let (fixture, launches) = scripted_claude(Some(ScriptedAnswer::RejectedToolCall), false);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    rejected_tool_history(&fixture, &thread);
+
+    fixture.orchestrator.send(thread.id, UserMessage::text("Now fix the header")).await.unwrap();
+    assert_eq!(settled(&fixture, &thread).await.status, ThreadStatus::Idle, "the turn recovers without user intervention");
+
+    {
+        let launches_now = launches.lock().unwrap();
+        assert_eq!(launches_now.len(), 2, "the poisoned session, then one fresh session");
+        assert_eq!(launches_now[0].config.resume_session_id.as_deref(), Some("provider-session"));
+        assert_eq!(launches_now[1].config.resume_session_id, None, "the fresh session does not resume the poisoned history");
+    }
+    let sent = last_launch_messages(&launches);
+    assert_eq!(sent.len(), 1, "the message is resent exactly once");
+    let text = sent[0].plain_text();
+    assert!(text.contains("Note: the provider rejected one earlier tool call, Bash (id toolu_bad1)"), "{text}");
+    assert!(text.contains("left out of the history in this message"), "{text}");
+    assert!(!text.contains("bad command") && !text.contains("bad output"), "the rejected call and its result are left out: {text}");
+    assert!(text.contains("sibling output"), "the successful sibling stays: {text}");
+    assert!(text.contains("later output"), "the later same-id call stays: {text}");
+    assert!(!text.contains("orphaned reasoning"), "thinking is not resent as an orphaned block: {text}");
+    assert_eq!(text.matches("Now fix the header").count(), 1, "{text}");
+
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(
+        !events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })),
+        "the recovered turn never shows as failed"
+    );
+    assert_eq!(fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().as_deref(), Some(""));
+    assert_eq!(
+        fixture.store.meta_get(&super::oversized::rejected_tool_key(thread.id)).unwrap().as_deref(),
+        Some(""),
+        "the note is delivered once and then gone"
+    );
+
+    // A new user turn carries no note and no handoff.
+    fixture.orchestrator.send(thread.id, UserMessage::text("And the footer")).await.unwrap();
+    assert_eq!(settled(&fixture, &thread).await.status, ThreadStatus::Idle);
+    let sent = last_launch_messages(&launches);
+    let text = sent.last().unwrap().plain_text();
+    assert!(!text.contains("provider rejected"), "the note disappears after the successful retry: {text}");
+    assert!(text.contains("And the footer"), "{text}");
+}
+
+#[tokio::test]
+async fn a_follow_up_after_a_rejected_tool_call_continues_fresh_without_that_call() {
+    let (fixture, launches) = scripted_claude(None, false);
+    let thread = fixture.thread(ThreadStatus::Failed);
+    rejected_tool_history(&fixture, &thread);
+    let turn = Uuid::now_v7();
+    fixture
+        .orchestrator
+        .emit(
+            thread.id,
+            Some(turn),
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text("Keep going"),
+                interaction_mode: Default::default(),
+            },
+        )
+        .unwrap();
+    fixture
+        .orchestrator
+        .emit(thread.id, Some(turn), EventPayload::TurnFailed { error: REJECTED_TOOL.into(), problem: None })
+        .unwrap();
+
+    fixture.orchestrator.send(thread.id, UserMessage::text("Try the other approach")).await.unwrap();
+    assert_eq!(settled(&fixture, &thread).await.status, ThreadStatus::Idle);
+
+    let launches_now = launches.lock().unwrap();
+    assert_eq!(launches_now.len(), 1, "one fresh session");
+    assert_eq!(launches_now[0].config.resume_session_id, None, "the locked session is not resumed");
+    drop(launches_now);
+    let sent = last_launch_messages(&launches);
+    assert_eq!(sent.len(), 1);
+    let text = sent[0].plain_text();
+    assert!(text.contains("Bash (id toolu_bad1)"), "{text}");
+    assert!(!text.contains("bad command") && !text.contains("bad output"), "{text}");
+    assert!(text.contains("sibling output") && text.contains("later output"), "{text}");
+    assert!(text.contains("Keep going"), "the failed request rides the handoff: {text}");
+
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.payload,
+            EventPayload::SessionTransitioned { native_resume: false, text, .. }
+                if text.contains("rejected a tool call") && text.contains("still shown here")
+        )),
+        "the thread says what was left out and why"
+    );
+    assert_eq!(
+        fixture.store.meta_get(&super::oversized::rejected_tool_key(thread.id)).unwrap().as_deref(),
+        Some(""),
+        "the note is delivered once and then gone"
+    );
+}

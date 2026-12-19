@@ -9,8 +9,9 @@
 //! Subjects: a harness's short tool name (`claude`, `codex`, `cursor`, ...) for a signed-out, missing or
 //! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
 //! `request_too_large` for a request the provider refused for its size, `network_edge` for a temporary
-//! network-edge challenge that refused a healthy request, and `image_rejected` for a request refused
-//! because an image in it could not be read.
+//! network-edge challenge that refused a healthy request, `image_rejected` for a request refused because
+//! an image in it could not be read, and `tool_call_rejected` for a request refused because one tool
+//! call in its history is malformed or unpaired.
 
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use koko_protocol::{DelegationTerminalReason, ProviderKind};
@@ -72,6 +73,9 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
     }
     if is_image_rejected(text) {
         return Some(image_rejected_problem(text));
+    }
+    if !rejected_tool_call_ids(text).is_empty() {
+        return Some(tool_call_rejected_problem(text));
     }
     if rate_limited(&lower) {
         return Some(rate_limited_problem_at(kind, text, now));
@@ -311,6 +315,75 @@ fn image_rejected_problem(detail: &str) -> Problem {
     Problem::new(ProblemKind::InvalidInput, detail).with_subject("image_rejected").with_copy(
         "The agent couldn't read an image in this thread",
         "Send a follow-up and Koko will continue this thread without resending the images it couldn't read.",
+    )
+}
+
+/// The tool call ids a provider rejection in `text` names, in order, without
+/// repeats. Only the providers' own wordings that identify a specific call
+/// count, so recovery can remove exactly that call and nothing else: a
+/// rejection that names no call (a bad input shape, a role order complaint)
+/// returns empty and never triggers history surgery. The call stays in the
+/// session's history, so resending that history is refused the same way
+/// until the call is left out.
+pub fn rejected_tool_call_ids(text: &str) -> Vec<String> {
+    // Each needle ends where the named id starts; the first also names a
+    // comma-separated list of ids.
+    const NEEDLES: &[(&str, bool)] = &[
+        // Anthropic: a `tool_use` block with no `tool_result` after it, or a
+        // `tool_result` block whose `tool_use` is not in the previous message.
+        ("`tool_use` ids were found without `tool_result` blocks immediately after:", true),
+        ("unexpected `tool_use_id` found in `tool_result` blocks:", false),
+        // OpenAI Responses: a function call output for a call the history lacks.
+        ("no tool call found for function call output with call_id", false),
+        ("no tool call found for tool call output with call_id", false),
+        // A call id the history repeats or the provider cannot pair.
+        ("duplicate function call id", false),
+        ("duplicate tool call id", false),
+        ("unknown tool call id", false),
+        ("invalid tool call id", false),
+    ];
+    // An id, not the next word of a sentence: call ids carry a digit, an
+    // underscore or a hyphen (`toolu_...`, `call_...`).
+    let is_id = |token: &str| {
+        token.len() >= 3
+            && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && token.bytes().any(|b| b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    };
+    let lower = text.to_ascii_lowercase();
+    let mut ids: Vec<String> = Vec::new();
+    for (needle, list) in NEEDLES {
+        let mut offset = 0;
+        while let Some(pos) = lower[offset..].find(needle) {
+            let start = offset + pos + needle.len();
+            offset = start;
+            // The ids run to the end of the sentence, separated by commas,
+            // spaces or the word "and". Prose after a single id is not an id.
+            let tail = &text[start..];
+            let tail = tail.split(['.', '\n', '"']).next().unwrap_or_default();
+            for token in tail.split(|c: char| c == ',' || c.is_whitespace()) {
+                let token = token.trim_matches(|c: char| matches!(c, '`' | '\'' | ':' | ';' | '(' | ')' | '[' | ']'));
+                if token.eq_ignore_ascii_case("and") || token.is_empty() {
+                    continue;
+                }
+                if !is_id(token) {
+                    break;
+                }
+                if !ids.iter().any(|id| id == token) {
+                    ids.push(token.to_string());
+                }
+                if !list {
+                    break;
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn tool_call_rejected_problem(detail: &str) -> Problem {
+    Problem::new(ProblemKind::InvalidInput, detail).with_subject("tool_call_rejected").with_copy(
+        "The provider rejected a tool call in this thread",
+        "Koko continues this thread on a new session without that tool call. Send a follow-up if it does not continue.",
     )
 }
 
@@ -868,6 +941,45 @@ mod tests {
         }
         let problem = classify(ProviderKind::Codex, "Could not process image").unwrap();
         assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("without resending the images")), "{problem:?}");
+    }
+
+    #[test]
+    fn a_rejection_naming_a_tool_call_gives_its_id_and_nothing_else_does() {
+        let rejected = Some((ProblemKind::InvalidInput, Some("tool_call_rejected".to_string())));
+        for (text, ids) in [
+            (
+                "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.0: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01ABC. Each `tool_use` block must have a corresponding `tool_result` block in the next message.\"}}",
+                vec!["toolu_01ABC"],
+            ),
+            (
+                "messages.1.content.0: unexpected `tool_use_id` found in `tool_result` blocks: toolu_02XYZ. Each `tool_result` block must have a corresponding `tool_use` block in the previous message.",
+                vec!["toolu_02XYZ"],
+            ),
+            (
+                "`tool_use` ids were found without `tool_result` blocks immediately after: toolu_a1, toolu_b2 and toolu_a1.",
+                vec!["toolu_a1", "toolu_b2"],
+            ),
+            ("No tool call found for function call output with call_id call_9f8e.", vec!["call_9f8e"]),
+            ("duplicate tool call id: call_9f8e in the history", vec!["call_9f8e"]),
+        ] {
+            assert_eq!(rejected_tool_call_ids(text), ids, "{text}");
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), rejected, "{text}");
+        }
+        // A rejection that names no call, and prose after the words, give no id:
+        // recovery must never guess which call to remove.
+        for text in [
+            "messages.1.content.1.tool_use.input: Input should be a valid dictionary",
+            "messages with role 'tool' must be a response to a preceding message with 'tool_calls'",
+            "invalid tool call id was provided",
+            "the tool call failed: connection reset by peer",
+            "tool call schema was invalid",
+        ] {
+            assert_eq!(rejected_tool_call_ids(text), Vec::<String>::new(), "{text}");
+            assert_ne!(kind_of(ProviderKind::ClaudeCode, text), rejected, "{text}");
+        }
+        let problem = classify(ProviderKind::Codex, "No tool call found for function call output with call_id call_9f8e.").unwrap();
+        assert!(!problem.retryable, "resending the same history cannot work");
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("without that tool call")), "{problem:?}");
     }
 
     #[test]

@@ -881,6 +881,9 @@ impl Orchestrator {
     pub(super) fn portable_message(&self, thread: &Thread, message: &UserMessage) -> Result<UserMessage> {
         let switch_context = self.switch_context(thread.id)?;
         let Some(range) = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|s| !s.is_empty()) else {
+            // No handoff waits, so a rejected-tool exclusion left by an
+            // earlier recovery is stale: the note does not ride a new turn.
+            self.inner.store.meta_set(&super::oversized::rejected_tool_key(thread.id), "")?;
             let mut copy = message.clone();
             if let Some(context) = switch_context {
                 copy.parts.insert(0, ContentPart::Text { text: context });
@@ -892,6 +895,21 @@ impl Orchestrator {
         // Nothing from before a `/clear` reaches the agent again.
         let after = after.max(super::session_clear::cleared_through(&events, through));
         let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
+        // Tool calls the provider rejected, left out of this handoff with a
+        // note in their place (#1051). An exclusion recorded for a different
+        // handoff range is stale and dropped, never applied to this one.
+        let rejected_ids: Vec<String> = match self.inner.store.meta_get(&super::oversized::rejected_tool_key(thread.id))? {
+            Some(saved) if !saved.is_empty() => match serde_json::from_str::<(EventSeq, Vec<String>)>(&saved) {
+                Ok((recorded_through, ids)) if recorded_through == through => ids,
+                _ => {
+                    self.inner.store.meta_set(&super::oversized::rejected_tool_key(thread.id), "")?;
+                    Vec::new()
+                }
+            },
+            _ => Vec::new(),
+        };
+        let excluded = super::oversized::excluded_tool_seqs(&entries, &rejected_ids);
+        let rejected_note = (!rejected_ids.is_empty()).then(|| super::oversized::rejected_tool_note(&entries, &rejected_ids, &excluded));
         let mut items = Vec::new();
         // A schedule's same instruction every run is carried once (#218).
         let mut seen_instructions = std::collections::HashSet::new();
@@ -910,15 +928,20 @@ impl Orchestrator {
                     .filter(|(seq, _, _)| *seq > after)
                     .map(|(seq, turn_id, text)| (seq, turn_id, "Activity", text)),
             };
-            if let Some((seq, turn_id, role, text)) = item {
+            if let Some((seq, turn_id, role, text)) = item
+                && !excluded.contains(&seq)
+            {
                 let source = self.inner.store.meta_get(&format!("turn_target:{turn_id}"))?.unwrap_or_else(|| "previous session".into());
                 items.push((seq, format!("[{role}; sequence {seq}; target {source}]\n{text}\n")));
             }
         }
         let mut copy = message.clone();
         if items.is_empty() {
-            if let Some(context) = switch_context {
-                copy.parts.insert(0, ContentPart::Text { text: context });
+            // The note still rides, even when nothing else does: the fresh
+            // session must not repeat the rejected call as it was.
+            let front = [switch_context, rejected_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+            if !front.is_empty() {
+                copy.parts.insert(0, ContentPart::Text { text: front });
             }
         } else {
             let attachment_reserve =
@@ -954,6 +977,10 @@ impl Orchestrator {
             );
             if let Some(context) = switch_context {
                 text = format!("{context}\n\n{text}");
+            }
+            // First, so the bounded history below can never truncate it away.
+            if let Some(note) = rejected_note {
+                text = format!("{note}\n\n{text}");
             }
             copy.parts.insert(0, ContentPart::Text { text });
         }
