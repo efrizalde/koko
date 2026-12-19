@@ -32,7 +32,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
+import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type {
   AccountSummary,
@@ -382,7 +382,7 @@ export async function loadTarget(threadId: ThreadId, machineId?: string) {
  * which carries no identity, survives closing. No visible control changes:
  * Cancel stays the one action on the armed row.
  */
-async function lapseArmedSwitch(threadId: ThreadId, machineId?: string) {
+async function lapseArmedSwitch(threadId: ThreadId, machineId?: string, windowClosing = false) {
   let client: ReturnType<typeof rpc>
   try { client = rpc(threadId, machineId) } catch { return }
   let armedId = targets.get(threadId)?.state.armed_switch_id ?? undefined
@@ -395,7 +395,7 @@ async function lapseArmedSwitch(threadId: ThreadId, machineId?: string) {
       targets.set(threadId, { threadId, state })
       armedId = state.armed_switch_id ?? undefined
     } catch { return }
-    if (!armedId || threadShownInPane(threadId, machineId)) return
+    if (!armedId || (!windowClosing && threadShownInPane(threadId, machineId))) return
   }
   try {
     const state = await client.call('threads.target.lapse_armed', { thread_id: threadId, armed_switch_id: armedId })
@@ -405,6 +405,22 @@ async function lapseArmedSwitch(threadId: ThreadId, machineId?: string) {
   }
 }
 onThreadClosed((threadId, machineId) => { void lapseArmedSwitch(threadId, machineId) })
+
+/**
+ * The window closing closes every thread it shows (#218): lapse each shown
+ * thread's armed switch before the close is allowed, the same conditional
+ * signal as leaving a thread. The wait is bounded so an away machine cannot
+ * hold the window open; the request itself is already on its way.
+ */
+export async function lapseArmedSwitchesOnWindowClose() {
+  const shown = new Map<string, { threadId: ThreadId; machineId?: string }>()
+  for (const paneId of getPaneIds()) {
+    const pane = getPane(paneId)
+    if (pane?.selectedId) shown.set(`${pane.machineId ?? ''}\0${pane.selectedId}`, { threadId: pane.selectedId, machineId: pane.machineId })
+  }
+  const lapses = Promise.allSettled([...shown.values()].map(({ threadId, machineId }) => lapseArmedSwitch(threadId, machineId, true)))
+  await Promise.race([lapses, new Promise((resolve) => setTimeout(resolve, 1500))])
+}
 
 const catalogSeq = new Map<string, number>()
 /** `refreshAccountCatalog` in `views/Thread.tsx`. */
