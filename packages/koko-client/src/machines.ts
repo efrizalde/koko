@@ -978,7 +978,8 @@ export class MachineSet {
 
   /**
    * The app returned to the foreground: restart the grace for every machine that is not live (the
-   * suspended stretch does not count against it), then reconnect what dropped. A final state
+   * suspended stretch does not count against it), give every live machine the short resume check
+   * so a half-dead socket is replaced in seconds, then reconnect what dropped. A final state
    * (revoked, paused, unpaired) shows at once however often the app resumes.
    */
   async foreground(): Promise<void> {
@@ -991,7 +992,11 @@ export class MachineSet {
       this.armPhaseTimer(slot);
       if (this.phaseOf(slot) !== before) this.touch(slot, "status");
     }
-    await this.networkChanged();
+    const live = [...this.slots.values()].filter((slot) => slot.inner && LIVE.has(slot.status) && !slot.record.paused);
+    await Promise.all([
+      ...live.map((slot) => slot.inner!.checkConnection("resume").catch(() => {})),
+      this.networkChanged(),
+    ]);
   }
 
   /** The OS reported a network change: retry offline machines now and look for better routes. */

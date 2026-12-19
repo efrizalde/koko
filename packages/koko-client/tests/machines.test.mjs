@@ -833,6 +833,26 @@ test("a drop settles, then reconnects, then reads offline after the window; a fa
   set.dispose();
 });
 
+test("foreground gives every live machine the short resume check", async () => {
+  const { world, set } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" }), rec("c", [tailnet("https://100.64.0.9:4173")], { signingKey: "key-c" })],
+    credentials: { b: "tok-b", c: "tok-c" },
+  });
+  world.host(T, "b");
+  world.host("https://100.64.0.9:4173", "c");
+  world.lists("b", [], []);
+  world.lists("c", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(set.connection("c").status, "online");
+  await set.foreground();
+  for (const machineId of ["b", "c"]) {
+    const client = world.clients.filter((entry) => entry.machineId === machineId).at(-1).client;
+    assert.deepEqual(client.checks, ["resume"], `${machineId} gets the resume check, not the heartbeat bound`);
+  }
+  set.dispose();
+});
+
 test("a machine that stays unreachable is retried with backoff and is back when it answers", async () => {
   const { world, set, clock } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
   world.lists("b", [], []);
