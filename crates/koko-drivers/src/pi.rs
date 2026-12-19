@@ -956,9 +956,9 @@ impl PiSession {
                     let event = ev.get("type").and_then(Value::as_str);
                     let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("");
                     match event {
-                        Some("text_delta") => content.0.push_str(delta),
+                        Some("text_delta") | Some("refusal_delta") => content.0.push_str(delta),
                         Some("thinking_delta") => content.1.push_str(delta),
-                        Some("text_end") => {
+                        Some("text_end") | Some("refusal_end") => {
                             if let Some(text) = ev.get("content").and_then(Value::as_str) {
                                 content.0 = text.into();
                             }
@@ -972,7 +972,7 @@ impl PiSession {
                     }
                     drop(st);
                     match event {
-                        Some("text_delta") => {
+                        Some("text_delta") | Some("refusal_delta") => {
                             self.emit(DriverEvent::TextDelta { message_id: block_id, origin: EventOrigin::Root, delta: delta.into() }).await
                         }
                         Some("thinking_delta") => {
@@ -983,13 +983,13 @@ impl PiSession {
                             self.emit(DriverEvent::ThinkingCompleted { message_id: block_id, origin: EventOrigin::Root }).await;
                             self.complete_omp_block().await;
                         }
-                        Some("text_end") => self.complete_omp_block().await,
+                        Some("text_end") | Some("refusal_end") => self.complete_omp_block().await,
                         _ => {}
                     }
                     return;
                 }
                 match ev.get("type").and_then(|t| t.as_str()) {
-                    Some("text_delta") => {
+                    Some("text_delta") | Some("refusal_delta") => {
                         if let Some(d) = ev.get("delta").and_then(|d| d.as_str()) {
                             self.state.lock().await.current_text.push_str(d);
                             self.emit(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta: d.to_string() }).await;
@@ -1041,7 +1041,7 @@ impl PiSession {
                     let mut thinking = String::new();
                     for block in msg.get("content").and_then(|c| c.as_array()).into_iter().flatten().filter(|_| self.flavor == Flavor::Pi) {
                         match block.get("type").and_then(|t| t.as_str()) {
-                            Some("text") => text.push_str(block.get("text").and_then(|t| t.as_str()).unwrap_or("")),
+                            Some("text") | Some("refusal") => text.push_str(crate::assistant_block_text(block).unwrap_or("")),
                             Some("thinking") => thinking.push_str(block.get("thinking").and_then(|t| t.as_str()).unwrap_or("")),
                             _ => {}
                         }
@@ -1067,7 +1067,7 @@ impl PiSession {
                     // calls belongs to the work log, not to the terminal answer.
                     for (index, block) in msg.get("content").and_then(Value::as_array).into_iter().flatten().enumerate() {
                         let (text, thinking) = match block.get("type").and_then(Value::as_str) {
-                            Some("text") => (block.get("text").and_then(Value::as_str).unwrap_or("").to_string(), None),
+                            Some("text") | Some("refusal") => (crate::assistant_block_text(block).unwrap_or("").to_string(), None),
                             Some("thinking") => (String::new(), block.get("thinking").and_then(Value::as_str).map(str::to_string)),
                             _ => continue,
                         };
@@ -2196,9 +2196,7 @@ fn omp_async_result_outcomes(message: &Value) -> Vec<OmpJobOutcome> {
     let jobs = message.pointer("/details/jobs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let text = match message.get("content") {
         Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(blocks)) => {
-            blocks.iter().filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect()
-        }
+        Some(Value::Array(blocks)) => blocks.iter().filter_map(crate::assistant_block_text).collect(),
         _ => String::new(),
     };
     jobs.iter()
@@ -3188,6 +3186,38 @@ pub(crate) mod tests {
         assert!(completions.contains(&("m1:b0".into(), "Checking files.".into())));
         assert_eq!(completions.last(), Some(&("m1:b3".into(), "Done.\n\nAll checks pass.".into())));
         assert!(!completions.iter().any(|(_, text)| text.contains("Checking files.Done")));
+        session.child.close().await;
+    }
+
+    #[tokio::test]
+    async fn omp_refusal_blocks_stream_and_complete_as_text() {
+        let (events, mut rx) = mpsc::channel(64);
+        let session = omp_session(Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap()), events, State::default());
+        session.handle_frame(json!({"type":"message_start","message":{"role":"assistant"}})).await;
+        session
+            .handle_frame(json!({"type":"message_update","assistantMessageEvent":{
+                "type":"refusal_delta","contentIndex":0,"delta":"I can't help. "
+            }}))
+            .await;
+        session
+            .handle_frame(json!({"type":"message_update","assistantMessageEvent":{
+                "type":"refusal_end","contentIndex":0,"content":"I can't help. Try rephrasing."
+            }}))
+            .await;
+        session
+            .handle_frame(json!({"type":"message_end","message":{"role":"assistant","content":[
+                {"type":"refusal","refusal":"I can't help. Try rephrasing."}
+            ]}}))
+            .await;
+        let mut shape = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+                DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+                _ => {}
+            }
+        }
+        assert_eq!(shape, ["delta:I can't help. ", "done:I can't help. Try rephrasing.", "done:I can't help. Try rephrasing."]);
         session.child.close().await;
     }
 

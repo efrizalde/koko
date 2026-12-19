@@ -1430,6 +1430,7 @@ fn child_notification_route(method: &str) -> ChildNotificationRoute {
         | "item/completed"
         | "error" => ChildNotificationRoute::Activity,
         "item/agentMessage/delta"
+        | "item/refusal/delta"
         | "item/reasoning/summaryTextDelta"
         | "item/reasoning/textDelta"
         | "item/commandExecution/outputDelta" => ChildNotificationRoute::Forward,
@@ -2191,7 +2192,7 @@ impl CodexSession {
             }
             "item/started" => self.handle_item(&p["item"], false).await,
             "item/completed" => self.handle_item(&p["item"], true).await,
-            "item/agentMessage/delta" => {
+            "item/agentMessage/delta" | "item/refusal/delta" => {
                 if let (Some(id), Some(delta)) = (p.get("itemId").and_then(|i| i.as_str()), p.get("delta").and_then(|d| d.as_str())) {
                     self.emit(DriverEvent::TextDelta { message_id: id.to_string(), origin: EventOrigin::Root, delta: delta.to_string() })
                         .await;
@@ -2406,7 +2407,7 @@ impl CodexSession {
         let (Some(id), Some(delta)) = (p.get("itemId").and_then(Value::as_str), p.get("delta").and_then(Value::as_str)) else { return };
         let (message_id, delta) = (id.to_string(), delta.to_string());
         let event = match method {
-            "item/agentMessage/delta" => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
+            "item/agentMessage/delta" | "item/refusal/delta" => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
             "item/commandExecution/outputDelta" => DriverEvent::ToolOutputDelta { tool_call_id: message_id, delta },
             _ => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta },
         };
@@ -2435,7 +2436,7 @@ impl CodexSession {
                     }
                 }
             }
-            "agentMessage" => {
+            "agentMessage" | "refusal" => {
                 if completed {
                     if owner.is_none()
                         && item.get("delivery").and_then(Value::as_str) == Some("async")
@@ -2446,7 +2447,12 @@ impl CodexSession {
                     {
                         self.emit(DriverEvent::AsyncQuestions(koko_protocol::AsyncQuestionRequest { id: id.clone(), questions })).await;
                     }
-                    let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                    let text = item
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .or_else(|| item.get("refusal").and_then(|t| t.as_str()))
+                        .unwrap_or("")
+                        .to_string();
                     self.emit_for(owner, DriverEvent::MessageCompleted { message_id: id, origin: EventOrigin::Root, text, thinking: None })
                         .await;
                 }
