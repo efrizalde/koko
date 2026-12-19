@@ -1930,6 +1930,50 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
 }
 
 #[tokio::test]
+async fn a_classified_problem_names_the_receipt_reason_over_generic_text() {
+    let t = Delegating::new().await;
+    let quota = t.delegate(json!({"task": "coded quota job"})).await;
+    let model = t.delegate(json!({"task": "coded model job"})).await;
+    t.end_parent_turn().await;
+    // Structured harness codes name these endings; the text says neither.
+    t.agent("coded quota job")
+        .await
+        .tx
+        .send(DriverEvent::TurnFailed {
+            error: "Request failed".into(),
+            problem: koko_drivers::failure::classify_codex(Some(&json!("usageLimitExceeded")), "Request failed"),
+            accounting: None,
+        })
+        .await
+        .unwrap();
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        t.agent_attempt("coded model job", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed {
+                error: "Request failed".into(),
+                problem: Some(koko_drivers::failure::model_catalog_problem(ProviderKind::ClaudeCode, "Request failed")),
+                accounting: None,
+            })
+            .await
+            .unwrap();
+    }
+    let items = eventually(|| async {
+        let items: Vec<AgentResultItem> = t.queued_results().into_iter().flatten().collect();
+        (items.len() == 2).then_some(items)
+    })
+    .await;
+    let by_task = |result: &serde_json::Value| {
+        let task_id = Uuid::parse_str(result["task_id"].as_str().unwrap()).unwrap();
+        items.iter().find(|item| item.task_id == task_id).unwrap().clone()
+    };
+    assert_eq!(by_task(&quota).terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    assert_eq!(by_task(&model).terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 2, "each receipt lands once");
+}
+
+#[tokio::test]
 async fn stopping_a_child_in_its_quota_wait_delivers_the_held_receipt_once() {
     let (t, child, _result) = held_quota_child("stopped limited job").await;
     t.fixture.orchestrator.stop_thread(child.id, "test").await.unwrap();
