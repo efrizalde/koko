@@ -114,3 +114,73 @@ The verifier stops after a failed command. JavaScript suites ran separately. The
 - Six live integration tests failed across Antigravity streaming and resume, the OMP guide, two OpenCode turns and a native tool bridge. Installed provider CLIs can consume account quota. These failures were outside the edited production paths and have no paired baseline here.
 
 No green full-gate result is claimed. Ubuntu and macOS parity, release and security workflows remain for CI. The focused benchmarks are manual. The regular test suites exercise the regression assertions.
+## Batch 3 on top of 6f70886f
+
+### Results on Windows
+
+| Workload | Before | After | Interpretation |
+| --- | ---: | ---: | --- |
+| Hung Git filter, five-second limit, cleanup and retry | 60.84 s, failed | 6.51 s, passed | 89.3% less elapsed time to finish the test. Other passing runs took 6.35 and 6.77 s. |
+| Hidden history reads after a quick switch | 1 per switch | 0 per switch | Three trials per revision with the same 26-turn fixture. Visible reads stayed at one. |
+| Switch away and back during an older-page request | 2 RPCs for the same page | 1 RPC | The regression fixture recorded 5 total reads before and 4 after. Two panes still consume one shared page. |
+| Simultaneous loads with matching thread IDs on two machines | 0 remote reads | 1 remote read | Each pane receives only its own history. The extra read is required for correctness. |
+| Windows process liveness check | 804.30 ms | 17.4 µs | Median of five paired probes of the same live PID under compiler load. |
+| Script suite | 93/99 | 100/100 | Restored Windows counters and fixed the release fixture path. One new counter test. |
+| Desktop artwork validation | 7.61 s, timed out | Three passes in 7.45, 8.72 and 5.72 ms | Separate test per set with unchanged assertions and five-second limit. The original also passed in isolation in 32 ms. No application speedup inferred. |
+
+- Git uses a Windows job to stop filter descendants when a command times out or is cancelled. Assignment can fail under restrictive host jobs, in which case the previous tree kill remains the fallback. A new worktree can retain Git's initialization lock after forced termination. Recovery checks the original absence of the directory, canonical path, branch and exact lock reason before unlocking. It does not delete the branch or worktree. Regression coverage includes user locks and mismatched branches.
+- The desktop cancels speculative history timers and releases prepared pages as a session loses its last visible pane. A returning user may need to fetch that page again. Requests already on the wire can finish. A quick return shares an unfinished request. Paging, error reporting, client selection and event replay use the pane's machine and session. This does not audit unrelated calls that infer ownership from a thread ID. The test covers reopening, reuse and demand loading. The 4 MiB serialized page limit limits retained data per page. Heap savings were not measured.
+- Windows performance sampling now gets working set and CPU ticks for all simulated agents in one PowerShell call per sample. A two-agent check recorded 136,097,792 bytes, 171.875 ms CPU and zero orphans. The one-second request took a 3.16 s measurement window under compiler load. Use the reported elapsed time. PSS remains unavailable. These numbers describe simulated processes only.
+- The driver tests exercise native paths and answer Pi idle probes while preserving stop order and a bounded wait. The release test converts the module URL into a native filesystem path. Neither changes application behavior.
+
+### Windows process cleanup
+
+A process trace showed tasklist.exe outliving a failed login fixture. Nextest reported an open stream twice, including once in isolation. The detached process cleanup thread now uses a zero-time wait on a Windows process handle. It closes the handle after each check and preserves the five-second grace period. A process that cannot be opened is treated as unavailable. Regression tests cover a live PID, an exited child whose handle is retained, launcher descendants and graceful termination.
+
+A temporary optimized Rust harness alternated the old and new probes five times each against its own PID. The old checks ranged from 650 to 847 ms and the new ones from 14.8 to 43.1 µs. The result measures one poll. It cannot predict total login time. The login fixture passed twice without the open-stream warning after the change.
+
+### Rendering and streaming
+
+The proposed transcript loop rewrite was discarded. Across four alternating paired runs per size, median row recomputation went from 11.081 to 11.039 ms at 3,000 turns and from 1.679 to 1.814 ms at 100 turns. Host load varied. The gain at 3,000 turns was too small to justify the regression at 100 turns.
+
+Two fresh runs of `bun perf/audit-stream.ts` used the Windows addon, a local fixture and background production settings at 1280 × 800. Neither opened the release dialog.
+
+| Metric | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Shell / linked conversation, ms | 2284 / 2286 | 1421 / 1522 |
+| Submitted frames per second | 76.1 | 64.5 |
+| Submission interval p95, ms | 27.33 | 28.34 |
+| Intervals over 16.7 ms | 199 of 502 | 208 of 426 |
+| Intervals over 33 ms | 0 | 3 |
+| Render / layout p95, ms | 12.07 / 8.92 | 13.74 / 9.92 |
+| Last marker delay, ms | 636 | 645 |
+| Maximum send delay / paint query, ms | 1.60 / 13.29 | 1.40 / 12.67 |
+| Process CPU delta, seconds | 2.53 | 2.39 |
+| Working set change, MiB | +13.8 | +13.0 |
+
+The earlier 7.83 s marker outlier did not recur. Its cause remains unknown. Marker delay includes reveal and polling. Background submission rates cannot establish displayed FPS or input latency. Both runs exceeded the 16.7 ms frame budget at p95. Load differed from Batch 2, so these runs do not establish faster startup or rendering.
+
+### Peer restart and reconnects
+
+With the same eight-second link deadline, direct runs of `a_restarted_peer_is_dialed_again_at_once_not_after_its_backoff` passed 4/5 before and 6/6 after. Before, the four successes took 4.71–5.79 s and the failure took 16.26 s. After, the test took 5.02–6.65 s with no fixed 200 ms pause. These are whole-test times, including setup. The evidence supports improved reliability in this scenario. It does not establish faster typical reconnects.
+
+A separate instrumented failure showed 30 dials to port 4173. The replacement listened on 4174, then missed the link deadline. This is consistent with exhausting the discovery rate limit, though the trace did not capture a 429. The trace was removed. A queued worker could reapply the saved network preference during shutdown. A draining listener could grant sessions that would close immediately. The worker now checks cancellation under the switch lock. The session and socket handlers refuse new peer work during shutdown, including an upgrade with a previously issued grant. A regression test exercises these paths while the listener remains reachable and checks that the saved setting survives. Backoff, rate limits and authentication remain intact.
+
+The scope is peer restart. A separate cause of provider, mobile or primary-client disconnects could still present the same symptom. Collect the transport, close reason and retry interval from any recurrence before changing retry policy.
+
+### Preference exchange and remote schedules, 20 December
+
+A three-machine test saw the old keybinding after a sync. Waiting for actual file convergence still failed after 20 seconds. Inspection showed a lost-edit race. An unchanged snapshot could overwrite a file edited between observation and merge. The merge now validates incoming fields, returns early if none win, and checks only winning fields against disk. With no winners this removes the second disk scan and two metadata writes per merge. The initial observation still runs. No end-to-end timing improvement was measured for this path.
+
+When the local value has changed, the next observation advances its clock above the incoming version. Two tests cover an unchanged exchange and a winning incoming field. The three-machine test observes creation, replacement and deletion through the regular worker. It passed in 4.59 s after the fix. A write by another program between the last read and replacement remains possible. These legacy preferences do not control desktop or mobile appearance.
+
+Remote schedule moves failed intermittently with four concurrent tests. The harness ran two daemons and synchronous work on one thread, where a stall could exceed the 600 ms heartbeat deadline. The schedule fixtures now use two Tokio workers with daemon-sized stacks. Timeouts, assertions and production scheduling are unchanged. All 12 remote schedule tests passed in 35.63 s with four concurrent tests after this change. No trace proved heartbeat starvation was the only cause.
+
+### Verification and coverage
+
+- On Windows, the focused Git, driver and restart selection passed 102/102 in 43.29 s before the shutdown patch. The final network selection passed 72/72 in 43.59 s, including shutdown and restart.
+- `node scripts/dev-verify.mjs --run --files …` for GPUIX passed typechecking in 25.9 s and Bun tests in 120.2 s with 3,378 passes and 31 skips. The scripts receipt passed 16 tests in 7.3 s. Both scopes scored 25/100, T1 Surgical, 85% local. All eleven verifier script suites passed 100/100 in 15.47 s. The shared client passed 1,222/1,222 in 10.19 s.
+- Windows driver receipt, 15/100 T1 Surgical, 85% local. Formatting passed in 13.8 s, driver Clippy in 1.7 s, and all four process-tree tests in 7.71 s (382.2 s including build).
+- The preference receipt scored 50/100 T2 Crate + Contract. Formatting passed in 19.3 s and daemon Clippy in 159.9 s. Nextest stopped at a remote schedule failure after 1,714 passes in 764.59 s, so that automated receipt remained at 0% local. A follow-up selection passed 737 of 739 in 240.22 s. Both failures were remote schedule fixtures. The host-key test also had an intermittent open-stream warning.
+- After changing the schedule fixture, formatting passed and the 12 schedule tests passed twice. The second run included remaining modules, the host-key case and preference regressions, with 41/41 passes in 32.37 s and no open-stream warnings. The daemon security profile passed 16/16 in 4.46 s. Comparing names against the Nextest inventory verified a clean pass for each of 2,465 enabled daemon unit tests and four network integration tests across runs. Ten ignored tests were excluded. No single green full run was recorded. Clippy preceded the last test-only runtime change.
+- The batch as a whole scored 100/100 T3, including Cargo.lock. Cross-platform, release and workspace gates remain outstanding. The six earlier live provider failures were not retried. CI includes workspace Nextest and the GPUIX suite on eligible changes. Windows process probes, the new script checks and native frame measurements still need explicit coverage. No CI workflow was changed.
