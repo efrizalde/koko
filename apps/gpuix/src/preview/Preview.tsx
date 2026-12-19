@@ -46,6 +46,7 @@ import { MiniResize, type MiniCorner } from './MiniResize.tsx'
 import { MiniChrome } from './MiniChrome.tsx'
 import { PreviewChrome } from './Chrome.tsx'
 import { PreviewFindBar } from './FindBar.tsx'
+import { PreviewConsolePanel } from './ConsolePanel.tsx'
 import { closePreviewFind, openPreviewFind, stepPreviewFind } from './controls.ts'
 import { PortForwardBar } from './PortForwardBar.tsx'
 import { SlowLoadStrip } from './SlowLoad.tsx'
@@ -118,6 +119,7 @@ export function PreviewPane({ threadId }: { threadId: string }) {
   return <div testId="dock-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
     <PreviewChrome threadId={threadId} addressRef={addressRef} />
     <PreviewFindBar threadId={threadId} />
+    <PreviewConsolePanel threadId={threadId} />
     <RecordStrip threadId={threadId} />
     {entry && s.device && <DeviceToolbar threadId={threadId} />}
     {s.error && <div testId="preview-error" style={{ padding: 12 }}><Label color={t.red} size={12}>{s.error}</Label></div>}

@@ -125,6 +125,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
         {entry && embedded && entry.kind !== 'external' && <RecordMenuItems threadId={threadId} />}
         {/* Page controls (#439): disabled, menu still readable, when no page is open or it lives in the browser. */}
         <MenuItem id="find" testId="preview-find" label="Find on page" icon={A.findOnPage} shortcut="⌘F" disabled={!pageControls} onSelect={() => openPreviewFind(threadId)} />
+        <MenuItem id="console" testId="preview-console-toggle" label="Console" checked={!!s.consoleOpen} disabled={!pageControls} onSelect={() => setPreview(threadId, { consoleOpen: !s.consoleOpen })} />
         <MenuItem id="mute" testId="preview-mute" label="Mute page" checked={!!s.muted} disabled={!pageControls} onSelect={() => setPreview(threadId, { muted: !s.muted })} />
         <MenuSub id="appearance" testId="preview-appearance" label="Appearance" icon={A.appearanceToggle} hint={APPEARANCES.find(a => a.id === (s.appearance ?? 'system'))?.label} disabled={!pageControls}>
           {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
