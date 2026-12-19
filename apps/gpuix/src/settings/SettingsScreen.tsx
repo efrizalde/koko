@@ -36,12 +36,17 @@ import { PairedDevices } from './PairedDevices.tsx'
 import { Plugins } from '../plugins/Plugins.tsx'
 import { Skills } from '../skills/Skills.tsx'
 import { Tools } from './Tools.tsx'
+import { Memory } from './Memory.tsx'
+import { glyph } from '../icons.tsx'
+
+const MEMORY_GLYPH = glyph('ai-brain-01')
 
 export const TABS = [
   ['general', 'General', 'Defaults for new threads and workspace behavior.', N.settings, 'defaults workspace behavior', 'settingsGeneral'],
   ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'look feel', 'settingsAppearance'],
   ['notifications', 'Notifications', 'Choose when Koko gets your attention.', N.bell, '', 'settingsNotifications'],
   ['keyboard', 'Keyboard', 'Record, unassign, and reset keyboard shortcuts.', N.command, 'shortcuts keybindings hotkeys', 'settingsKeyboard'],
+  ['memory', 'Memory', 'What your Pals saved about you and your work. Edits apply to new conversations.', MEMORY_GLYPH, 'pals remember forget saved memories about you', 'notes'],
   ['agents', 'Agent providers', 'Manage the coding agents on your connected machine.', S.terminal, 'providers', 'settingsAgents'],
   ['accounts', 'Accounts', '', N.users, 'login sign in out email plan default project color work personal machines limit switch automatically share', 'settingsAccounts'],
   ['integrations', 'Integrations', 'Plugins and connectors for your agents.', S.integrations, 'tools mcp skills authentication', 'settingsIntegrations'],
@@ -69,7 +74,7 @@ export function openSettings({ tab, section, control }: { tab: Tab; section?: Se
  if (!getNav().settingsOpen) setNav({ settingsOpen: true })
 }
 export const openSettingsTab = (tab: Tab) => openSettings({ tab })
-const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notifications', 'keyboard'] }, { label: 'Coding', ids: ['agents', 'accounts', 'integrations', 'tools', 'skills', 'plugins', 'projects', 'computer'] }, { label: 'System', ids: ['machines', 'devices', 'background', 'storage', 'about'] }]
+const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notifications', 'keyboard', 'memory'] }, { label: 'Coding', ids: ['agents', 'accounts', 'integrations', 'tools', 'skills', 'plugins', 'projects', 'computer'] }, { label: 'System', ids: ['machines', 'devices', 'background', 'storage', 'about'] }]
 
 export function SettingsScreen() {
   const environment = useEnvironment()
@@ -165,7 +170,7 @@ export function SettingsScreen() {
     if ('group' in row) offset += (offset ? 12 : 0) + 33
     else { if (row.item[0] === tab) pillTop = offset; offset += 30 }
   }
-  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance /> : tab === 'agents' ? <Agents /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
+  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance /> : tab === 'agents' ? <Agents /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'memory' ? <Memory /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
   return <div testId="page-settings" onKeyDown={(e) => { if (e.key === 'tab' && settingsOverlayOwnsEscape()) e.preventDefault() /* Tab navigation is the window default; an open overlay keeps it */; if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
     <div onMouseDown={() => noteRegionFocus('settings-sections')} style={{ display: 'flex', flexDirection: 'column', width: 256, flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 8, paddingBottom: 12, backgroundColor: fills.panel, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, ...ring('settings-sections') }}>
       <div testId="settings-back" tabIndex={0} autoFocus onMouseEnter={() => setHoverTab('back')} onMouseLeave={() => setHoverTab(null)} onFocus={() => setFocusTab('back')} onBlur={() => setFocusTab(null)} onClick={() => close()} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') close(true) }} style={{ display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, gap: 8, paddingLeft: 8, borderRadius: 8, hover: { backgroundColor: t.hover } }}><div paintTransform={iconMotionTransform?.('settingsBack', hoverTab === 'back' || focusTab === 'back')} style={{ display: 'flex', flexShrink: 0 }}><Icon source={N.arrowLeft} size={16} color={t.iconSecondary} /></div><Label color={t.text} size={14} lineHeight={21}>Back to workspace</Label></div>
