@@ -47,8 +47,12 @@ function publish(patch: Partial<PalsState>) {
   state = { ...state, ...patch, ...(patch.pals ? { threadIds: palThreadIds(pals) } : {}) };
   listeners.forEach((fn) => fn());
 }
+// Pals are read only while a screen shows them (the sidebar, a list or a Pal page), so a
+// connection with nothing on screen sends no Pals calls.
 const subscribe = (fn: () => void) => {
+  const first = listeners.size === 0;
   listeners.add(fn);
+  if (first && !state.loaded && !loading) void loadPals();
   return () => void listeners.delete(fn);
 };
 const read = () => state;
@@ -64,7 +68,9 @@ function attach(client: KokoClient, isCurrent: () => boolean) {
   });
 }
 onClientAttach(attach);
-onSubscriptionReady(() => void loadPals());
+onSubscriptionReady(() => {
+  if (listeners.size > 0) void loadPals();
+});
 onEnvironmentReset(() => {
   generation++;
   loading = null;
