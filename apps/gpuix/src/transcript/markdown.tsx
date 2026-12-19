@@ -64,6 +64,7 @@ import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { openPromptLink } from './promptLinkOpen.ts'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -777,6 +778,7 @@ export async function openMarkdownHref(
     }
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
+    if (link.kind === 'prompt') { openPromptLink(link); return }
     if (link.kind === 'thread') { openThread(link.threadId, link.machineId); return }
     if (link.kind === 'koko') {
       if (link.target === 'note') { if (!paneId || !openTabFromPane(paneId, { kind: 'note', id: link.id })) openNote(link.id) }
