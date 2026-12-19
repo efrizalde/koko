@@ -3,6 +3,7 @@ import { childState, delegationRoleLabel, lineageRows, plainLine } from '../../.
 import { subagentDetail } from '../../../../packages/koko-client/src/subagents.ts'
 import { seedFromGet } from '../../../../packages/koko-client/src/transcript.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import { glyph } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { useRuntimeTasks } from '../dock/Activity.tsx'
 import { openAgentWorkflow, useLineage } from '../dock/Agents.tsx'
@@ -44,7 +45,7 @@ function CompactList<T>({ id, items, render }: { id: string; items: T[]; render:
   const limit = 2
   return <>
     {(all || items.length <= limit ? items : items.slice(0, limit)).map(render)}
-    {items.length > limit && <DetailRow testId={`environment-${id}-more`} label={all ? 'Show less' : `Show ${items.length - limit} more`} icon={all ? N.arrowUp : N.chevronDown} onClick={() => setAll(!all)} />}
+    {items.length > limit && <DetailRow testId={`environment-${id}-more`} label={all ? 'Show less' : `Show ${items.length - limit} more`} icon={all ? glyph('chevron-up') : N.chevronDown} onClick={() => setAll(!all)} />}
   </>
 }
 

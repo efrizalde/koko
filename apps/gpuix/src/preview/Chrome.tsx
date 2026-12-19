@@ -38,7 +38,7 @@ import { A } from '../motion/actionGlyphs.ts'
 import { bookmarkForAddress, newBookmarkId, removeBookmark, saveBookmark, useBookmarks } from './bookmarks.ts'
 const deviceIcon = glyph('smart-phone-01'), floatIcon = glyph('picture-in-picture'), externalIcon = glyph('link-square-02'), warningIcon = glyph('alert-02'), fastIcon = glyph('flash'), pickIcon = glyph('cursor-01')
 const starIcon = glyph('star'), starFilledIcon = glyph('star-filled')
-const reloadIcon = glyph('reload'), stopIcon = glyph('stop'), zoomInIcon = glyph('zoom-in'), zoomOutIcon = glyph('zoom-out'), zoomResetIcon = glyph('zoom-circle')
+const reloadIcon = glyph('rotate-clockwise'), stopIcon = glyph('stop'), zoomInIcon = glyph('zoom-in'), zoomOutIcon = glyph('zoom-out'), zoomResetIcon = glyph('search-focus')
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId), entry = s.entries[s.index], environment = activeEnvironment()

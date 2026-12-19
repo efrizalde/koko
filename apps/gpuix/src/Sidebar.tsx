@@ -681,7 +681,7 @@ function NotificationBell() {
               <MenuItem
                 key={reminder.id}
                 id={`mention-${reminder.id}`}
-                icon={N.mention}
+                icon={A.mentionJump}
                 motion="mentionJump"
                 label={reminder.preview}
                 description={thread?.title || 'Group thread'}

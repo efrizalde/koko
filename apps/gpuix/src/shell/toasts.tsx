@@ -29,7 +29,7 @@ import { NOTIFICATION_INSET } from './toastPlacement.ts'
 import { useGpuixRequired, useWindowSize, type PublicInstance } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { glyph, Icon } from '../icons.tsx'
+import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import '../native/backdrop.ts'
 import { onWindowVisibility, isWindowVisible } from '../native/visibility.ts'
 import { EASE } from '../motion/kit.tsx'
@@ -240,7 +240,7 @@ const ICONS: Record<ToastKind, string | null> = {
   warning: glyph('alert-02'),
   error: glyph('alert-circle'),
 }
-const CLOSE = glyph('cancel-01')
+const CLOSE = identityGlyph('cancel-01')
 
 /** Mount once, near the end of the window's tree. Renders nothing, and runs nothing, while no toast shows. */
 export function Toaster() {
