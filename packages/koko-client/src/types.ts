@@ -7368,6 +7368,70 @@ export interface PalGroupsSendParams {
   client_id?: string | null;
 }
 
+// ---- Koko Pals: chat channels ----
+// A Pal reached from Slack, Telegram or Discord. Tokens go in once through
+// `pals.channels.set_secrets` and never come back: reads say only "set" or "missing".
+
+export type PalChannelId = string;
+export const PAL_CHANNELS_CHANGED_NOTIFICATION = "pals.channels.changed";
+export const PAL_CHANNEL_LABEL_MAX_CHARS = 60;
+export const PAL_CHANNEL_GUEST_LIMIT_MIN = 1;
+export const PAL_CHANNEL_GUEST_LIMIT_DEFAULT = 5;
+export const PAL_CHANNEL_GUEST_LIMIT_MAX = 50;
+export type PalChannelProvider = "slack" | "telegram" | "discord";
+export type PalChannelStatus = "connecting" | "connected" | "error" | "stopped";
+export type PalChannelAudience = "owner" | "listed" | "anyone";
+export type PalChannelGroupReplies = "mentioned" | "ambient";
+export type PalChannelGuestAccess = "ask_owner" | "auto" | "same_as_owner";
+export type PalChannelSecretState = "set" | "missing";
+export interface PalChannelSecrets { bot_token: PalChannelSecretState; app_token?: PalChannelSecretState | null }
+export interface PalChannel {
+  id: PalChannelId;
+  pal_id: PalId;
+  provider: PalChannelProvider;
+  label: string;
+  enabled: boolean;
+  status?: PalChannelStatus;
+  status_reason?: string | null;
+  bot_name?: string | null;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit: number;
+  secrets: PalChannelSecrets;
+  created_at: string;
+  updated_at: string;
+}
+export interface PalChannelsChangedNotification { channel_id?: PalChannelId | null; pal_id?: PalId | null; deleted?: boolean }
+export interface PalChannelsListParams { pal_id?: PalId | null }
+export interface PalChannelsListResult { channels: PalChannel[] }
+export interface PalChannelIdParams { channel_id: PalChannelId }
+export interface PalChannelsCreateParams {
+  pal_id: PalId;
+  provider: PalChannelProvider;
+  label?: string | null;
+  owner_user_ids?: string[];
+}
+export interface PalChannelsUpdateParams {
+  channel_id: PalChannelId;
+  label?: string;
+  enabled?: boolean;
+  owner_user_ids?: string[];
+  audience?: PalChannelAudience;
+  allowed_user_ids?: string[];
+  allowed_chat_ids?: string[];
+  group_replies?: PalChannelGroupReplies;
+  guest_access?: PalChannelGuestAccess;
+  guest_memory?: boolean;
+  guest_reply_limit?: number;
+}
+export interface PalChannelsSetSecretsParams { channel_id: PalChannelId; bot_token?: string; app_token?: string }
+export interface PalChannelTestResult { ok: boolean; bot_name?: string | null; problem?: string | null }
+
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
   "queue.update": [QueuedMessage, Record<string, never>];
@@ -7846,6 +7910,12 @@ export interface Methods {
   "pals.groups.send": [PalGroupsSendParams, PalGroupMessage];
   "pals.groups.continue": [PalGroupIdParams, PalGroup];
   "pals.groups.stop": [PalGroupIdParams, PalGroup];
+  "pals.channels.list": [PalChannelsListParams, PalChannelsListResult];
+  "pals.channels.create": [PalChannelsCreateParams, PalChannel];
+  "pals.channels.update": [PalChannelsUpdateParams, PalChannel];
+  "pals.channels.delete": [PalChannelIdParams, Record<string, never>];
+  "pals.channels.test": [PalChannelIdParams, PalChannelTestResult];
+  "pals.channels.set_secrets": [PalChannelsSetSecretsParams, PalChannel];
   "ports.forward": [PortsForwardParams, PortForward];
   "ports.list": [Empty, PortsListResult];
   "ports.stop": [{ id: Uuid }, PortsListResult];

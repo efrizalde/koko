@@ -20,6 +20,7 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_channels::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
@@ -8553,6 +8554,15 @@ method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), Pa
 method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
+// ---- pals: chat channels ----
+
+method!(PalChannelsList, "pals.channels.list", Some(Scope::OrchestrationRead), PalChannelsListParams, PalChannelsListResult);
+method!(PalChannelsCreate, "pals.channels.create", Some(Scope::OrchestrationOperate), PalChannelsCreateParams, PalChannel);
+method!(PalChannelsUpdate, "pals.channels.update", Some(Scope::OrchestrationOperate), PalChannelsUpdateParams, PalChannel);
+method!(PalChannelsDelete, "pals.channels.delete", Some(Scope::OrchestrationOperate), PalChannelIdParams, Empty);
+method!(PalChannelsTest, "pals.channels.test", Some(Scope::OrchestrationOperate), PalChannelIdParams, PalChannelTestResult);
+method!(PalChannelsSetSecrets, "pals.channels.set_secrets", Some(Scope::OrchestrationOperate), PalChannelsSetSecretsParams, PalChannel);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9033,6 +9043,12 @@ registry!(
     PalGroupsSend,
     PalGroupsContinue,
     PalGroupsStop,
+    PalChannelsList,
+    PalChannelsCreate,
+    PalChannelsUpdate,
+    PalChannelsDelete,
+    PalChannelsTest,
+    PalChannelsSetSecrets,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
