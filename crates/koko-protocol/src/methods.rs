@@ -22,6 +22,7 @@ use crate::network::*;
 use crate::outbox::*;
 use crate::pal_channels::*;
 use crate::pal_group_conversations::*;
+use crate::pal_learning::*;
 use crate::pal_packages::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
@@ -1334,6 +1335,8 @@ pub enum HelperTextFeature {
     CommitMessages,
     PullRequestText,
     ThreadAsides,
+    /// Drafting a Pal from a description (#248).
+    PalDrafts,
     PalGroupPlans,
 }
 
@@ -1345,6 +1348,7 @@ impl HelperTextFeature {
             Self::ThreadAsides => "side questions",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
+            Self::PalDrafts => "Pal drafts",
             Self::PalGroupPlans => "Pal group plans",
         }
     }
@@ -8582,6 +8586,12 @@ method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), Pa
 method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
+// ---- pals: learning ----
+
+method!(PalsDraftsCreate, "pals.drafts.create", Some(Scope::OrchestrationOperate), PalsDraftsCreateParams, PalDraft);
+method!(PalsLearningGet, "pals.learning.get", Some(Scope::OrchestrationRead), PalIdParams, PalLearningState);
+method!(PalsLearningSet, "pals.learning.set", Some(Scope::OrchestrationOperate), PalsLearningSetParams, PalLearningState);
+method!(PalsLearningRun, "pals.learning.run", Some(Scope::OrchestrationOperate), PalIdParams, PalLearningState);
 // ---- pals: packages and moves ----
 
 method!(PalsPackagesExport, "pals.packages.export", Some(Scope::OrchestrationOperate), PalsPackagesExportParams, PalsPackagesExportResult);
@@ -9090,6 +9100,10 @@ registry!(
     PalGroupsSend,
     PalGroupsContinue,
     PalGroupsStop,
+    PalsDraftsCreate,
+    PalsLearningGet,
+    PalsLearningSet,
+    PalsLearningRun,
     PalsPackagesExport,
     PalsPackagesInspect,
     PalsPackagesInstall,

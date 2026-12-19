@@ -9,6 +9,7 @@ const FEATURE_LABEL: Record<HelperTextFeature, string> = {
   commit_messages: 'commit messages',
   pull_request_text: 'pull request text',
   thread_asides: 'side questions',
+  pal_drafts: 'Pal drafts',
   pal_group_plans: 'Pal group plans',
 }
 
@@ -17,7 +18,7 @@ const list = (items: string[]) =>
 
 /** Every affected feature across the surfaced candidates, in a stable order. */
 export function affectedFeatures(candidates: HelperCandidateHealth[]): string {
-  const order: HelperTextFeature[] = ['thread_titles', 'thread_recaps', 'thread_asides', 'commit_messages', 'pull_request_text', 'pal_group_plans']
+  const order: HelperTextFeature[] = ['thread_titles', 'thread_recaps', 'thread_asides', 'commit_messages', 'pull_request_text', 'pal_drafts', 'pal_group_plans']
   return list(order.filter((feature) => candidates.some((c) => c.features.includes(feature))).map((f) => FEATURE_LABEL[f]))
 }
 

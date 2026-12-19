@@ -141,7 +141,7 @@ pub(super) async fn dispatch_part_pals(
     }
 }
 
-fn pal_err(error: PalError) -> RpcError {
+pub(super) fn pal_err(error: PalError) -> RpcError {
     match error {
         PalError::NotFound(detail) => RpcError::new(codes::NOT_FOUND, detail),
         PalError::Conflict(detail) => RpcError::new(codes::CONFLICT, detail),

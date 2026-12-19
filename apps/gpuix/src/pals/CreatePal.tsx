@@ -3,17 +3,17 @@
 // New Pal (#248 §1, §5): one blank form. Presets live in a secondary menu and fill only the fields the user has not changed.
 // Create stays pressable and names what is missing beside the field; on success the new Pal opens.
 import { useMemo, useState } from 'react'
-import { PAL_SOUL_MAX_CHARS, PAL_DESCRIPTION_MAX_CHARS, type PalPreset } from '../../../../packages/koko-client/src/types.ts'
+import { PAL_SOUL_MAX_CHARS, PAL_DESCRIPTION_MAX_CHARS, type PalDraft as GeneratedPalDraft, type PalPreset } from '../../../../packages/koko-client/src/types.ts'
 import {
   applyPalPreset,
   charCounter,
   EMPTY_PAL_DRAFT,
   palCharCount,
-  palCreateParams,
   palDraftProblems,
   type PalDraft,
   type PalDraftField,
 } from '../../../../packages/koko-client/src/pals.ts'
+import { applyGeneratedDraft, palCreateParamsWithDraft } from '../../../../packages/koko-client/src/palLearning.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
@@ -22,6 +22,7 @@ import { problemSentence } from '../problems/sentence.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { PalField } from './Field.tsx'
+import { DescribePal } from './learning/DescribePal.tsx'
 import { PalAvatarView } from './PalAvatar.tsx'
 import { closeCreatePal, createPal, usePals, usePalsUi } from './store.ts'
 import { useSelectedComputer } from './transfer/remote.ts'
@@ -46,6 +47,8 @@ function CreatePalForm() {
   const [draft, setDraft] = useState<PalDraft>(EMPTY_PAL_DRAFT)
   const [touched, setTouched] = useState<ReadonlySet<PalDraftField>>(() => new Set())
   const [image, setImage] = useState<PickedImage | null>(null)
+  // The draft from "Describe your Pal" the form took, if any: Create applies it (its skills are written then).
+  const [generated, setGenerated] = useState<GeneratedPalDraft | null>(null)
   const [attempted, setAttempted] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -55,6 +58,11 @@ function CreatePalForm() {
   const edit = <K extends PalDraftField>(field: K, value: PalDraft[K]) => {
     setDraft((current) => ({ ...current, [field]: value }))
     setTouched((current) => (current.has(field) ? current : new Set([...current, field])))
+  }
+  const applyDraft = (next: GeneratedPalDraft) => {
+    setDraft((current) => applyGeneratedDraft(current, touched, next))
+    if (!touched.has('avatar')) setImage(null)
+    setGenerated(next)
   }
   const applyPreset = (preset: PalPreset) => {
     setDraft((current) => applyPalPreset(current, touched, preset))
@@ -68,7 +76,7 @@ function CreatePalForm() {
     if (Object.keys(problems).length > 0 || busy) return
     setBusy(true); setError('')
     try {
-      const pal = await createPal(palCreateParams(draft), image ? { mime: image.mime, data_base64: image.data_base64 } : null)
+      const pal = await createPal(palCreateParamsWithDraft(draft, generated), image ? { mime: image.mime, data_base64: image.data_base64 } : null)
       closeCreatePal()
       openPalOn(computer?.machineId ?? null, pal)
     } catch (e) {
@@ -83,6 +91,7 @@ function CreatePalForm() {
       <DialogHeader title={computer ? `New Pal on ${computer.name}` : 'New Pal'} description="A Pal is a named agent with its own personality and memory. You can change everything later." onClose={closeCreatePal} />
       <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 1, minHeight: 0, overflowY: 'scroll' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 12 }}>
+          <DescribePal name={touched.has('name') ? draft.name : ''} applied={generated} onApply={applyDraft} />
           {presets.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Menu

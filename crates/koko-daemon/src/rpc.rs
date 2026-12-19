@@ -15,12 +15,14 @@ use crate::ws::ConnectionCtx;
 use machine::{dispatch_part_17, dispatch_part_utilities};
 use pal_channels::dispatch_part_pal_channels;
 use pal_group_conversations::dispatch_part_pal_group_conversations;
+use pal_learning::dispatch_part_pal_learning;
 use pal_transfer::dispatch_part_pal_transfer;
 use pals::dispatch_part_pals;
 
 mod machine;
 mod pal_channels;
 mod pal_group_conversations;
+mod pal_learning;
 mod pal_transfer;
 mod pals;
 
@@ -93,7 +95,7 @@ async fn dispatch_method(state: &AppState, ctx: &ConnectionCtx, method: &str, pa
             $last(state, ctx, method, &mut slot).await
         }};
     }
-    try_parts!(dispatch_part_1, dispatch_part_2, dispatch_part_3, dispatch_part_4, dispatch_part_5, dispatch_part_6, dispatch_part_7, dispatch_part_8, dispatch_part_9, dispatch_part_10, dispatch_part_11, dispatch_part_12, dispatch_part_13, dispatch_part_14, dispatch_part_15, dispatch_part_pals, dispatch_part_pal_channels, dispatch_part_pal_group_conversations, dispatch_part_pal_transfer, dispatch_part_utilities, dispatch_part_16; dispatch_part_17)
+    try_parts!(dispatch_part_1, dispatch_part_2, dispatch_part_3, dispatch_part_4, dispatch_part_5, dispatch_part_6, dispatch_part_7, dispatch_part_8, dispatch_part_9, dispatch_part_10, dispatch_part_11, dispatch_part_12, dispatch_part_13, dispatch_part_14, dispatch_part_15, dispatch_part_pals, dispatch_part_pal_channels, dispatch_part_pal_group_conversations, dispatch_part_pal_learning, dispatch_part_pal_transfer, dispatch_part_utilities, dispatch_part_16; dispatch_part_17)
 }
 
 async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, slot: &mut Option<Value>) -> Result<Value, RpcError> {

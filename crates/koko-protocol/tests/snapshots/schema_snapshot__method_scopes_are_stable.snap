@@ -934,6 +934,14 @@ expression: scopes
   - "orchestration:operate"
 - - pals.groups.stop
   - "orchestration:operate"
+- - pals.drafts.create
+  - "orchestration:operate"
+- - pals.learning.get
+  - "orchestration:read"
+- - pals.learning.set
+  - "orchestration:operate"
+- - pals.learning.run
+  - "orchestration:operate"
 - - pals.packages.export
   - "orchestration:operate"
 - - pals.packages.inspect

@@ -2,10 +2,12 @@
 //
 // Memory receipts under a Pal's reply (#248 §2, §6): each entry a turn saved reads "Remembered: <title>" and opens the entry in
 // place; every read, search and list collapses into one "Read N memories" line that opens the Pal's Memory settings. They come
-// from the turn's `koko_memory` calls; the raw calls stay folded under "Worked for".
+// from the turn's `koko_memory` calls; the raw calls stay folded under "Worked for". Skills the turn wrote under the Pal's
+// `skills/` folder read "Learned skill: <name>".
 import { memo, useEffect, useMemo } from 'react'
 import type { TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
 import { isPalMemoryTool, palMemoryReceipts, readMemoriesLabel } from '../../../../packages/koko-client/src/pals.ts'
+import { learnedSkillLabel, palSkillReceipts } from '../../../../packages/koko-client/src/palLearning.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { hydrateToolOutput } from '../transcript/store.ts'
@@ -14,14 +16,15 @@ import { openMemoryEntry, openPalSettings, usePalForThread } from './store.ts'
 
 const REMEMBERED = glyph('ai-brain-01')
 const READ = glyph('book-open-01')
+const LEARNED = glyph('ai-magic')
 
 export const PalMemoryReceipts = memo(function PalMemoryReceipts({ group, threadId }: { group: TurnGroup; threadId: string }) {
   const pal = usePalForThread(threadId)
   if (!pal || !group.end) return null
-  return <ReceiptRows group={group} threadId={threadId} palId={pal.id} />
+  return <ReceiptRows group={group} threadId={threadId} palId={pal.id} homeDir={pal.home_dir} />
 })
 
-function ReceiptRows({ group, threadId, palId }: { group: TurnGroup; threadId: string; palId: string }) {
+function ReceiptRows({ group, threadId, palId, homeDir }: { group: TurnGroup; threadId: string; palId: string; homeDir: string }) {
   const t = useTheme()
   const receipts = useMemo(() => palMemoryReceipts(
     group.work.flatMap((block) => block.kind === 'tool' && isPalMemoryTool(block.call.name)
@@ -29,11 +32,16 @@ function ReceiptRows({ group, threadId, palId }: { group: TurnGroup; threadId: s
       : []),
     palId,
   ), [group.work, palId])
+  // "Learned skill: <name>" for each skill the turn wrote under the Pal's skills folder (#248, Cindy's learning tracker).
+  const skills = useMemo(() => palSkillReceipts(
+    group.work.flatMap((block) => block.kind === 'tool' ? [{ name: block.call.name, input: block.call.input, isError: block.isError, complete: block.complete }] : []),
+    homeDir,
+  ), [group.work, homeDir])
   // A large result may be left out of the page; read it back once so the receipt can name the entry.
   useEffect(() => {
     for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && isPalMemoryTool(block.call.name)) void hydrateToolOutput(threadId, block)
   }, [threadId, group.work])
-  if (!receipts.remembered.length && !receipts.read) return null
+  if (!receipts.remembered.length && !receipts.read && !skills.length) return null
   const row = { display: 'flex', alignItems: 'center', gap: 6, minHeight: 24, maxWidth: '100%' } as const
   return (
     <div testId="pal-memory-receipts" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0, marginTop: 4, marginBottom: 2 }}>
@@ -61,6 +69,12 @@ function ReceiptRows({ group, threadId, palId }: { group: TurnGroup; threadId: s
           </div>
         )
       })}
+      {skills.map((skill) => (
+        <div key={`skill:${skill.name}`} testId={`pal-receipt-skill-${skill.name}`} style={row}>
+          <Icon source={LEARNED} size={13} color={muted(t, 0.7)} />
+          <Label color={muted(t, 0.8)} size={12} lineHeight={18} truncate>{learnedSkillLabel(skill)}</Label>
+        </div>
+      ))}
       {receipts.read > 0 && (
         <div
           testId="pal-receipt-read"

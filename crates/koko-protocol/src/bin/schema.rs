@@ -560,6 +560,10 @@ fn main() {
     method::<PalGroupsSend>(&mut methods);
     method::<PalGroupsContinue>(&mut methods);
     method::<PalGroupsStop>(&mut methods);
+    method::<PalsDraftsCreate>(&mut methods);
+    method::<PalsLearningGet>(&mut methods);
+    method::<PalsLearningSet>(&mut methods);
+    method::<PalsLearningRun>(&mut methods);
     method::<PalsPackagesExport>(&mut methods);
     method::<PalsPackagesInspect>(&mut methods);
     method::<PalsPackagesInstall>(&mut methods);
