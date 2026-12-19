@@ -174,7 +174,43 @@ impl Drop for TemporaryIndex {
 /// helper is left running behind a creation that already gave up.
 struct TreeGuard {
     pid: u32,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     armed: bool,
+}
+
+// Git for Windows can leave a filter running behind an exited shell. A job
+// retains these descendants even after their parent PID disappears. On normal
+// completion close the handle without killing any long-lived credential helpers.
+#[cfg(windows)]
+fn git_job(child: &tokio::process::Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+    let process = child.raw_handle()?;
+    // SAFETY: child owns the live process handle. The unnamed job is owned
+    // exactly once, including when a parent job disallows nested jobs.
+    unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return None;
+        }
+        let job = OwnedHandle::from_raw_handle(handle);
+        (AssignProcessToJobObject(handle, process) != 0).then_some(job)
+    }
+}
+
+impl TreeGuard {
+    fn terminate(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: the guard holds the job handle for the duration of this call.
+            if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 1) } != 0 {
+                return;
+            }
+        }
+        terminate_tree(self.pid);
+    }
 }
 
 impl Drop for TreeGuard {
@@ -182,7 +218,7 @@ impl Drop for TreeGuard {
         if !self.armed {
             return;
         }
-        terminate_tree(self.pid);
+        self.terminate();
         // Drop cannot wait, so a detached thread finishes the job on Unix.
         // It stops polling as soon as the group is gone, so it never
         // signals a recycled id. On Windows `terminate_tree` is already a
@@ -283,7 +319,12 @@ async fn run_tree(
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(RunFailure::Spawn)?;
     let pid = child.id().expect("spawned git command");
-    let mut guard = TreeGuard { pid, armed: true };
+    let mut guard = TreeGuard {
+        pid,
+        armed: true,
+        #[cfg(windows)]
+        job: git_job(&child),
+    };
     fn pump<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         pipe: Option<R>,
     ) -> (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
@@ -349,7 +390,7 @@ async fn run_tree(
         Some(limit) => match tokio::time::timeout(limit, work).await {
             Ok(status) => status,
             Err(_) => {
-                terminate_tree(pid);
+                guard.terminate();
                 if tokio::time::timeout(TERMINATE_GRACE, child.wait()).await.is_err() {
                     force_kill_tree(pid);
                     let _ = tokio::time::timeout(TERMINATE_GRACE, child.wait()).await;
@@ -1898,9 +1939,9 @@ impl Repo {
                 } else {
                     format!("{} seconds", limit.as_secs())
                 };
-                return Err(anyhow!(
-                    "The checkout timed out after {waited} and was stopped, so other chats can start.                      Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
-                ));
+                return Err(error.context(format!(
+                    "The checkout timed out after {waited} and was stopped, so other chats can start. Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
+                )));
             }
             Err(error) => return Err(error),
         };
@@ -2275,7 +2316,33 @@ impl Repo {
         if let Some(start) = start {
             args.push(start);
         }
-        self.checkout_stall_retry(&args, limit, Some(branch), progress).await
+        let target = self.workdir.join(path);
+        let new_path = matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let result = self.checkout_stall_retry(&args, limit, Some(branch), progress).await;
+        if new_path && result.as_ref().is_err_and(|e| e.is::<GitTimedOut>()) {
+            self.unlock_interrupted_add(&target, branch).await;
+        }
+        result
+    }
+
+    // A killed git can leave its temporary "initializing" lock behind.
+    // Ordinary cleanup cannot remove or prune that registration. Only release
+    // the exact new checkout's initialization lock, never force-remove a tree.
+    async fn unlock_interrupted_add(&self, path: &Path, branch: &str) {
+        let Ok(target) = path.canonicalize() else { return };
+        let Ok(list) = self.git_checked(&["worktree", "list", "--porcelain", "-z"], PROBE_TIMEOUT).await else { return };
+        let expected = format!("branch refs/heads/{branch}");
+        for entry in list.stdout.split("\0\0") {
+            let mut fields = entry.split('\0');
+            let Some(dir) = fields.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
+            if fields.clone().any(|line| line == expected)
+                && fields.any(|line| line == "locked initializing")
+                && Path::new(dir).canonicalize().is_ok_and(|p| p == target)
+            {
+                let _ = self.git_checked(&["worktree", "unlock", dir], PROBE_TIMEOUT).await;
+                break;
+            }
+        }
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
@@ -3569,6 +3636,22 @@ mod group_tests {
         let snapshot = repo.snapshot("first").await.unwrap();
         let paths = repo.git(&["ls-tree", "-r", "--name-only", &snapshot]).await.unwrap();
         assert_eq!(paths.lines().collect::<Vec<_>>(), ["a.txt", "root-new.txt", "sub/in.txt"]);
+    }
+
+    #[tokio::test]
+    async fn interrupted_add_preserves_user_locks_and_other_branches() {
+        let (dir, repo) = init_repo().await;
+        repo.git(&["commit", "--allow-empty", "-qm", "init"]).await.unwrap();
+        let wt = dir.path().join("locked tree");
+        let path = wt.to_str().unwrap();
+        repo.worktree_add(&wt, "keep", None).await.unwrap();
+        for (reason, branch) in [("user lock", "keep"), ("initializing", "different")] {
+            repo.git(&["worktree", "lock", "--reason", reason, path]).await.unwrap();
+            repo.unlock_interrupted_add(&wt, branch).await;
+            let list = repo.git(&["worktree", "list", "--porcelain", "-z"]).await.unwrap();
+            assert!(list.split('\0').any(|field| field == format!("locked {reason}")));
+            repo.git(&["worktree", "unlock", path]).await.unwrap();
+        }
     }
 
     /// A checkout that hangs (here a smudge filter that sleeps, with a
