@@ -19,7 +19,8 @@ import { useApp } from '../state.ts'
 import { over } from '../theme.ts'
 import type { Theme } from '../theme.ts'
 import { ink, REDUCED_MOTION, useMaterial, useTheme } from '../ui.tsx'
-import { activateSpace, useCurrentSpaceId } from './current.ts'
+import { activateSpace, useCurrentSpaceId, useSwitchIndicator } from './current.ts'
+import { Spinner } from '../kit/Spinner.tsx'
 import { registerSpaceScroller, registerSpaceTarget, useSpaceDrag } from './drop.ts'
 import { SpaceEditor } from './SpaceEditor.tsx'
 import { DeleteSpace } from './DeleteSpace.tsx'
@@ -74,6 +75,7 @@ export function RailSpaces() {
   const spaces = useSpaces((s) => s.spaces)
   const supported = useSpaces((s) => s.supported)
   const current = useCurrentSpaceId()
+  const switchingTo = useSwitchIndicator()
   const attention = useSpaceAttention()
   const [scroller, setScroller] = useState<PublicInstance | null>(null)
   const [edges, setEdges] = useState({ top: false, bottom: false })
@@ -114,6 +116,7 @@ export function RailSpaces() {
             index={index}
             count={spaces.length}
             active={space.id === current}
+            switching={space.id === switchingTo}
             dot={space.id === current ? undefined : attention[space.id]}
             rowRef={space.id === current ? activeRef : undefined}
           />
@@ -133,11 +136,12 @@ function shortcutFor(index: number, count: number): string[] | undefined {
   return index < 8 ? [SHORTCUT.space, String(index + 1)] : undefined
 }
 
-const SpaceRow = memo(function SpaceRow({ space, index, count, active, dot, rowRef }: {
+const SpaceRow = memo(function SpaceRow({ space, index, count, active, switching, dot, rowRef }: {
   space: Space
   index: number
   count: number
   active: boolean
+  switching: boolean
   dot: AttentionKind | undefined
   rowRef?: (node: PublicInstance | null) => void
 }) {
@@ -176,7 +180,8 @@ const SpaceRow = memo(function SpaceRow({ space, index, count, active, dot, rowR
         {ring && (
           <div style={{ position: 'absolute', left: 8, top: 2, width: 36, height: 36, borderRadius: 11, borderWidth: target ? 2 : 1, borderColor: target ? t.link : ink(t, 0.18), pointerEvents: 'none' }} />
         )}
-        {dot && <div testId={`rail-space-dot-${space.id}`} style={{ position: 'absolute', right: 7, top: 1, width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot === 'done' ? t.text : t.taskReview, borderWidth: 2, borderColor: over(fills.frame, t.variant === 'light' ? '#ffffff' : '#000000'), pointerEvents: 'none' }} />}
+        {switching && <div style={{ position: 'absolute', right: 2, top: 2, pointerEvents: 'none' }}><Spinner size={12} color={t.textSecondary} label="Switching project" testId={`rail-space-switching-${space.id}`} /></div>}
+        {dot && !switching && <div testId={`rail-space-dot-${space.id}`} style={{ position: 'absolute', right: 7, top: 1, width: 7, height: 7, borderRadius: 3.5, backgroundColor: dot === 'done' ? t.text : t.taskReview, borderWidth: 2, borderColor: over(fills.frame, t.variant === 'light' ? '#ffffff' : '#000000'), pointerEvents: 'none' }} />}
       </div>
     </Tip>
     {editing && <SpaceEditor mode="edit" space={space} />}

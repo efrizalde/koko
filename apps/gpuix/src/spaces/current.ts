@@ -10,6 +10,7 @@ import { isFreeChatProject, type Project, type Space, type SpaceId } from '../..
 import { currentEntry, goPage, isNavEntryValid, sameNavEntry, selectChat } from '../nav/history.ts'
 import { getNav, setNav, subscribeNav, type NavEntry } from '../nav/store.ts'
 import { getState, subscribe, useApp } from '../state.ts'
+import { toast } from '../shell/toasts.tsx'
 import { getSpaces, subscribeSpaces } from './store.ts'
 
 /**
@@ -70,6 +71,43 @@ export function onSpaceSwitched(listener: () => void): () => void {
 
 let switching = false
 
+/** The switch target whose indicator is showing, after the delay below. Null for fast switches. */
+let switchIndicator: SpaceId | null = null
+const switchIndicatorListeners = new Set<() => void>()
+function setSwitchIndicator(id: SpaceId | null) {
+  if (switchIndicator === id) return
+  switchIndicator = id
+  for (const listener of switchIndicatorListeners) listener()
+}
+export const getSwitchIndicator = () => switchIndicator
+export function useSwitchIndicator(): SpaceId | null {
+  return useSyncExternalStore(
+    (listener) => { switchIndicatorListeners.add(listener); return () => switchIndicatorListeners.delete(listener) },
+    () => switchIndicator,
+  )
+}
+export const SWITCH_INDICATOR_DELAY_MS = 150
+
+/**
+ * Run one switch with feedback: the indicator appears only if the work is still
+ * running after the delay, and a failure rolls back and says to try again.
+ * The work itself owns terminals and workspace trees; neither is touched here.
+ */
+export async function runSwitchFeedback(id: SpaceId, work: () => void | Promise<void>, rollback: () => void): Promise<boolean> {
+  const timer = setTimeout(() => setSwitchIndicator(id), SWITCH_INDICATOR_DELAY_MS)
+  try {
+    await work()
+    return true
+  } catch {
+    rollback()
+    toast.error('Could not switch project', { description: 'Try again.' })
+    return false
+  } finally {
+    clearTimeout(timer)
+    setSwitchIndicator(null)
+  }
+}
+
 /** The project a view belongs to, when it has one. */
 function entryProject(entry: NavEntry): string | undefined {
   if (entry.kind === 'draft') return entry.draft.projectId
@@ -122,18 +160,32 @@ function selectQuietly(chat: NavEntry | undefined) {
 export function switchSpace(id: SpaceId, via: 'pointer' | 'keyboard'): boolean {
   const { spaces } = getSpaces()
   if (id === currentSpaceId() || !spaces.some((space) => space.id === id)) return false
-  if (via === 'keyboard') setNav({ keyboardNav: true })
   const previous = currentSpaceId()
   const chat = chatEntry()
-  const spaceViews = { ...getNav().spaceViews }
+  const before = getNav()
+  const spaceViews = { ...before.spaceViews }
   if (previous && entryBelongs(chat, previous)) spaceViews[previous] = chat
-  switching = true
-  try {
-    setNav({ spaceId: id, spaceViews, settingsOpen: false, paletteOpen: false })
-    selectChat(chatOf(id))
-  } finally {
-    switching = false
-  }
+  let ok = false
+  void runSwitchFeedback(id, () => {
+    if (via === 'keyboard') setNav({ keyboardNav: true })
+    switching = true
+    try {
+      setNav({ spaceId: id, spaceViews, settingsOpen: false, paletteOpen: false })
+      selectChat(chatOf(id))
+    } finally {
+      switching = false
+    }
+    ok = true
+  }, () => {
+    switching = true
+    try {
+      setNav({ spaceId: before.spaceId, spaceViews: before.spaceViews, settingsOpen: before.settingsOpen, paletteOpen: before.paletteOpen, keyboardNav: before.keyboardNav })
+      selectChat(chat)
+    } finally {
+      switching = false
+    }
+  })
+  if (!ok) return false
   for (const listener of switched) listener()
   return true
 }
