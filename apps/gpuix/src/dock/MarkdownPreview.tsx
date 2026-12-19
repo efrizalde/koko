@@ -18,6 +18,14 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { canToggleTasks, splitTaskSegments, toggleTask, type TaskItem } from './taskList.ts'
 import { N } from '../nav/glyphs.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { addWindowKeyHandler } from '../nav/keys.ts'
+import { getActiveRegion } from '../nav/focusRegions.ts'
+import { isPrimaryChord } from '../platform/keys.ts'
+import { editableHasFocus } from '../platform/editableFocus.ts'
+import { editorHasFocus } from './editorFocus.ts'
+import { terminalHasFocus } from '../terminal/focus.ts'
+import { subscribeWindowSelection } from '../transcript/quoteSelection.ts'
+import { armPreviewSelectAll, disarmPreviewSelectAll } from './previewCopy.ts'
 
 const OUTLINE_ICON = glyph('text-align-left')
 const HIDE_ICON = glyph('panel-right-close')
@@ -32,6 +40,8 @@ const OUTLINE_ROW_CAP = 400
 const READING_LINE = 32
 /** Reuse the native row geometry/input path; paint and selection rebuild at the current scroll offset. */
 const SCROLL_LAYOUT = { cacheLayout: true, cache: 'fill' as const }
+/** While text is selected, keep every section painted so a drag that scrolls keeps its starting point. */
+const SELECTION_OVERDRAW = 1_000_000
 
 /** A task label is inline content; drawn on its own, a leading block marker would reparse it as a heading or list. */
 function inlineLabelSource(label: string): string {
@@ -113,6 +123,26 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   const sectionNodes = useRef(new Map<number, PublicInstance>())
   const tops = useRef<(number | undefined)[]>([])
   const listTop = useRef(0)
+  // Selection in a long preview (#773): a pointer press here makes this the
+  // selection surface, sections stay painted while text is selected, and
+  // Select All arms the whole-file copy in `previewCopy.ts`. The arm and the
+  // retention end together when the selection collapses.
+  const interacted = useRef(false)
+  const [selecting, setSelecting] = useState(false)
+  useEffect(() => subscribeWindowSelection((active) => {
+    if (active === false) { setSelecting(false); disarmPreviewSelectAll() }
+  }), [])
+  useEffect(() => addWindowKeyHandler((event) => {
+    if (event.key === 'escape') { disarmPreviewSelectAll(); return false }
+    if (event.key !== 'a' || !isPrimaryChord(event.modifiers) || !interacted.current) return false
+    const region = getActiveRegion()
+    if (region !== 'dock' && region !== 'conversation') return false
+    if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
+    armPreviewSelectAll(() => committedRef.current)
+    setSelecting(true)
+    return false
+  }), [])
+  useEffect(() => () => disarmPreviewSelectAll(), [])
 
   const hasOutline = outline && headings.length >= 2
   const narrow = width > 0 && width < OUTLINE_MIN_WIDTH
@@ -234,8 +264,10 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     </div>
   }
 
-  return <div ref={root} style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-    <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} overdraw={0} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
+  return <div ref={root} onMouseDown={() => { interacted.current = true; disarmPreviewSelectAll(); setSelecting(true) }}
+    onMouseUp={() => setTimeout(() => { if (!renderer?.getSelectedText?.()) setSelecting(false) }, 0)}
+    style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} overdraw={selecting ? SELECTION_OVERDRAW : 0} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
       <div ref={column} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
         {doc && <FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} />}
         {taskError && <div testId="md-task-error"><Label color={t.warning} size={12}>{taskError}</Label></div>}

@@ -15,6 +15,7 @@ import { terminalHasFocus } from '../terminal/focus.ts'
 import { editableHasFocus } from '../platform/editableFocus.ts'
 import { editorHasFocus } from '../dock/editorFocus.ts'
 import { cleanSelectionCopy, cleanedBoundaryCopy } from '../transcript/selectionCopy.ts'
+import { armedPreviewCopy } from '../dock/previewCopy.ts'
 import { getQuoteSelection } from '../transcript/quoteSelection.ts'
 import { previewState } from '../preview/store.ts'
 import { currentAddress } from '../preview/address.ts'
@@ -100,7 +101,7 @@ async function resolveReference(): Promise<SurfaceReference | null> {
     // block marker, while an editable, editor, or terminal selection stays exactly as selected.
     selection: editableHasFocus() || editorHasFocus() || terminalHasFocus()
       ? nativeSelection
-      : quotedCopy ?? cleanedBoundaryCopy(nativeSelection) ?? nativeSelection,
+      : armedPreviewCopy(nativeSelection) ?? quotedCopy ?? cleanedBoundaryCopy(nativeSelection) ?? nativeSelection,
     terminalSelection: terminalHasFocus() ? publishedTerminalSelection() : null,
     dockFocused: home && getActiveRegion() === 'dock',
     dock: dockRef,
