@@ -49,6 +49,7 @@ export const SETTINGS_SECTIONS = [
   section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock share panel width across threads right sidebar resize'),
   // Notifications
   section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
+  section('terminal-activity', 'notifications', 'Terminal', 'show terminal notifications command finishes fails program exits output stops alerts'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
   // Keyboard
   section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned'),
@@ -90,6 +91,7 @@ export const SETTINGS_SECTIONS = [
   section('saved-machines', 'machines', 'Saved machines', 'saved remote machines remove'),
   section('machines-list', 'machines', 'Machines', 'machines status version pause remove glyph rename'),
   section('this-machine', 'machines', 'This machine', 'share clipboard automatically clipboard sync'),
+  section('machines-background-sync', 'machines', 'Background sync', 'other computers full light connected projects chats terminal alerts sync'),
   section('machines-new-threads', 'machines', 'New threads', 'balance across machines load balance new threads'),
   section('name-your-machines', 'machines', 'Name your machines', 'machine names glyphs rename'),
   section('connect-machines', 'machines', 'Connect your other machines', 'connect setup discover other machines check again'),
@@ -135,9 +137,13 @@ const control = (id: string, tab: SettingsTabId, section: SettingsSectionId, tit
 /**
  * Per-control search entries: a query for one control, one of its options, or
  * a former name lands on the row itself (scroll, tint, focus), not the section
- * top. Adding a row here means giving it the same `searchId`; the test scans
- * the source so an entry can never aim at a row that does not exist, and a
- * conditionally hidden row falls back to its section.
+ * top. Adding a control means giving its row a `searchId` and an entry here
+ * with the same title; the tests scan the source both ways, so an entry can
+ * never aim at a missing row, a row can never lack an entry, and the shown
+ * title and the searched title cannot drift apart. Rows that stay unindexed
+ * (dynamic or scoped lists landing on their section) are pinned per file in
+ * the test, so a new unindexed row fails until it is indexed or the pin is
+ * raised on purpose. A conditionally hidden row falls back to its section.
  */
 export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('default-agent', 'general', 'general-new-threads', 'Default agent', 'new thread project agent provider'),
@@ -153,8 +159,10 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('interface-size', 'appearance', 'size', 'Interface size', 'zoom scale text bigger smaller actual size'),
   control('panel-animation', 'appearance', 'motion', 'Panel animation', 'duration sidebar dock sheets instant reduce motion'),
   control('tool-calls-density', 'appearance', 'transcript', 'Tool calls', 'density hide successful failed compact detailed'),
+  control('event-lines', 'appearance', 'transcript', 'Event lines', 'wavy lines between turns model permission changes new session rewind important none density'),
   control('typeset-math', 'appearance', 'reading', 'Typeset math', 'latex tex formulas render source'),
   control('open-last-message', 'appearance', 'reading', 'Open at your last message', 'thread start long reply scroll position'),
+  control('mask-sensitive', 'appearance', 'privacy', 'Mask sensitive details', 'hide secrets detected keys tokens emails pairing codes share record screen privacy'),
   control('open-panels', 'appearance', 'panels', 'Open panels as work finishes', 'changes pull request tab dock proactive subagent'),
   control('shared-panel-width', 'appearance', 'panels', 'Share panel width across threads', 'right panel width dock sidebar resize shared every thread window'),
   control('autosave', 'appearance', 'editor', 'Autosave', 'save file typing editor automatic'),
