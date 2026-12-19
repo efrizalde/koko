@@ -148,3 +148,76 @@ fn sleep_is_named_only_with_sleep_evidence() {
     assert!(gate.last_sleep_evidence());
     assert!(WakeRelease::Unlock.waited_reason(true).contains("after sleep"));
 }
+
+#[test]
+fn a_strict_gate_never_opens_on_a_locked_false_wake() {
+    let mut gate = WakeGate::strict();
+    gate.observe(locked(at(1_000, 0), false));
+    // The lid is closed for an hour, then a locked false wake stays awake far past the normal
+    // locked fallback: for remote runs that is still not awake (#600).
+    assert_eq!(gate.observe(locked(at(4_600, 30), true)), Some(WakeEvent::Pending));
+    assert_eq!(run(&mut gate, 4_605, 35, 900, |s| active(locked(s, true))), None, "input at the lock screen is not a wake");
+    assert!(!gate.is_confirmed(), "a locked false wake never confirms, however long it lasts");
+    // It falls back to sleep, then wakes locked again: the pending state is restored, not spent.
+    assert_eq!(gate.observe(locked(at(9_000, 905), true)), None);
+    assert_eq!(run(&mut gate, 9_005, 910, 1_200, |s| locked(s, true)), None);
+    assert!(!gate.is_confirmed());
+    // Only the unlock opens it.
+    assert_eq!(gate.observe(locked(at(9_300, 1_205), false)), Some(WakeEvent::Confirmed(WakeRelease::Unlock)));
+    assert!(gate.is_confirmed());
+}
+
+#[test]
+fn a_strict_gate_opens_on_sustained_input_while_unlocked() {
+    let mut gate = WakeGate::strict();
+    gate.observe(locked(at(1_000, 0), false));
+    // Woke already unlocked, so no unlock transition is coming; sustained input is the real wake.
+    assert_eq!(gate.observe(locked(at(4_600, 30), false)), Some(WakeEvent::Pending));
+    assert_eq!(run(&mut gate, 4_605, 35, 45, |s| active(locked(s, false))), None, "10 s of input is not sustained yet");
+    assert_eq!(gate.observe(active(locked(at(4_620, 50), false))), Some(WakeEvent::Confirmed(WakeRelease::SustainedInput)));
+}
+
+#[test]
+fn a_strict_gate_without_lock_signals_still_confirms_on_the_stable_window() {
+    let mut gate = WakeGate::strict();
+    gate.observe(at(1_000, 0));
+    // No session signals on this platform: a brief dark wake still never confirms, and a machine
+    // that stays awake confirms on the stable window, so nothing freezes forever.
+    assert_eq!(gate.observe(at(4_600, 30)), Some(WakeEvent::Pending));
+    assert_eq!(run(&mut gate, 4_605, 35, 90, |s| s), None, "a brief wake is not the window yet");
+    assert_eq!(gate.observe(at(8_200, 95)), None, "re-suspending resets the window");
+    assert_eq!(run(&mut gate, 8_205, 100, 185, |s| s), None);
+    assert_eq!(gate.observe(at(8_300, 195)), Some(WakeEvent::Confirmed(WakeRelease::StableAwake)));
+}
+
+#[test]
+fn a_strict_gate_ignores_awake_sampling_gaps_but_not_sleep() {
+    let mut gate = WakeGate::strict();
+    gate.observe(locked(at(1_000, 0), false));
+    // Its consumers sample irregularly: five awake minutes between samples, clocks agreeing,
+    // is not a suspend and must not hold remote reads.
+    assert_eq!(gate.observe(locked(at(1_300, 300), false)), None);
+    assert!(gate.is_confirmed());
+    // Sleep makes the wall clock run ahead of the monotonic one: that closes it.
+    assert_eq!(gate.observe(locked(at(4_900, 330), true)), Some(WakeEvent::Pending));
+    assert!(!gate.is_confirmed());
+}
+
+#[test]
+fn held_time_starts_at_the_last_awake_sample_only_with_sleep_evidence() {
+    // Locked at the resume sample: the sleep itself is held, from the last awake sample.
+    let mut gate = WakeGate::strict();
+    gate.observe(locked(at(1_000, 0), false));
+    gate.observe(locked(at(1_300, 300), false));
+    assert_eq!(gate.observe(locked(at(4_900, 330), true)), Some(WakeEvent::Pending));
+    assert_eq!(gate.held_since(), Some(DateTime::from_timestamp(1_300, 0).unwrap()));
+    assert_eq!(gate.observe(locked(at(5_200, 360), false)), Some(WakeEvent::Confirmed(WakeRelease::Unlock)));
+    assert_eq!(gate.held_since(), Some(DateTime::from_timestamp(1_300, 0).unwrap()), "read with the confirmation");
+
+    // No lock or display evidence: a bare clock jump is not guessed into held time, so only
+    // the pending window itself is held.
+    let mut gate = WakeGate::strict();
+    gate.observe(at(1_000, 0));
+    assert_eq!(gate.observe(at(4_600, 30)), Some(WakeEvent::Pending));
+    assert_eq!(gate.held_since(), Some(DateTime::from_timestamp(4_600, 0).unwrap()));
+}
