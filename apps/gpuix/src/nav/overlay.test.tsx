@@ -230,6 +230,24 @@ test('a described row exposes its capped description as its accessible descripti
   } finally { h.close() }
 })
 
+test('a checked row exposes its checked state even without a description', async () => {
+  // The app registers these at startup when the native build reports extended aria (`native/local-build.ts`).
+  const { UNIVERSAL_PROPS } = await import('@gpuix/native/host')
+  ;(UNIVERSAL_PROPS as Set<string>).add('aria-checked').add('aria-disabled')
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><Menu testId="root" open trigger={() => <div />}>
+      <MenuItem id="dark" testId="dark" label="Dark" checked onSelect={() => {}} />
+      <MenuItem id="light" testId="light" label="Light" checked={false} disabled onSelect={() => {}} />
+      <MenuItem id="mute" testId="mute" label="Mute page" checked keepOpen onSelect={() => {}} />
+    </Menu></ThemeProvider>)
+    expect(h.props('dark')).toMatchObject({ role: 'menuitemradio', 'aria-label': 'Dark', 'aria-checked': true })
+    expect(h.props('dark')!['aria-description']).toBeUndefined()
+    expect(h.props('light')).toMatchObject({ role: 'menuitemradio', 'aria-label': 'Light', 'aria-checked': false, 'aria-disabled': true })
+    expect(h.props('mute')).toMatchObject({ role: 'menuitemcheckbox', 'aria-label': 'Mute page', 'aria-checked': true })
+  } finally { h.close() }
+})
+
 test('menuDescription keeps a short line, collapses whitespace, and drops a blank one', () => {
   expect(menuDescription('Copy full path')).toBe('Copy full path')
   expect(menuDescription('  Opens\n  a shell  ')).toBe('Opens a shell')
