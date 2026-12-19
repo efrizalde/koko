@@ -178,7 +178,7 @@ const CANONICAL = new Set([
   'rewind', 'command-line', 'computer-terminal-01', 'settings-01', 'moon-02', 'plus-sign',
   'minus-sign', 'view', 'unlink-01', 'link-01', 'bookmark-01', 'clock-01', 'laptop',
   'activity-01', 'message-square-check', 'message-square-quote', 'git-commit', 'message-add-01', 'chat-add-01', 'arrow-right-01',
-  'zoom-in', 'zoom-out', 'maximize-01', 'sidebar-right', 'smart-phone-01', 'cable', 'hard-drive', 'inbox-unread', 'eye',
+  'zoom-in', 'zoom-out', 'maximize-01', 'sidebar-right', 'smart-phone-01', 'cable', 'hard-drive', 'inbox-unread', 'eye', 'preference-horizontal',
 ])
 
 test('no glyph shape is shared by two distinct desktop actions', () => {

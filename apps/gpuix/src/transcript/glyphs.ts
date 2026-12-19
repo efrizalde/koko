@@ -49,7 +49,7 @@ export const T = {
   question: glyph('help-circle'), // CircleQuestionIcon
   checkSquare: glyph('checkmark-square-04'), // CheckmarkSquare04Icon
   panelRight: glyph('sidebar-right'), // PanelRightCloseIcon
-  dots: glyph('more-horizontal'), // EllipsisIcon
+  dots: glyph('more'), // EllipsisIcon
   textWrap: glyph('text-wrap'), // TextWrapIcon
   file: glyph('file-01'),
   attachment: glyph('attachment-01'),

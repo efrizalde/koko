@@ -45,7 +45,7 @@ export const ICONS = {
   plus: glyph('plus-sign'),
   shield: glyph('shield'),
   handoff: glyph('arrow-data-transfer-horizontal'),
-  ellipsis: glyph('more-horizontal'),
+  ellipsis: glyph('more'),
   panelLeft: glyph('sidebar-left'),
   panelRight: glyph('sidebar-right'),
   window: glyph('monitor'),

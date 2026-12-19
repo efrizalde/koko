@@ -15,5 +15,5 @@ export const DOCK_ICONS = {
   links: glyph('link-01'),
   noteAdd: glyph('note-add'),
   taskAdd: glyph('task-add-01'),
-  display: glyph('sliders-horizontal'),
+  display: glyph('preference-horizontal'),
 }
