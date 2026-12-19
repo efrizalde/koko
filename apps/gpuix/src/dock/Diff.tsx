@@ -71,17 +71,17 @@ export function diffSourceKey(source: DiffSource): string {
 /** What each source includes, in one line under the picker. */
 function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], diffSource?: DiffSource | null): string {
   switch (source.kind) {
-    case 'thread': return 'Thread changes — everything since this thread started'
+    case 'thread': return 'Thread changes: everything since this thread started'
     case 'turn': {
       const index = turns.findIndex((c) => c.turn_id === source.turn_id)
-      return index >= 0 ? `Turn ${index + 1} — only what that turn changed` : 'One turn — only what that turn changed'
+      return index >= 0 ? `Turn ${index + 1}: only what that turn changed` : 'One turn: only what that turn changed'
     }
-    case 'uncommitted': return 'Uncommitted — working tree against HEAD, untracked files included'
-    case 'staged': return 'Staged — the index against HEAD, unstaged and untracked excluded'
+    case 'uncommitted': return 'Uncommitted: working tree against HEAD, untracked files included'
+    case 'staged': return 'Staged: the index against HEAD, unstaged and untracked excluded'
     case 'branch': {
       const base = source.base ?? diff?.base ?? 'the base branch'
       const mergeBase = diff && diffSource?.kind === 'branch' && (diffSource.base ?? null) === (source.base ?? null) ? `merge-base ${diff.from.slice(0, 7)}` : 'merge-base'
-      return `Branch against ${base} — ${mergeBase} to working tree`
+      return `Branch against ${base}, ${mergeBase} to working tree`
     }
     case 'commit': return 'One commit against its parent'
   }
@@ -426,7 +426,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       <CommitHistory threadId={thread.id} selected={source.commit} onSelect={pickCommit} refreshKey={generation} height={mode === 'list' ? 220 : 264} />
     </div>}
     {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
-    {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn — these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
+    {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn, these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
     {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />

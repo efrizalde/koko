@@ -36,7 +36,7 @@ export const RunCodeAction = memo(function RunCodeAction({ text, language, threa
     if (busy) return
     setBusy(true)
     void insertInTerminal(threadId, text)
-      .then(() => toast('Inserted at the terminal prompt — not run. Review it, then press Enter yourself.'))
+      .then(() => toast('Inserted at the terminal prompt, not run. Review it, then press Enter yourself.'))
       .catch((error) => toastProblem(error, { action: 'insert the command in a terminal', retry: insert }))
       .finally(() => setBusy(false))
   }

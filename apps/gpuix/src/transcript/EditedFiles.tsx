@@ -342,7 +342,7 @@ export const EditedFilesHeader = memo(function EditedFilesHeader({
             )}
           </div>
           {discarded
-            ? <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Reverted — these changes are not in the workspace</Label>
+            ? <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Reverted, these changes are not in the workspace</Label>
             : (adds > 0 || dels > 0) && <DiffStat additions={adds} deletions={dels} />}
         </div>
       </div>
@@ -522,7 +522,7 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
       {discarded && (
         <div testId={`edited-discarded-${file.path}`} style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderBottomWidth: 1, borderColor: raisedRim(g, border) }}>
           <Icon source={T.undo} size={12} color={muted(t)} />
-          <Para color={muted(t)} size={11}>Discarded version — this change was reverted and is not in the workspace.</Para>
+          <Para color={muted(t)} size={11}>Discarded version, this change was reverted and is not in the workspace.</Para>
         </div>
       )}
       {file.binary ? (

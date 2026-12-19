@@ -5,9 +5,9 @@ import { amount, forwardOf, looksSlow, rate, routeText, slowLoadDetail, slowLoad
 const load = (patch: Partial<PortLoad> = {}): PortLoad => ({ received_bytes: 4_200_000, bytes_per_second: 90_000, open_requests: 12, elapsed_ms: 4000, ...patch })
 
 test('a page that is still fetching after three seconds says how far it got', () => {
-  expect(slowLoadText(load({ expected_bytes: 31_000_000 }))).toBe('Loading over a slow connection — 4.2 of 31 MB · 90 KB/s')
-  expect(slowLoadText(load())).toBe('Loading over a slow connection — 4.2 MB · 90 KB/s')
-  expect(slowLoadText(load({ received_bytes: 300_000, cached_bytes: 500_000, bytes_per_second: 2_400_000, elapsed_ms: 12_000 }))).toBe('Loading over a slow connection — 800 KB · 2.4 MB/s')
+  expect(slowLoadText(load({ expected_bytes: 31_000_000 }))).toBe('Loading over a slow connection, 4.2 of 31 MB · 90 KB/s')
+  expect(slowLoadText(load())).toBe('Loading over a slow connection, 4.2 MB · 90 KB/s')
+  expect(slowLoadText(load({ received_bytes: 300_000, cached_bytes: 500_000, bytes_per_second: 2_400_000, elapsed_ms: 12_000 }))).toBe('Loading over a slow connection, 800 KB · 2.4 MB/s')
 })
 
 test('a fast, finished or stalled-before-any-bytes load shows nothing', () => {

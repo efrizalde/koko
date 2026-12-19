@@ -181,7 +181,7 @@ function surfaceLabel(surface: ToolSurface, input: JsonValue, complete: boolean,
 }
 
 export function approvalRowText(approval: ApprovalRequest, decision: ApprovalDecision | null, live = true, auto = false): string {
-  if (auto) return `Allowed by Full access — ${approval.summary || approval.tool_name}`
+  if (auto) return `Allowed by Full access, ${approval.summary || approval.tool_name}`
   const secret = secretRequestInput(approval)
   if (secret) return secretPartsText(secretOutcomeLine(secret, decision, live))
   const provision = provisionCardInput(approval)

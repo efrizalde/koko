@@ -51,7 +51,7 @@ export function slowLoadDetail(load: PortLoad | undefined): string | null {
 /** The whole strip as one line, else null. */
 export function slowLoadText(load: PortLoad | undefined): string | null {
   const detail = slowLoadDetail(load)
-  return detail ? `${SLOW_LOAD_MESSAGE} — ${detail}` : null
+  return detail ? `${SLOW_LOAD_MESSAGE}, ${detail}` : null
 }
 
 /** `via kdi-vps` when the forward's connections go through another member. */

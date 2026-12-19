@@ -1726,7 +1726,7 @@ export function EffortSlider({
   const particles = useMemo(() => (burst ? burstParticles(burst.intensity) : []), [burst])
   const burstCenter = THUMB / 2
   const fastReason = fast ? fast.reason : 'not offered for this model'
-  const fastTip = fastReason ? `Fast mode — ${fastReason}` : fast?.active ? 'Turn off Fast mode' : 'Turn on Fast mode'
+  const fastTip = fastReason ? `Fast mode: ${fastReason}` : fast?.active ? 'Turn off Fast mode' : 'Turn on Fast mode'
   const boostTip = !onToggleUltra ? 'UltraCode is unavailable for this model configuration'
     : ultra ? 'Turn off UltraCode' : 'Turn on UltraCode'
 
