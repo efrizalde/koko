@@ -334,16 +334,25 @@ const samePaneThread = (a: Pick<PaneState, 'selectedId' | 'machineId'>, b: Pick<
 function sessionOf(id: ThreadId, machineId?: MachineId): Session | undefined {
   return sessions.get(sessionKey(id, machineId ?? machineOfThreadId(id)))
 }
+const isShown = (key: string) => [...panes.values()].some(p => p.selectedId && paneSessionKey(p) === key)
+/** Speculative older pages belong to what is on screen: a hidden session drops them until it is shown again. */
+function clearHistory(session: Session) {
+  clearTimeout(session.historyTimer)
+  session.historyTimer = undefined
+  session.history.clear()
+}
 /** Prepare one immutable older page after the newest content has painted.
  * No transcript rows are mounted until the reader reaches its existing gate. */
-export function primeThreadHistory(id: ThreadId) {
+export function primeThreadHistory(id: ThreadId, machineId?: MachineId) {
   if (process.env.KOKO_HISTORY_PREFETCH === '0') return
-  const session = sessionOf(id), owner = sessionClient(session)
+  const session = sessionOf(id, machineId), owner = sessionClient(session)
   if (!session?.open.loaded || session.open.nextBeforeSeq == null || session.open.loadingEarlier || !owner) return
+  const key = sessionKey(id, session.machineId)
+  if (!isShown(key)) return
   clearTimeout(session.historyTimer)
   session.historyTimer = setTimeout(() => {
     session.historyTimer = undefined
-    if (owner !== sessionClient(session) || sessionOf(id, session.machineId) !== session) return
+    if (!isShown(key) || owner !== sessionClient(session) || sessionOf(id, session.machineId) !== session) return
     session.history.prime(session.open, (cursor, through) => owner.call('threads.get', {
       thread_id: id, include_tool_output: false, defer_tool_stream: true,
       ...EARLIER_HISTORY_PAGE, before_seq: cursor, through_seq: through,
@@ -379,7 +388,6 @@ const linger = createLinger({
     if (!isShown(key)) dropSession(key)
   },
 })
-const isShown = (key: string) => [...panes.values()].some(p => p.selectedId && paneSessionKey(p) === key)
 /** Whether any pane still shows this thread (the same thread in two panes closes only when the last pane leaves it). */
 export const threadShownInPane = (id: ThreadId, machineId?: MachineId) => isShown(sessionKey(id, machineId))
 const threadClosedListeners = new Set<(id: ThreadId, machineId?: MachineId) => void>()
@@ -395,6 +403,7 @@ function noteThreadMaybeClosed(before: Pick<PaneState, 'selectedId' | 'machineId
 function releaseUnused() {
   const hidden: string[] = []
   for (const [key, session] of [...sessions]) if (!isShown(key)) {
+    clearHistory(session)
     // One that never drew the daemon's content (left before it loaded) is not worth keeping.
     if (!session.stream?.fresh) { linger.hold(key); dropSession(key); continue }
     hidden.push(key)
@@ -943,7 +952,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
   if (id) traceThreadContent(id, panes.get(paneId)!.open, existing ? 'session' : 'pane', afterFrame)
   releaseUnused()
   if (!id || !client) return
-  if (existing) { await existing.ready; return }
+  if (existing) { await existing.ready; primeThreadHistory(id, machine); return }
   // Another machine that is not connected is dialed now and the open waits for it (ADE-124); its cached copy shows
   // meanwhile, and stays (with a notice) when it cannot be reached.
   const cached = () => state.threads.find(t => t.id === id && t.machineId === machine)
@@ -967,8 +976,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
   // Another selection may have opened this thread while it waited.
   if (pending instanceof Promise && sessions.has(key)) { await sessions.get(key)!.ready; return }
   const session: Session = { threadId: id, ...(machine ? { machineId: machine } : {}), open: emptyThreadState(), history: new HistoryPrefetch() }
-  const discardHistory = () => { clearTimeout(session.historyTimer); session.history.clear() }
-  session.stop = discardHistory
+  session.stop = () => clearHistory(session)
   sessions.set(key, session)
   noteViewed(key)
   const valid = () => (machine ? true : owner === client) && sessions.get(key) === session
@@ -1010,13 +1018,13 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
       },
     })
     session.stream = stream
-    session.stop = () => { discardHistory(); stream.stop() }
+    session.stop = () => { clearHistory(session); stream.stop() }
     if (!valid()) { stream.stop(); return }
     try { await stream.ready } finally { stopSyncing(key) }
     if (!valid()) return
     // A warm disk copy that matched the daemon cursor is already on disk: no write needed.
     if (diskSeq === undefined || refreshed || session.open.lastSeq !== diskSeq) scheduleCacheWrite(key, session)
-    primeThreadHistory(id)
+    primeThreadHistory(id, machine)
   })()
   try { await session.ready } catch (error) {
     if (valid()) { dropSession(key); throw error }
