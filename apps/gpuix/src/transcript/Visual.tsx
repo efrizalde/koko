@@ -59,7 +59,7 @@ const LIVE = visualMode(webHost.available) === 'live'
 /** Linux paints the page inside GPUI's scene (`<websurface>`): the composer's glass already covers it, so no cut-out. */
 const SCENE_PAGES = webHost.surfaceLibrary !== null
 const CHART = glyph('chart-histogram')
-const RELOAD = glyph('refresh')
+const RELOAD = glyph('rotate-clockwise')
 const FULL_SCREEN = glyph('full-screen')
 /** The image viewer's Open in tab glyph, so it is not mistaken for Full screen. */
 const OPEN_TAB = glyph('square-arrow-expand-01')

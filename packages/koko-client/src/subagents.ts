@@ -284,11 +284,8 @@ export function findSubagentFor<T extends { subagent?: SubagentInfo | null }>(
   children: readonly T[],
   launch: { toolCallId?: string | null; taskId?: string | null },
 ): T | undefined {
-  return children.find((child) => {
-    const info = child.subagent;
-    if (!info) return false;
-    return (!!launch.taskId && info.task_id === launch.taskId) || (!!launch.toolCallId && info.tool_call_id === launch.toolCallId);
-  });
+  const exact = launch.taskId && children.find(child => child.subagent?.task_id === launch.taskId);
+  return exact || (launch.toolCallId ? children.find(child => child.subagent?.tool_call_id === launch.toolCallId) : undefined);
 }
 
 /** The direct subagent children of a thread, oldest launch first. */
@@ -346,7 +343,7 @@ function childClock(thread: { subagent?: SubagentInfo | null; delegation?: Deleg
  * viewed (it stays until you navigate away), and any that settled a moment ago (its row
  * holds a check, then leaves). Rows dismissed by hand stay gone. A parent child is kept
  * while one of its children is still listed, so a nested row never jumps to the top level.
- * Provider subagents and Koko-delegated children follow the same rule.
+ * The selected parent also keeps its native children available for inspection.
  */
 export function visibleSubagentThreads<T extends { id: string; parent_thread_id?: string | null; status?: string; subagent?: SubagentInfo | null; delegation?: DelegationInfo | null }>(
   threads: readonly T[],
@@ -360,7 +357,8 @@ export function visibleSubagentThreads<T extends { id: string; parent_thread_id?
     if (!clock || thread.status === "archived" || options.dismissed.has(thread.id)) continue;
     const settledAt = timeOf(clock.completedAt);
     const recent = !clock.working && settledAt !== null && options.now - settledAt < SUBAGENT_SIDEBAR_RECENT_MS;
-    if (clock.working || recent || thread.id === options.selectedId) keep.add(thread.id);
+    const viewingParent = thread.subagent && options.selectedId && thread.parent_thread_id === options.selectedId;
+    if (clock.working || recent || viewingParent || thread.id === options.selectedId) keep.add(thread.id);
   }
   for (const id of [...keep]) {
     let parentId = byId.get(id)?.parent_thread_id;

@@ -3,7 +3,7 @@
 // (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
 // rules are tested alone.
 import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
-import type { MachineId, Schedule, ScheduleRun, SchedulesChangedNotification, ScheduleTiming } from "../../../../packages/koko-client/src/types";
+import { proposalApproved, type MachineId, type Schedule, type ScheduleRun, type SchedulesChangedNotification, type ScheduleTiming } from "../../../../packages/koko-client/src/types";
 
 /** A schedule as the phone lists it: the machine that keeps it, and whether that list is the last known copy. */
 export type ListedSchedule = Schedule & { holder: MachineId; unavailable?: boolean };
@@ -125,10 +125,18 @@ export function runHistoryLine(run: Pick<ScheduleRun, "started_at" | "late_note"
   return [whenLabel(run.started_at, now), run.late_note, run.reason ?? run.machine_name].filter(Boolean).join(" · ");
 }
 
-/** A shared schedule (#300) that waits for its approval on the computer that keeps it. */
-export function needsApproval(schedule: Pick<Schedule, "repo">): boolean {
+/** An agent's proposal (#770) whose current content nobody approved yet. */
+export function waitingProposal(schedule: Pick<Schedule, "proposal">): boolean {
+  return !!schedule.proposal && !proposalApproved(schedule.proposal);
+}
+
+/**
+ * A schedule that waits for approval before it may run: a shared one (#300) on the computer
+ * that keeps it, or an agent's proposal (#770). Neither offers run actions until approved.
+ */
+export function needsApproval(schedule: Pick<Schedule, "repo" | "proposal">): boolean {
   const repo = schedule.repo;
-  return !!repo && !repo.retired_at && !!repo.content_hash && repo.approved_hash !== repo.content_hash;
+  return (!!repo && !repo.retired_at && !!repo.content_hash && repo.approved_hash !== repo.content_hash) || waitingProposal(schedule);
 }
 
 /**
@@ -166,6 +174,7 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
   const timing = timingLine(schedule, phoneZone);
   const awake = awakeLine(schedule, schedule.holder, keeper);
   const approval = needsApproval(schedule);
+  const proposal = waitingProposal(schedule);
   const retired = !!schedule.repo?.retired_at;
   const blocked = schedule.unavailable
     ? `${keeper} is offline. This is its last known copy; try again when it’s back.`
@@ -176,10 +185,11 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
         : undefined;
   const actionable = !blocked;
   const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, unseenFailed: schedule.unseen_failed_runs ?? 0, ...(blocked ? { blocked } : {}) };
-  const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
+  const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable && !approval ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
   const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
     if (schedule.unavailable) return { text: `${keeper} is offline · last known: ${timing}`, tone: "muted" };
+    if (proposal) return { text: "Needs your approval", tone: "danger" };
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };
     if (retired) return { text: "Removed from the repository", tone: "muted" };
     if (schedule.waiting_reason) return { text: schedule.waiting_reason.startsWith("Waiting for a slot") ? "Waiting for a slot" : `Waiting for ${keeper} to wake`, tone: "muted" };

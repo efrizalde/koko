@@ -21,14 +21,21 @@ export function EdgeFadeScroll({
   ...rest
 }: ScrollViewProps & {
   children: ReactNode;
-  /** The surface behind the scroller, which the content dissolves into. */
-  fadeColor?: ColorToken;
+  /**
+   * The surface behind the scroller, which the content dissolves into: a
+   * theme token, or a raw hex fill for a surface whose tint is not a token
+   * (a menu over blur). A translucent fill keeps its alpha at the cut edge,
+   * so the fade ends in the material itself, not an opaque band over it.
+   */
+  fadeColor?: ColorToken | (string & {});
   scrollRef?: Ref<ScrollView>;
 }) {
   const { colors } = useTheme();
   const [metrics, setMetrics] = useState({ offsetY: 0, viewport: 0, content: 0 });
   const edges = edgeFadeState(metrics.offsetY, metrics.viewport, metrics.content);
-  const base = colors[fadeColor].slice(0, 7);
+  const fill = fadeColor in colors ? colors[fadeColor as ColorToken] : fadeColor;
+  const base = fill.slice(0, 7);
+  const alpha = fill.length === 9 ? fill.slice(7) : "FF";
   const ramp = (top: boolean): ViewStyle => ({
     position: "absolute",
     start: 0,
@@ -63,14 +70,14 @@ export function EdgeFadeScroll({
       {edges.top ? (
         <LinearGradient
           pointerEvents="none"
-          colors={[`${base}FF`, `${base}00`] as [string, string]}
+          colors={[`${base}${alpha}`, `${base}00`] as [string, string]}
           style={ramp(true)}
         />
       ) : null}
       {edges.bottom ? (
         <LinearGradient
           pointerEvents="none"
-          colors={[`${base}00`, `${base}FF`] as [string, string]}
+          colors={[`${base}00`, `${base}${alpha}`] as [string, string]}
           style={ramp(false)}
         />
       ) : null}

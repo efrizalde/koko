@@ -106,6 +106,23 @@ test("a shared schedule waiting for approval says so and cannot run until approv
   assert.match(row.blocked, /approve it first/);
 });
 
+test("#770: an agent proposal waiting for approval is marked and cannot run or pause", () => {
+  const proposal = { thread_id: "t", proposed_at: "2026-12-15T00:00:00Z", revision: 1, content_hash: "c", approved_hash: null };
+  const row = scheduleRow(schedule({ proposal }), "fedora", "Asia/Jakarta");
+  assert.deepEqual(row.line, { text: "Needs your approval", tone: "danger" });
+  assert.deepEqual([row.canPause, row.canResume, row.canRun], [false, false, false]);
+  assert.match(row.blocked, /approve it first/);
+  assert.doesNotMatch(row.detail, /Next run/);
+  // Revised after an approval: still waiting, still no run actions.
+  const revised = scheduleRow(schedule({ proposal: { ...proposal, revision: 2, approved_hash: "old" } }), "fedora", "Asia/Jakarta");
+  assert.equal(revised.line.text, "Needs your approval");
+  assert.deepEqual([revised.canPause, revised.canResume, revised.canRun], [false, false, false]);
+  // Approved for exactly this content: a normal row again.
+  const approved = scheduleRow(schedule({ proposal: { ...proposal, approved_hash: "c" } }), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
+  assert.equal(approved.line.text, `Weekdays at ${at9}`);
+  assert.deepEqual([approved.canPause, approved.canRun], [true, true]);
+});
+
 test("#200: the list groups by keeping machine; a group of only last-known rows is offline", () => {
   const rows = mergeLists({
     "m-fedora": { schedules: [schedule()], offline: false },

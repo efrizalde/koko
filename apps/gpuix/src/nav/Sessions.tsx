@@ -250,7 +250,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
           testId="sessions-agent"
           rootStyle={{ flexGrow: 0 }}
           trigger={(open) => (
-            <PickerChip open={open} motion="resume" icon={provider === 'all' ? 'clock' : undefined} mark={provider === 'all' ? undefined : provider}>
+            <PickerChip open={open} motion="filter" icon={provider === 'all' ? 'robot-01' : undefined} mark={provider === 'all' ? undefined : provider}>
               {provider === 'all' ? 'All agents' : providerDisplayName(provider)}
             </PickerChip>
           )}

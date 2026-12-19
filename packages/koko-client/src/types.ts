@@ -47,6 +47,10 @@ export interface RpcRequest {
   id: RpcId;
   method: string;
   params?: JsonValue;
+  /** Client-minted id for one mutating request, resent unchanged when its
+   * reply is lost. The daemon runs it at most once per caller and replays
+   * the original outcome. Absent on reads. */
+  command_id?: string;
 }
 
 export interface RpcNotification {
@@ -128,6 +132,11 @@ export const codes = {
   CAPACITY_EXCEEDED: -32014,
   /** A sensitive remote operation requires recent local step-up confirmation. */
   STEP_UP_REQUIRED: -32015,
+  /** A resent mutating request may already have run, but its outcome is no
+   * longer recorded. It is never run again under the same command id. */
+  OUTCOME_UNKNOWN: -32016,
+  /** An approval or question ticket was already answered by someone else. */
+  ALREADY_RESOLVED: -32017,
 } as const;
 
 // ---- auth ----
@@ -615,6 +624,12 @@ export interface Thread {
   /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
   snooze_woke_at?: string | null;
   /**
+   * How the last finished turn asks for the reader (#990), persisted on the thread so cached lists group
+   * like live ones: `silent` (a quiet scheduled check, an idle compaction) never needs attention,
+   * `notify` follows the ordinary unread rules. Absent: no policy, ordinary rules apply.
+   */
+  last_turn_attention?: TurnAttentionPolicy | null;
+  /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
    * the listed value when a row arrives without it.
@@ -692,6 +707,9 @@ export interface ForkLineage {
 
 /** How a thread's diffs are laid out: one column, or old and new side by side. */
 export type DiffLayout = "unified" | "split";
+
+/** How the last finished turn asks for the reader (#990). See `Thread.last_turn_attention`. */
+export type TurnAttentionPolicy = "silent" | "notify";
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
@@ -2994,6 +3012,17 @@ export interface ThreadRecapState {
   error?: string | null;
 }
 
+/** `threads.aside` (`/btw`): a side question answered from the thread's transcript, running turn included,
+ * by a helper model while the agent keeps working. Nothing reaches the agent or the transcript. */
+export interface ThreadAsideAnswer {
+  /** Markdown. */
+  answer: string;
+  /** The last thread event the answer read: later output is not covered. */
+  through_seq: number;
+  /** A turn was still running when the transcript was read. */
+  running: boolean;
+}
+
 // ---- notes ----
 
 // ---- in-app browser preview ----
@@ -4787,6 +4816,8 @@ export type AccountSwitchReason = "limit" | "unavailable";
 export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 /** The daemon has `threads.session.clear` (`/clear`) and its transcript rows. */
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
+/** The daemon answers side questions about a thread (`threads.aside`, `/btw`). */
+export const THREAD_ASIDE_FEATURE = "thread.aside.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
@@ -7182,6 +7213,7 @@ export interface Methods {
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.aside": [{ thread_id: ThreadId; question: string }, ThreadAsideAnswer];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];
   "notes.create": [NotesCreateParams, Note];
@@ -7884,7 +7916,7 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
 
 /** A feature a one-shot helper model generates text for. */
-export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text";
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text" | "thread_asides";
 
 /** Why a helper candidate failed, which decides how fast the failure surfaces. */
 export type HelperFailureKind = "configuration" | "deterministic" | "runtime";

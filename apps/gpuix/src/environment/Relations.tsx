@@ -3,6 +3,7 @@ import { childState, delegationRoleLabel, lineageRows, plainLine } from '../../.
 import { subagentDetail } from '../../../../packages/koko-client/src/subagents.ts'
 import { seedFromGet } from '../../../../packages/koko-client/src/transcript.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import { glyph } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { useRuntimeTasks } from '../dock/Activity.tsx'
 import { openAgentWorkflow, useLineage } from '../dock/Agents.tsx'
@@ -14,7 +15,7 @@ import { agentState, agentWorkflow, type WorkflowAgent } from '../dock/workflow.
 import { IconButton } from '../kit/IconButton.tsx'
 import { machineHub } from '../machines/index.ts'
 import { N } from '../nav/glyphs.ts'
-import { openThread } from '../nav/history.ts'
+import { openThread, openThreadInMain } from '../nav/history.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -44,7 +45,7 @@ function CompactList<T>({ id, items, render }: { id: string; items: T[]; render:
   const limit = 2
   return <>
     {(all || items.length <= limit ? items : items.slice(0, limit)).map(render)}
-    {items.length > limit && <DetailRow testId={`environment-${id}-more`} label={all ? 'Show less' : `Show ${items.length - limit} more`} icon={all ? N.arrowUp : N.chevronDown} onClick={() => setAll(!all)} />}
+    {items.length > limit && <DetailRow testId={`environment-${id}-more`} label={all ? 'Show less' : `Show ${items.length - limit} more`} icon={all ? glyph('chevron-up') : N.chevronDown} onClick={() => setAll(!all)} />}
   </>
 }
 
@@ -52,8 +53,12 @@ function Related({ owner, thread, relation, side = false }: { owner: Props; thre
   const t = useTheme()
   const title = thread.title || 'Untitled'
   const state = childState(thread, useNav(s => s.pending[thread.id]?.own))
-  const main = () => { closeEnvironmentPanel(); openThread(thread.id, owner.machineId ?? machineHub().localMachineId) }
-  const alongside = () => viewSide(owner, thread.id)
+  const main = () => { closeEnvironmentPanel(); openThreadInMain(thread.id, owner.machineId ?? machineHub().localMachineId) }
+  const alongside = () => {
+    if (!side) return viewSide(owner, thread.id)
+    closeEnvironmentPanel()
+    openThread(thread.id, owner.machineId, null, owner.thread.id)
+  }
   const prefix = side || relation === 'Main chat' ? 'environment-side' : 'environment-lineage'
   const [sharing, setSharing] = useState(false)
   const sharingNow = useRef(false)
@@ -79,7 +84,7 @@ function Related({ owner, thread, relation, side = false }: { owner: Props; thre
   }
   return <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
-      <DetailRow label={title} icon={side ? T.chatBubble : relation === 'Fork' ? T.fork : relation === 'From a quote' ? T.quote : N.backToParent}
+      <DetailRow label={title} mark={prefix === 'environment-lineage' ? thread.provider.kind : undefined} icon={side ? T.chatBubble : N.backToParent}
         testId={`${prefix}-${side ? 'open' : 'main'}-${thread.id}`} onClick={side ? alongside : main} tooltip={`${side ? 'Open on side' : 'Open in main'}: ${title}`}
         trailing={<Label size={12} color={state.phase === 'failed' ? t.red : t.textSecondary}>{side ? state.word : relation}</Label>} />
     </div>
@@ -90,16 +95,15 @@ function Related({ owner, thread, relation, side = false }: { owner: Props; thre
 
 export function SideChatDetails(props: Props & { showEmpty: boolean }) {
   const { thread, machineId, scope } = props
-  const { branches, ancestors, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
-  const chats = useMemo(() => branches.filter(branch => branch.forked_from?.thread_id === thread.id), [branches, thread.id])
+  const { sideChats: chats, sideParent, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
   const launcher = useSideChatLauncher(thread, machineId, target => viewSide(props, target))
-  if (!props.showEmpty && !chats.length && !thread.forked_from && !launcher.error && !launcher.busy) return <EmptyDetail id="sideChats" />
+  if (!props.showEmpty && !chats.length && !sideParent && !launcher.error && !launcher.busy) return <EmptyDetail id="sideChats" />
   const start = <DetailRow icon={T.chatBubble} label={launcher.busy ? 'Starting side chat…' : 'New side chat'} testId="environment-side-new"
     onClick={() => void launcher.start()} spinning={launcher.busy} disabled={!!launcher.reason || launcher.busy}
     tooltip={launcher.reason ?? 'Start from the last finished turn in the same folder'} />
-  if (client && loaded && !error && !launcher.error && !chats.length && !thread.forked_from) return start
+  if (client && loaded && !error && !launcher.error && !chats.length && !sideParent) return start
   return <DetailSection title="Side chats" scope={scope} id="sideChats" summary={chats.length ? String(chats.length) : undefined}>
-    {thread.forked_from && ancestors[0] && <Related owner={props} thread={ancestors[0]} relation="Main chat" />}
+    {sideParent && <Related owner={props} thread={sideParent} relation="Main chat" />}
     {!client ? <DetailRow label="Reconnect to see side chats" icon={N.laptop} /> : !loaded ? <DetailRow spinning label="Loading side chats…" /> : <>
       <ErrorLine error={error} action="load side chats" retry={retry} testId="environment-side-error" />
       <CompactList id="side" items={chats} render={chat => <Related key={chat.id} owner={props} thread={chat} side />} />
@@ -130,12 +134,11 @@ function Agent({ owner, agent, depth, toggle, open }: { owner: Props; agent: Wor
   }
   const note = thread?.delegation ? plainLine(thread.delegation.error || thread.delegation.result) || delegationRoleLabel(thread.delegation.role)
     : native === task ? task?.detail || task?.last_tool_name : thread && subagentDetail(thread)?.text
-  const icon = phase === 'done' ? N.circleCheck : phase === 'failed' ? N.alert : phase === 'stopped' ? N.stop : native?.backgrounded ? G.background : N.clock
   return <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: Math.min(depth, 3) * 12 }}>
     <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
       {toggle && <Action label={`${open ? 'Collapse' : 'Expand'} ${title}`} testId={`environment-agent-tree-${id}`} icon={open ? N.chevronDown : N.chevronRight} onClick={toggle} />}
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
-        <DetailRow icon={toggle ? undefined : icon} testId={`environment-agent-view-${id}`} label={title} onClick={view} tooltip={`View ${title}${note ? `: ${plainLine(note)}` : ''}`}
+        <DetailRow mark={thread?.provider.kind ?? owner.thread.provider.kind} testId={`environment-agent-view-${id}`} label={title} onClick={view} tooltip={`View ${title}${note ? `: ${plainLine(note)}` : ''}`}
           trailing={<Label size={12} color={phase === 'failed' ? t.red : t.textSecondary}>{busy === 'stop' ? 'Stopping…' : busy ? 'Moving…' : word}</Label>} />
       </div>
       {background && <Action label={`Move ${title} to background`} icon={G.background} testId={`environment-agent-background-${id}`} disabled={!!busy} onClick={() => void control('background')} />}

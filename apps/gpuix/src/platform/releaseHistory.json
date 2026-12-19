@@ -1,5 +1,189 @@
 [
   {
+    "version": "0.3.6",
+    "channel": "Stable",
+    "date": "2026-12-20",
+    "summary": "Hotfix for native subagent lineage and rendering, failed turn timing, icon toggle pairs, model alias changes, and silent turn attention.",
+    "links": [
+      {
+        "label": "fix(attention): persist a silent turn's policy on the thread",
+        "url": "https://github.com/efrizalde/koko/pull/1255"
+      },
+      {
+        "label": "fix(transcript): time a failed turn instead of showing 0s",
+        "url": "https://github.com/efrizalde/koko/pull/1261"
+      },
+      {
+        "label": "fix(icons): match solid toggle pairs and fix visually wrong icon mappings",
+        "url": "https://github.com/efrizalde/koko/pull/1262"
+      },
+      {
+        "label": "fix(settings): stop marking a model alias as a model change",
+        "url": "https://github.com/efrizalde/koko/pull/1263"
+      },
+      {
+        "label": "fix(subagents): native subagent lineage and rendering",
+        "url": "https://github.com/efrizalde/koko/pull/1264"
+      }
+    ]
+  },
+  {
+    "version": "0.3.5",
+    "channel": "Stable",
+    "date": "2026-12-19",
+    "summary": "Desktop side questions with /btw, pull request following, lineage and preview polish, mobile navigation, menu, schedule and reconnect fixes, and daemon handoff, compaction, account and session reliability across 37 frozen updates.",
+    "links": [
+      {
+        "label": "fix(handoff): carry unanswered attachments across a switch",
+        "url": "https://github.com/efrizalde/koko/pull/1204"
+      },
+      {
+        "label": "feat(instructions): tell agents their model and effort",
+        "url": "https://github.com/efrizalde/koko/pull/1205"
+      },
+      {
+        "label": "fix(icons): align icon semantics, solid fills, and motion archetypes",
+        "url": "https://github.com/efrizalde/koko/pull/1207"
+      },
+      {
+        "label": "test(settings): fail when a control lacks a search entry",
+        "url": "https://github.com/efrizalde/koko/pull/1208"
+      },
+      {
+        "label": "feat(menu): fade capped morphing menus at the cut edge",
+        "url": "https://github.com/efrizalde/koko/pull/1209"
+      },
+      {
+        "label": "feat(transcript): reserve exact diagram height when size is known",
+        "url": "https://github.com/efrizalde/koko/pull/1210"
+      },
+      {
+        "label": "fix(compaction): drop idle compaction after snooze, settle, or model switch",
+        "url": "https://github.com/efrizalde/koko/pull/1211"
+      },
+      {
+        "label": "fix(preview): copy the whole file after Select All in a long Markdown preview",
+        "url": "https://github.com/efrizalde/koko/pull/1212"
+      },
+      {
+        "label": "Hold sidebar project order while archiving threads",
+        "url": "https://github.com/efrizalde/koko/pull/1213"
+      },
+      {
+        "label": "fix(composer): list a restored draft in the sidebar again",
+        "url": "https://github.com/efrizalde/koko/pull/1214"
+      },
+      {
+        "label": "fix(media): decode encoded media names without spelling a step elsewhere",
+        "url": "https://github.com/efrizalde/koko/pull/1215"
+      },
+      {
+        "label": "fix(schedules): mark waiting proposals and withhold run actions",
+        "url": "https://github.com/efrizalde/koko/pull/1216"
+      },
+      {
+        "label": "fix(accounts): fresh agent process after a terminal sign-in",
+        "url": "https://github.com/efrizalde/koko/pull/1217"
+      },
+      {
+        "label": "feat(spaces): show a delayed switch indicator and roll back on failure",
+        "url": "https://github.com/efrizalde/koko/pull/1218"
+      },
+      {
+        "label": "fix(editor): offer Copy contents on the deleted-file notice",
+        "url": "https://github.com/efrizalde/koko/pull/1222"
+      },
+      {
+        "label": "fix(preview): keep keyboard focus across bookmark actions",
+        "url": "https://github.com/efrizalde/koko/pull/1223"
+      },
+      {
+        "label": "fix(reconnect): probe live sockets short on foreground resume",
+        "url": "https://github.com/efrizalde/koko/pull/1224"
+      },
+      {
+        "label": "fix(menu): expose checked state on menu rows",
+        "url": "https://github.com/efrizalde/koko/pull/1225"
+      },
+      {
+        "label": "fix(switch): lapse armed harness switches when the window closes",
+        "url": "https://github.com/efrizalde/koko/pull/1227"
+      },
+      {
+        "label": "feat(transcript): count down a provider retry and name automatic compaction",
+        "url": "https://github.com/efrizalde/koko/pull/1228"
+      },
+      {
+        "label": "feat(preview): show page console output in a panel",
+        "url": "https://github.com/efrizalde/koko/pull/1229"
+      },
+      {
+        "label": "fix(queue): re-read the queue pause when a turn starts",
+        "url": "https://github.com/efrizalde/koko/pull/1230"
+      },
+      {
+        "label": "fix(lineage): keep concurrent agents visible and separate side chats",
+        "url": "https://github.com/efrizalde/koko/pull/1232"
+      },
+      {
+        "label": "fix(helper): run Antigravity one-shots at the lightest tier",
+        "url": "https://github.com/efrizalde/koko/pull/1233"
+      },
+      {
+        "label": "feat(pulls): follow a pull request for updates",
+        "url": "https://github.com/efrizalde/koko/pull/1234"
+      },
+      {
+        "label": "fix(thread): collapse the question sheet from a body pull",
+        "url": "https://github.com/efrizalde/koko/pull/1235"
+      },
+      {
+        "label": "feat(lineage): show each thread's provider logo in the lineage list",
+        "url": "https://github.com/efrizalde/koko/pull/1236"
+      },
+      {
+        "label": "feat(dictation): keep the composer editable while dictating",
+        "url": "https://github.com/efrizalde/koko/pull/1238"
+      },
+      {
+        "label": "feat(rpc): run a resent mutating request at most once",
+        "url": "https://github.com/efrizalde/koko/pull/1239"
+      },
+      {
+        "label": "feat(navigation): slide Android pushes like iOS",
+        "url": "https://github.com/efrizalde/koko/pull/1240"
+      },
+      {
+        "label": "fix(ws): keep hidden sessions through keepalive frames",
+        "url": "https://github.com/efrizalde/koko/pull/1241"
+      },
+      {
+        "label": "fix(settings): hide device actions on read-only machines",
+        "url": "https://github.com/efrizalde/koko/pull/1242"
+      },
+      {
+        "label": "fix(machines): stop alternate-route probing after revocation",
+        "url": "https://github.com/efrizalde/koko/pull/1243"
+      },
+      {
+        "label": "fix(links): strip hidden tag characters from prompt links",
+        "url": "https://github.com/efrizalde/koko/pull/1245"
+      },
+      {
+        "label": "fix(worktrees): undo only the branch a failed create made",
+        "url": "https://github.com/efrizalde/koko/pull/1252"
+      },
+      {
+        "label": "feat(composer): ask side questions with /btw while the agent works",
+        "url": "https://github.com/efrizalde/koko/pull/1253"
+      },
+      {
+        "label": "fix(account): wait for dialog state in Antigravity test",
+        "url": "https://github.com/efrizalde/koko/pull/1254"
+      }
+    ]
+  },
+  {
     "version": "0.3.4",
     "channel": "Stable",
     "date": "2026-12-19",

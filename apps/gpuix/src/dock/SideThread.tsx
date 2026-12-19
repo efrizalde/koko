@@ -6,7 +6,8 @@ import { Button } from '../kit/Button.tsx'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '../kit/Empty.tsx'
 import { machineHub } from '../machines/index.ts'
 import { N } from '../nav/glyphs.ts'
-import { openThread } from '../nav/history.ts'
+import { registerSideConversation } from './sideNavigation.ts'
+import { openThreadInMain } from '../nav/history.ts'
 import { toast } from '../shell/toasts.tsx'
 import { getGroup, groupsOfThread, useFocusedPane, useGroup } from '../split/store.ts'
 import { callThread, closePaneState, createPane, getPane, PaneProvider, selectPaneThread, useApp, useThreadLive } from '../state.ts'
@@ -140,6 +141,9 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   const group = useGroup(host)
   const snapshot = useApp(s => s.open)
   const side = snapshot.thread
+  useEffect(() => {
+    if (side?.id === targetId) return registerSideConversation(pane)
+  }, [pane, side?.id, targetId])
   const available = useMemo(() => canShareSideContext(ownerId, snapshot), [ownerId, snapshot])
   const [sharing, setSharing] = useState(false)
   const [promoting, setPromoting] = useState(false)
@@ -154,7 +158,7 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
       if (parentMode && side && parentMode !== side.permission_mode) {
         await callThread(targetId, 'threads.update', { thread_id: targetId, permission_mode: parentMode }, machine)
       }
-      openThread(targetId, machine)
+      openThreadInMain(targetId, machine)
       closeTab(ownerId, `side:${targetId}`, machine)
     } catch {
       toast.error('Could not promote this side chat.')
@@ -187,7 +191,7 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
         selectTab(host, CHAT)
         setSharing(true)
       }}>Add to main</Button>}
-      <Button size="sm" variant="ghost" testId="dock-side-main" onClick={() => openThread(targetId, machine)}>Open in main</Button>
+      <Button size="sm" variant="ghost" testId="dock-side-main" onClick={() => openThreadInMain(targetId, machine)}>Open in main</Button>
       {side?.forked_from?.thread_id === ownerId && <Button size="sm" variant="ghost" testId="dock-side-promote" busy={promoting} onClick={() => void promote()}>Promote</Button>}
     </div>
     {request && missed === request.quote.id && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: 6 }}>
@@ -198,7 +202,7 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
       {side ? <ThreadPage selectedId={targetId} onOpenMain={side.forked_from?.thread_id === ownerId ? () => {
         const main = mainChatPane(ownerId, host, machine)
         if (main) selectTab(main, CHAT)
-        else openThread(ownerId, machine)
+        else openThreadInMain(ownerId, machine)
       } : undefined} /> : <LoadingLines />}
     </div>
   </>

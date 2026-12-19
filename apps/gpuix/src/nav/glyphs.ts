@@ -1,6 +1,6 @@
 // Sidebar, rail and title-bar glyphs by meaning (`icons/meanings.ts`).
 // Pass to `<Icon source={…}>`.
-import { glyph } from '../icons.tsx'
+import { glyph, identityGlyph } from '../icons.tsx'
 
 export const N = {
   home: glyph('home-01'),
@@ -17,8 +17,8 @@ export const N = {
   laptop: glyph('laptop'),
   server: glyph('server-stack-01'),
   globe: glyph('globe-02'),
-  /** `NewThreadIcon` = PencilEdit02. */
-  newThread: glyph('message-add-01'),
+  /** `NewThreadIcon`: chat bubble with plus. */
+  newThread: glyph('chat-add-01'),
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph('edit-03'),
   clock: glyph('clock-01'),
@@ -48,10 +48,10 @@ export const N = {
   external: glyph('link-square-02'),
   chevronRight: glyph('chevron-right'),
   chevronDown: glyph('chevron-down'),
-  arrowLeft: glyph('arrow-left-02'),
-  arrowRight: glyph('arrow-right-02'),
-  arrowUp: glyph('arrow-up-02'),
-  arrowDown: glyph('arrow-down-02'),
+  arrowLeft: glyph('arrow-left-01'),
+  arrowRight: glyph('arrow-right-01'),
+  arrowUp: glyph('arrow-up-01'),
+  arrowDown: glyph('arrow-down-01'),
   /** `ArchiveIcon` = Archive02. */
   archive: glyph('archive-02'),
   /** Export a thread as a ZIP. */
@@ -63,17 +63,17 @@ export const N = {
   pin: glyph('pin'),
   pinFilled: glyph('pin-filled'),
   /** `WorktreeIcon` = GitFork. */
-  worktree: glyph('tree-01'),
+  worktree: glyph('git-fork'),
   branch: glyph('git-branch'),
   /** `UsersIcon` = UserGroup (Create coordinator). */
   users: glyph('user-group'),
-  filter: glyph('filter'),
+  filter: glyph('filter-add'),
   tag: glyph('tag-01'),
   plus: glyph('plus-sign'),
   /** `HandoffIcon`. */
   handoff: glyph('arrow-data-transfer-horizontal'),
   /** `EllipsisIcon`. */
-  ellipsis: glyph('more-horizontal'),
+  ellipsis: glyph('more'),
   /** `PanelRightCloseIcon` = SidebarRight. */
   panelRight: glyph('sidebar-right'),
   /** `WindowIcon` = AppWindowMac. */
@@ -89,28 +89,28 @@ export const N = {
   stop: glyph('stop-filled'),
   copy: glyph('copy-01'),
   check: glyph('tick-02'),
-  x: glyph('cancel-01'),
+  x: identityGlyph('cancel-01'),
   /** `Columns2Icon` = LayoutTwoColumn. */
   columns: glyph('layout-two-column'),
   command: glyph('command'),
   info: glyph('information-circle'),
-  refresh: glyph('refresh'),
+  refresh: glyph('rotate-clockwise'),
   loader: glyph('loading-03'),
   circleCheck: glyph('checkmark-circle-02'),
   sun: glyph('sun-03'),
   moon: glyph('moon-02'),
   /** Wake a snoozed thread: an alarm clock, not the notifications bell. */
   wake: glyph('alarm-clock'),
-  /** Mark unread: mail, not the bell. */
-  markUnread: glyph('mail-01'),
+  /** Mark unread: closed mail, not the open mail envelope. */
+  markUnread: glyph('inbox-unread'),
   /** Activity view: a pulse line, not the resume clock. */
   activity: glyph('activity-01'),
   /** Recap: history, not the clock. */
   recap: glyph('history'),
   /** Find in thread: a searched file, not the palette magnifier. */
   find: glyph('file-search'),
-  /** Agent settings: a bot, not the app gear. */
-  agentSettings: glyph('bot'),
+  /** Agent settings: a robot, not the app gear or a brain. */
+  agentSettings: glyph('robot-01'),
   /** Remove project: a folder leaving, not archive. */
   removeProject: glyph('folder-remove',2),
   /** Fork to another machine: a laptop arriving. */
@@ -121,8 +121,8 @@ export const N = {
   projectsView: glyph('folder-library',2),
   /** A mention of you: a notification bubble, not the bell. */
   mention: glyph('notification-bubble'),
-  /** Dismiss mentions: a double tick, not dismiss-all's single tick. */
-  dismissMentions: glyph('tick-double-01'),
+  /** Dismiss mentions: double check, not an award badge. */
+  dismissMentions: glyph('check-check'),
   /** Custom snooze: a calendar clock, not the resume clock. */
   snoozeCustom: glyph('calendar-clock'),
   /** Fork a thread: a branch sprouting, not the worktree fork. */
@@ -132,7 +132,7 @@ export const N = {
   statusFailed: glyph('octagon-x'),
   statusMonitoring: glyph('radar-02'),
   statusUnread: glyph('inbox-unread'),
-  zoomIn: glyph('search-add'),
-  zoomOut: glyph('search-minus'),
+  zoomIn: glyph('zoom-in'),
+  zoomOut: glyph('zoom-out'),
   actualSize: glyph('search-focus'),
 } as const

@@ -133,8 +133,8 @@ fn forwards_transcript(provider: ProviderKind, task: &RuntimeTask) -> bool {
         ProviderKind::ClaudeCode | ProviderKind::Codex => true,
         ProviderKind::Opencode => task.provider_thread_id.is_some(),
         ProviderKind::Cursor => task.id.starts_with("cursor-sdk:"),
-        // Antigravity's subagents show as tool cards only.
-        ProviderKind::Pi | ProviderKind::Omp | ProviderKind::Antigravity | ProviderKind::GrokBuild | ProviderKind::Acp => false,
+        ProviderKind::Antigravity => task.id.starts_with("agy:"),
+        ProviderKind::Pi | ProviderKind::Omp | ProviderKind::GrokBuild | ProviderKind::Acp => false,
     }
 }
 
@@ -317,6 +317,7 @@ impl Orchestrator {
                     snoozed_until: None,
                     snoozed_indefinitely: false,
                     snooze_woke_at: None,
+                    last_turn_attention: None,
                     archived_with: None,
                     diff_layout: None,
                     interaction_mode: Default::default(),

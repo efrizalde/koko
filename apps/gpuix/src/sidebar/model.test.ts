@@ -26,6 +26,14 @@ describe('buildRows in a space', () => {
   const project = (id: string, space_id: string | null) => ({ id, name: id, path: `/${id}`, is_git: false, brief_in_all_threads: false, space_id }) as unknown as Project
   const thread = (id: string, project_id: string) => ({ id, title: id, project_id, status: 'idle', updated_at: '2026-10-20T00:00:00Z', last_seq: 1, provider: { kind: 'claude-code', instance: 'default' } }) as unknown as Thread
   const nav = { children: {}, activity: {}, unread: {}, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: [] as string[], composerDrafts: {}, attentionDismissals: {} }
+  test('free chats show both running children in projects and activity', () => {
+    const children = Object.fromEntries(['one', 'two'].map(id => [id, { ...delegated(id, 'running'), project_id: FREE_CHAT_PROJECT_ID }]))
+    for (const sidebarView of ['projects', 'activity'] as const) {
+      const rows = buildRows({ ...input(null), threads: [thread('parent', FREE_CHAT_PROJECT_ID)], nav: { ...nav, children, sidebarView } })
+      expect(rows.filter(row => row.kind === 'child').map(row => row.key)).toEqual(['one', 'two'])
+    }
+  })
+
   const projects = [project('a', 's1'), project('b', 's2'), project('c', 's1')]
   const threads = [thread('ta', 'a'), thread('tb', 'b'), thread('chat', FREE_CHAT_PROJECT_ID)]
   const input = (spaceId: string | null, projectOrder: string[] = [], count = 2) => ({
@@ -383,6 +391,23 @@ describe('hide empty projects (#744)', () => {
     const child = { ...delegated('kid', 'running'), project_id: 'b' } as unknown as Thread
     const rows = build([thread('ta', 'a')], { nav: { ...nav, hideEmptyProjects: true, children: { kid: child } } })
     expect(projectIds(rows)).toEqual(['a', 'b'])
+  })
+
+  test('an archive hold keeps a just-emptied project in place; without it the rows below shift up (#722)', () => {
+    const threads = [thread('ta', 'a'), thread('tc', 'c')]
+    expect(projectIds(build(threads))).toEqual(['a', 'c'])
+    const held = build(threads, { nav: { ...nav, hideEmptyProjects: true, heldProjects: ['b'] } })
+    expect(projectIds(held)).toEqual(['a', 'b', 'c'])
+    // Several archives in a row hold every emptied project, order unchanged.
+    const heldBoth = build([thread('tc', 'c')], { nav: { ...nav, hideEmptyProjects: true, heldProjects: ['a', 'b'] } })
+    expect(projectIds(heldBoth)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('an archive hold also keeps the project under a filter until navigation releases it (#722)', () => {
+    const threads = [thread('pin', 'a', { pinned: true }), thread('tc', 'c')]
+    const filter = { threads: 'pinned', agent: null, tag: null } as const
+    expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, filter } }))).toEqual(['a'])
+    expect(projectIds(build(threads, { nav: { ...nav, hideEmptyProjects: true, filter, heldProjects: ['c'] } }))).toEqual(['a', 'c'])
   })
 
   test('everything hidden: a message offers showing empty projects again, Recents still list', () => {

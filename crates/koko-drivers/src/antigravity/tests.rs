@@ -391,6 +391,18 @@ fn tool_names_and_inputs_are_normalised_with_the_original_kept() {
         normalize("call_mcp_tool", &json!({"ServerName": "git hub", "ToolName": "list_issues", "Arguments": {"repo": "x"}}), none);
     assert_eq!(name, "mcp__git_hub__list_issues");
     assert_eq!(input["repo"], "x");
+    let (name, input) = normalize(
+        "invoke_subagent",
+        &json!({"Role": "Docs & Overview Scout", "TypeName": "research", "Model": "inherit", "Prompt": "check README"}),
+        none,
+    );
+    assert_eq!(name, "Task");
+    assert_eq!(input["description"], "Docs & Overview Scout");
+    assert_eq!(input["subagent_type"], "research");
+    assert_eq!(input["prompt"], "check README");
+    assert!(input.get("model").is_none(), "inherit is not a concrete model name");
+    let (_, input) = normalize("invoke_subagent", &json!({"Role": "Builder", "Model": "gemini-4-neon-high", "Prompt": "build"}), none);
+    assert_eq!(input["model"], "gemini-4-neon-high");
     let (name, input) = normalize("generate_image", &json!({"Prompt": "a cat"}), none);
     assert_eq!((name.as_str(), input["Prompt"].as_str()), ("generate_image", Some("a cat")));
     // The edit-path guard understands the mapped calls.
@@ -471,6 +483,39 @@ fn the_effort_picks_the_tier_slug() {
     assert_eq!(run(None, Some("xhigh")), (None, Some("xhigh".to_string())));
     // Without a catalog the slug runs as listed.
     assert_eq!(turn_model(Some("gemini-3.8-flash-high"), Some("low"), &[]), pair("gemini-3.8-flash-high", Some("low")));
+}
+
+#[test]
+fn a_helper_one_shot_runs_at_the_lightest_tier() {
+    let pair = |model: Option<&str>, effort: Option<&str>| (model.map(str::to_string), effort.map(str::to_string));
+    // A tiered default runs its lightest tier slug, not the high default.
+    assert_eq!(one_shot_model(&parse_models(TIERED_MODELS)), pair(Some("gemini-3.8-flash-low"), None));
+    // No low tier listed: the lightest tier there is.
+    let medium_first = "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\n";
+    assert_eq!(one_shot_model(&parse_models(medium_first)), pair(Some("gemini-3.8-flash-medium"), None));
+    // A plain default, or no catalog read yet, keeps agy's model and pins low.
+    assert_eq!(one_shot_model(&parse_models("claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n")), pair(None, Some("low")));
+    assert_eq!(one_shot_model(&[]), pair(None, Some("low")));
+    let args: Vec<String> = one_shot_args(Some("gemini-3.8-flash-low"), None, Path::new("/tmp/s/agy.log"))
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+            "--mode",
+            "plan",
+            "--model",
+            "gemini-3.8-flash-low",
+            "--log-file",
+            "/tmp/s/agy.log",
+            "-p="
+        ]
+    );
 }
 
 #[test]

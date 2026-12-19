@@ -8,9 +8,10 @@
 // threads ends with its Archived row.
 import type { GoneCopy } from '../machines/merged.ts'
 import { orderProjects, threadMatchesFilter } from '@/state/sidebarOrganize'
+import { isSideChat } from '../dock/lineage.ts'
 import { nestedThreadRows } from '../../../../packages/koko-client/src/threadRows.ts'
 import { isChildThread, visibleSubagentThreads } from '../../../../packages/koko-client/src/subagents.ts'
-import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
+import { descendantsOf, isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { attentionItems } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { inOlder } from '../../../../packages/koko-client/src/older.ts'
 import { newestMentionAtByGroup } from '../../../../packages/koko-client/src/mentionReminders.ts'
@@ -23,7 +24,7 @@ import {
   type ProviderKind,
   type Thread,
 } from '../../../../packages/koko-client/src/types.ts'
-import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
+import { navAttentionSignals, type ActivitySection, type NavState, type SidebarFilter } from '../nav/store.ts'
 import { activityRows, settlementKey } from './activity.ts'
 import { byRecentLiveDesktop } from '../liveProgress.ts'
 import { frameRows } from './cards.ts'
@@ -136,7 +137,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'manualUnread' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'heldProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -154,13 +155,6 @@ export function threadAgents(threads: readonly Thread[], filter: SidebarFilter):
   return [...kinds].sort((a, b) => providerLabel(a).localeCompare(providerLabel(b)))
 }
 
-function isSideChat(thread: Thread) {
-  const fork = thread.forked_from
-  if (!fork) return false
-  // Older daemons only recorded the source title and the launcher's generated name.
-  return fork.side_chat ?? (fork.environment === 'local' && thread.title === `Side chat · ${fork.title}`)
-}
-
 export function buildRows(input: SidebarInput): Row[] {
   const { nav } = input
   // Keep requests reachable from the bell even when their chat lives in the dock.
@@ -169,7 +163,7 @@ export function buildRows(input: SidebarInput): Row[] {
   const rows: Row[] = []
 
   // The attention signals every row decision reads, judged at the build's clock so failed claims expire on time.
-  const signals = { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending, mentions: newestMentionAtByGroup(nav.mentionReminders ?? []), now: input.now }
+  const signals = { ...navAttentionSignals(nav), mentions: newestMentionAtByGroup(nav.mentionReminders ?? []), now: input.now }
 
   // Threads the bell and the filter both allow; null when neither is on.
   let shown: Set<string> | null = null
@@ -232,10 +226,14 @@ export function buildRows(input: SidebarInput): Row[] {
     input.draft?.projectId === project.id ||
     (input.goneCopies?.(project.id)?.length ?? 0) > 0 ||
     visibleSubagentThreads(childrenByProject.get(project.id) ?? [], { selectedId: input.selectedId, dismissed, now: input.now }).length > 0
+  // An archive hold (#722) keeps a just-emptied project in its place under
+  // hide-empty and under a filter, so cleanup never reshuffles rows under
+  // the pointer. Project order itself is the reader's, never activity based.
+  const held = new Set(nav.heldProjects ?? [])
   const visibleProjects = shown
-    ? ordered.filter((p) => byProject.get(p.id)?.some((t) => shown!.has(t.id)))
+    ? ordered.filter((p) => held.has(p.id) || byProject.get(p.id)?.some((t) => shown!.has(t.id)))
     : nav.hideEmptyProjects
-      ? ordered.filter(hasVisibleContent)
+      ? ordered.filter((p) => held.has(p.id) || hasVisibleContent(p))
       : ordered
 
   if (ordered.length === 0) {
@@ -381,13 +379,25 @@ export function buildRows(input: SidebarInput): Row[] {
   if (free.length > 0 || (!nav.attentionFilter && freeDraftSelected)) {
     const open = shown ? true : !input.collapsed[FREE_CHAT_PROJECT_ID]
     rows.push({ kind: 'recents', key: '__recents', open })
-    if (open)
-      for (const thread of [...free].sort(byRecentLiveDesktop).slice(0, MAX_PROJECT_THREADS))
+    if (open) {
+      const recent = [...free].sort(byRecentLiveDesktop).slice(0, MAX_PROJECT_THREADS)
+      const children = visibleSubagentThreads(childrenByProject.get(FREE_CHAT_PROJECT_ID) ?? [], {
+        selectedId: input.selectedId, dismissed, now: input.now,
+      })
+      const visible = recent.flatMap(root => descendantsOf(children, root.id))
+      const busy = new Set(visible.filter(isChildWorking).map(child => child.parent_thread_id))
+      for (const { thread, depth, childCount, open: childrenOpen } of nestedThreadRows([...recent, ...visible], input.expanded, input.selectedId ?? undefined, () => true)) {
+        if (isChildThread(thread)) {
+          if (depth > 0) rows.push({ kind: 'child', key: thread.id, thread, depth, childCount, childrenOpen })
+          continue
+        }
         rows.push({
-          kind: 'thread', key: thread.id, thread, depth: 0, childCount: 0, childrenOpen: false, nested: false,
+          kind: 'thread', key: thread.id, thread, depth, childCount, childrenOpen, nested: false,
           settle: thread.older_at || nav.settled?.[settlementKey(thread as Thread & { machineId?: string })] ? 'reopen'
-            : thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] ? 'settle' : undefined,
+            : thread.status !== 'running' && thread.status !== 'awaiting-approval' && !nav.pending?.[thread.id] && !nav.activity[thread.id] && !busy.has(thread.id) ? 'settle' : undefined,
         })
+      }
+    }
   }
   return withTree(rows)
 }

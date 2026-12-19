@@ -83,6 +83,7 @@ export class FakeClient {
     this.subscriptions = [];
     this.closed = false;
     this.calls = [];
+    this.checks = [];
   }
   setStatus(status, detail) {
     this.status = status;
@@ -115,7 +116,7 @@ export class FakeClient {
   notify(method, params) {
     for (const fn of this.notifications.get(method) ?? []) fn(params);
   }
-  async checkConnection() {}
+  async checkConnection(mode) { this.checks.push(mode); }
   async call(method, params) {
     this.calls.push([method, params]);
     const handler = this.world.handlers[this.host.machineId]?.[method];

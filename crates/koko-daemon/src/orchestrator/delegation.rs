@@ -1003,7 +1003,7 @@ impl Orchestrator {
                 }
                 let (worktree, members) = self.create_group_workspace(&project, child_id, template, &starts, None, None).await?;
                 let base = members.iter().filter(|m| m.included).find_map(|m| m.base_commit.clone());
-                let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members);
+                let guard = self.guard_created_worktree(child_id, Path::new(&project.path), &worktree, &members).await;
                 (worktree.path.clone(), Some(worktree.clone()), base, Some(worktree.branch), members, Some(guard))
             }
             DelegationWorkspace::Worktree => {
@@ -1032,7 +1032,7 @@ impl Orchestrator {
                 let guard = super::worktree_create::WorktreeCreateGuard::arm(
                     self,
                     child_id,
-                    vec![(std::path::PathBuf::from(&parent.cwd), Some(dir.clone()), Some(branch.clone()))],
+                    vec![(std::path::PathBuf::from(&parent.cwd), Some(dir.clone()), Some(branch.clone()), Some(base.clone()))],
                     None,
                 );
                 let progress = self.workspace_progress(child_id, 1);
@@ -1124,6 +1124,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -1214,7 +1215,11 @@ impl Orchestrator {
         let Some(info) = thread.worktree.as_ref() else { return };
         let repo = Repo::new(source_cwd);
         let _ = repo.worktree_remove(Path::new(&info.path), true).await;
-        let _ = repo.delete_branch(&info.branch, true).await;
+        let _ = std::fs::remove_dir_all(&info.path);
+        let _ = repo.worktree_prune().await;
+        if let Some(base) = thread.delegation.as_ref().and_then(|delegation| delegation.base_commit.as_deref()) {
+            repo.delete_created_branch(&info.branch, base, Some(Path::new(&info.path))).await;
+        }
     }
 
     async fn delegate_response(&self, child: Thread, caller: ThreadId, mode: DelegateMode, timeout: Duration) -> Result<Value> {

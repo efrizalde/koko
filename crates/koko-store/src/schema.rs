@@ -1138,6 +1138,60 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN roots TEXT;
     COMMIT;
     ",
+    // The mutating-request ledger: one row per client-minted command id, so
+    // a resent request replays its outcome instead of running twice. Only a
+    // request fingerprint is kept, never the params. Eviction nulls the
+    // outcome and keeps the row as a tombstone.
+    "
+    BEGIN;
+    CREATE TABLE command_ledger (
+        principal TEXT NOT NULL,
+        command_id TEXT NOT NULL,
+        method TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        subject TEXT,
+        create_style INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL,
+        outcome TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        PRIMARY KEY (principal, command_id)
+    );
+    CREATE INDEX command_ledger_subject ON command_ledger(subject) WHERE subject IS NOT NULL;
+    CREATE INDEX command_ledger_finished ON command_ledger(state, finished_at);
+    COMMIT;
+    ",
+    // The last finished turn's attention policy (#990): 'silent' for a quiet
+    // scheduled check or an idle compaction, 'notify' for an ordinary
+    // completion, NULL for none. Only the turn lifecycle writes it; an
+    // upsert never touches it. Backfilled from each thread's latest turn
+    // event so a silent turn that finished before this column existed does
+    // not resurface as needing attention after the upgrade.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN last_turn_attention TEXT;
+    UPDATE threads SET last_turn_attention = CASE
+      WHEN EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.thread_id = threads.id AND e.kind = 'turn_completed'
+          AND (COALESCE(json_extract(e.payload, '$.quiet'), 0) = 1
+               OR EXISTS (SELECT 1 FROM events i WHERE i.thread_id = threads.id
+                          AND i.turn_id = e.turn_id AND i.kind = 'idle_compaction_started'))
+          AND e.seq = (SELECT MAX(seq) FROM events
+                       WHERE thread_id = threads.id
+                         AND kind IN ('turn_started', 'turn_completed', 'turn_failed'))
+      ) THEN 'silent'
+      WHEN EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.thread_id = threads.id AND e.kind = 'turn_completed'
+          AND COALESCE(json_extract(e.payload, '$.stop_reason'), '') = 'completed'
+          AND e.seq = (SELECT MAX(seq) FROM events
+                       WHERE thread_id = threads.id
+                         AND kind IN ('turn_started', 'turn_completed', 'turn_failed'))
+      ) THEN 'notify'
+      ELSE NULL END;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

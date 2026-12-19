@@ -24,6 +24,7 @@ pub(crate) mod acp;
 mod edit_location;
 mod login;
 mod stream;
+mod subagents;
 pub(crate) mod tools;
 mod usage;
 
@@ -519,6 +520,36 @@ fn turn_model(model: Option<&str>, effort: Option<&str>, families: &[TierFamily]
     }
 }
 
+/// The `--model` and `--effort` of a helper one-shot: the lightest tier the
+/// default model accepts, never its full-effort default (#297). A tiered
+/// default runs its lightest tier slug; any other default, or no catalog
+/// read yet, keeps the model `agy` would pick and pins `--effort low`.
+fn one_shot_model(models: &[ProviderModel]) -> (Option<String>, Option<String>) {
+    let default = models.iter().find(|model| model.is_default).or_else(|| models.first());
+    match default.filter(|model| model.efforts.len() > 1) {
+        Some(model) => {
+            let lightest = EFFORTS.iter().find(|effort| model.efforts.iter().any(|tier| tier == *effort)).copied();
+            turn_model(Some(&model.id), lightest, &tier_families(models))
+        }
+        None => (None, Some("low".to_string())),
+    }
+}
+
+/// The argument list for one helper one-shot (without the binary).
+fn one_shot_args(model: Option<&str>, effort: Option<&str>, log_file: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> =
+        ["--output-format", "stream-json", "--input-format", "stream-json", "--mode", "plan"].map(Into::into).into();
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    args.extend(["--log-file".into(), log_file.into()]);
+    args.push("-p=".into());
+    args
+}
+
 fn valid_model(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= 128
@@ -572,18 +603,21 @@ impl AgentDriver for AntigravityDriver {
         crate::sessions::reader(ProviderKind::Antigravity, context).await
     }
 
-    /// A single tool-free run. Runs in a scratch folder with `--mode plan` so it
+    /// A single tool-free run at the lightest effort the default model
+    /// accepts (#297). Runs in a scratch folder with `--mode plan` so it
     /// never touches the checkout, and removes the temporary conversation `agy`
     /// wrote so one-shots do not clutter `agy`'s history or Koko's session scan.
+    /// The catalog is the last good read only: a helper call never spends
+    /// part of its budget listing models first.
     async fn one_shot(&self, _cwd: &Path, prompt: &str, binary: Option<&PathBuf>, env: &BTreeMap<String, String>) -> Result<String> {
         let bin = resolve(ProviderKind::Antigravity, binary)?;
         let scratch = Scratch::new()?;
         let work_dir = scratch.work_dir();
         std::fs::create_dir_all(&work_dir)?;
+        let (model, effort) = one_shot_model(&self.last_good(&ModelsKey::new(&bin, env)));
         let mut command = Command::new(&bin).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-        command.current_dir(&work_dir).args(["--output-format", "stream-json", "--input-format", "stream-json", "--mode", "plan"]);
-        command.arg("--log-file").arg(scratch.log_file()).arg("-p=").envs(env);
+        command.current_dir(&work_dir).args(one_shot_args(model.as_deref(), effort.as_deref(), &scratch.log_file())).envs(env);
         account::print_home(&mut command, env);
         let child = NdjsonChild::spawn(command)?;
         let mut mapper = TurnMapper::new(None);
@@ -632,7 +666,7 @@ impl AgentDriver for AntigravityDriver {
             let flavor = acp::AgyAcp::new(account::agy_home(&env), config.native_tool_bridge.as_ref(), config.cwd.clone())?;
             let failed_to_start = flavor.failed_to_start.clone();
             match crate::acp::spawn(flavor, config.clone()).await {
-                Ok(session) => return Ok(session),
+                Ok(session) => return Ok(subagents::route(session, account::agy_home(&env))),
                 Err(error) if failed_to_start.load(Ordering::SeqCst) => {
                     self.forget_acp(&binary);
                     if !full_access {
@@ -652,7 +686,7 @@ impl AgentDriver for AntigravityDriver {
         if account::account_home(&env).is_some() {
             return Err(DriverError::problem(account_needs_acp_problem(Acp::Failed)));
         }
-        self.spawn_print(config, binary).await
+        self.spawn_print(config, binary).await.map(|session| subagents::route(session, account::agy_home(&env)))
     }
 }
 

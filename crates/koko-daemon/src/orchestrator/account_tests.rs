@@ -1005,7 +1005,9 @@ async fn handoff_steering_freezes_target_and_permissions_and_retries_after_admis
     .unwrap();
     let delivered = messages.lock().await;
     assert_eq!(delivered.len(), 2);
-    assert_eq!(delivered[1].plain_text(), "continue with the selected model");
+    let delivered_text = delivered[1].plain_text();
+    assert!(delivered_text.contains("Selected model for this turn: \"reviewed-model\""), "{delivered_text}");
+    assert!(delivered_text.ends_with("continue with the selected model"), "{delivered_text}");
 }
 
 #[tokio::test]

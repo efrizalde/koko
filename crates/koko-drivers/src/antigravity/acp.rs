@@ -928,7 +928,7 @@ pub(crate) fn payload_text(payload: &[u8]) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn open_read_only(db: &Path) -> Option<rusqlite::Connection> {
+pub(super) fn open_read_only(db: &Path) -> Option<rusqlite::Connection> {
     let conn =
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .ok()?;
