@@ -14,6 +14,7 @@ import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-clie
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
 import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../../../packages/koko-client/src/queueMove.ts'
 import { previousQueuedId } from '../../../../packages/koko-client/src/queueMerge.ts'
+import { queueHoldMayChange } from '../../../../packages/koko-client/src/queueHold.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
 import { isSteerTurnEnded, runningTurnId } from '../../../../packages/koko-client/src/steering.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
@@ -1000,8 +1001,10 @@ export function setQueuedEditing(threadId: ThreadId, id: string | null) {
 
 // Another client's queue change (or this one's, echoed back) re-reads the
 // queue of any thread whose queue is on screen, so reorders converge live.
+// A turn starting or resuming re-reads it too: a manual send elsewhere
+// clears the pause, and the tray must not keep showing it.
 onThreadEvent((threadId, event) => {
-  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged' && event.kind !== 'turn_completed' && event.kind !== 'turn_failed') return
+  if (!queueHoldMayChange(event.kind) && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
   void loadQueue(threadId)
 })
