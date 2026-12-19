@@ -83,6 +83,7 @@ function CreatePalForm() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Menu
                 minWidth={260}
+                priority={7}
                 testId="create-pal-presets"
                 trigger={() => <Button size="sm" variant="ghost" chevron testId="create-pal-presets-button">Start from a preset</Button>}
               >
