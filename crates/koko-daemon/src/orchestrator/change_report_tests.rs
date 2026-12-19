@@ -432,8 +432,9 @@ async fn a_leads_copy_of_child_results_and_messages_is_capped_but_the_transcript
     eventually(|| async { (!agent.messages.lock().await.is_empty()).then_some(()) }).await;
     let sent = agent.messages.lock().await[0].clone();
     let texts: Vec<&str> = sent.parts.iter().filter_map(|part| if let ContentPart::Text { text } = part { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(texts.len(), 2, "both parts reach the lead as capped text: {sent:?}");
-    let (results, thread_message) = (texts[0], texts[1]);
+    assert_eq!(texts.len(), 3, "the identity line plus both parts reach the lead as capped text: {sent:?}");
+    assert!(texts[0].contains("Selected model for this turn:"), "{}", texts[0]);
+    let (results, thread_message) = (texts[1], texts[2]);
     assert!(results.contains("Fix the importer") && results.contains("completed"), "{results}");
     assert!(results.contains("branch koko/child at abc1234def") && results.contains("3 files +40 −5"), "{results}");
     assert!(results.contains(&format!("Full result: koko_thread_read {child_id}")), "{results}");

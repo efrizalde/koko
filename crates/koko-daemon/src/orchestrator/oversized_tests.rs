@@ -158,7 +158,9 @@ async fn a_normal_or_unrelatedly_failed_thread_resumes_its_session() {
         );
         drop(launches_now);
         let sent = last_launch_messages(&launches);
-        assert_eq!(sent[0].plain_text(), "two", "no portable context rides an ordinary resume");
+        let sent_text = sent[0].plain_text();
+        assert!(sent_text.contains("Selected model for this turn:"), "{sent_text}");
+        assert!(sent_text.ends_with("\n\ntwo"), "no portable context rides an ordinary resume: {sent_text}");
     }
 }
 
