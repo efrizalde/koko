@@ -1,6 +1,6 @@
 // Pull requests across the computer's GitHub projects, or one project's (parity P1-2).
 // Native large title and search; a state filter; one section per project.
-import { router, Stack, useLocalSearchParams } from "expo-router";
+import { Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, RefreshControl, View } from "react-native";
 import {
@@ -11,6 +11,7 @@ import {
   type PrFilter,
 } from "../../../packages/koko-client/src/pullRequests";
 import { PrRow, isSetupProblem } from "../src/features/PullRequests";
+import { openPullPage } from "../src/features/openPull";
 import type { ProblemModel } from "../src/state/problems";
 import type { Project, PullRequest } from "../src/state/protocol";
 import { problemFor, rpc, useApp } from "../src/state/runtime";
@@ -210,13 +211,10 @@ export default function PullRequestsScreen() {
               repoName={memberName(row.item.project, row.item.pr.repo)}
               separator={!row.last}
               onPress={() =>
-                router.push({
-                  pathname: "/pull",
-                  params: {
-                    projectId: row.item.project.id,
-                    number: String(row.item.pr.number),
-                    ...(row.item.pr.repo ? { repo: row.item.pr.repo } : {}),
-                  },
+                openPullPage({
+                  projectId: row.item.project.id,
+                  number: row.item.pr.number,
+                  repo: row.item.pr.repo ?? undefined,
                 })
               }
             />
