@@ -278,7 +278,8 @@ export function useNavigationAvailability(): { canBack: boolean; canForward: boo
  */
 export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
   traceThreadClick(id)
-  setNav({ page: 'home', settingsOpen: false })
+  // Opening a thread is intentional navigation: an archive hold (#722) ends.
+  setNav({ page: 'home', settingsOpen: false, heldProjects: [] })
   const rowPress = takeThreadRowPress(id)
   // Already open (#771): no selection change, so no focus-on-entry would run
   // and the keyboard would stay on the sidebar row. Return it to the surface
@@ -354,7 +355,9 @@ function activeMachineFilter(): string | null {
  * pins the draft's machine so the chip shows it too.
  */
 export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator') {
-  setNav({ page: 'home' })
+  // Creating a thread is intentional navigation: an archive hold (#722) ends.
+  // The draft itself keeps its project visible under hide-empty.
+  setNav({ page: 'home', heldProjects: [] })
   if (projectId) return selectDraft(projectId, purpose)
   const s = getState()
   const spaceId = activeSpaceId()

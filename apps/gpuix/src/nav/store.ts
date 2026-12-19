@@ -74,6 +74,11 @@ export interface NavState {
    *  the project, its name and icon, its place in the order, and the new-thread
    *  picker are untouched, and a new or restored thread brings it back. Default off. */
   hideEmptyProjects: boolean
+  /** Projects an archive just emptied (#722): held in place so rows below do
+   *  not jump under the pointer during cleanup. Intentional navigation
+   *  (opening or creating a thread, switching space, sort, or filter) clears
+   *  the hold in `setNav` and `nav/history.ts`; repeated archives add to it. */
+  heldProjects: string[]
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>
   /** Projects whose thread list the reader expanded past the bounded rows ("Show more"). Shared so the visible
@@ -145,6 +150,7 @@ const initialNav: NavState = {
   snoozeWokeSeen: {},
   sidebarView: 'projects',
   hideEmptyProjects: false,
+  heldProjects: [],
   activityCollapsed: {},
   settled: {},
   sidebarShowAll: {},
@@ -192,6 +198,11 @@ export function setNav(patch: Partial<NavState> | ((s: NavState) => Partial<NavS
       && Object.keys(merged).every((id) => nav.unread[id])
     next.unread = same ? nav.unread : merged
   }
+  // Changing sort, filter, view, machine, or space is intentional navigation:
+  // an archive hold (#722) ends and live ordering resumes at once.
+  const releasesHold = (['filter', 'attentionFilter', 'hideEmptyProjects', 'sidebarView', 'machineFilter', 'projectOrder', 'spaceId'] as const)
+    .some((key) => next[key] !== undefined && next[key] !== nav[key])
+  if (releasesHold && next.heldProjects === undefined && nav.heldProjects.length) next.heldProjects = []
   let changed = false
   for (const key in next) if (next[key as keyof NavState] !== nav[key as keyof NavState]) changed = true
   if (!changed) return

@@ -136,7 +136,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'snoozedOpen' | 'sidebarView' | 'hideEmptyProjects' | 'heldProjects' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -232,10 +232,14 @@ export function buildRows(input: SidebarInput): Row[] {
     input.draft?.projectId === project.id ||
     (input.goneCopies?.(project.id)?.length ?? 0) > 0 ||
     visibleSubagentThreads(childrenByProject.get(project.id) ?? [], { selectedId: input.selectedId, dismissed, now: input.now }).length > 0
+  // An archive hold (#722) keeps a just-emptied project in its place under
+  // hide-empty and under a filter, so cleanup never reshuffles rows under
+  // the pointer. Project order itself is the reader's, never activity based.
+  const held = new Set(nav.heldProjects ?? [])
   const visibleProjects = shown
-    ? ordered.filter((p) => byProject.get(p.id)?.some((t) => shown!.has(t.id)))
+    ? ordered.filter((p) => held.has(p.id) || byProject.get(p.id)?.some((t) => shown!.has(t.id)))
     : nav.hideEmptyProjects
-      ? ordered.filter(hasVisibleContent)
+      ? ordered.filter((p) => held.has(p.id) || hasVisibleContent(p))
       : ordered
 
   if (ordered.length === 0) {
