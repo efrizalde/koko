@@ -2,8 +2,9 @@
 //
 // A Pal group chat (#248 §3), in a drawer over the workspace: the timeline (your messages, each Pal's with its avatar,
 // notices, and the round-end marker with Continue), Stop while the Pals are talking, and a composer whose @ opens a picker
-// of the group's Pals that inserts a structured mention. The Settings view edits the name, the Pals, who answers, how the
-// first answers come and the group's instructions.
+// of the group's Pals that inserts a structured mention, attaches files and can ask the organizer to split the work. A
+// plan shows as a card where the organizer proposed it. The Settings view edits the name, the Pals, who answers, how the
+// first answers come, the organizer, Keep talking and the group's instructions.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import {
@@ -11,6 +12,7 @@ import {
   PAL_GROUP_PROMPT_MAX_CHARS,
   type Pal,
   type PalGroup,
+  type PalGroupAttachment,
   type PalGroupMember,
   type PalGroupMessage,
   type PalGroupReplyMode,
@@ -30,7 +32,10 @@ import {
   type MentionCandidate,
 } from '../../../../packages/koko-client/src/palGroups.ts'
 import { charCounter, palCharCount } from '../../../../packages/koko-client/src/pals.ts'
+import { addAttachments, attachmentProblem, keepTalkingLine } from '../../../../packages/koko-client/src/palGroupConversations.ts'
+import { G } from '../composer/glyphs.ts'
 import { Button } from '../kit/Button.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { RadioRow } from '../kit/RadioRow.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -60,6 +65,10 @@ import {
 } from './groups.ts'
 import { PalAvatar } from './PalAvatar.tsx'
 import { usePals } from './store.ts'
+import { uploadGroupFiles } from './conversations/actions.ts'
+import { ComposerAttachments, MessageAttachments, StepFiles } from './conversations/Attachments.tsx'
+import { ConversationSettings, type ConversationDraft } from './conversations/ConversationSettings.tsx'
+import { PlanCard } from './conversations/PlanCard.tsx'
 
 const SPEAKING_MODES: { value: PalGroupSpeakingMode; title: string; description: string }[] = [
   { value: 'auto', title: 'All at once, then in turns', description: 'A message to everyone gets the first answers together.' },
@@ -122,6 +131,8 @@ function GroupTimeline({ group }: { group: PalGroup }) {
   useEffect(() => { if (tail.current) renderer?.scrollIntoView?.(tail.current.id) }, [lastSeq, !!group.round])
   const speaking = (group.round?.speaking ?? []).map((id) => pals.get(id)?.profile.name).filter((name): name is string => !!name)
   const continuable = canContinue(group, timeline.messages)
+  const keepTalking = keepTalkingLine(group)
+  const planner = group.planning ? pals.get(group.planning)?.profile.name ?? 'The organizer' : null
   return (
     <>
       <div testId="group-chat-timeline" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minHeight: 0, overflowY: 'scroll' }}>
@@ -134,11 +145,17 @@ function GroupTimeline({ group }: { group: PalGroup }) {
           {!timeline.loading && timeline.messages.length === 0 && (
             <Label color={muted(t, 0.6)} size={13}>Say hello. Type @ to address one Pal.</Label>
           )}
-          {timeline.messages.map((message) => <GroupMessageRow key={message.seq} message={message} pals={pals} />)}
+          {timeline.messages.map((message) => <GroupMessageRow key={message.seq} group={group} message={message} pals={pals} />)}
+          {planner && (
+            <div testId="group-chat-planning" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Label color={muted(t, 0.7)} size={12} style={{ flexGrow: 1 }}>{`${planner} is deciding whether to split the work…`}</Label>
+              <Button variant="secondary" size="sm" icon={N.stop} testId="group-chat-stop-planning" onClick={() => void stopRound(group)}>Stop</Button>
+            </div>
+          )}
           {group.round && (
             <div testId="group-chat-round" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Label color={muted(t, 0.7)} size={12} style={{ flexGrow: 1 }}>
-                {speaking.length === 0 ? 'The Pals are talking…' : speaking.length === 1 ? `${speaking[0]} is writing…` : `${speaking.join(', ')} are writing…`}
+                {`${keepTalking ? `${keepTalking}. ` : ''}${speaking.length === 0 ? 'The Pals are talking…' : speaking.length === 1 ? `${speaking[0]} is writing…` : `${speaking.join(', ')} are writing…`}`}
               </Label>
               <Button variant="secondary" size="sm" icon={N.stop} testId="group-chat-stop" onClick={() => void stopRound(group)}>Stop</Button>
             </div>
@@ -156,24 +173,28 @@ function GroupTimeline({ group }: { group: PalGroup }) {
   )
 }
 
-function GroupMessageRow({ message, pals }: { message: PalGroupMessage; pals: Map<PalId, Pal> }) {
+function GroupMessageRow({ group, message, pals }: { group: PalGroup; message: PalGroupMessage; pals: Map<PalId, Pal> }) {
   const t = useTheme()
   const kind = message.kind ?? 'message'
-  if (kind === 'round_end') {
+  if (kind === 'round_end' || kind === 'plan_end') {
     return (
       <div testId={`group-message-${message.seq}`} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <div style={{ flexGrow: 1, height: 1, backgroundColor: ink(t, 0.08) }} />
-        <Label color={muted(t, 0.55)} size={11}>Round ended</Label>
+        <Label color={muted(t, 0.55)} size={11}>{kind === 'plan_end' ? 'Plan finished' : 'Round ended'}</Label>
         <div style={{ flexGrow: 1, height: 1, backgroundColor: ink(t, 0.08) }} />
       </div>
     )
   }
+  if (kind === 'plan') return <PlanCard group={group} message={message} pals={pals} />
   if (message.author.kind === 'user') {
     return (
-      <div testId={`group-message-${message.seq}`} style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <div style={{ display: 'flex', maxWidth: '82%', paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderRadius: 14, backgroundColor: ink(t, 0.06) }}>
-          <Label color={t.text} size={14} lineHeight={20}>{message.text ?? ''}</Label>
-        </div>
+      <div testId={`group-message-${message.seq}`} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+        {!!message.text && (
+          <div style={{ display: 'flex', maxWidth: '82%', paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderRadius: 14, backgroundColor: ink(t, 0.06) }}>
+            <Label color={t.text} size={14} lineHeight={20}>{message.text}</Label>
+          </div>
+        )}
+        <MessageAttachments attachments={message.attachments ?? []} testId={`group-message-${message.seq}-attachments`} />
       </div>
     )
   }
@@ -191,8 +212,9 @@ function GroupMessageRow({ message, pals }: { message: PalGroupMessage; pals: Ma
     <div testId={`group-message-${message.seq}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
       {pal ? <PalAvatar pal={pal} size={26} /> : <div style={{ width: 26, height: 26, flexShrink: 0 }} />}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flexShrink: 1 }}>
-        <Label color={muted(t, 0.8)} size={12} lineHeight={16} weight={600}>{name}</Label>
+        <Label color={muted(t, 0.8)} size={12} lineHeight={16} weight={600}>{message.plan_id ? `${name} · plan step` : name}</Label>
         <Label color={t.text} size={14} lineHeight={20}>{message.text ?? ''}</Label>
+        <StepFiles files={message.files ?? []} testId={`group-message-${message.seq}-files`} />
       </div>
     </div>
   )
@@ -204,6 +226,9 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
   const [picked, setPicked] = useState<MentionCandidate[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [attachments, setAttachments] = useState<PalGroupAttachment[]>([])
+  const [uploading, setUploading] = useState(false)
+  const { renderer } = useGpuix()
   const clientId = useRef<string>(crypto.randomUUID())
   const candidates: MentionCandidate[] = useMemo(
     () => group.members.map((member) => pals.get(member.pal_id)).filter((pal): pal is Pal => !!pal).map((pal) => ({ palId: pal.id, name: pal.profile.name.trim() })),
@@ -218,21 +243,38 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
     if (candidate !== 'everyone' && !picked.some((p) => p.palId === candidate.palId)) setPicked([...picked, candidate])
   }
   const over = palCharCount(text) > PAL_GROUP_MESSAGE_MAX_CHARS
-  const send = async () => {
+  const tooMany = attachmentProblem(attachments.length)
+  const canSend = (!!text.trim() || attachments.length > 0) && !over && !tooMany && !uploading
+  // Splitting needs a request and no plan under way.
+  const canSplit = !!text.trim() && !over && !tooMany && !uploading && (!group.plan || group.plan.status === 'proposed')
+  const send = async (splitWork = false) => {
     const body = text.trim()
-    if (!body || busy || over) return
+    if (busy || (splitWork ? !canSplit : !canSend)) return
     const everyone = keepsEveryone(body)
     // `@everyone` lists every Pal, so the daemon has someone to ask (a bare broadcast asks nobody).
     const mentions = everyone ? group.members.map((member) => member.pal_id) : keptMentions(body, picked)
     setBusy(true); setError('')
     try {
-      await sendGroupMessage(group.id, body, mentions, everyone, clientId.current)
+      await sendGroupMessage(group.id, body, mentions, everyone, clientId.current, { attachments, splitWork })
       clientId.current = crypto.randomUUID()
-      setText(''); setPicked([])
+      setText(''); setPicked([]); setAttachments([])
     } catch (e) {
       setError(problemSentence(e, { action: 'send the message' }))
     } finally {
       setBusy(false)
+    }
+  }
+  const attach = async () => {
+    const paths = await renderer?.promptForPaths?.({ files: true, multiple: true, prompt: 'Attach' })
+    if (!paths?.length) return
+    setUploading(true); setError('')
+    try {
+      const uploaded = await uploadGroupFiles(paths)
+      setAttachments((held) => addAttachments(held, uploaded))
+    } catch (e) {
+      setError(problemSentence(e, { action: 'attach the file' }))
+    } finally {
+      setUploading(false)
     }
   }
   return (
@@ -248,6 +290,7 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
           })}
         </div>
       )}
+      <ComposerAttachments attachments={attachments} onRemove={(assetId) => setAttachments((held) => held.filter((a) => a.asset_id !== assetId))} />
       <TextArea
         label="Message the group"
         placeholder="Message the group. Type @ to mention a Pal."
@@ -263,10 +306,16 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
         }}
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <IconButton icon={G.paperclip} size="sm" label="Attach files" disabled={uploading || busy} testId="group-composer-attach" onClick={() => void attach()} />
         {error ? <Label color={t.red} size={12} truncate style={{ flexGrow: 1 }}>{error}</Label>
           : over ? <Label color={t.red} size={12} style={{ flexGrow: 1 }}>{charCounter(text, PAL_GROUP_MESSAGE_MAX_CHARS)}</Label>
+          : tooMany ? <Label color={t.red} size={12} style={{ flexGrow: 1 }}>{tooMany}</Label>
+          : uploading ? <Label color={muted(t, 0.7)} size={12} style={{ flexGrow: 1 }}>Attaching…</Label>
           : <div style={{ flexGrow: 1 }} />}
-        <Button variant="primary" size="sm" busy={busy} disabled={!text.trim() || over} kbd="⌘↵" testId="group-composer-send" onClick={() => void send()}>Send</Button>
+        {group.members.length > 1 && (
+          <Button variant="secondary" size="sm" disabled={!canSplit || busy} testId="group-composer-split" onClick={() => void send(true)}>Split the work</Button>
+        )}
+        <Button variant="primary" size="sm" busy={busy} disabled={!canSend} kbd="⌘↵" testId="group-composer-send" onClick={() => void send()}>Send</Button>
       </div>
     </div>
   )
@@ -299,6 +348,11 @@ function GroupSettings({ group }: { group: PalGroup }) {
   const [replyMode, setReplyMode] = useState<PalGroupReplyMode>(group.reply_mode ?? 'all')
   const [speakingMode, setSpeakingMode] = useState<PalGroupSpeakingMode>(group.speaking_mode ?? 'auto')
   const [prompt, setPrompt] = useState(group.group_prompt ?? '')
+  const [conversation, setConversation] = useState<ConversationDraft>({
+    organizer: group.organizer_pal_id ?? null,
+    keepTalking: group.keep_talking ?? false,
+    autoContinuePlan: group.auto_continue_plan ?? false,
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
@@ -316,7 +370,19 @@ function GroupSettings({ group }: { group: PalGroup }) {
     if (Object.keys(problems).length > 0 || promptOver || busy) return
     setBusy(true); setError(''); setSaved(false)
     try {
-      await updateGroup({ group_id: group.id, name: name.trim(), members, reply_mode: replyMode, speaking_mode: speakingMode, group_prompt: prompt })
+      // An organizer who left the group is cleared with it.
+      const organizer = conversation.organizer && members.some((member) => member.pal_id === conversation.organizer) ? conversation.organizer : null
+      await updateGroup({
+        group_id: group.id,
+        name: name.trim(),
+        members,
+        reply_mode: replyMode,
+        speaking_mode: speakingMode,
+        group_prompt: prompt,
+        organizer_pal_id: organizer,
+        keep_talking: conversation.keepTalking,
+        auto_continue_plan: conversation.autoContinuePlan,
+      })
       setSaved(true)
     } catch (e) {
       setError(problemSentence(e, { action: 'save the group' }))
@@ -356,6 +422,7 @@ function GroupSettings({ group }: { group: PalGroup }) {
               <RadioRow key={mode.value} checked={speakingMode === mode.value} title={mode.title} description={mode.description} testId={`group-settings-speaking-${mode.value}`} onSelect={() => touch(setSpeakingMode)(mode.value)} />
             ))}
           </PalField>
+          <ConversationSettings draft={conversation} members={members} pals={pals} onChange={touch(setConversation)} />
           <PalField
             label="Group instructions"
             counter={prompt ? charCounter(prompt, PAL_GROUP_PROMPT_MAX_CHARS) : undefined}
