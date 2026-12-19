@@ -221,7 +221,7 @@ impl GroupHarness {
                     .iter()
                     .map(|message| message.plain_text())
                     .filter(|text| {
-                        text.starts_with("[Koko group chat") && text.contains(header) && text.contains(&format!("You are {name}"))
+                        text.contains("[Koko group chat") && text.contains(header) && text.contains(&format!("You are {name}"))
                     })
                     .collect();
                 if prompts.len() == nth {
