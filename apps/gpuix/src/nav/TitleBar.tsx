@@ -61,6 +61,8 @@ import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { isMacKeys, SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
+import { PalHeader } from '../pals/PalHeader.tsx'
+import { usePalForThread } from '../pals/store.ts'
 
 export const TITLEBAR = 46
 export const RAIL = 52
@@ -398,6 +400,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
     onFailure: (e) => { if (thread) toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }) },
   })
   const renaming = rename.open
+  // A Pal's conversation shows the Pal (`pals/PalHeader.tsx`) in place of the thread title.
+  const pal = usePalForThread(thread?.id)
   if (!thread) {
     // Home: only the panel toggles (`SurfaceHeader minimal`).
     return inSplit ? <div windowDrag style={{ flexGrow: 1, height: '100%' }} /> : (
@@ -453,6 +457,9 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                   style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
                 />
               </>
+            ) : pal && (!strip || group.tabs.length <= 1) ? (
+              // With other tabs open the strip stays, so they remain reachable.
+              <PalHeader pal={pal} size={size} />
             ) : strip ? (
               <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : rename.begin} />
             ) : (

@@ -59,6 +59,8 @@ import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
 import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
 import { A } from './motion/actionGlyphs.ts'
+import { PalsSection } from './pals/PalsSection.tsx'
+import { usePals } from './pals/store.ts'
 
 // ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
 function childLayoutSelector() {
@@ -89,7 +91,10 @@ const surfaceEnters = () => performance.now() > LAUNCH_MS && !getNav().keyboardN
 
 export function Sidebar() {
   const allProjects = useApp((s) => s.projects)
-  const allThreads = useApp((s) => s.threads)
+  const everyThread = useApp((s) => s.threads)
+  // A Pal's threads list under the Pal (`pals/PalsSection.tsx`), never as ordinary chats.
+  const palThreadIds = usePals((s) => s.threadIds)
+  const allThreads = useMemo(() => (palThreadIds.size ? everyThread.filter((thread) => !palThreadIds.has(thread.id)) : everyThread), [everyThread, palThreadIds])
   const chosen = useNav((s) => s.machineFilter)
   const machines = useMachines()
   const machineFilter = activeMachineFilter(machines, chosen)?.machineId ?? null
@@ -420,6 +425,7 @@ export function Sidebar() {
         />
         <PrimaryAction icon={N.resume} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
+      <PalsSection />
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
         <SidebarMachines.Provider value={machineNames}>
@@ -637,8 +643,9 @@ function NotificationBell() {
   const allThreads = useApp((s) => s.threads)
   const everyProject = useApp((s) => s.projects)
   const spaceId = useCurrentSpaceId()
-  // The bell covers the active space; the rail's dots cover the others.
-  const threads = useMemo(() => allThreads.filter((thread) => inSpace(thread.project_id, everyProject, spaceId)), [allThreads, everyProject, spaceId])
+  const palThreadIds = usePals((s) => s.threadIds)
+  // The bell covers the active space; the rail's dots cover the others. A Pal's threads stay out: its row carries their marks.
+  const threads = useMemo(() => allThreads.filter((thread) => !palThreadIds.has(thread.id) && inSpace(thread.project_id, everyProject, spaceId)), [allThreads, everyProject, spaceId, palThreadIds])
   const unread = useNav((s) => s.unread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
   const pending = useNav((s) => s.pending)

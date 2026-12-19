@@ -93,6 +93,8 @@ import { RAIL, TITLEBAR } from './nav/TitleBar.tsx'
 import { ResizeEdges } from './nav/WindowControls.tsx'
 import { GhSetupSheet } from './pulls/PrStates.tsx'
 import { SINGLE_FILL } from './platform/translucency.ts'
+import { PalsLayer } from './pals/PalsLayer.tsx'
+import { usePalsFeed } from './pals/store.ts'
 
 const INSET = 8
 const CARD_RADIUS = 12
@@ -136,6 +138,7 @@ function Workspace() {
   const taskDragging = !!useHeldTask()
   const tabsDragging = useTabsDragging()
   useTasksFeed()
+  usePalsFeed()
   const t = useTheme()
   const fills = useMaterial()
   const singleFill = SINGLE_FILL && t.scope !== 'window'
@@ -318,6 +321,7 @@ function Workspace() {
       <EnvironmentOverlay />
       <EnvironmentDialogs />
       <WorkspaceDialogs />
+      <PalsLayer />
       <CloseGuard />
       <CloseDirtyDialog />
       <OutsideFileDialog />

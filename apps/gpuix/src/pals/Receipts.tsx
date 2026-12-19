@@ -1,0 +1,80 @@
+// Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
+//
+// Memory receipts under a Pal's reply (#248 §2, §6): each entry a turn saved reads "Remembered: <title>" and opens the entry in
+// place; every read, search and list collapses into one "Read N memories" line that opens the Pal's Memory settings. They come
+// from the turn's `koko_memory` calls; the raw calls stay folded under "Worked for".
+import { memo, useEffect, useMemo } from 'react'
+import type { TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
+import { isPalMemoryTool, palMemoryReceipts, readMemoriesLabel } from '../../../../packages/koko-client/src/pals.ts'
+import { glyph, Icon } from '../icons.tsx'
+import { muted } from '../nav/overlay.tsx'
+import { hydrateToolOutput } from '../transcript/store.ts'
+import { Label, useTheme } from '../ui.tsx'
+import { openMemoryEntry, openPalSettings, usePalForThread } from './store.ts'
+
+const REMEMBERED = glyph('ai-brain-01')
+const READ = glyph('book-open-01')
+
+export const PalMemoryReceipts = memo(function PalMemoryReceipts({ group, threadId }: { group: TurnGroup; threadId: string }) {
+  const pal = usePalForThread(threadId)
+  if (!pal || !group.end) return null
+  return <ReceiptRows group={group} threadId={threadId} palId={pal.id} />
+})
+
+function ReceiptRows({ group, threadId, palId }: { group: TurnGroup; threadId: string; palId: string }) {
+  const t = useTheme()
+  const receipts = useMemo(() => palMemoryReceipts(
+    group.work.flatMap((block) => block.kind === 'tool' && isPalMemoryTool(block.call.name)
+      ? [{ name: block.call.name, input: block.call.input, output: block.output, isError: block.isError, complete: block.complete }]
+      : []),
+    palId,
+  ), [group.work, palId])
+  // A large result may be left out of the page; read it back once so the receipt can name the entry.
+  useEffect(() => {
+    for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && isPalMemoryTool(block.call.name)) void hydrateToolOutput(threadId, block)
+  }, [threadId, group.work])
+  if (!receipts.remembered.length && !receipts.read) return null
+  const row = { display: 'flex', alignItems: 'center', gap: 6, minHeight: 24, maxWidth: '100%' } as const
+  return (
+    <div testId="pal-memory-receipts" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0, marginTop: 4, marginBottom: 2 }}>
+      {receipts.remembered.map((receipt) => {
+        const label = `Remembered: ${receipt.title}`
+        const scope = receipt.scope
+        return scope ? (
+          <div
+            key={`${scope.kind}:${receipt.name}`}
+            testId={`pal-receipt-${receipt.name}`}
+            role="button"
+            tabIndex={0}
+            aria-label={label}
+            onClick={() => openMemoryEntry({ scope, name: receipt.name, title: receipt.title })}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openMemoryEntry({ scope, name: receipt.name, title: receipt.title }) }}
+            style={{ ...row, cursor: 'pointer' }}
+          >
+            <Icon source={REMEMBERED} size={13} color={muted(t, 0.7)} />
+            <Label color={muted(t, 0.8)} size={12} lineHeight={18} truncate style={{ hover: { color: t.text } }}>{label}</Label>
+          </div>
+        ) : (
+          <div key={`?:${receipt.name || receipt.title}`} style={row}>
+            <Icon source={REMEMBERED} size={13} color={muted(t, 0.7)} />
+            <Label color={muted(t, 0.8)} size={12} lineHeight={18} truncate>{label}</Label>
+          </div>
+        )
+      })}
+      {receipts.read > 0 && (
+        <div
+          testId="pal-receipt-read"
+          role="button"
+          tabIndex={0}
+          aria-label={readMemoriesLabel(receipts.read)}
+          onClick={() => openPalSettings(palId, 'memory')}
+          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPalSettings(palId, 'memory') }}
+          style={{ ...row, cursor: 'pointer' }}
+        >
+          <Icon source={READ} size={13} color={muted(t, 0.6)} />
+          <Label color={muted(t, 0.7)} size={12} lineHeight={18} style={{ hover: { color: t.text } }}>{readMemoriesLabel(receipts.read)}</Label>
+        </div>
+      )}
+    </div>
+  )
+}
