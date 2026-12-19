@@ -143,6 +143,23 @@ export class AttachmentUploadQueue<Meta, Result> {
     return true;
   }
 
+  /**
+   * Take an entry out of this queue whole, for another composer's queue (the
+   * thread moved to another machine and its draft follows). An in-flight
+   * transfer aborts and its late reply is discarded, but the staged copy is
+   * not cleaned up: the receiving queue owns it now.
+   */
+  detach(id: string): UploadEntry<Meta, Result> | undefined {
+    const entry = this.byId.get(id);
+    if (!entry) return undefined;
+    this.byId.delete(id);
+    this.order.splice(this.order.indexOf(id), 1);
+    entry.controller?.abort();
+    this.emit();
+    this.pump();
+    return publicEntry(entry);
+  }
+
   /** Drop finished entries after a send adopted them; nothing is re-cleaned. */
   forgetDone(ids?: readonly string[]): void {
     let changed = false;

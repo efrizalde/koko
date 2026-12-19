@@ -41,6 +41,26 @@ export function moveBanner(thread: Pick<Thread, "moved"> | null | undefined): Mo
   };
 }
 
+export interface DraftCarryTarget {
+  /** The thread the work continues as, on `machineId`. */
+  threadId: ThreadId;
+  machineId: MachineId;
+  /** The move that finished; a client carries a draft once per operation, never on replay. */
+  operationId: string;
+}
+
+/**
+ * Where an unsent draft goes when its thread finishes moving: the continued thread, once the target
+ * confirmed it. Null while the move is still departing (it may fail or be kept here, and the draft
+ * stays with the copy the person is looking at), for an arrived thread (its draft is already home),
+ * and for an ordinary thread.
+ */
+export function draftCarryTarget(thread: Pick<Thread, "moved"> | null | undefined): DraftCarryTarget | null {
+  const moved = thread?.moved;
+  if (!moved || moved.state !== "departed" || !moved.peer_thread_id) return null;
+  return { threadId: moved.peer_thread_id, machineId: moved.peer, operationId: moved.operation_id };
+}
+
 /** Does the thread take messages? A moving, moved or inbound thread does not (the daemon refuses them too). */
 export function threadTakesMessages(thread: Pick<Thread, "moved" | "inbound"> | null | undefined): boolean {
   return !moveBanner(thread) && !inboundBanner(thread);
