@@ -180,7 +180,7 @@ function usePalAutosave(pal: Pal) {
   return { form, base, edit, adopt, state, error, notice, problems, blocked, version, retry: () => { setState('idle'); void save() } }
 }
 
-function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPage }) {
+export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPage }) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const autosave = usePalAutosave(pal)
