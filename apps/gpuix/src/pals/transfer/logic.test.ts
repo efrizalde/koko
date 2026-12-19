@@ -52,10 +52,10 @@ test('a selected computer with no Pals stays in the filter and New Pal names it'
 
 test('empty states tell nobody here from only the built-in Pal', () => {
   expect(palsEmptyState([])).toBe('nobody')
-  expect(palsEmptyState([pal('koko', { built_in: true })])).toBe('built-in-only')
-  expect(palsEmptyState([pal('koko', { built_in: true }), pal('mira')])).toBeNull()
+  expect(palsEmptyState([pal('riri', { built_in: true })])).toBe('built-in-only')
+  expect(palsEmptyState([pal('riri', { built_in: true }), pal('mira')])).toBeNull()
   expect(emptyStateLine('nobody', 'Studio')).toBe('No Pals on Studio yet')
-  expect(emptyStateLine('built-in-only', 'Studio', 'Koko')).toBe('Only Koko lives on Studio')
+  expect(emptyStateLine('built-in-only', 'Studio', 'Riri')).toBe('Only Riri lives on Studio')
 })
 
 test('move targets are the other members, ready ones first', () => {
