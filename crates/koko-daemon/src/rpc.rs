@@ -13,9 +13,11 @@ use crate::problem::internal_rpc as internal;
 use crate::state::AppState;
 use crate::ws::ConnectionCtx;
 use machine::{dispatch_part_17, dispatch_part_utilities};
+use pal_group_conversations::dispatch_part_pal_group_conversations;
 use pals::dispatch_part_pals;
 
 mod machine;
+mod pal_group_conversations;
 mod pals;
 
 /// Dispatch with exactly-once semantics when the request carries a
@@ -87,7 +89,7 @@ async fn dispatch_method(state: &AppState, ctx: &ConnectionCtx, method: &str, pa
             $last(state, ctx, method, &mut slot).await
         }};
     }
-    try_parts!(dispatch_part_1, dispatch_part_2, dispatch_part_3, dispatch_part_4, dispatch_part_5, dispatch_part_6, dispatch_part_7, dispatch_part_8, dispatch_part_9, dispatch_part_10, dispatch_part_11, dispatch_part_12, dispatch_part_13, dispatch_part_14, dispatch_part_15, dispatch_part_pals, dispatch_part_utilities, dispatch_part_16; dispatch_part_17)
+    try_parts!(dispatch_part_1, dispatch_part_2, dispatch_part_3, dispatch_part_4, dispatch_part_5, dispatch_part_6, dispatch_part_7, dispatch_part_8, dispatch_part_9, dispatch_part_10, dispatch_part_11, dispatch_part_12, dispatch_part_13, dispatch_part_14, dispatch_part_15, dispatch_part_pals, dispatch_part_pal_group_conversations, dispatch_part_utilities, dispatch_part_16; dispatch_part_17)
 }
 
 async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, slot: &mut Option<Value>) -> Result<Value, RpcError> {

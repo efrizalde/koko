@@ -75,6 +75,7 @@ mod omp_recovery;
 mod open_work;
 mod outside_edits;
 mod oversized;
+mod pal_group_plans;
 mod pal_groups;
 mod pals;
 mod pick_request;
