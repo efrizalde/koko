@@ -1,5 +1,43 @@
 # Versions and what shipped
 
+### Stable 0.3.4 · 2026-12-19
+
+Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 33 frozen updates.
+
+- [feat(transcript): copy a reply while it is still streaming](https://github.com/efrizalde/koko/pull/1160)
+- [feat(composer): remember a queued edit across restarts](https://github.com/efrizalde/koko/pull/1161)
+- [Keep an interactive app card alive briefly when it scrolls out of view](https://github.com/efrizalde/koko/pull/1162)
+- [feat(transcript): say when a turn edited files outside the thread folder](https://github.com/efrizalde/koko/pull/1163)
+- [fix(usage): ignore negative reported costs in usage totals](https://github.com/efrizalde/koko/pull/1168)
+- [fix(drivers): retry a temporary network-edge 403 in place, not as a login failure](https://github.com/efrizalde/koko/pull/1169)
+- [fix(rpc): reject invalid Unicode before dispatch instead of timing out](https://github.com/efrizalde/koko/pull/1170)
+- [fix(composer): a send that waited on an upload must not clear a newer draft](https://github.com/efrizalde/koko/pull/1171)
+- [fix(drivers): keep a model refusal's explanation as transcript text](https://github.com/efrizalde/koko/pull/1172)
+- [fix(machines): hold device-session page opens until sign-in completes](https://github.com/efrizalde/koko/pull/1173)
+- [feat(mcp-gateway): stop idle local servers after a quiet period and start them again on demand](https://github.com/efrizalde/koko/pull/1174)
+- [fix(outbox): never queue an away send blind after a failed outbox read](https://github.com/efrizalde/koko/pull/1175)
+- [fix(new-chat): keep typed text across an adopted chat id and drop a cleared first-message edit](https://github.com/efrizalde/koko/pull/1176)
+- [feat(git): tell a deleted working folder apart in git.status and stop re-probing it](https://github.com/efrizalde/koko/pull/1177)
+- [fix(transcript): draw merged PR waves after turn timestamp](https://github.com/efrizalde/koko/pull/1179)
+- [fix(drivers): end a turn interrupted when an external SIGTERM stops the agent](https://github.com/efrizalde/koko/pull/1180)
+- [fix(limits): show reported window durations on desktop and mobile](https://github.com/efrizalde/koko/pull/1181)
+- [Support image/binary diffs, tighten row actions, and auto-hide scrollbar](https://github.com/efrizalde/koko/pull/1182)
+- [fix(pulls): tapping the open pull request again does not stack a duplicate page](https://github.com/efrizalde/koko/pull/1183)
+- [fix(copy): remove dash slop from user-facing text](https://github.com/efrizalde/koko/pull/1184)
+- [feat(preview): keep local bookmarks in the built-in browser](https://github.com/efrizalde/koko/pull/1185)
+- [feat(links): open shareable prompt links as prefilled drafts](https://github.com/efrizalde/koko/pull/1186)
+- [feat(kit): right-click edit menu for text fields](https://github.com/efrizalde/koko/pull/1187)
+- [fix(codex): clamp threads to managed sandbox modes](https://github.com/efrizalde/koko/pull/1188)
+- [fix(delegation): retry delivering delegated results when delivery fails](https://github.com/efrizalde/koko/pull/1189)
+- [perf(thread-rows): skip re-rendering rows whose shown fields are unchanged](https://github.com/efrizalde/koko/pull/1190)
+- [fix(transcript): keep long wavy event labels inside the column](https://github.com/efrizalde/koko/pull/1191)
+- [feat(bitbucket): read pipeline check logs and re-run from the pull request](https://github.com/efrizalde/koko/pull/1192)
+- [fix(orchestrator): recover a session when the provider rejects one tool call](https://github.com/efrizalde/koko/pull/1193)
+- [fix(transcript): keep quote markers when copying from a quote or callout](https://github.com/efrizalde/koko/pull/1194)
+- [feat(pulls): open a pull request from a pasted link in search](https://github.com/efrizalde/koko/pull/1201)
+- [fix(settings): scroll the category menu at short window heights](https://github.com/efrizalde/koko/pull/1202)
+- [fix(chat): stop completed subagent spinners and release side chat loaders](https://github.com/efrizalde/koko/pull/1203)
+
 ### Stable 0.3.3 · 2026-12-19
 
 Dock, terminal, icon, model-picker and transcript desktop polish, mobile attachment paging, file sorting and quote-chip persistence, queue pause and fork, Claude usage and Codex account-switch fixes, and permission, steering, loop and compaction reliability across 17 frozen updates.
