@@ -320,8 +320,8 @@ export class MachineClientProxy extends KokoClient {
     return new OfflineError(this.machineId, this.routedIsCached(), `${this.routedName()} is offline. Try again when it reconnects.`);
   }
 
-  override async checkConnection(): Promise<void> {
-    await this.inner?.checkConnection();
+  override async checkConnection(mode: "heartbeat" | "resume" = "heartbeat"): Promise<void> {
+    await this.inner?.checkConnection(mode);
   }
 
   override subscribeEvents(

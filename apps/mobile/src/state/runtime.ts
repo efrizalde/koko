@@ -1099,7 +1099,7 @@ export async function boot() {
   AppState.addEventListener("change", (next) => {
     voteVisibility(next === "active");
     if (next === "active") {
-      void client?.checkConnection();
+      void client?.checkConnection("resume");
       // Back in the app: warm the likely threads again once the machines
       // have had their chance to reconnect. A resume that refreshes the
       // lists warms from the fresher rows as well; the queue dedupes.
