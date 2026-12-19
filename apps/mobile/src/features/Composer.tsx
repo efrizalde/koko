@@ -554,6 +554,8 @@ export const Composer = memo(function Composer({
   onPromptConsumed,
   restoreLines,
   onRestoreConsumed,
+  onTextChange,
+  onTyped,
   placeholder: placeholderOverride,
 }: {
   thread?: Thread | null;
@@ -570,6 +572,10 @@ export const Composer = memo(function Composer({
   /** Answers restored from expired questions: merged after the current text, never replacing it. */
   restoreLines?: string[];
   onRestoreConsumed?: () => void;
+  /** The composer's text, after every change (programmatic ones included). */
+  onTextChange?: (text: string) => void;
+  /** The user changed the text by hand (typing, pasting, deleting); not called for sends, restores or prompts. */
+  onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
 }) {
@@ -985,6 +991,9 @@ export const Composer = memo(function Composer({
       input.current?.focus();
     }
   }, [prompt]);
+  useEffect(() => {
+    onTextChange?.(text);
+  }, [text]);
   const lastRestore = useRef<string[] | undefined>(undefined);
   useEffect(() => {
     if (!restoreLines?.length || restoreLines === lastRestore.current) return;
@@ -2435,6 +2444,7 @@ export const Composer = memo(function Composer({
               // not an edit of the sent one: the completing send clears
               // only its snapshot, so these keystrokes are kept, not eaten.
               if (departed) return;
+              onTyped?.(value);
               setRequestedSelection(undefined);
               // A very large paste folds into a chip instead of landing
               // inline (#41); the notice names its size and offers the

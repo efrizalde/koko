@@ -279,7 +279,7 @@ function UsagePopover({
       <div style={{ display: 'flex', flexDirection: 'column', marginTop: draft ? 0 : 12 }}>
         <div testId="composer-status-limits-label" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10, minWidth: 0 }}>
           {accountName ? <>
-            <Label color={muted} size={UI} lineHeight={UI * 1.5} style={{ flexShrink: 0 }}>Account limits —</Label>
+            <Label color={muted} size={UI} lineHeight={UI * 1.5} style={{ flexShrink: 0 }}>Account limits</Label>
             <AccountMarkStack kind={kind} color={accountColor} size={12} />
             <Label color={t.text} size={UI} lineHeight={UI * 1.5} truncate>{accountName}</Label>
           </> : <Label color={muted} size={UI} lineHeight={UI * 1.5}>Account limits</Label>}

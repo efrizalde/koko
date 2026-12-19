@@ -845,7 +845,7 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
     report: (params) => client.call('app_updater.report', params).then(() => {}, () => {}),
     notice: async (version) => {
       const { toast } = await import('../shell/toasts.tsx')
-      toast.info(`Updating Koko to ${version} — restarting…`, { id: RESTART_TOAST, duration: Infinity })
+      toast.info(`Updating Koko to ${version}, restarting…`, { id: RESTART_TOAST, duration: Infinity })
       return () => toast.dismiss(RESTART_TOAST)
     },
     sinceInput: () => sinceUserInput(),

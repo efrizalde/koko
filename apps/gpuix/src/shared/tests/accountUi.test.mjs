@@ -60,7 +60,7 @@ test("tooltips and sign-in state", () => {
   const tabs = accountTabs(pickerTabs(base))
   assert.equal(tabs[0].tooltip, "Claude Code · CLI account")
   assert.equal(tabs[1].tooltip, "Claude Code · Work")
-  assert.equal(tabs[2].tooltip, "Claude Code · Arunika — needs sign-in")
+  assert.equal(tabs[2].tooltip, "Claude Code · Arunika, needs sign-in")
   assert.equal(tabs[2].needsSignIn, true)
   assert.equal(tabs[4].notSetUp, true)
   assert.equal(accountNeedsSignIn(acct("claude-code", "default", "CLI account", { status: "signed_out" })), false)
