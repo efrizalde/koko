@@ -5060,6 +5060,10 @@ pub struct GitStatus {
     /// (git refuses a folder another user owns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// The working folder no longer exists (#479), as opposed to a plain folder that is not a repository: clients
+    /// remember it for a short window instead of asking again on every render, focus and reconnect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     /// Every changed file with its staged/unstaged state, so the changes view
     /// can offer stage, unstage and discard per file truthfully.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
