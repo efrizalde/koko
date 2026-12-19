@@ -90,16 +90,15 @@ function Related({ owner, thread, relation, side = false }: { owner: Props; thre
 
 export function SideChatDetails(props: Props & { showEmpty: boolean }) {
   const { thread, machineId, scope } = props
-  const { branches, ancestors, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
-  const chats = useMemo(() => branches.filter(branch => branch.forked_from?.thread_id === thread.id), [branches, thread.id])
+  const { sideChats: chats, sideParent, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
   const launcher = useSideChatLauncher(thread, machineId, target => viewSide(props, target))
-  if (!props.showEmpty && !chats.length && !thread.forked_from && !launcher.error && !launcher.busy) return <EmptyDetail id="sideChats" />
+  if (!props.showEmpty && !chats.length && !sideParent && !launcher.error && !launcher.busy) return <EmptyDetail id="sideChats" />
   const start = <DetailRow icon={T.chatBubble} label={launcher.busy ? 'Starting side chat…' : 'New side chat'} testId="environment-side-new"
     onClick={() => void launcher.start()} spinning={launcher.busy} disabled={!!launcher.reason || launcher.busy}
     tooltip={launcher.reason ?? 'Start from the last finished turn in the same folder'} />
-  if (client && loaded && !error && !launcher.error && !chats.length && !thread.forked_from) return start
+  if (client && loaded && !error && !launcher.error && !chats.length && !sideParent) return start
   return <DetailSection title="Side chats" scope={scope} id="sideChats" summary={chats.length ? String(chats.length) : undefined}>
-    {thread.forked_from && ancestors[0] && <Related owner={props} thread={ancestors[0]} relation="Main chat" />}
+    {sideParent && <Related owner={props} thread={sideParent} relation="Main chat" />}
     {!client ? <DetailRow label="Reconnect to see side chats" icon={N.laptop} /> : !loaded ? <DetailRow spinning label="Loading side chats…" /> : <>
       <ErrorLine error={error} action="load side chats" retry={retry} testId="environment-side-error" />
       <CompactList id="side" items={chats} render={chat => <Related key={chat.id} owner={props} thread={chat} side />} />
