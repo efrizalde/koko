@@ -13,7 +13,7 @@ import { MachineSymbol, SETUP_ICONS, SetupStatus } from './SetupVisuals.tsx'
 import { Icon } from '../icons.tsx'
 import { glyph } from '../icons.tsx'
 import { A } from '../motion/actionGlyphs.ts'
-const RETRY_ICON = glyph('refresh-ccw')
+const RETRY_ICON = glyph('rotate-clockwise')
 
 export function MachineSetupSection() {
   const state = useMachineSetup()
