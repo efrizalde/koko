@@ -2255,7 +2255,7 @@ pub async fn run() -> Result<()> {
             ProjectsCmd::Members { project, set, copy, retry, copy_large } => {
                 let project_id = resolve_project(&client, &project, false).await?;
                 if retry {
-                    client.call::<ProjectsMembersRetry>(ProjectsMembersRetryParams { project_id, copy_large }).await?;
+                    client.call::<ProjectsMembersRetry>(ProjectsMembersRetryParams { project_id, copy_large, shallow: false }).await?;
                 }
                 if set.is_some() || copy.is_some() {
                     client

@@ -24,7 +24,9 @@
 //! tries them all now; `projects.members.status` lists them under `pending`.
 
 use super::{git_transfer, keys, ops, peers::PeerLink, repo_identity, spaces};
-use crate::orchestrator::provision::{clone_remote, inside, safe_relative, strip_credentials};
+use crate::orchestrator::provision::{
+    CloneFailure, CloneFailureKind, CloneOptions, clone_remote_with, inside, safe_relative, strip_credentials,
+};
 use crate::orchestrator::{member_dir, probe_member};
 use crate::state::AppState;
 use anyhow::Result;
@@ -70,10 +72,17 @@ const IDENTITY_BUDGET: Duration = Duration::from_secs(20);
 
 type Registers = BTreeMap<String, OpEnvelope>;
 
+struct CloneSlot {
+    progress: Option<CloneProgress>,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
 /// The lock that orders reads and writes of the registers and local views, and the groups adding members now.
 pub struct Local {
     lock: tokio::sync::Mutex<()>,
     busy: Mutex<BTreeSet<ProjectId>>,
+    /// Background clones running now, by group and member path: live progress and the cancel switch.
+    clones: Mutex<BTreeMap<(ProjectId, String), CloneSlot>>,
     /// Bundles up to this size are copied from another machine without asking ([`AUTO_COPY_BYTES`]; tests lower it).
     auto_copy: AtomicU64,
     /// Bundle requests this machine refuses as busy before it serves one, to play a busy machine.
@@ -86,6 +95,7 @@ impl Default for Local {
         Self {
             lock: Default::default(),
             busy: Default::default(),
+            clones: Default::default(),
             auto_copy: AtomicU64::new(AUTO_COPY_BYTES),
             #[cfg(test)]
             refuse_bundles: Default::default(),
@@ -127,6 +137,9 @@ struct LocalGroup {
     /// The person allowed copying repositories over the automatic size for the next try.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     copy_large: bool,
+    /// The person asked for a shallow clone on the next try.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shallow_next: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +153,9 @@ struct Failure {
     /// When it is tried again by itself. Records from before it was kept wait [`RETRY_AFTER`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_at: Option<DateTime<Utc>>,
+    /// The person cancelled this clone: never tried again until they ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cancelled: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -164,11 +180,12 @@ fn passing_wait(min: Duration, passing: u32, jitter: f64) -> chrono::TimeDelta {
 struct AddFailure {
     problem: Box<Problem>,
     passing: bool,
+    cancelled: bool,
 }
 
 impl AddFailure {
     fn lasting(problem: Box<Problem>) -> Self {
-        Self { problem, passing: false }
+        Self { problem, passing: false, cancelled: false }
     }
 }
 
@@ -515,7 +532,9 @@ fn reconcile_locked(
         local.failed.retain(|f| missing.iter().any(|m| git_transfer::same_repo(&m.repo, &f.repo)));
         let due: Vec<MemberValue> = missing
             .into_iter()
-            .filter(|m| local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &m.repo)).is_none_or(|f| now >= f.due()))
+            .filter(|m| {
+                local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &m.repo)).is_none_or(|f| !f.cancelled && now >= f.due())
+            })
             .collect();
         if !due.is_empty() {
             state.network.group_sync.busy.lock().unwrap_or_else(|e| e.into_inner()).insert(project.id);
@@ -554,32 +573,29 @@ fn problem(project_id: ProjectId, member: &MemberValue, kind: ProblemKind, hint:
     })
 }
 
-/// What a failed clone's text means for the person.
-fn clone_problem(project_id: ProjectId, member: &MemberValue, error: String) -> Box<Problem> {
-    let text = error.to_lowercase();
+/// What a failed clone means for the person, by its class.
+fn clone_problem(project_id: ProjectId, member: &MemberValue, failure: CloneFailure) -> Box<Problem> {
     let host = member.remote_url.as_deref().and_then(git_transfer::normalize_remote).and_then(|r| r.split('/').next().map(str::to_string));
     let host = host.unwrap_or_else(|| "its host".into());
-    let (kind, hint) = if ["could not resolve host", "unable to access", "network is unreachable", "timed out", "connection refused"]
-        .iter()
-        .any(|needle| text.contains(needle))
-    {
-        (ProblemKind::Offline, format!("This machine couldn't reach {host}. Check its connection, then try again."))
-    } else if [
-        "permission denied",
-        "authentication failed",
-        "could not read username",
-        "repository not found",
-        "access denied",
-        "publickey",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-    {
-        (ProblemKind::SignedOut, format!("Sign in to {host} with git on this machine, then try again."))
-    } else {
-        (ProblemKind::Internal, "Koko couldn't clone it. Try again, or clone it into the group folder yourself.".into())
+    let (kind, hint) = match failure.kind {
+        CloneFailureKind::Network => {
+            (ProblemKind::Offline, format!("This machine couldn't reach {host}. Check its connection, then try again."))
+        }
+        CloneFailureKind::Authentication => {
+            (ProblemKind::SignedOut, format!("Sign in to {host} with git on this machine, then try again."))
+        }
+        CloneFailureKind::NotFound => {
+            (ProblemKind::NotFound, format!("{host} says that repository isn't there. Check its address, or your access to it."))
+        }
+        CloneFailureKind::Disk => {
+            (ProblemKind::Internal, "This machine ran out of disk space for the clone. Free some space, then try again.".into())
+        }
+        CloneFailureKind::Cancelled => (ProblemKind::Conflict, "Clone cancelled. Try again when you want it here.".into()),
+        CloneFailureKind::Other => {
+            (ProblemKind::Internal, "Koko couldn't clone it. Try again, or clone it into the group folder yourself.".into())
+        }
     };
-    problem(project_id, member, kind, hint, error)
+    problem(project_id, member, kind, hint, failure.detail)
 }
 
 /// A remote this machine may hand to git: never a transport helper (`ext::…` runs a command), never an option.
@@ -591,6 +607,43 @@ fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1024 * 1024)
 }
 
+/// Clone one member, registering live progress and the cancel switch under its pending path.
+async fn clone_member(
+    state: &AppState,
+    project_id: ProjectId,
+    member: &MemberValue,
+    dir: &Path,
+    url: &str,
+    shallow: bool,
+) -> Result<(), CloneFailure> {
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let key = (project_id, member.path.clone());
+    state
+        .network
+        .group_sync
+        .clones
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key.clone(), CloneSlot { progress: None, cancel: cancel_tx });
+    let clones_state = state.clone();
+    let progress_key = key.clone();
+    let progress: koko_git::CheckoutProgressCallback = Arc::new(move |report| {
+        let mut clones = clones_state.network.group_sync.clones.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = clones.get_mut(&progress_key) {
+            slot.progress = Some(CloneProgress {
+                phase: report.phase.to_string(),
+                percent: report.percent,
+                bytes_done: report.bytes_done,
+                bytes_per_sec: report.bytes_per_sec,
+            });
+        }
+    });
+    let result =
+        clone_remote_with(dir, url, CloneOptions { shallow, progress: Some(progress), cancel: Some(cancel_rx), stall_timeout: None }).await;
+    state.network.group_sync.clones.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+    result
+}
+
 /// Put one member into the group folder: clone it from its remote, else copy it from a machine that has it.
 /// Returns the member path it went to.
 async fn add_one(
@@ -600,6 +653,7 @@ async fn add_one(
     lineage: &str,
     member: &MemberValue,
     copy_large: bool,
+    shallow: bool,
 ) -> Result<String, AddFailure> {
     let refuse = |kind, hint: &str| AddFailure::lasting(problem(project_id, member, kind, hint.to_string(), String::new()));
     if member.path == "." {
@@ -649,7 +703,7 @@ async fn add_one(
         }
         let url = member.remote_url.as_deref().filter(|url| plain_remote(url));
         let cloned = match url {
-            Some(url) => match clone_remote(&dir, url).await {
+            Some(url) => match clone_member(state, project_id, member, &dir, url, shallow).await {
                 Ok(()) if git_transfer::same_repo(&member.repo, &git_transfer::identity_of(&dir).await) => Ok(()),
                 Ok(()) => {
                     let _ = std::fs::remove_dir_all(&dir);
@@ -658,11 +712,12 @@ async fn add_one(
                         "Its remote holds a different repository than the one in the group. Check its origin on the machine that added it.",
                     ))
                 }
-                Err(error) => {
-                    let problem = clone_problem(project_id, member, error);
+                Err(failure) => {
+                    let cancelled = failure.kind == CloneFailureKind::Cancelled;
+                    let problem = clone_problem(project_id, member, failure);
                     // The host was unreachable: that passes, a refused sign-in doesn't.
                     let passing = problem.kind == ProblemKind::Offline;
-                    Err(AddFailure { problem, passing })
+                    Err(AddFailure { problem, passing, cancelled })
                 }
             },
             None if member.remote_url.is_some() => Err(refuse(
@@ -674,8 +729,11 @@ async fn add_one(
                 ..refuse(ProblemKind::NotFound, "It has no remote, and no machine that has it is online. Koko copies it when one is.")
             }),
         };
-        // No clone: copy it from a machine of the group that has it.
+        // No clone: copy it from a machine of the group that has it. A cancelled clone stays cancelled.
         if let Err(clone_failed) = cloned {
+            if clone_failed.cancelled {
+                return Err(clone_failed);
+            }
             match copy_from_peer(state, lineage, member, &dir, url, copy_large).await {
                 Ok(()) => {}
                 // A machine that has it dropped the call or was busy: the copy may work when tried again.
@@ -704,6 +762,7 @@ async fn add_one(
                             detail,
                         ),
                         passing,
+                        cancelled: false,
                     });
                 }
             }
@@ -912,15 +971,19 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
     let _busy = Busy(&state, project_id);
     let Ok(Some(project)) = state.store.project_get(project_id) else { return };
     let folder = std::path::PathBuf::from(&project.path);
-    let copy_large = load_local(&state).ok().and_then(|l| l.get(&project_id).map(|l| l.copy_large)).unwrap_or(false);
+    let (copy_large, shallow) =
+        load_local(&state).ok().and_then(|l| l.get(&project_id).map(|l| (l.copy_large, l.shallow_next))).unwrap_or((false, false));
     let mut added = Vec::new();
     let mut failed = Vec::new();
     for member in due {
-        match add_one(&state, project_id, &folder, &lineage, &member, copy_large).await {
+        match add_one(&state, project_id, &folder, &lineage, &member, copy_large, shallow).await {
             Ok(path) => added.push((path, member)),
-            Err(AddFailure { problem, passing }) => {
-                tracing::info!(project = %project_id, member = %member.name, hint = ?problem.hint, passing, "could not add a repository another machine added to a group");
-                failed.push((Failure { repo: member.repo, at: Utc::now(), problem: *problem, passing: 0, retry_at: None }, passing));
+            Err(AddFailure { problem, passing, cancelled }) => {
+                tracing::info!(project = %project_id, member = %member.name, hint = ?problem.hint, passing, cancelled, "could not add a repository another machine added to a group");
+                failed.push((
+                    Failure { repo: member.repo, at: Utc::now(), problem: *problem, passing: 0, retry_at: None, cancelled },
+                    passing,
+                ));
             }
         }
     }
@@ -954,6 +1017,7 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
             }
         }
         local.copy_large = false;
+        local.shallow_next = false;
         local.failed.retain(|f| !added.iter().any(|(_, m)| git_transfer::same_repo(&m.repo, &f.repo)));
         for (mut failure, passing) in failed {
             let before = local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &failure.repo)).map_or(0, |f| f.passing);
@@ -991,7 +1055,13 @@ pub fn next_retry(state: &AppState) -> Option<Duration> {
     }
     let now = Utc::now();
     let locals = load_local(state).ok()?;
-    locals.values().flat_map(|l| &l.failed).filter_map(|f| (f.due() - now).to_std().ok()).filter(|d| !d.is_zero()).min()
+    locals
+        .values()
+        .flat_map(|l| &l.failed)
+        .filter(|f| !f.cancelled)
+        .filter_map(|f| (f.due() - now).to_std().ok())
+        .filter(|d| !d.is_zero())
+        .min()
 }
 
 // ---- clients ----
@@ -1014,19 +1084,36 @@ pub fn pending(state: &AppState, project_id: ProjectId) -> Vec<PendingMember> {
             .find(|f| git_transfer::same_repo(&f.repo, &m.repo))
             .filter(|f| f.passing == 0 || f.passing >= SHOW_PASSING_AFTER)
             .map(|f| f.problem.clone());
-        out.push(PendingMember { path: m.path, name: m.name, remote_url: m.remote_url, problem });
+        let progress = state
+            .network
+            .group_sync
+            .clones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(project_id, m.path.clone()))
+            .and_then(|slot| slot.progress.clone());
+        out.push(PendingMember { path: m.path, name: m.name, remote_url: m.remote_url, problem, progress });
     }
     out
 }
 
+/// `projects.members.cancel`: stop the clone adding one pending repository now.
+pub fn cancel(state: &AppState, project_id: ProjectId, path: &str) {
+    let clones = state.network.group_sync.clones.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(slot) = clones.get(&(project_id, path.to_string())) {
+        let _ = slot.cancel.send(true);
+    }
+}
+
 /// `projects.members.retry`: forget the group's failures and try now.
-pub async fn retry(state: &AppState, project_id: ProjectId, copy_large: bool) -> Result<(), RpcError> {
+pub async fn retry(state: &AppState, project_id: ProjectId, copy_large: bool, shallow: bool) -> Result<(), RpcError> {
     {
         let _guard = state.network.group_sync.lock.lock().await;
         let mut locals = load_local(state).map_err(RpcError::internal)?;
         if let Some(local) = locals.get_mut(&project_id) {
             local.failed.clear();
             local.copy_large |= copy_large;
+            local.shallow_next |= shallow;
             save_local(state, &locals).map_err(RpcError::internal)?;
         }
     }
