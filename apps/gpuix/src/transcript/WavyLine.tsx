@@ -103,7 +103,7 @@ function LabelSlot({ hint, transform, children }: { hint?: string; transform?: P
       {children}
     </div>
   )
-  return hint ? <Tip label={hint} side="top">{slot}</Tip> : slot
+  return hint ? <Tip label={hint} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>{slot}</Tip> : slot
 }
 
 /** The row itself: waves either side, `children` in the label slot. For rows with no card below them. */
@@ -155,7 +155,7 @@ export function WavyTicket({ testId, ariaLabel, fresh, hint, open, onToggle, ico
         <TicketTop open={open} />
         <WavyLine side="left" transform={arrival?.left} />
         <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
-          {hint ? <Tip label={hint} side="top">{toggle}</Tip> : toggle}
+          {hint ? <Tip label={hint} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>{toggle}</Tip> : toggle}
         </div>
         <WavyLine side="right" transform={arrival?.right} />
       </div>
