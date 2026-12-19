@@ -198,6 +198,10 @@ export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<type
     countArchived(thread.project_id, -1)
     if (!getState().threads.some((t) => t.id === threadId && !(t as StateThread).machineId)) set({ threads: [thread, ...getState().threads].sort(byPinnedThenRecent) })
     else replaceThread(thread)
+    // Children archived with it came back too (#457), and the result does
+    // not name them, so the archived count above only drops the parent.
+    // A list read carries the daemon's count and settles it.
+    void refreshLists()
   } else {
     void refreshLists()
   }
