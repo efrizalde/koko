@@ -12,6 +12,7 @@ import { recordRecent, recentsKeyForThread } from './recents.ts'
 import { currentAddress, reloadAddress } from './address.ts'
 import { DeviceRails } from './DeviceRails.tsx'
 import { applyPreviewControls } from './controls.ts'
+import { appendConsole, emptyConsole } from './console.ts'
 import { crashReloadDelay, createDebounced, effectiveMuted, watchableLocalFile, watchedFilePath } from './polish.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { watch } from 'node:fs'
@@ -126,6 +127,8 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
       if (event.type === 'message') {
         const message = validateBridgeMessage(event.data)
         if (event.data?.kind === 'loaded') setPreview(threadId, { loading: false })
+        // Console entries (#217) buffer from page load, panel open or not.
+        if (message?.type === 'console') setPreview(threadId, { console: appendConsole(live.current.console ?? emptyConsole, { level: message.level, message: message.message, at: message.at, receivedAt: Date.now() }) })
         if (message?.type === 'nav-start') setPreview(threadId, { loading: true })
         if (entry.kind === 'file' && message && message.type !== 'nav-start') {
           if (message.title && message.title !== live.current.pageTitle) recordRecent(recentsKeyForThread(threadId), { kind: 'file', value: entry.address, title: message.title, at: Date.now() })
