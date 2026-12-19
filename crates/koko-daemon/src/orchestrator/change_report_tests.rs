@@ -453,6 +453,6 @@ async fn a_leads_copy_of_child_results_and_messages_is_capped_but_the_transcript
     let other = eventually(|| async { spawned.lock().unwrap().get(1).cloned() }).await;
     eventually(|| async { (!other.messages.lock().await.is_empty()).then_some(()) }).await;
     let received = other.messages.lock().await[0].clone();
-    assert!(matches!(&received.parts[0], ContentPart::AgentResults { .. }), "{received:?}");
+    assert!(matches!(&received.parts[1], ContentPart::AgentResults { .. }), "identity line first, then the batch as before");
     assert!(other.transcript().await.contains(marker));
 }
