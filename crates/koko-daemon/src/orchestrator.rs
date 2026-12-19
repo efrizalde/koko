@@ -74,6 +74,7 @@ mod open_work;
 mod outside_edits;
 mod oversized;
 mod pal_groups;
+mod pal_transfer;
 mod pals;
 mod pick_request;
 mod picker_refusals;
@@ -17342,6 +17343,7 @@ for line in sys.stdin:
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
     include!("orchestrator/pal_groups_tests.rs");
+    include!("orchestrator/pal_transfer_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");

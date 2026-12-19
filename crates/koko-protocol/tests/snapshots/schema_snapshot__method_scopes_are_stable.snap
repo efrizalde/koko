@@ -932,3 +932,15 @@ expression: scopes
   - "orchestration:operate"
 - - pals.groups.stop
   - "orchestration:operate"
+- - pals.packages.export
+  - "orchestration:operate"
+- - pals.packages.inspect
+  - "orchestration:read"
+- - pals.packages.install
+  - "orchestration:operate"
+- - pals.packages.update
+  - "orchestration:operate"
+- - pals.move
+  - "orchestration:operate"
+- - peer.pals.adopt
+  - "machine:delegate"

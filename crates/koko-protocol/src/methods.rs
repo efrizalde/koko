@@ -20,6 +20,7 @@ use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
 use crate::outbox::*;
+use crate::pal_packages::*;
 use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
@@ -8553,6 +8554,21 @@ method!(PalGroupsSend, "pals.groups.send", Some(Scope::OrchestrationOperate), Pa
 method!(PalGroupsContinue, "pals.groups.continue", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 method!(PalGroupsStop, "pals.groups.stop", Some(Scope::OrchestrationOperate), PalGroupIdParams, PalGroup);
 
+// ---- pals: packages and moves ----
+
+method!(PalsPackagesExport, "pals.packages.export", Some(Scope::OrchestrationOperate), PalsPackagesExportParams, PalsPackagesExportResult);
+method!(PalsPackagesInspect, "pals.packages.inspect", Some(Scope::OrchestrationRead), PalsPackagesInspectParams, PalPackageSummary);
+method!(
+    PalsPackagesInstall,
+    "pals.packages.install",
+    Some(Scope::OrchestrationOperate),
+    PalsPackagesInstallParams,
+    PalsPackagesInstallResult
+);
+method!(PalsPackagesUpdate, "pals.packages.update", Some(Scope::OrchestrationOperate), PalsPackagesUpdateParams, PalsPackagesUpdateResult);
+method!(PalsMove, "pals.move", Some(Scope::OrchestrationOperate), PalsMoveParams, PalsMoveResult);
+method!(PeerPalsAdopt, "peer.pals.adopt", Some(Scope::MachineDelegate), PeerPalsAdoptParams, PeerPalsAdoptResult);
+
 /// Registry used by the daemon's auth check and the schema dump.
 pub struct MethodInfo {
     pub name: &'static str,
@@ -9033,6 +9049,12 @@ registry!(
     PalGroupsSend,
     PalGroupsContinue,
     PalGroupsStop,
+    PalsPackagesExport,
+    PalsPackagesInspect,
+    PalsPackagesInstall,
+    PalsPackagesUpdate,
+    PalsMove,
+    PeerPalsAdopt,
 );
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {

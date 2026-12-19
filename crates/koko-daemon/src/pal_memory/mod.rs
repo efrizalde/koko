@@ -491,6 +491,43 @@ impl MemoryEngine {
         Ok(self.put(&mut state, params.scope, &next, &[])?.entry)
     }
 
+    // ---- Pal packages and moves (#248) ----
+
+    /// Check one entry file as a package or a move carries it: it must parse, fit the limits and
+    /// hold no secret. Returns the entry's name, title and body.
+    pub(crate) fn check_entry_file(file_name: &str, text: &str) -> MemoryResult<(String, String, String)> {
+        let shard = shard::parse(file_name, text, Utc::now())
+            .ok_or_else(|| MemoryError::Invalid(format!("\"{file_name}\" is not a memory entry file")))?;
+        Self::validate(&shard)?;
+        Ok((shard.name(), shard.title, shard.body))
+    }
+
+    /// Write one entry file a package or a move brought, replacing an entry of that name.
+    pub(crate) fn import_entry(&self, scope: MemoryScope, file_name: &str, text: &str) -> MemoryResult<String> {
+        let mut state = self.lock();
+        let shard = shard::parse(file_name, text, Utc::now())
+            .ok_or_else(|| MemoryError::Invalid(format!("\"{file_name}\" is not a memory entry file")))?;
+        Ok(self.put(&mut state, scope, &shard, &[])?.entry.summary.name)
+    }
+
+    /// Write a package's knowledge document as a `reference` entry named `reference_<slug>`.
+    pub(crate) fn import_reference(&self, scope: MemoryScope, slug: &str, title: &str, body: &str) -> MemoryResult<String> {
+        let mut state = self.lock();
+        if !shard::valid_slug(slug) {
+            return Err(MemoryError::Invalid(format!("\"{slug}\" is not a valid entry name")));
+        }
+        let body = body.trim().to_string();
+        let shard = Shard {
+            kind: MemoryType::Reference,
+            slug: slug.to_string(),
+            title: shard::truncate_chars(&shard::collapse_whitespace(title), MEMORY_TITLE_MAX_CHARS),
+            description: shard::describe(&body),
+            updated_at: next_time(None),
+            body,
+        };
+        Ok(self.put(&mut state, scope, &shard, &[])?.entry.summary.name)
+    }
+
     /// Deletes one entry. With `expected_updated_at`, an entry changed since
     /// then is a conflict unless `force`.
     pub fn delete(&self, scope: MemoryScope, name: &str, expected_updated_at: Option<DateTime<Utc>>, force: bool) -> MemoryResult<()> {

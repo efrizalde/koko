@@ -11,6 +11,7 @@
 mod folder;
 mod groups;
 mod groups_store;
+pub(crate) mod package;
 mod presets;
 pub(crate) mod prompt;
 pub(crate) mod rounds;

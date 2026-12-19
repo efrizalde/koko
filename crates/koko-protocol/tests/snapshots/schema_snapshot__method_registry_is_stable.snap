@@ -467,3 +467,9 @@ expression: names
 - pals.groups.send
 - pals.groups.continue
 - pals.groups.stop
+- pals.packages.export
+- pals.packages.inspect
+- pals.packages.install
+- pals.packages.update
+- pals.move
+- peer.pals.adopt
