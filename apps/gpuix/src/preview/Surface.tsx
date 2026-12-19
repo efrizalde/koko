@@ -130,7 +130,7 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
         // Console entries (#217) buffer from page load, panel open or not.
         if (message?.type === 'console') setPreview(threadId, { console: appendConsole(live.current.console ?? emptyConsole, { level: message.level, message: message.message, at: message.at, receivedAt: Date.now() }) })
         if (message?.type === 'nav-start') setPreview(threadId, { loading: true })
-        if (entry.kind === 'file' && message && message.type !== 'nav-start') {
+        if (entry.kind === 'file' && message?.type === 'nav') {
           if (message.title && message.title !== live.current.pageTitle) recordRecent(recentsKeyForThread(threadId), { kind: 'file', value: entry.address, title: message.title, at: Date.now() })
           setPreview(threadId, { loading: false, bridge: { back: message.back, forward: message.forward }, pageTitle: message.title, pagePath: message.path })
         }
