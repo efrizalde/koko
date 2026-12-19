@@ -24,7 +24,8 @@ export function useBookmarks(): PreviewBookmark[] {
   return useSyncExternalStore(l => { listeners.add(l); return () => { listeners.delete(l) } }, () => visibleBookmarks(read()))
 }
 export function saveBookmark(row: Omit<PreviewBookmark, 'at' | 'deleted'>, at = Date.now()) {
-  write([{ ...row, title: clean(row.title, 200) || row.address, address: clean(row.address, 2048), at }])
+  const title = row.title.replace(/\s+/g, ' ').trim().slice(0, 200)
+  write([{ ...row, title: title || row.address, address: row.address.trim().slice(0, 2048), at }])
 }
 export function removeBookmark(id: string, at = Date.now()) {
   const held = read().find(row => row.id === id)
