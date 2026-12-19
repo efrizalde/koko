@@ -532,7 +532,6 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
                   turnId={turn.turnId}
                   diffRange={diffRangeFor(diff, f)}
                   first={fi === 0 || firstRepo}
-                  repo={repo?.repo.path}
                   discarded={turn.discarded}
                 />
               </Row>
